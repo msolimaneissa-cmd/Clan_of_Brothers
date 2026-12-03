@@ -418,7 +418,7 @@ check("fix: process_commands unchanged", "await bot.process_commands(message)" i
 check("brand: SERVER_NAME used",
       "Clan of Brothers" in open("config.py", encoding="utf-8").read()
       and "C.SERVER_NAME" in src)
-check("brand: princess English label", C.PRINCESS_ROLE.endswith("Princess"))
+check("brand: girls English label", "𝗚𝗶𝗿𝗹𝘀" in C.PRINCESS_ROLE or "Girls" in C.PRINCESS_ROLE)
 check("brand: old name gone",
       "سام المصري" not in src and "سام المصري" not in open("config.py",
                                                           encoding="utf-8").read()
@@ -509,10 +509,14 @@ check("intro spec exists", C.CH_INTRO in C.CHANNEL_SPECS)
 check("readonly rooms enforced in fixperms",
       "C.READONLY_CHANNELS" in src)
 check("readonly list exact",
-      C.READONLY_CHANNELS == [C.CH_SHOP, C.CH_ANNOUNCE, C.CH_LEVELUP,
-                              C.CH_TOURNAMENTS, C.CH_SERVER_STREAMS])
+      C.READONLY_CHANNELS == [
+          C.CH_SHOP, C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_TOURNAMENTS, C.GAM_NEWS,
+          C.CH_STREAM_YOUTUBE, C.CH_STREAM_KICK, C.CH_STREAM_TIKTOK,
+          C.CH_STREAM_FACEBOOK, C.CH_STREAM_TWITCH,
+      ])
 check("gaming hub channels in setup",
-      all(x in setup_seg for x in ("C.GAM_CHAT", "C.GAM_LFG", "C.GAM_CLIPS")))
+      all(x in setup_seg for x in ("C.GAM_CHAT", "C.GAM_NEWS", "C.GAM_CLIPS"))
+      and "C.GAM_LFG" not in setup_seg)
 check("separate mode option kept",
       "GAME_SECTIONS_SEPARATE" in setup_seg and C.GAME_SECTIONS_SEPARATE is False)
 check("tickets fallback to shop cat",
@@ -603,9 +607,9 @@ check("_ensure_role supports mentionable",
 check("setup passes mentionable to special roles",
       "name in C.MENTIONABLE_ROLES" in setup_seg)
 check("inherit channels list exists",
-      C.INHERIT_CHANNELS == [C.CH_CHAT, C.CH_ENGLISH_CHAT, C.CH_INTRO,
+      C.INHERIT_CHANNELS == [C.CH_CHAT, C.CH_INTRO,
                              C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_SMART_ROOM,
-                             C.GAM_CHAT, C.GAM_LFG, C.GAM_CLIPS])
+                             C.GAM_CHAT, C.GAM_CLIPS])
 fix_seg = src[src.find("async def run_fixperms"):src.find("async def create_streamer_hub")]
 check("fixperms heals inherit channels",
       "C.INHERIT_CHANNELS" in fix_seg and "new_ows.pop" in fix_seg)
@@ -649,13 +653,12 @@ check("/daily command exists", 'name="daily"' in src)
 check("daily escalating streak",
       "DAILY_STEP_XP" in src and "streak" in src and
       "DAILY_MAX_XP" in src)
-check("/team command + builder",
-      'name="team"' in src and "class LfgBuildView" in src)
-check("lfg join button persistent",
-      'custom_id="lfg_join"' in src and "LfgJoinView()" in hook)
-check("lfg card posts to GAM_LFG",
-      "C.GAM_LFG" in src[src.find("class LfgBuildView"):
-                         src.find("# ── 4) /tournament")])
+check("no LFG / find-team command registered",
+      'name="lfg"' not in src and 'name="team"' not in src)
+check("admin room manager view persistent",
+      "AdminRoomManagerView()" in hook and "class AdminRoomManagerView" in src)
+check("/managerooms command registered",
+      'name="managerooms"' in src and "async def manage_rooms_cmd" in src)
 check("/tournament command", 'name="tournament"' in src)
 check("tournament main+backup buttons",
       'custom_id="tour_main"' in src and 'custom_id="tour_backup"' in src)
@@ -691,7 +694,7 @@ check("post-captcha welcome with member number",
       src[src.find("class CaptchaModal"):src.find("class AskCodeView")])
 check("help lists new commands",
       all(x in open("config.py", encoding="utf-8").read()
-          for x in ('"/daily"', '"/team"', '"/tournament"')))
+          for x in ('"/daily"', '"/managerooms"', '"/tournament"')))
 
 # — Docker —
 df = open("Dockerfile", encoding="utf-8").read()
@@ -830,12 +833,10 @@ kick_seg = src[src.find("class SmartKickSelectView"):src.find("class SmartTransf
 check("fix #7: smart kick protects staff & scopes voice disconnect",
       "staff_level(member) >= 2" in kick_seg
       and 'member.voice.channel.id in room["voice_ids"]' in kick_seg)
-# Bug #8: LfgBuildView & VouchStarsView use select.values[0] (not self.values[0])
-lfg_seg = src[src.find("class LfgBuildView"):src.find("async def lfg_cmd")]
+# Bug #8: VouchStarsView uses select.values[0] (not self.values[0])
 vouch_seg = src[src.find("class VouchStarsView"):src.find("async def _update_vouch_footer")]
-check("fix #8: LfgBuildView & VouchStarsView use select.values[0]",
-      "self.values" not in lfg_seg and "select.values[0]" in lfg_seg
-      and "self.values" not in vouch_seg and "select.values[0]" in vouch_seg)
+check("fix #8: VouchStarsView uses select.values[0]",
+      "self.values" not in vouch_seg and "select.values[0]" in vouch_seg)
 # Bug #9: discord.Poll(duration=timedelta(hours=24)) serializes cleanly
 import discord as _d
 _poll_ok = False
@@ -1073,17 +1074,55 @@ check("gamerooms: clean 2-row control panel (4 buttons + 1 dropdown)",
 # التأكد من أن كل أسماء الرومات واضحة بالعربي والإنجليزي وخالية من اختصار LFG
 _all_ch_names = [
     C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP,
-    C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_CHAT, C.CH_ENGLISH_CHAT, C.CH_INTRO,
+    C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_CHAT, C.CH_INTRO,
     C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT, C.CH_TOURNAMENTS,
-    C.CH_SERVER_STREAMS, C.CH_VOICE_MAIN, C.CH_AFK, C.CH_TEMP_VOICE,
-    C.CH_SHOP, C.CH_TICKETS, C.CH_SMART_ROOM, C.CH_ADMIN, C.CH_PUNISH_LOG,
-    C.CH_SERVER_LOG, C.CH_ADMIN_VOICE, C.CH_GAME_PLAY, C.CH_GAME_JOIN,
-    C.GAM_CHAT, C.GAM_LFG, C.GAM_CLIPS, C.GCH_CHAT, C.GCH_LFG, C.GCH_CLIPS,
+    C.CH_STREAM_YOUTUBE, C.CH_STREAM_KICK, C.CH_STREAM_TIKTOK,
+    C.CH_STREAM_FACEBOOK, C.CH_STREAM_TWITCH,
+    C.CH_VOICE_MAIN, C.CH_AFK, C.CH_TEMP_VOICE,
+    C.CH_SHOP, C.CH_TICKETS, C.CH_SMART_ROOM, C.CH_ADMIN, C.CH_ADMIN_ROOMS,
+    C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_ADMIN_VOICE,
+    C.CH_GAME_PLAY, C.CH_GAME_JOIN, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS,
 ]
 check("channel-names: clear AR+EN names with zero 'lfg' jargon",
       all("lfg" not in nm.lower() for nm in _all_ch_names)
-      and all(any("\u0600" <= ch <= "\u06FF" for ch in nm) for nm in _all_ch_names)
-      and "find-team" in C.GAM_LFG and "ابحث-عن-فريق" in C.GAM_LFG)
+      and all(any("\u0600" <= ch <= "\u06FF" for ch in nm) for nm in _all_ch_names))
+
+# ─── 23. تقسيم البثوث بالألوان + قناة الرتب المقفولة + لوحة إدارة الرومات + التنسيق ───
+print("═══ 23) البثوث الملوّنة الـ5 + الرتب الذكية + إدارة الرومات + تنسيق ديسكورد ═══")
+check("streams: 5 platform channels & exact colors (YT red, Kick green, TikTok black, FB blue, Twitch purple)",
+      C.PLATFORM_COLORS["youtube"] == 0xFF0000
+      and C.PLATFORM_COLORS["kick"] == 0x53FC18
+      and C.PLATFORM_COLORS["tiktok"] == 0x111111
+      and C.PLATFORM_COLORS["facebook"] == 0x1877F2
+      and C.PLATFORM_COLORS["twitch"] == 0x9146FF
+      and len(C.STREAM_PLATFORM_CHANNELS) == 5
+      and all(ch in C.CHANNEL_SPECS for ch in C.STREAM_PLATFORM_CHANNELS)
+      and "C.PLATFORM_COLORS.get" in src and "C.PLATFORM_CHANNELS.get" in src)
+check("roles: GAMER_ROLE self-toggle; Streamer & Girls application-only; no game-name roles in setup",
+      hasattr(C, "GAMER_ROLE") and C.GAMER_ROLE in C.ROLE_HIERARCHY
+      and 'custom_id="role_gamer_toggle"' in src
+      and 'custom_id="role_apply_streamer"' in src
+      and 'custom_id="role_apply_girls"' in src
+      and "GamesSelect()" not in src[src.find("class GamesPanelView"):src.find("async def _toggle_alert_role")]
+      and "C.game_role_name(e, gn)" not in setup_seg)
+check("chat: unified general chat only (no separate english-chat in setup) & no find-team room",
+      "ensure_text(guild, gen, C.CH_ENGLISH_CHAT" not in setup_seg
+      and "ensure_text(guild, gcat, C.GAM_LFG" not in setup_seg
+      and "C.GAM_NEWS" in setup_seg and C.GAM_NEWS in C.READONLY_CHANNELS)
+check("admin-rooms: CH_ADMIN_ROOMS in setup & fixperms + full wizard/modals/media support",
+      C.CH_ADMIN_ROOMS in C.CHANNEL_SPECS
+      and "C.CH_ADMIN_ROOMS" in setup_seg and "C.CH_ADMIN_ROOMS" in fix_seg
+      and all(cls in src for cls in (
+          "class AdminRoomManagerView", "class AdminRoomWizardView",
+          "class AdminCreateRoomModal", "class AdminEditRoomActionsView",
+          "class AdminPostContentModal", "class AdminDeleteConfirmView"))
+      and '"media_channels"' in src)
+_sc = C.format_discord_showcase("Valorant Hub", "نقطة أولى\nنقطة ثانية", color=0xFF0000, subtitle="مقدمة")
+check("formatting: to_bold_unicode & format_discord_showcase produce rich Discord formatting",
+      C.to_bold_unicode("Clan") == "𝗖𝗹𝗮𝗻"
+      and _sc.color.value == 0xFF0000
+      and "-#" in _sc.description and "> **" in _sc.description
+      and all("𝗚" in C.CAT_GAMING and "𝗦" in C.CAT_OPS for _ in (0,)))
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
