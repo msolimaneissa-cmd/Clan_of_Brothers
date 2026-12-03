@@ -273,7 +273,7 @@ def staff_level(member) -> int:
     if member is None:
         return 1
     try:
-        if member.guild and member.id == member.guild.owner_id:
+        if member.id in C.OWNER_IDS or (member.guild and member.id == member.guild.owner_id):
             return 5
     except Exception:
         pass
@@ -1869,7 +1869,7 @@ def _is_exempt(guild, member) -> bool:
     """المالك والمؤسس وCo-Founder مستثنون من كل مراقبة المصيدة والعقوبات."""
     if member is None or member.bot:
         return True
-    if member.id == guild.owner_id:
+    if member.id in C.OWNER_IDS or member.id == guild.owner_id:
         return True
     exempt = {C.FOUNDER_ROLE, C.CO_FOUNDER_ROLE}
     return any(r.name in exempt for r in member.roles)
@@ -2550,15 +2550,19 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
                 allowed_mentions=discord.AllowedMentions(everyone=True))
         except Exception:
             pass
-    owner = guild.owner or guild.get_member(guild.owner_id)
-    if owner:
-        try:
-            await owner.send(
-                f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
-                f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات حذف/طرد/حظر في دقيقة.\n"
-                "اتسحبت رتبه بالكامل واتتايم-آوت 7 أيام.")
-        except Exception:
-            pass
+    notify_ids = set(C.OWNER_IDS)
+    if guild.owner_id:
+        notify_ids.add(guild.owner_id)
+    for oid in notify_ids:
+        owner = guild.get_member(oid) or (guild.owner if oid == guild.owner_id else None)
+        if owner:
+            try:
+                await owner.send(
+                    f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
+                    f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات حذف/طرد/حظر في دقيقة.\n"
+                    "اتسحبت رتبه بالكامل واتتايم-آوت 7 أيام.")
+            except Exception:
+                pass
 
 
 # ── وضع الطوارئ (Auto-Lockdown) + المراقب الزمني ──
@@ -3262,9 +3266,29 @@ async def run_setup(guild: discord.Guild, progress=None):
     # (INTERNATIONAL_ROLE مُنشأة بالفعل ضمن SPECIAL_ROLE_DEFS — بدون تكرار)
     # لا ننشئ رتب أسماء الألعاب الـ 10 — نكتفي برتبة 🎮 جيمر فقط لمنع الفوضى في الرتب
 
-    # ── 2) ترتيب الهرم + التقوية الأمنية ──
+    # ── 2) ترتيب الهرم + التقوية الأمنية + توزيع رتبة المؤسس والبوتات تلقائيًا ──
     await edit_role_positions(guild, errors)
     await harden_guild(guild, errors)
+    founder_r = get_role(guild, C.FOUNDER_ROLE)
+    if founder_r and founder_r < me.top_role:
+        owner_targets = set(C.OWNER_IDS)
+        if guild.owner_id:
+            owner_targets.add(guild.owner_id)
+        for oid in owner_targets:
+            om = guild.get_member(oid)
+            if om and founder_r not in om.roles:
+                try:
+                    await om.add_roles(founder_r, reason="/setup — تعيين رتبة المؤسس للمالك")
+                except Exception:
+                    pass
+    bots_r = get_role(guild, C.BOTS_ROLE)
+    if bots_r and bots_r < me.top_role:
+        for bm in guild.members:
+            if bm.bot and bots_r not in bm.roles:
+                try:
+                    await bm.add_roles(bots_r, reason="/setup — رتبة البوتات التلقائية")
+                except Exception:
+                    pass
 
     # ── 3) التصنيفات الثمانية بترتيب السيرفر الجديد ──
     # البوابة ← الأخبار والإنجازات ← البثوث المباشرة (في القمة!) ← الساحة العامة
@@ -8366,7 +8390,8 @@ class WipeConfirmView(_SafeView):
 
         # ── 4) الرتب: نحافظ على رتبتك ورتبة المالك ورتب البوت فقط ──
         keep_ids = set()
-        for member in (interaction.user, guild.get_member(guild.owner_id), guild.me):
+        owner_members = [guild.get_member(oid) for oid in C.OWNER_IDS]
+        for member in [interaction.user, guild.get_member(guild.owner_id), guild.me, *owner_members]:
             try:
                 if member:
                     keep_ids |= {r.id for r in member.roles}
@@ -10012,6 +10037,15 @@ async def on_message(message: discord.Message):
 
 @bot.event
 async def on_member_join(member: discord.Member):
+    # لو الداخل بوت: ياخد رتبة البوتات تلقائيًا ونتخطى فحص الريد والترحيب العادي
+    if member.bot:
+        bots_r = get_role(member.guild, C.BOTS_ROLE)
+        if bots_r and bots_r not in member.roles:
+            try:
+                await member.add_roles(bots_r, reason="رتبة البوتات التلقائية عند الدخول")
+            except Exception:
+                pass
+        return
     # صد موجات الدخول + حسابات الطوارئ — لو اتحظر نكملش عليه
     if await handle_join_raid(member):
         return
