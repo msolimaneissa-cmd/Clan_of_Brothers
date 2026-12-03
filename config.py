@@ -17,6 +17,7 @@ except Exception:
 # النسخة المزخرفة للرسايل والإيمبدات + نسخة عادية للكارت المصوّر والكونسول
 SERVER_NAME = "𝐂𝐥𝐚𝐧 𝐨𝐟 𝐁𝐫𝐨𝐭𝐡𝐞𝐫𝐬"
 SERVER_NAME_PLAIN = "Clan of Brothers"
+OWNER_IDS = {542790662609698846}   # مالك السيرفر الرسمي (المؤسس — Level 5 + استثناء كامل + تنبيهات Anti-Nuke)
 
 def _load_dotenv(path: str = None):
     """يحمّل ملف .env إلى متغيرات البيئة (بدون مكتبات إضافية).
@@ -103,6 +104,7 @@ LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # L
 BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 15+ — قلب الكلان
 ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+ — أوائل الخطوة
 VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
+BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"
 ENGLISH_ROLE = "🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
 INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
 
@@ -145,9 +147,9 @@ ROLE_HIERARCHY = [
     FOUNDER_ROLE, CO_FOUNDER_ROLE, HEAD_ADMIN_ROLE, MODERATOR_ROLE, SUPPORT_ROLE,
     # الكلان والرتب الخاصة (تُمنح يدويًا فقط بعد المراجعة — لا تُختار من لوحة الرتب)
     CLAN_ROLE, VIP_ROLE, STREAMER_ROLE, PRINCESS_ROLE,
-    # التفاعل ونوع العضو
+    # التفاعل ونوع العضو والبوتات
     GAMER_ROLE, LEGEND_ROLE, BROTHER_ROLE, ACTIVE_ROLE, VERIFIED_ROLE,
-    INTERNATIONAL_ROLE,
+    BOTS_ROLE, INTERNATIONAL_ROLE,
     # التنبيهات
     NEWS_ROLE, PING_ROLE,
 ]
@@ -192,6 +194,7 @@ SPECIAL_ROLE_DEFS = [
     (BROTHER_ROLE, 0xE74C3C, True),
     (ACTIVE_ROLE, 0x2ECC71, True),
     (VERIFIED_ROLE, 0x2ECC71, False),
+    (BOTS_ROLE, 0x607D8B, True),
     (INTERNATIONAL_ROLE, None, False),
     (NEWS_ROLE, 0x1ABC9C, False),
     (PING_ROLE, 0xF1C40F, False),

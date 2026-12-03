@@ -1274,6 +1274,14 @@ check("layout-roles: streams-only top category + legacy role/category auto-migra
       and "LEGACY_ROLE_RENAMES" in setup_seg
       and "LEGACY_CATEGORY_RENAMES" in setup_seg
       and "await _order_channels(" in setup_seg)
+# 13) رتبة البوتات التلقائية + تثبيت ID المالك الرسمي (542790662609698846)
+check("owner-and-bots: BOTS_ROLE auto-assigned & OWNER_IDS 542790662609698846 has Level 5 + full exempt",
+      542790662609698846 in C.OWNER_IDS
+      and C.BOTS_ROLE in C.ROLE_HIERARCHY
+      and any(r[0] == C.BOTS_ROLE and r[2] is True for r in C.SPECIAL_ROLE_DEFS)
+      and "C.BOTS_ROLE" in setup_seg
+      and "member.id in C.OWNER_IDS" in src
+      and "if member.bot:" in src[src.find("async def on_member_join"):src.find("async def on_member_remove")])
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
