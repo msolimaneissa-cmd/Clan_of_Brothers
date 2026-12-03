@@ -455,7 +455,7 @@ check("member leave hooks smart", "await smart_owner_left_guild(member)" in src)
 check("wipe clears smart_rooms", "smart_rooms" in wipe_seg)
 check("wipe clears new system tables",
       all(x in wipe_seg for x in ("intro_done", "daily_streak", "vouches",
-                                  "tournaments", "tournament_entries")))
+                                  "profanity_strikes", "shop_deals")))
 check("/myroom command exists", 'name="myroom"' in src)
 check("auto squad limit per game", "SMART_GAME_SQUADS.get(game_tuple[1], 0)" in src)
 check("LFG matchmaking announce", "_sr_announce_lfg" in src and "C.GCH_LFG" in src)
@@ -511,7 +511,7 @@ check("readonly rooms enforced in fixperms",
 check("readonly list exact",
       C.READONLY_CHANNELS == [
           C.CH_SHOP, C.CH_TICKETS, C.CH_SMART_ROOM, C.CH_ANNOUNCE, C.CH_LEVELUP,
-          C.CH_TOURNAMENTS, C.GAM_NEWS,
+          C.GAM_NEWS,
           C.CH_STREAM_YOUTUBE, C.CH_STREAM_KICK, C.CH_STREAM_TIKTOK,
           C.CH_STREAM_FACEBOOK, C.CH_STREAM_TWITCH,
       ])
@@ -528,9 +528,11 @@ check("nations panel view", "class NationPanelView" in src)
 check("games panel view", "class GamesPanelView" in src)
 check("streamers panel view", "class StreamerPanelView" in src)
 check("old combined panel gone", "class RolePanelsView" not in src)
-check("alert buttons wired",
-      all(f'custom_id="alert_{x}"' in src
-          for x in ("news", "tournaments", "pings")))
+check("alert buttons wired (news + pings only — tournaments removed)",
+      all(f'custom_id="alert_{x}"' in src for x in ("news", "pings"))
+      and 'custom_id="alert_tournaments"' not in src
+      and not hasattr(C, "TOURNAMENT_ROLE")
+      and not hasattr(C, "CH_TOURNAMENTS"))
 check("alert toggle helper", "async def _toggle_alert_role" in src)
 check("panel views registered in hook",
       all(x in hook for x in ("NationPanelView()", "GamesPanelView()",
@@ -648,8 +650,7 @@ check("harden applies ladder", "C.LEVEL_ROLE_PERMS.get(r.name)" in src)
 
 # — أنظمة التنشيط —
 check("new tables created",
-      all(x in src for x in ("intro_done", "daily_streak", "vouches",
-                             "tournaments", "tournament_entries")))
+      all(x in src for x in ("intro_done", "daily_streak", "vouches")))
 check("/daily command exists", 'name="daily"' in src)
 check("daily escalating streak",
       "DAILY_STEP_XP" in src and "streak" in src and
@@ -660,12 +661,10 @@ check("admin room manager view persistent",
       "AdminRoomManagerView()" in hook and "class AdminRoomManagerView" in src)
 check("/managerooms command registered",
       'name="managerooms"' in src and "async def manage_rooms_cmd" in src)
-check("/tournament command", 'name="tournament"' in src)
-check("tournament main+backup buttons",
-      'custom_id="tour_main"' in src and 'custom_id="tour_backup"' in src)
-check("tournament discord event",
-      "create_scheduled_event" in
-      src[src.find("async def tournament_cmd"):src.find("# ── 5) تقييم")])
+check("tournaments completely removed (command, view, role, channel)",
+      'name="tournament"' not in src
+      and "TournamentSignupView" not in src
+      and "CH_TOURNAMENTS" not in src)
 check("vouch button on card", 'custom_id="svc_vouch"' in src)
 check("vouch self-rating blocked", "مينفعش تقييم خدمتك بنفسك" in src)
 check("vouch avg saved and shown",
@@ -675,13 +674,11 @@ check("report context menu",
       "context_menu" in src and "class ReportModal" in src)
 check("report goes to punish log",
       "CH_PUNISH_LOG" in src[src.find("class ReportModal"):
-                             src.find("# ── 7) التصويت")])
-check("daily poll task + started",
-      "async def daily_poll_task" in src and "daily_poll_task.start()" in hook)
-check("poll uses native discord.Poll",
-      "discord.Poll(" in src and "hasattr(discord" in src)
-check("poll presets safe (no gambling)",
-      isinstance(C.DAILY_POLLS, list) and len(C.DAILY_POLLS) >= 3)
+                             src.find("async def _send_server_log")])
+check("daily poll task completely removed",
+      "async def daily_poll_task" not in src
+      and "daily_poll_task.start()" not in hook
+      and not hasattr(C, "DAILY_POLLS"))
 check("live notify to server streams",
       "CH_SERVER_STREAMS" in src[src.find("async def _post_live"):
                                  src.find("async def _post_off")]
@@ -693,9 +690,10 @@ check("intro xp one-time", "intro_done WHERE guild_id" in src)
 check("post-captcha welcome with member number",
       "أنت العضو رقم" in src and "C.CH_INTRO" in
       src[src.find("class CaptchaModal"):src.find("class AskCodeView")])
-check("help lists new commands",
+check("help lists commands cleanly without tournament",
       all(x in open("config.py", encoding="utf-8").read()
-          for x in ('"/daily"', '"/managerooms"', '"/tournament"')))
+          for x in ('"/daily"', '"/managerooms"'))
+      and '"/tournament"' not in open("config.py", encoding="utf-8").read())
 
 # — Docker —
 df = open("Dockerfile", encoding="utf-8").read()
@@ -722,12 +720,10 @@ check("TZ=Africa/Cairo in docker-compose", "Africa/Cairo" in dc)
 check("daily uses Cairo tz + discord_ts_full",
       "C.now_cairo()" in src[src.find("async def daily_cmd"):src.find("class LfgJoinView")]
       and "C.discord_ts_full" in src[src.find("async def daily_cmd"):src.find("class LfgJoinView")])
-check("daily_poll uses Cairo tz + timedelta(hours=24)",
-      "now = C.now_cairo()" in src[src.find("async def daily_poll_task"):src.find("async def _before_poll")]
-      and "duration=timedelta(hours=24)" in src[src.find("async def daily_poll_task"):src.find("async def _before_poll")])
-check("announce parses Egypt tz + embeds dynamic ts",
+check("announce parses Egypt tz + embeds dynamic ts + restricted to Level 4+",
       "tzinfo=C.BOT_TZ" in src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")]
-      and "C.discord_ts_full(vt)" in src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")])
+      and "C.discord_ts_full(vt)" in src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")]
+      and "@need_level(4)" in src[src.find('name="announce"'):src.find("async def announce_cmd")])
 
 # — 2) فلتر الشتائم المتدرج (مسح + تحذير + طرد فويس + كتم متصاعد + سحب Verified) —
 check("profanity_strikes table exists",
@@ -850,8 +846,8 @@ except Exception:
 check("fix #9: discord.Poll(timedelta(hours=24)) serializes cleanly", _poll_ok)
 # Bug #10: create_scheduled_event passes privacy_level & entity_type
 check("fix #10: scheduled events pass privacy_level & entity_type",
-      src.count("PrivacyLevel.guild_only") >= 2
-      and src.count("EntityType.external") >= 2)
+      src.count("PrivacyLevel.guild_only") >= 1
+      and src.count("EntityType.external") >= 1)
 # Bug #11: start_lockdown skips CH_VERIFY/CH_TRAP/CH_AFK/CH_STATS & LockdownEndView defers
 check("fix #11: lockdown skips CH_VERIFY double-save & end defers",
       "C.normalize_discord_name(C.CH_VERIFY)" in ld_seg
@@ -931,7 +927,7 @@ check("sec: trap alert ban checks target_id and hierarchy",
 # 6) منع أعطال الرسائل الخاصة (DM) على أوامر السيرفر
 for _cmd_fn in ("streamer_list_cmd", "streamer_connect_cmd", "streamer_status_cmd",
                 "profile_cmd", "leaderboard_cmd", "invites_cmd", "myroom_cmd",
-                "announce_cmd", "tournament_cmd", "live_cmd"):
+                "announce_cmd", "live_cmd"):
     _pos = src.find(f"async def {_cmd_fn}(")
     _hdr = src[max(0, _pos - 600):_pos + 450]
     check(f"dm-guard: {_cmd_fn} has guild_only + guild None check",
@@ -947,7 +943,7 @@ check("concurrency: ticket/deal/smart/tv inflight & closing guards",
       and "_CLOSING_CHANNELS" in src
       and "TEMP_VOICE_COOLDOWN" in src)
 # 8) تفادي مهلة 3 ثواني في الأوامر والأزرار البطيئة
-for _fn_nm in ("announce_cmd", "tournament_cmd", "profile_cmd", "live_cmd",
+for _fn_nm in ("announce_cmd", "profile_cmd", "live_cmd",
                "_set_nation", "_set_games", "_create_ticket", "_create_deal_ticket"):
     _p = src.find(f"async def {_fn_nm}(")
     check(f"3s-timeout: {_fn_nm} defers interaction",
@@ -959,11 +955,11 @@ _pragmas_ok = (
 )
 _indexes = {r[0] for r in bot._db.execute(
     "SELECT name FROM sqlite_master WHERE type='index'")}
-check("perf-db: WAL + busy_timeout>=5000 + 13 secondary indexes",
+check("perf-db: WAL + busy_timeout>=5000 + 12 secondary indexes",
       _pragmas_ok and {
           "idx_services_msg", "idx_services_seller", "idx_deals_channel",
           "idx_deals_buyer", "idx_warnings_user", "idx_xp_rank",
-          "idx_xp_month_rank", "idx_tournaments_msg", "idx_smart_chat",
+          "idx_xp_month_rank", "idx_smart_chat",
           "idx_smart_owner", "idx_temp_voices_ch", "idx_vouches_seller",
           "idx_invite_stats_top",
       }.issubset(_indexes))
@@ -1084,7 +1080,7 @@ check("gamerooms: clean 2-row control panel (4 buttons + call-squad cooldown/All
 _all_ch_names = [
     C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP,
     C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_CHAT, C.CH_INTRO,
-    C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT, C.CH_TOURNAMENTS,
+    C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT,
     C.CH_STREAM_YOUTUBE, C.CH_STREAM_KICK, C.CH_STREAM_TIKTOK,
     C.CH_STREAM_FACEBOOK, C.CH_STREAM_TWITCH,
     C.CH_VOICE_MAIN, C.CH_AFK, C.CH_TEMP_VOICE,
@@ -1251,6 +1247,21 @@ check("pre-launch: knock auto-expands full/solo + reconcile transfers owner + on
       and "PRAGMA busy_timeout=15000" in src
       and "timeout=15.0" in src
       and C.STATS_INTERVAL >= 360)
+# 10) التعديلات النهائية قبل التشغيل (إزالة البطولات والاستطلاع اليومي + قناة ستريمر واحدة + مصيدة صريحة + /announce 4+ + حماية grp_call)
+_st_create_seg = src[src.find("async def create_streamer_hub"):src.find("async def remove_streamer_hub")]
+_st_remove_seg = src[src.find("async def remove_streamer_hub"):src.find("async def refresh_streamer_select")]
+_trap_emb = C.trap_warning_embed()
+check("final-polish: single-channel streamer under CAT_CLAN + ideas thread + safe remove + clear trap + /announce L4+ + no gamer ping",
+      "find_category(guild, C.CAT_CLAN)" in _st_create_seg
+      and 'create_thread(' in _st_create_seg
+      and "💡 أفكار المحتوى" in _st_create_seg
+      and "slowmode_delay=5" in _st_create_seg
+      and "cat.id != clan_cat.id" in _st_remove_seg
+      and "مصيدة أمنية" in (_trap_emb.description or "")
+      and "honeypot" in (_trap_emb.description or "").lower()
+      and "بدون ما تكتب حاجة" in (_trap_emb.description or "")
+      and "@need_level(4)" in src[src.find('name="announce"'):src.find("async def announce_cmd")]
+      and "C.GAMER_ROLE" in src[src.find("async def call_btn"):src.find("class GameModeSwitchView")])
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)

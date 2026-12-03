@@ -107,7 +107,6 @@ ENGLISH_ROLE = "🌐・إنجليزي｜𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
 INTERNATIONAL_ROLE = "🌍・عالمي｜𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
 
 NEWS_ROLE = "📢・الأخبار｜𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀"
-TOURNAMENT_ROLE = "🏆・البطولات｜𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀"
 PING_ROLE = "🔔・تنبيهات｜𝗔𝗹𝗲𝗿𝘁𝘀"
 
 # مستوى الصلاحية: 5 مؤسس/مالك — 4 رئيس أدمن — 3 مشرف — 2 دعم — 1 عضو
@@ -129,7 +128,7 @@ ROLE_HIERARCHY = [
     GAMER_ROLE, LEGEND_ROLE, BROTHER_ROLE, ACTIVE_ROLE, VERIFIED_ROLE,
     INTERNATIONAL_ROLE,
     # التنبيهات
-    NEWS_ROLE, TOURNAMENT_ROLE, PING_ROLE,
+    NEWS_ROLE, PING_ROLE,
 ]
 
 # رتب التنبيهات — mentionable=False لحماية السيرفر من Mass-Ping الأعضاء العاديين؛
@@ -174,7 +173,6 @@ SPECIAL_ROLE_DEFS = [
     (VERIFIED_ROLE, 0x2ECC71, False),
     (INTERNATIONAL_ROLE, None, False),
     (NEWS_ROLE, 0x1ABC9C, False),
-    (TOURNAMENT_ROLE, 0xE67E22, False),
     (PING_ROLE, 0xF1C40F, False),
 ]
 
@@ -283,9 +281,8 @@ CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشا
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — الكلان والبثوث (5 قنوات بثوث ملوّنة بأسماء المنصات الواقعية) —
+# — الكلان والبثوث (5 قنوات بثوث ملوّنة بأسماء المنصات الواقعية + قنوات الستريمرز الخاصة) —
 CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
-CH_TOURNAMENTS = "🏆・𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀-البطولات"
 CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب"     # أحمر #FF0000
 CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك"           # أخضر #53FC18
 CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك"      # أسود #111111
@@ -322,32 +319,11 @@ INTRO_XP_BONUS = 50            # مكافأة أول تعريف في روم كس
 DAILY_BASE_XP = 30             # مكافأة /daily اليومية: الأساس
 DAILY_STEP_XP = 15             # +15 خبرة لكل يوم متواصل (الستريك)
 DAILY_MAX_XP = 150             # سقف المكافأة اليومية
-DAILY_POLL_HOUR = 20           # ساعة التصويت اليومي (8 مساءً بتوقيت مصر Africa/Cairo)
 
 # رانكات /team (البحث عن فريق) — (أيقونة، الاسم)
 LFG_RANKS = [
     ("🔥", "محترف | Pro"), ("🎯", "متوسط | Mid"),
     ("🌱", "مبتدئ | Casual"), ("🎲", "أي مستوى | Any rank"),
-]
-
-# أسئلة التصويت اليومي — بتتدور بالترتيب (بدون أي شبه قمار)
-DAILY_POLLS = [
-    ("مين أحسن لعبة في السيرفر؟ ｜ Best Game On The Server?", [
-        ("Valorant", "🎯"), ("PUBG Mobile", "🪖"), ("Call of Duty", "💣"),
-        ("GTA V", "🚗"), ("EA Sports FC", "⚽"), ("Fortnite", "🛡️"),
-        ("Free Fire", "🔥"), ("Minecraft", "⛏️")]),
-    ("أحسن وقت للعب مع بعض؟ ｜ Best Time To Squad Up?", [
-        ("بعد الفجر", "🌅"), ("بعد المدرسة/الشغل", "🌆"),
-        ("بالليل", "🌙"), ("الويكند", "📅")]),
-    ("أهم حاجة في الأعضاء؟ ｜ What Matters Most In A Member?", [
-        ("الاحترام", "🤝"), ("الحماية", "🛡️"), ("النشاط", "⚡"),
-        ("الروح الكوميدية", "😂")]),
-    ("نضيف إيه للسيرفر؟ ｜ What Should We Add Next?", [
-        ("بطولات أكتر", "🏆"), ("إيفنتات صوتية", "🎙️"),
-        ("مسابقات خبرة", "📈"), ("روومات ذكية أكتر", "🎮")]),
-    ("أحسن حاجة في الروومات الذكية؟ ｜ Best Part Of Smart Rooms?", [
-        ("بتتعمل بضغطة", "⚡"), ("بتتحذف لوحدها", "🧹"),
-        ("سكواد اللعبة تلقائي", "🎯"), ("شات + فويسين مع بعض", "💬")]),
 ]
 
 # ── الروومات الذكية (Smart Rooms) — رومات مؤقتة كاملة تتولد بالضغطة ──
@@ -471,7 +447,6 @@ CHANNEL_SPECS = {
     CH_INTRO:    ("👋 عرّف نفسك: اسمك + بلدك + لعبتك المفضلة — أول تعريف = مكافأة خبرة! ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات — للقراءة فقط: كل من يصعد مستوى يتنبّه هنا ｜ Read-Only: Level-Ups Announced Here", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_TOURNAMENTS: ("🏆 بطولات السيرفر — للقراءة فقط: التسجيل بأزرار الكروت ｜ Read-Only: Sign Up Via Card Buttons", 30),
     CH_STREAM_YOUTUBE:  ("🔴 بثوث YouTube المباشرة — للقراءة فقط ｜ YouTube Live Streams (Red)", 0),
     CH_STREAM_KICK:     ("🟢 بثوث Kick المباشرة — للقراءة فقط ｜ Kick Live Streams (Green)", 0),
     CH_STREAM_TIKTOK:   ("⚫ بثوث TikTok المباشرة — للقراءة فقط ｜ TikTok Live Streams (Black)", 0),
@@ -505,7 +480,7 @@ CHANNEL_SPECS = {
 # الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة العليا/أزرار البوت)
 READONLY_CHANNELS = [
     CH_SHOP, CH_TICKETS, CH_SMART_ROOM, CH_ANNOUNCE, CH_LEVELUP,
-    CH_TOURNAMENTS, GAM_NEWS,
+    GAM_NEWS,
     CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
     CH_STREAM_FACEBOOK, CH_STREAM_TWITCH,
 ]
@@ -694,21 +669,22 @@ VERIFY_SUCCESS = (
 
 
 def trap_warning_embed():
-    """التحذير الثابت جوه روم المصيدة — باللغتين + صورة warning.gif."""
+    """التحذير الثابت جوه روم المصيدة — صريح وواضح بالعربي والإنجليزي + صورة warning.gif."""
     import discord
     e = discord.Embed(
-        title="🚨 مصيدة أمنية — لا تكتب هنا | 𝗧𝗛𝗜𝗦 𝗜𝗦 𝗔 𝗧𝗥𝗔𝗣",
+        title="🚨 مصيدة أمنية — لا تكتب هنا نهائيًا ｜ 𝗦𝗘𝗖𝗨𝗥𝗜𝗧𝗬 𝗧𝗥𝗔𝗣 — 𝗗𝗢 𝗡𝗢𝗧 𝗧𝗬𝗣𝗘",
         description=(
-            "### ⛔ **العربي — تحذير فوري**\n"
-            f"> الروم دي **مصيدة أمنية للمخترقين** — ممنوع الكتابة هنا نهائيًا.\n"
-            f"> أي رسالة هنا = **تايم آوت 7 أيام تلقائيًا** لحماية حسابك.\n"
-            f"> كلامك كله في **`{CH_CHAT}`**.\n\n"
-            "### ⛔ **𝗘𝗻𝗴𝗹𝗶𝘀𝗵 — 𝗦𝗲𝗰𝘂𝗿𝗶𝘁𝘆 𝗗𝗲𝗰𝗼𝘆**\n"
-            f"> Never type here — any message = **automatic 7-day timeout**.\n"
-            f"> Head to **`{CH_CHAT}`** instead.\n"
-            "-# Staff only • أي رسالة من عضو = حجر أمني تلقائي"),
+            "### ⛔ **تنبيه هام جدًا (عربي)**\n"
+            "> 🛡️ الروم دي عبارة عن **مصيدة أمنية** لحماية السيرفر واكتشاف **الحسابات المخترقة وبوتات السبام**.\n"
+            "> 🚫 **ممنوع أي عضو يكتب هنا نهائيًا** — أي رسالة هتتكتب هتتحذف فورًا وهتاخد **كتم (Timeout) 7 أيام تلقائيًا**.\n"
+            f"> 👉 لو دخلت هنا بالغلط، **اخرج فورًا بدون ما تكتب حاجة** — كلامك كله في **`{CH_CHAT}`**.\n\n"
+            "### ⛔ **𝗜𝗺𝗽𝗼𝗿𝘁𝗮𝗻𝘁 𝗪𝗮𝗿𝗻𝗶𝗻𝗴 (𝗘𝗻𝗴𝗹𝗶𝘀𝗵)**\n"
+            "> 🛡️ This channel is a **security honeypot** designed to protect the server and catch **hacked accounts & spam bots**.\n"
+            "> 🚫 **No member is allowed to type here** — any message is instantly deleted with an **automatic 7-day timeout**.\n"
+            f"> 👉 If you opened this channel by mistake, **simply leave without typing anything** and head to **`{CH_CHAT}`**.\n"
+            "-# 🔒 Staff Only • المصيدة مفعّلة 24/7 لحماية الجميع"),
         color=0xE74C3C, timestamp=discord.utils.utcnow())
-    e.set_footer(text="الإدارة بس اللي ليها صلاحية الكلام هنا | Staff can type here only")
+    e.set_footer(text="لو دخلت بالغلط اخرج بدون كتابة • Leave without typing if you entered by mistake")
     return e
 
 NATION_TIP_AR = f"💬 روح `{CH_CHAT}` — السيرفر كله هناك!"
@@ -943,15 +919,15 @@ HELP_SECTIONS = [
     (3, "⚖️ قيادة ｜ 𝗟𝗲𝗮𝗱𝗲𝗿𝘀𝗵𝗶𝗽", [
         ("/kick", "طرد ｜ Kick Member"),
         ("/giverank • /takerank", "منح/سحب رتب ｜ Manage Ranks"),
-        ("/announce", "إعلان ｜ Server Announcement"),
         ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق الرومات ｜ Room Manager"),
-        ("/tournament", "🏆 بطولة مصغرة بأزرار تسجيل ｜ Mini Tournament"),
         ("/streamer add|remove|list", "إدارة الستريمرز ｜ Manage Streamers"),
         ("/live", "بث مباشر ملوّن حسب منصتك ｜ Go Live Alert"),
     ]),
     (4, "🛡️ إدارة عليا ｜ 𝗦𝗲𝗻𝗶𝗼𝗿 𝗦𝘁𝗮𝗳𝗳", [
+        ("/announce", "📢 إعلان رسمي للإدارة العليا ｜ Official Announcement"),
         ("/ban", "حظر نهائي ｜ Permanent Ban"),
         ("/raidmode", "وضع الطوارئ يدويًا ｜ Manual Lockdown"),
+        ("/backup", "نسخة احتياطية يدوية لقاعدة البيانات ｜ Manual DB Backup"),
         ("/setup • /fixperms", "بناء وإصلاح السيرفر ｜ Build & Repair"),
     ]),
     (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
