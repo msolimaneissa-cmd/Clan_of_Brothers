@@ -1283,19 +1283,17 @@ async def _create_deal_ticket(interaction: discord.Interaction, *,
 
         seller_id = seller.id if seller else 0
         overwrites = {
-            guild.default_role: ov(view_channel=False, mention_everyone=False),
+            guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
             guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
             buyer: ov(view_channel=True, send_messages=True,
                       read_message_history=True, attach_files=True,
-                      embed_links=True, mention_everyone=False,
-                      send_tts_messages=False),
+                      embed_links=True, **_ZERO_NOISE_MEMBER_LOCK),
             **staff_ows(guild, manage=True, support_manage=True),
         }
         if seller is not None:
             overwrites[seller] = ov(view_channel=True, send_messages=True,
                                     read_message_history=True, attach_files=True,
-                                    embed_links=True, mention_everyone=False,
-                                    send_tts_messages=False)
+                                    embed_links=True, **_ZERO_NOISE_MEMBER_LOCK)
         ch_name = f"صفقة-{buyer.display_name}"[:100]
         try:
             ch = await cat.create_text_channel(
@@ -2925,17 +2923,25 @@ def audit_log_ows(guild):
     return ows
 
 
+# قيود «صفر إزعاج» القياسية على كل الأعضاء العاديين في جميع القنوات النصية والصوتية
+_ZERO_NOISE_MEMBER_LOCK = dict(
+    mention_everyone=False,
+    send_tts_messages=False,
+    use_soundboard=False,
+    create_private_threads=False,
+    use_external_apps=False,
+    send_polls=False,
+)
+
+
 def verified_ows(guild, send=True, connect=True, attach_files=None):
-    """صلاحيات الموثّقين الآمنة — صفر إزعاج (بلا mention_everyone ولا TTS ولا Soundboard ولا ثريد خاص)."""
-    ows = {guild.default_role: ov(view_channel=False, mention_everyone=False,
-                                  send_tts_messages=False, use_soundboard=False,
-                                  create_private_threads=False)}
+    """صلاحيات الموثّقين الآمنة — صفر إزعاج (بلا mention_everyone ولا تطبيقات خارجية ولا Polls ولا TTS ولا Soundboard)."""
+    ows = {guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK)}
     v = get_role(guild, C.VERIFIED_ROLE)
     if v:
         kw = dict(view_channel=True, send_messages=send,
                   read_message_history=True, connect=connect, speak=True,
-                  mention_everyone=False, send_tts_messages=False,
-                  use_soundboard=False, create_private_threads=False)
+                  **_ZERO_NOISE_MEMBER_LOCK)
         if attach_files is not None:
             kw["attach_files"] = attach_files
             kw["embed_links"] = attach_files
@@ -2949,8 +2955,8 @@ def media_ows(guild):
 
 
 def clan_chat_ows(guild):
-    """شات الكلان السرّي: مخفي عن غير الكلان — يراه محاربو الكلان والإدارة فقط بدون @everyone/TTS."""
-    ows = {guild.default_role: ov(view_channel=False, mention_everyone=False)}
+    """شات الكلان السرّي: مخفي عن غير الكلان — يراه محاربو الكلان والإدارة فقط بدون إزعاج."""
+    ows = {guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK)}
     vr = get_role(guild, C.VERIFIED_ROLE)
     if vr:
         ows[vr] = ov(view_channel=False)
@@ -2958,8 +2964,7 @@ def clan_chat_ows(guild):
     if cr:
         ows[cr] = ov(view_channel=True, send_messages=True,
                      read_message_history=True, attach_files=True,
-                     embed_links=True, mention_everyone=False,
-                     send_tts_messages=False, create_private_threads=False)
+                     embed_links=True, **_ZERO_NOISE_MEMBER_LOCK)
     ows.update(staff_ows(guild))
     return ows
 
@@ -3759,17 +3764,14 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     # القسم المغلق (بدون manage_channels وبدون mention_everyone لمنع @everyone/@here)
     # المنشن لرتبة المتابعين يتم عبر البوت فقط (/live أو زر الإعلان أو الكشف التلقائي)
     c_ows = {
-        guild.default_role: ov(view_channel=False, mention_everyone=False,
-                               send_tts_messages=False, use_soundboard=False,
-                               create_private_threads=False),
+        guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
         frole: ov(view_channel=True, send_messages=True, read_message_history=True,
-                  connect=True, speak=True, mention_everyone=False,
-                  send_tts_messages=False, use_soundboard=False,
-                  create_private_threads=False),
+                  connect=True, speak=True, **_ZERO_NOISE_MEMBER_LOCK),
         member: ov(view_channel=True, send_messages=True, read_message_history=True,
                    connect=True, speak=True, attach_files=True, embed_links=True,
                    mention_everyone=False, send_tts_messages=False,
-                   use_soundboard=False, manage_messages=True, manage_threads=True),
+                   use_soundboard=False, use_external_apps=False,
+                   manage_messages=True, manage_threads=True),
         **sows,
     }
     cat = discord.utils.get(guild.categories, name=f"📺 {name}")
@@ -3934,13 +3936,12 @@ async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceC
             ch_name = f"🔊・{member.display_name}"[:32]
         vcat = find_category(guild, C.CAT_VOICE) or channel.category
         # بدون manage_channels أو move_members الخام — التحكم عبر اللوحة،
-        # وكل أعضاء السكواد يقدروا يكتبوا في شات الفويس (مع منع @everyone/TTS/Soundboard)
+        # وكل أعضاء السكواد يقدروا يكتبوا في شات الفويس (مع قفل الإزعاج والتطبيقات الخارجية والـ Polls)
         overwrites = {
             **verified_ows(guild, send=True),
             member: ov(view_channel=True, connect=True, speak=True, stream=True,
                        send_messages=True, read_message_history=True,
-                       mention_everyone=False, send_tts_messages=False,
-                       use_soundboard=False, create_private_threads=False),
+                       **_ZERO_NOISE_MEMBER_LOCK),
             **staff_ows(guild),
         }
         try:
@@ -3991,6 +3992,65 @@ class TempVoiceNameModal(_SafeModal, title="✏️ تغيير اسم الروم"
         await ch.edit(name=val, reason="rename by owner")
         await interaction.response.send_message(f"✅ اتسمّي `{val}`",
                                                 ephemeral=True)
+
+
+def _tv_build_overwrites(guild: discord.Guild, ch: discord.VoiceChannel,
+                         owner_id: int, *, locked: bool) -> dict:
+    """بناء صلاحيات الفويس المؤقت: لو الروم مقفولة أو مكتملة العدد (full)،
+    اللي برّه الروم ما يقدروش يكتبوا في شات الفويس بتاعها — الكتابة للي جوه الروم والمالك بس."""
+    humans = [m for m in getattr(ch, "members", []) if not m.bot]
+    limit_n = getattr(ch, "user_limit", 0) or 0
+    is_full = (limit_n > 0 and len(humans) >= limit_n)
+    chat_restricted = locked or is_full
+
+    ows = {
+        guild.default_role: ov(view_channel=False, connect=False,
+                               send_messages=False, **_ZERO_NOISE_MEMBER_LOCK),
+        guild.me: ov(view_channel=True, connect=True, speak=True,
+                     send_messages=True, manage_channels=True,
+                     manage_messages=True, move_members=True),
+    }
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    if vr:
+        ows[vr] = ov(view_channel=True, read_message_history=True,
+                     connect=not locked, speak=True, stream=True,
+                     send_messages=not chat_restricted,
+                     **_ZERO_NOISE_MEMBER_LOCK)
+    else:
+        ows[guild.default_role] = ov(view_channel=True, read_message_history=True,
+                                     connect=not locked, speak=True, stream=True,
+                                     send_messages=not chat_restricted,
+                                     **_ZERO_NOISE_MEMBER_LOCK)
+    # المالك + الأعضاء الموجودين فعليًا جوه الروم يقدروا يكتبوا في شات الفويس حتى لو مقفولة أو ممتلئة
+    allowed_members = list(humans) if chat_restricted else []
+    owner = guild.get_member(owner_id) if owner_id else None
+    if owner and not owner.bot and all(m.id != owner.id for m in allowed_members):
+        allowed_members.append(owner)
+    for m in allowed_members:
+        ows[m] = ov(view_channel=True, connect=True, speak=True, stream=True,
+                    send_messages=True, read_message_history=True,
+                    **_ZERO_NOISE_MEMBER_LOCK)
+    ows.update(staff_ows(guild))
+    return ows
+
+
+async def _tv_sync_overwrites(ch: discord.VoiceChannel, *, locked: bool | None = None,
+                              reason: str = "temp voice sync"):
+    """مزامنة صلاحيات شات الفويس المؤقت عند القفل/الفتح/تغيير العدد/الدخول/الخروج."""
+    row = _db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                      (ch.id,)).fetchone()
+    if not row:
+        return
+    owner_id = row[0]
+    vr = get_role(ch.guild, C.VERIFIED_ROLE)
+    target_role = vr or ch.guild.default_role
+    if locked is None:
+        locked = (ch.overwrites_for(target_role).connect is False)
+    new_ows = _tv_build_overwrites(ch.guild, ch, owner_id, locked=locked)
+    try:
+        await ch.edit(overwrites=new_ows, reason=reason)
+    except Exception:
+        pass
 
 
 class TempVoiceControlView(_SafeView):
@@ -4045,16 +4105,10 @@ class TempVoiceControlView(_SafeView):
         ow = ch.overwrites_for(target_role)
         # لو connect مش False يبقى الروم مفتوح وهنقفله دلوقتي
         will_lock = (ow.connect is not False)
-        new_ows = dict(ch.overwrites)
-        new_ows[interaction.guild.default_role] = ov(view_channel=False, connect=False)
-        if vr:
-            new_ows[vr] = ov(view_channel=True, connect=not will_lock, speak=True)
-        else:
-            new_ows[interaction.guild.default_role] = ov(view_channel=True,
-                                                         connect=not will_lock)
+        new_ows = _tv_build_overwrites(interaction.guild, ch, owner_id, locked=will_lock)
         await ch.edit(overwrites=new_ows, reason="temp voice lock")
         await interaction.response.send_message(
-            "🔒 اتقفل الروم — محدش جديد يقدر يدخل." if will_lock
+            "🔒 اتقفل الروم وشاته — محدش جديد يقدر يدخل أو يكتب من برّه." if will_lock
             else "🔓 اتفتح الروم للجميع.", ephemeral=True)
 
     @discord.ui.button(label="✏️ تغيير الاسم | Rename", style=discord.ButtonStyle.primary,
@@ -4105,14 +4159,7 @@ class TempVoiceControlView(_SafeView):
         _db.execute("UPDATE temp_voices SET owner_id=? WHERE channel_id=?",
                     (member.id, ch.id))
         _db.commit()
-        try:
-            new_ows = dict(ch.overwrites)
-            if old_owner is not None and old_owner.id != member.id:
-                new_ows.pop(old_owner, None)
-            new_ows[member] = ov(view_channel=True, connect=True, speak=True, stream=True)
-            await ch.edit(overwrites=new_ows, reason="claim ownership")
-        except Exception:
-            pass
+        await _tv_sync_overwrites(ch, reason="claim ownership")
         await interaction.response.send_message(
             f"👑 {member.mention} استلم ملكية الروم!", ephemeral=True)
 
@@ -4233,6 +4280,7 @@ class TempVoiceLimitView(_SafeView):
         if ch is None:
             return await interaction.response.send_message("❌ مش موجود.", ephemeral=True)
         await ch.edit(user_limit=n, reason="temp voice limit")
+        await _tv_sync_overwrites(ch, reason="temp voice limit chat sync")
         await interaction.response.send_message(f"👥 العدد: {n}", ephemeral=True)
         self.stop()
 
@@ -5520,11 +5568,19 @@ def _gr_humans(vc: discord.VoiceChannel | None) -> list[discord.Member]:
 
 def _gr_build_overwrites(guild: discord.Guild, owner_id: int, mode: str,
                          locked: bool, permitted_ids: list[int],
-                         blocked_ids: list[int]) -> dict:
-    """بناء صلاحيات الروم بأمان: بدون manage_channels / move_members / mute_members الخام."""
+                         blocked_ids: list[int], *, limit_n: int = 0,
+                         vc: discord.VoiceChannel | None = None) -> dict:
+    """بناء صلاحيات الروم بأمان:
+    - بدون manage_channels / move_members / mute_members الخام.
+    - لو الروم مقفولة أو Solo أو السكواد مكتمل (is_full): اللي برّه الروم ما يقدروش يكتبوا في شاتها؛
+      الكتابة تكون للموجودين داخل الفويس والمسموح لهم والمالك فقط."""
     is_closed = locked or (mode == "solo")
+    in_room_members = _gr_humans(vc) if vc is not None else []
+    is_full = (limit_n > 0 and len(in_room_members) >= limit_n)
+    chat_restricted = is_closed or is_full
+
     ows = {
-        guild.default_role: ov(view_channel=False),
+        guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
         guild.me: ov(view_channel=True, connect=True, speak=True,
                      send_messages=True, manage_channels=True,
                      manage_messages=True, move_members=True),
@@ -5532,18 +5588,23 @@ def _gr_build_overwrites(guild: discord.Guild, owner_id: int, mode: str,
     vr = get_role(guild, C.VERIFIED_ROLE)
     if vr:
         ows[vr] = ov(view_channel=True, read_message_history=True,
-                     send_messages=True, speak=True, stream=True,
-                     connect=not is_closed, mention_everyone=False,
-                     send_tts_messages=False, use_soundboard=False,
-                     create_private_threads=False)
-    # المسموح لهم (Permit / Knock Accept) يدخلوا حتى لو الروم مقفولة أو Solo
+                     send_messages=not chat_restricted, speak=True, stream=True,
+                     connect=not is_closed, **_ZERO_NOISE_MEMBER_LOCK)
+    blocked_set = set(blocked_ids or [])
+    # الموجودون فعليًا داخل الفويس يقدروا يكتبوا في شاتها حتى لو اتقفلت أو اكتملت
+    if chat_restricted:
+        for m in in_room_members:
+            if m.id not in blocked_set and m.id != owner_id:
+                ows[m] = ov(view_channel=True, connect=True, speak=True,
+                            stream=True, send_messages=True,
+                            read_message_history=True, **_ZERO_NOISE_MEMBER_LOCK)
+    # المسموح لهم (Permit / Knock Accept) يدخلوا ويكتبوا حتى لو الروم مقفولة أو Solo
     for uid in permitted_ids:
         m = guild.get_member(uid)
-        if m and not m.bot:
+        if m and not m.bot and uid not in blocked_set:
             ows[m] = ov(view_channel=True, connect=True, speak=True,
                         stream=True, send_messages=True, read_message_history=True,
-                        mention_everyone=False, send_tts_messages=False,
-                        use_soundboard=False, create_private_threads=False)
+                        **_ZERO_NOISE_MEMBER_LOCK)
     # المحظورين (Block) — مع حماية كاملة لرتب الإدارة
     for uid in blocked_ids:
         m = guild.get_member(uid)
@@ -5554,8 +5615,7 @@ def _gr_build_overwrites(guild: discord.Guild, owner_id: int, mode: str,
         ows[owner] = ov(view_channel=True, connect=True, speak=True,
                         stream=True, send_messages=True,
                         read_message_history=True, manage_messages=True,
-                        mention_everyone=False, send_tts_messages=False,
-                        use_soundboard=False, create_private_threads=False)
+                        **_ZERO_NOISE_MEMBER_LOCK)
     ows.update(staff_ows(guild))
     return ows
 
@@ -5869,6 +5929,16 @@ async def game_voice_track(member: discord.Member, before, after):
             if len(humans) > room["peak"]:
                 room["peak"] = len(humans)
             _gr_save(room)
+            # إذا كانت الروم مقفولة أو Solo أو وصلت للحد الأقصى للعدد ← قفل الشات عن اللي برّه والسماح للي جوه
+            if room["locked"] or room["mode"] == "solo" or (room["limit_n"] > 0 and len(humans) >= room["limit_n"]):
+                try:
+                    ows = _gr_build_overwrites(
+                        guild, room["owner_id"], room["mode"], room["locked"],
+                        room["permitted_ids"], room["blocked_ids"],
+                        limit_n=room["limit_n"], vc=right_ch)
+                    await right_ch.edit(overwrites=ows, reason="game room chat access sync on join")
+                except Exception:
+                    pass
             await _gr_refresh_panel(room, right_ch)
             await _gr_refresh_lfg(room, right_ch)
 
@@ -5893,18 +5963,27 @@ async def game_voice_track(member: discord.Member, before, after):
                     pass
             else:
                 # نقل الملكية التلقائي لأقدم لاعب موجود لو المالك خرج!
+                owner_changed = False
                 if member.id == room["owner_id"]:
                     order = _GR_JOIN_ORDER.get(left_ch.id, {})
                     new_owner = min(humans, key=lambda m: order.get(m.id, float("inf")))
                     room["owner_id"] = new_owner.id
                     _gr_save(room)
+                    owner_changed = True
+                # مزامنة شات الفويس عند تغيّر المالك أو الخروج من روم مقفولة/Solo أو لم تعد مكتملة
+                if (owner_changed or room["locked"] or room["mode"] == "solo"
+                        or (room["limit_n"] > 0 and len(humans) == room["limit_n"] - 1)):
                     try:
                         ows = _gr_build_overwrites(
-                            guild, new_owner.id, room["mode"], room["locked"],
-                            room["permitted_ids"], room["blocked_ids"])
-                        await left_ch.edit(overwrites=ows, reason="auto-transfer game room owner")
+                            guild, room["owner_id"], room["mode"], room["locked"],
+                            room["permitted_ids"], room["blocked_ids"],
+                            limit_n=room["limit_n"], vc=left_ch)
+                        await left_ch.edit(
+                            overwrites=ows,
+                            reason="auto-transfer game room owner" if owner_changed else "game room chat access sync on leave")
                     except Exception:
                         pass
+                if owner_changed:
                     try:
                         await left_ch.send(
                             f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention} (أقدم لاعب داخل الروم)!")
@@ -5980,7 +6059,8 @@ async def game_owner_left_guild(member: discord.Member):
             try:
                 ows = _gr_build_overwrites(
                     member.guild, new_owner.id, room["mode"], room["locked"],
-                    room["permitted_ids"], room["blocked_ids"])
+                    room["permitted_ids"], room["blocked_ids"],
+                    limit_n=room["limit_n"], vc=vc)
                 await vc.edit(overwrites=ows, reason="owner left guild — auto-transfer")
                 await vc.send(f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention}!")
             except Exception:
@@ -6299,7 +6379,8 @@ class GameKnockApproveView(_SafeView):
             try:
                 ows = _gr_build_overwrites(
                     interaction.guild, room["owner_id"], room["mode"], room["locked"],
-                    room["permitted_ids"], room["blocked_ids"])
+                    room["permitted_ids"], room["blocked_ids"],
+                    limit_n=room["limit_n"], vc=vc)
                 await vc.edit(overwrites=ows, reason="knock approved")
             except Exception:
                 pass
@@ -6371,7 +6452,8 @@ class GameRoomPanelView(_SafeView):
         _gr_save(room)
         ows = _gr_build_overwrites(
             interaction.guild, room["owner_id"], room["mode"], room["locked"],
-            room["permitted_ids"], room["blocked_ids"])
+            room["permitted_ids"], room["blocked_ids"],
+            limit_n=room["limit_n"], vc=vc)
         try:
             await vc.edit(overwrites=ows, user_limit=room["limit_n"] or None,
                           reason="game room lock toggle")
@@ -6496,7 +6578,8 @@ class GameModeSwitchView(_SafeView):
                         new_mode, room["status_text"])
         ows = _gr_build_overwrites(
             guild, room["owner_id"], new_mode, new_locked,
-            room["permitted_ids"], room["blocked_ids"])
+            room["permitted_ids"], room["blocked_ids"],
+            limit_n=new_limit, vc=vc)
         edits = {"overwrites": ows, "user_limit": new_limit or None}
         if not room["name_pinned"]:
             ok, _ = _gr_can_rename(vc.id)
@@ -6697,7 +6780,8 @@ class GamePermitSelectView(_SafeView):
         try:
             ows = _gr_build_overwrites(
                 guild, room["owner_id"], room["mode"], room["locked"],
-                room["permitted_ids"], room["blocked_ids"])
+                room["permitted_ids"], room["blocked_ids"],
+                limit_n=room["limit_n"], vc=vc)
             await vc.edit(overwrites=ows, reason="permit member in game room")
         except Exception:
             pass
@@ -6751,7 +6835,8 @@ class GameBlockSelectView(_SafeView):
         try:
             ows = _gr_build_overwrites(
                 guild, room["owner_id"], room["mode"], room["locked"],
-                room["permitted_ids"], room["blocked_ids"])
+                room["permitted_ids"], room["blocked_ids"],
+                limit_n=room["limit_n"], vc=vc)
             await vc.edit(overwrites=ows, reason="block member in game room")
         except Exception:
             pass
@@ -6795,7 +6880,8 @@ class GameTransferSelectView(_SafeView):
         try:
             ows = _gr_build_overwrites(
                 guild, uid, room["mode"], room["locked"],
-                room["permitted_ids"], room["blocked_ids"])
+                room["permitted_ids"], room["blocked_ids"],
+                limit_n=room["limit_n"], vc=vc)
             await vc.edit(overwrites=ows, reason="transfer game room ownership")
         except Exception:
             pass
@@ -6898,12 +6984,11 @@ async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
                     f"📍 عندك تذكرة مفتوحة بالفعل: {ch.mention}", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         overwrites = {
-            guild.default_role: ov(view_channel=False, mention_everyone=False),
+            guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
             guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
             member: ov(view_channel=True, send_messages=True,
                        read_message_history=True, attach_files=True,
-                       embed_links=True, mention_everyone=False,
-                       send_tts_messages=False),
+                       embed_links=True, **_ZERO_NOISE_MEMBER_LOCK),
             **staff_ows(guild, manage=True, support_manage=True),
         }
         prefix = {"support": "دعم", "streamer": "ستريمر", "princess": "أميرات",
@@ -9495,8 +9580,9 @@ MEDIA_RX = re.compile(r"https?://[^\s<>()]+", re.I)
 
 
 def _is_allowed_media_url(content: str) -> bool:
-    """يتحقق أن الروابط الموجودة في قنوات الميديا هي روابط صور/فيديو/لقطات موثوقة فقط
-    وليس سبام روابط غريبة."""
+    """يتحقق عبر urlparse(url).hostname الفعلي أن كل الروابط في الرسالة تنتمي
+    لدومينات الصور/الفيديو/اللقطات الموثوقة فقط (لا يمكن تمرير youtube.com داخل رابط مشبوه
+    ولا تهريب رابط سبام بجانب رابط يوتيوب في نفس الرسالة)."""
     from urllib.parse import urlparse
     urls = MEDIA_RX.findall(content or "")
     if not urls:
@@ -9504,15 +9590,16 @@ def _is_allowed_media_url(content: str) -> bool:
     for raw in urls:
         try:
             u = urlparse(raw)
+            if u.scheme.lower() not in ("http", "https"):
+                return False
             host = (u.hostname or "").lower().strip(".")
-            path = (u.path or "").lower()
-            if any(path.endswith(ext) for ext in C.MEDIA_ALLOWED_EXTS):
-                return True
-            if any(host == d or host.endswith("." + d) for d in C.MEDIA_ALLOWED_DOMAINS):
-                return True
+            if not host:
+                return False
+            if not any(host == d or host.endswith("." + d) for d in C.MEDIA_ALLOWED_DOMAINS):
+                return False
         except Exception:
-            continue
-    return False
+            return False
+    return True
 
 
 async def handle_suggestions(message: discord.Message) -> bool:
@@ -10060,6 +10147,14 @@ async def on_voice_state_update(member: discord.Member, before,
             await handle_temp_voice_join(member, after.channel)
         elif after.channel.name == C.CH_GAME_JOIN:
             await handle_game_join_voice(member, after.channel)
+    # مزامنة قفل شات الفويس المؤقت عند دخول/خروج أعضاء (لو مقفولة أو ممتلئة العدد)
+    if before.channel != after.channel:
+        for _tvc in (before.channel, after.channel):
+            if isinstance(_tvc, discord.VoiceChannel):
+                try:
+                    await _tv_sync_overwrites(_tvc, reason="temp voice member join/leave sync")
+                except Exception:
+                    pass
     # روومات الألعاب الذكية عند الطلب (نقل ملكية تلقائي + عدّاد 60ث للحذف + تحديث LFG)
     try:
         await game_voice_track(member, before, after)

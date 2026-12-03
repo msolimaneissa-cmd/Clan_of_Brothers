@@ -187,13 +187,15 @@ LEVEL_ROLE_RULES = [
 
 # ══════════════════════ الأمان 🔒 ══════════════════════
 # صلاحيات @everyone الحد الأدنى — أي صلاحية خارج القائمة = ممنوعة
+# (مقفول عن الأعضاء: mention_everyone / use_external_apps / send_polls /
+#  use_soundboard / send_tts_messages / create_public_threads / create_private_threads)
 EVERYONE_SAFE_PERMS = [
     "view_channel", "read_message_history", "send_messages",
     "send_messages_in_threads",
     "embed_links", "add_reactions",
     "use_application_commands",
     "connect", "speak", "stream",
-    "use_voice_activation", "send_polls",
+    "use_voice_activation",
 ]
 # سلّم صلاحيات رتب المستويات — تراكمي: متميز ← إخوة ← أسطورة
 # (attach_files و use_external_emojis و change_nickname و
@@ -532,6 +534,8 @@ MEDIA_ALLOWED_DOMAINS = (
     "imgur.com", "i.imgur.com", "tenor.com", "media.tenor.com",
     "giphy.com", "media.giphy.com", "gfycat.com",
     "cdn.discordapp.com", "media.discordapp.net",
+    "pbs.twimg.com", "i.redd.it", "v.redd.it", "cdn.bsky.app",
+    "steamuserimages-a.akamaihd.net",
     "instagram.com", "fb.watch", "facebook.com", "x.com", "twitter.com",
 )
 MEDIA_ALLOWED_EXTS = (
