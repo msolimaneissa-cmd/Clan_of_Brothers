@@ -333,7 +333,7 @@ def roles_panel_embeds():
         description=(
             "📣 **الرسالة دي للألعاب بس** — اختار لحد 4 ألعاب من القايمة تحت.\n"
             "رتبة كل لعبة بتوصلك بناسها + سكوادها التلقائي في الروومات الذكية، "
-            f"ولعبك كله في `{C.CAT_GAMING}`: شات + LFG + لقطات في مكان واحد.\n"
+            f"ولعبك كله في `{C.CAT_GAMING}`: شات + ابحث عن فريق + لقطات في مكان واحد.\n"
             "🧹 `شيل كل ألعابي` بيرجّع كل حاجة مكانها.\n"
             "───────────────\n"
             "🎮 Games panel — pick up to 4 games below."),
@@ -4012,14 +4012,14 @@ def sr_panel_embed() -> discord.Embed:
         description=(
             "**اضغط الزر واختار نوع الروم:**\n"
             "• 🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
-            "بحد السكواد الصح + إعلان تلقائي في الـ LFG يجمع اللاعبين\n"
-            "• 💬 **هنج-أوت** — روم دردشة وصوت لأي تجمع\n"
+            "بحد السكواد الصح + إعلان تلقائي في روم البحث عن فريق يجمع اللاعبين\n"
+            "• 💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع\n"
             "• 🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض\n"
             "• 👑 أنت المالك: قفل • اسم • حد • طرد • تسليم • حذف\n"
             "• ⏳ بتتحذف لوحدها أول ما الفويس يفضى — صفر رومات مهجورة\n"
             "───────────────\n"
             "**EN:** press the button → 🎮 Game / 💬 Hangout / 🎬 Cinema.\n"
-            "Game rooms get a squad-sized setup + auto LFG shoutout.\n"
+            "Game rooms get a squad-sized setup + auto Find Team shoutout.\n"
             "Rooms auto-delete when voice empties."),
         color=0x9B59B6, timestamp=discord.utils.utcnow())
 
@@ -4283,12 +4283,12 @@ def _sr_wizard_embed() -> discord.Embed:
             "اختار **نوع الروم** من القائمة تحت:\n"
             "• 🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
             "بحد السكواد الصح + إعلان تلقائي يجمع اللاعبين\n"
-            "• 💬 **هنج-أوت** — روم دردشة وصوت لأي تجمع\n"
+            "• 💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع\n"
             "• 🎬 **سينما** — مشاهدة جماعية مع بعض\n"
             "⏳ بعد الإنشاء الروم بتتحذف لوحدها لما الفويس يفضى.\n"
             "───────────────\n"
             "**EN:** pick a type — game rooms get a full squad setup "
-            "with an auto LFG shoutout. Rooms auto-delete when empty."),
+            "with an auto Find Team shoutout. Rooms auto-delete when empty."),
         color=0x9B59B6)
 
 
@@ -4348,8 +4348,8 @@ class SmartWizardView(_SafeView):
             options=[
                 discord.SelectOption(label="🎮 روم لعب | Game Room",
                                      value="game",
-                                     description="شات + فويسين باسم لعبتك + إعلان LFG"),
-                discord.SelectOption(label="💬 هنج-أوت | Hangout",
+                                     description="شات + فويسين باسم لعبتك + إعلان تجميع فريق"),
+                discord.SelectOption(label="💬 دردشة وتجمّع | Hangout",
                                      value="hangout",
                                      description="روم دردشة وصوت عامة"),
                 discord.SelectOption(label="🎬 سينما | Cinema",
@@ -4996,20 +4996,33 @@ def _gr_mode_meta(mode: str) -> tuple:
     return C.GAME_ROOM_MODES.get(mode, C.GAME_ROOM_MODES["general"])
 
 
+_GR_MODE_AR_SHORT = {
+    "general": "عام",
+    "squad": "سكواد",
+    "trio": "تريو",
+    "duo": "ديو",
+    "solo": "سولو",
+}
+
+
 def _gr_channel_name(emoji: str, game: str, mode: str) -> str:
     m_icon, m_en, _, _, _ = _gr_mode_meta(mode)
+    m_ar_short = _GR_MODE_AR_SHORT.get(mode, "عام")
     if game == "General":
-        return f"{m_icon}・General｜{m_en}"[:100]
-    return f"{emoji}・{game}｜{m_en}"[:100]
+        if mode == "general":
+            return f"{m_icon}・لعب-عام｜General"[:100]
+        return f"{m_icon}・عام｜{m_ar_short} {m_en}"[:100]
+    return f"{emoji}・{game}｜{m_ar_short} {m_en}"[:100]
 
 
 def _gr_default_status(game: str, mode: str, limit_n: int) -> str:
-    m_icon, m_en, m_ar, _, _ = _gr_mode_meta(mode)
+    m_icon, m_en, _, _, _ = _gr_mode_meta(mode)
+    m_ar_short = _GR_MODE_AR_SHORT.get(mode, "عام")
     if mode == "solo":
-        return f"🧍 Solo Focus • {game}"
+        return f"🧍 سولو Solo • {game}"
     if mode == "general":
-        return f"🌐 General • الكل مرحّب | Open {game}"
-    return f"{m_icon} {m_en} ({limit_n} لاعبين) • {game}"
+        return f"🌐 عام General • الكل مرحّب | {game}"
+    return f"{m_icon} {m_ar_short} {m_en} ({limit_n} لاعبين) • {game}"
 
 
 def _gr_can_rename(channel_id: int) -> tuple[bool, int]:
@@ -5135,9 +5148,9 @@ def game_hub_panel_embed() -> discord.Embed:
             "لا مزيد من الرومات الفاضية! أنشئ رومك الصوتي (بشاته المدمج) بالضغطة أو بمجرد دخول "
             f"`{C.CH_GAME_JOIN}`:\n"
             "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-            "• 🌐 **General** — مفتوحة للجميع بلا حدود\n"
-            "• ⚔️ **Squad** — مقفولة على عدد سكواد اللعبة تلقائيًا\n"
-            "• 🔺 **Trio (3)** • ✌️ **Duo (2)** • 🧍 **Solo (1 خاص)**\n"
+            "• 🌐 **عام (General)** — مفتوحة للجميع بلا حدود\n"
+            "• ⚔️ **سكواد (Squad)** — مقفولة على عدد سكواد اللعبة تلقائيًا\n"
+            "• 🔺 **تريو (Trio - 3)** • ✌️ **ديو (Duo - 2)** • 🧍 **سولو (Solo - 1 خاص)**\n"
             "• 🤖 **اكتشاف تلقائي للعبة:** ادخل الفويس السريع وهيتسمّى باللعبة اللي فاتحها\n"
             "• 🔔 **استئذان (Knock):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
             f"• 🧹 **تنظيف ذكي:** بعد خروج آخر لاعب بـ **{C.GAME_ROOM_EMPTY_GRACE} ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
@@ -6724,22 +6737,22 @@ class LfgJoinView(_SafeView):
             pass
         if not owner_id:
             return await interaction.response.send_message(
-                "❌ الكارت قديم — اطلب صاحب الطلب يعمل `/lfg` جديد.", ephemeral=True)
+                "❌ الكارت قديم — اطلب صاحب الطلب يعمل `/team` جديد.", ephemeral=True)
         if interaction.user.id == owner_id:
             return await interaction.response.send_message(
                 "😂 ده طلبك انت!", ephemeral=True)
         try:
             await interaction.user.send(
-                f"🤝 ضغطت انضم في بطاقة LFG — كلّم صاحب الطلب مباشرة: <@{owner_id}>")
+                f"🤝 ضغطت انضم في بطاقة البحث عن فريق — كلّم صاحب الطلب مباشرة: <@{owner_id}>")
         except Exception:
             pass
         owner = interaction.guild.get_member(owner_id) if interaction.guild else None
         if owner:
             try:
                 await owner.send(
-                    f"🎮 {interaction.user.mention} عايز ينضم لطلبك في LFG!\n"
-                    f"كلّموه وابدأوا — وعايزين سكواد كامل؟ اعملوا روم ذكية من "
-                    f"`{C.CH_SMART_ROOM}`.")
+                    f"🎮 {interaction.user.mention} عايز ينضم لفريقك!\n"
+                    f"كلّموه وابدأوا — وعايزين روم صوتي للعب؟ افتحوا روم فورًا من "
+                    f"`{C.CH_GAME_PLAY}` أو ادخلوا `{C.CH_GAME_JOIN}`.")
             except Exception:
                 pass
         await interaction.response.send_message(
@@ -6790,10 +6803,10 @@ class LfgBuildView(_SafeView):
                 "اختار اللعبة والرانك والعدد الأول.", ephemeral=True)
         ch = discord.utils.get(interaction.guild.text_channels,
                                name=C.GAM_LFG) or interaction.channel
-        e = discord.Embed(title="🤝 محتاج فريق | Looking for group",
+        e = discord.Embed(title="🤝 ابحث عن فريق | Find a Team",
                           color=0x3498DB, timestamp=discord.utils.utcnow())
         e.add_field(name="🎮 اللعبة", value=self.game, inline=True)
-        e.add_field(name="📊 الرانك", value=self.rank, inline=True)
+        e.add_field(name="📊 المستوى", value=self.rank, inline=True)
         e.add_field(name="👥 العدد المطلوب", value=str(self.size), inline=True)
         e.add_field(name="🙋 صاحب الطلب", value=interaction.user.mention, inline=True)
         e.set_footer(text=f"lfg:{interaction.user.id}")
@@ -6808,13 +6821,14 @@ class LfgBuildView(_SafeView):
         self.stop()
 
 
-@bot.tree.command(name="lfg",
-                  description="دور فريقك — بطاقة تفاعلية يجيها ناس ينضموا")
+@bot.tree.command(name="team",
+                  description="ابحث عن فريق — اعمل بطاقة تجميع لاعبين تفاعلية | Find a team")
+@app_commands.guild_only()
 async def lfg_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     await interaction.response.send_message(
-        "🛠️ جهّز طلبك: اختار اللعبة والرانك والعدد واضغط نشر:",
+        "🛠️ جهّز طلب الفريق: اختار اللعبة والمستوى والعدد واضغط نشر:",
         ephemeral=True, view=LfgBuildView())
 
 

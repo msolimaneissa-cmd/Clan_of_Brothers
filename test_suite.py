@@ -649,8 +649,8 @@ check("/daily command exists", 'name="daily"' in src)
 check("daily escalating streak",
       "DAILY_STEP_XP" in src and "streak" in src and
       "DAILY_MAX_XP" in src)
-check("/lfg command + builder",
-      'name="lfg"' in src and "class LfgBuildView" in src)
+check("/team command + builder",
+      'name="team"' in src and "class LfgBuildView" in src)
 check("lfg join button persistent",
       'custom_id="lfg_join"' in src and "LfgJoinView()" in hook)
 check("lfg card posts to GAM_LFG",
@@ -691,7 +691,7 @@ check("post-captcha welcome with member number",
       src[src.find("class CaptchaModal"):src.find("class AskCodeView")])
 check("help lists new commands",
       all(x in open("config.py", encoding="utf-8").read()
-          for x in ('"/daily"', '"/lfg"', '"/tournament"')))
+          for x in ('"/daily"', '"/team"', '"/tournament"')))
 
 # — Docker —
 df = open("Dockerfile", encoding="utf-8").read()
@@ -1070,6 +1070,20 @@ _gr_panel_seg = src[src.find("class GameRoomPanelView"):src.find("class GameMode
 check("gamerooms: clean 2-row control panel (4 buttons + 1 dropdown)",
       _gr_panel_seg.count("@discord.ui.button(") == 4
       and _gr_panel_seg.count("@discord.ui.select(") == 1)
+# التأكد من أن كل أسماء الرومات واضحة بالعربي والإنجليزي وخالية من اختصار LFG
+_all_ch_names = [
+    C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP,
+    C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_CHAT, C.CH_ENGLISH_CHAT, C.CH_INTRO,
+    C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT, C.CH_TOURNAMENTS,
+    C.CH_SERVER_STREAMS, C.CH_VOICE_MAIN, C.CH_AFK, C.CH_TEMP_VOICE,
+    C.CH_SHOP, C.CH_TICKETS, C.CH_SMART_ROOM, C.CH_ADMIN, C.CH_PUNISH_LOG,
+    C.CH_SERVER_LOG, C.CH_ADMIN_VOICE, C.CH_GAME_PLAY, C.CH_GAME_JOIN,
+    C.GAM_CHAT, C.GAM_LFG, C.GAM_CLIPS, C.GCH_CHAT, C.GCH_LFG, C.GCH_CLIPS,
+]
+check("channel-names: clear AR+EN names with zero 'lfg' jargon",
+      all("lfg" not in nm.lower() for nm in _all_ch_names)
+      and all(any("\u0600" <= ch <= "\u06FF" for ch in nm) for nm in _all_ch_names)
+      and "find-team" in C.GAM_LFG and "ابحث-عن-فريق" in C.GAM_LFG)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)

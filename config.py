@@ -262,18 +262,18 @@ MAIN_CATEGORIES = [CAT_GATEWAY, CAT_NEWS, CAT_GENERAL, CAT_VOICE,
 # — البوابة (القوانين والترحيب ظاهرين للزائر قبل التفعيل — والمصيدة آخر روم
 #   عشان مستخدمي الموبايل الجدد ما يقعوش فيها بالغلط) —
 CH_RULES = "📜・rules-القوانين"
-CH_VERIFY = "✅・verify-تفعيل"
-CH_WELCOME = "🎉・welcome-ترحيب"
+CH_VERIFY = "✅・verify-تفعيل-الحساب"
+CH_WELCOME = "🎉・welcome-الترحيب"
 CH_ROLES = "🎭・roles-الرتب"
 CH_TRAP = "🚨・dont-type-لا-تكتب"        # مصيدة أمنية — آخر روم في البوابة
 # — الأخبار والإنجازات —
 CH_ANNOUNCE = "📢・announcements-الإعلانات"
 CH_LEVELUP = "⭐・level-ups-الترقيات"     # روم ترقيات المستويات (اسم صغير عشان البحث يلاقيها)
 # — الساحة العامة —
-CH_CHAT = "💬・chat-الشات-عام"
-CH_ENGLISH_CHAT = "🌐・english-chat"       # جيمرز وأجانب — إنجليزي بس
-CH_INTRO = "👋・introduce-نفسك"           # كسر الجليد — أول تعريف = مكافأة XP
-CH_MEDIA = "🖼️・media-ميديا"
+CH_CHAT = "💬・general-chat-الشات-العام"
+CH_ENGLISH_CHAT = "🌐・english-chat-شات-إنجليزي"   # للإنجليزي فقط — واضح بالعربي والإنجليزي
+CH_INTRO = "👋・intro-عرف-نفسك"                    # كسر الجليد — أول تعريف = مكافأة XP
+CH_MEDIA = "🖼️・media-صور-وفيديو"
 CH_SUGGESTIONS = "💡・suggestions-الاقتراحات"
 # — الكلان والبثوث —
 CH_CLAN_CHAT = "⚔️・clan-chat-شات-الكلان"
@@ -281,11 +281,11 @@ CH_TOURNAMENTS = "🏆・tournaments-البطولات"
 CH_SERVER_STREAMS = "📺・streams-بثوث-السيرفر"
 # — الصوت —
 CH_VOICE_MAIN = "🔊・voice-صوتي-عام"
-CH_AFK = "🔇・afk"
-CH_TEMP_VOICE = "➕・create-room-اصنع-رومك"
+CH_AFK = "🔇・afk-غائب-مؤقتا"
+CH_TEMP_VOICE = "➕・temp-voice-اصنع-صوتك"
 # — السوق والدعم —
 CH_SHOP = "🛒・shop-السوق"
-CH_TICKETS = "🎫・tickets-التذاكر"
+CH_TICKETS = "🎫・support-الدعم-والتذاكر"
 # — العمليات —
 CH_ADMIN = "🔐・staff-chat-شات-الإدارة"
 CH_PUNISH_LOG = "🔨・punish-log-سجل-العقوبات"
@@ -306,10 +306,10 @@ DAILY_STEP_XP = 15             # +15 خبرة لكل يوم متواصل (الس
 DAILY_MAX_XP = 150             # سقف المكافأة اليومية
 DAILY_POLL_HOUR = 20           # ساعة التصويت اليومي (8 مساءً بتوقيت مصر Africa/Cairo)
 
-# رانكات /lfg — (أيقونة، الاسم)
+# رانكات /team (البحث عن فريق) — (أيقونة، الاسم)
 LFG_RANKS = [
-    ("🔥", "برو | Pro"), ("🎯", "متوسط | Mid"),
-    ("🌱", "مبتدئ | Casual"), ("🎲", "أي رانك | Any rank"),
+    ("🔥", "محترف | Pro"), ("🎯", "متوسط | Mid"),
+    ("🌱", "مبتدئ | Casual"), ("🎲", "أي مستوى | Any rank"),
 ]
 
 # أسئلة التصويت اليومي — بتتدور بالترتيب (بدون أي شبه قمار)
@@ -336,7 +336,7 @@ DAILY_POLLS = [
 # ضغطة زر → اختار النوع (لعب/دردشة/سينما) → لو لعبة اختار اللعبة →
 # بتتعمل روم كاملة (شات + فويسين) باسم اللعبة وأيقونتها، وبتتحذف
 # لوحدها أول ما الفويس يفضى — صفر رومات مهجورة.
-CH_SMART_ROOM = "🎮・create-room-اعمل-روم"   # روم لوحة الإنشاء (نصي في منطقة الصوت)
+CH_SMART_ROOM = "🏠・smart-rooms-روومات-ذكية"   # روم لوحة إنشاء الروومات الذكية (شات + فويسين)
 SMART_EMPTY_GRACE = 10     # ثواني بعد ما الفويس يفضى ← حذف تلقائي (على طول تقريبًا)
 SMART_MIN_LIFE = 90        # روم محدش دخل فويسها خالص بتتحذف بعد كده (ضد المهجور)
 SMART_COOLDOWN = 45        # ثواني بين كل إنشاء وآخر لنفس العضو
@@ -347,7 +347,7 @@ SMART_GAME_SQUADS = {      # حد السكواد التلقائي لكل لعب�
     "EA SPORTS FC": 2, "FORTNITE": 4, "FREE FIRE": 4, "MINECRAFT": 8,
     "ROCKET LEAGUE": 3, "LEAGUE OF LEGENDS": 5,
 }
-SMART_HANGOUT = ("💬", "هنج-أوت", "Hangout")   # (أيقونة، عربي، إنجليزي)
+SMART_HANGOUT = ("💬", "دردشة", "Hangout")   # (أيقونة، عربي، إنجليزي)
 SMART_CINEMA = ("🎬", "سينما", "Cinema")
 
 # فلاتر لطيفة (مسح فقط بدون كتم)
@@ -355,12 +355,12 @@ CAPS_MAX_RATIO = 0.72          # أكتر من72% حروف لاتينية كبي
 CAPS_MIN_LEN = 14
 EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
-# قنوات ساحة الألعاب الموحدة — جيمرز إنجليزي + منظومة روومات الألعاب عند الطلب
+# قنوات ساحة الألعاب الموحدة — واضحة بالعربي والإنجليزي (بدون اختصارات غامضة)
 CH_GAME_PLAY = "🎮・play-ابدأ-اللعب"          # لوحة إنشاء روومات الألعاب + نفس آخر روم + استئذان
 CH_GAME_JOIN = "➕・join-to-play-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
-GAM_CHAT = "💬・gaming-chat-شات-الجيمرز"
-GAM_LFG = "🤝・lfg-دور-فريقك"
-GAM_CLIPS = "🎬・clips-لقطات-الجيمرز"
+GAM_CHAT = "💬・gaming-chat-شات-الألعاب"
+GAM_LFG = "🤝・find-team-ابحث-عن-فريق"
+GAM_CLIPS = "🎬・clips-لقطات-الألعاب"
 
 # ── روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms — Voice + Built-in Chat) ──
 GAME_ROOM_EMPTY_GRACE = 60     # مهلة 60 ثانية بعد خروج آخر لاعب قبل الحذف التلقائي
@@ -380,11 +380,11 @@ GAME_ROOM_MODES = {
     "solo":    ("🧍", "Solo",    "سولو — لاعب واحد", 1, True),
 }
 GAME_ROOM_STATUS_PRESETS = [
-    ("🎯", "Ranked • محتاجين لاعبين"),
-    ("🔥", "Casual • الكل مرحّب"),
-    ("🔇", "Solo Focus • تركيز"),
-    ("🎙️", "Mic Required • مايك إجباري"),
-    ("🏆", "Scrims • تدريب"),
+    ("🎯", "رانك Ranked • محتاجين لاعبين"),
+    ("🔥", "لعب ودي Casual • الكل مرحّب"),
+    ("🔇", "سولو Solo • تركيز"),
+    ("🎙️", "مايك إجباري • Mic Required"),
+    ("🏆", "تدريب ومنافسة • Scrims"),
 ]
 # أنشطة ديسكورد الجماعية داخل الفويس (آمنة تمامًا بدون أي ألعاب قمار)
 VOICE_ACTIVITIES = [
@@ -424,9 +424,9 @@ GAME_ACTIVITY_ALIASES = {
     "roblox": ("🧱", "ROBLOX"),
 }
 # رومات أقسام الألعاب المنفصلة (لو فعّلت GAME_SECTIONS_SEPARATE)
-GCH_CHAT = "💬・chat"
-GCH_LFG = "🤝・lfg"
-GCH_CLIPS = "🎬・clips"
+GCH_CHAT = "💬・chat-شات-اللعبة"
+GCH_LFG = "🤝・find-team-ابحث-عن-فريق"
+GCH_CLIPS = "🎬・clips-لقطات"
 # False = قسم ألعاب واحد موحد (الافتراضي — أقل تشتت) • True = قسم لكل لعبة
 GAME_SECTIONS_SEPARATE = False
 
@@ -454,24 +454,24 @@ CHANNEL_SPECS = {
     CH_TOURNAMENTS: ("🏆 بطولات السيرفر — للقراءة فقط: التسجيل بأزرار الكروت / Read-only: sign up via card buttons", 30),
     CH_SERVER_STREAMS: ("📺 إعلانات بثوث السيرفر — للقراءة فقط / Read-only: server stream alerts", 10),
     CH_VOICE_MAIN: ("🔊 رومات صوتية عامة / Public voice rooms", 0),
-    CH_AFK:      ("🔇 AFK — يتحول هنا تلقائيًا بعد 15 دقيقة / Auto-AFK after 15 min", 0),
+    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون / Auto-AFK after 15 min", 0),
     CH_TEMP_VOICE: ("➕ ادخل وهيتعمل روم فويس بسيط باسمك — قفل/اسم/عدد من لوحة التحكم | Quick temp voice room", 0),
     CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر | Level 5+ & Deal Tickets only", 0),
     CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم أو تذكرة صفقة متجر | Open support, application or deal ticket", 0),
-    CH_SMART_ROOM: ("🎮 اضغط الزر واعمل روم كاملة: شات + فويسين باسم لعبتك — "
+    CH_SMART_ROOM: ("🏠 اضغط الزر واعمل روم ذكية كاملة: شات + فويسين باسم لعبتك — "
                     "بتتحذف لوحدها لما تفضى | Press the button — full rooms, "
                     "auto-deleted when empty", 0),
     CH_ADMIN:    ("🔐 شات الإدارة — للإدارة فقط / Staff only", 0),
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا / Every punishment logged here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل / Joins, leaves, edits, deletes", 0),
     CH_ADMIN_VOICE: ("🔊 فويس الإدارة / Staff voice", 0),
-    CH_GAME_PLAY: ("🎮 اختار لعبتك والوضع (General / Squad / Trio / Duo / Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
+    CH_GAME_PLAY: ("🎮 اختار لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
     CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه | Auto-detect game & create voice room", 0),
-    GAM_CHAT:    ("💬 شات الجيمرز العام — كل الألعاب في مكان واحد / All games, one chat", 3),
-    GAM_LFG:     ("🤝 دور فريقك — اكتب /lfg واعمل بطاقة أو اكتب هنا / Looking for group", 5),
-    GAM_CLIPS:   ("🎬 لقطات وفيديوهات فقط — Media only / نص فاضي يتمسح", 5),
+    GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد / All games, one chat", 3),
+    GAM_LFG:     ("🤝 ابحث عن فريق — اكتب /team واعمل بطاقة تجميع لاعبين أو اكتب هنا / Find your team or squad", 5),
+    GAM_CLIPS:   ("🎬 لقطات وفيديوهات ألعاب فقط — Media only / نص فاضي يتمسح", 5),
     GCH_CHAT:    ("💬 شات اللعبة — Keep it friendly / ممنوع سبام", 3),
-    GCH_LFG:     ("🤝 دور فريقك هنا / Looking for group", 5),
+    GCH_LFG:     ("🤝 ابحث عن فريق للعبة هنا / Find your team here", 5),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — Media only / نص فاضي يتمسح", 5),
 }
 
@@ -760,7 +760,7 @@ HELP_SECTIONS = [
     (1, "🌍 للجميع | Everyone", [
         ("/profile", "مستواك وخبرتك | Your level & XP"),
         ("/daily", "🎁 مكافأة يومية متصاعدة بالاستمرار | Daily streak reward"),
-        ("/lfg", "🤝 دور فريق — بطاقة لعب تفاعلية | Interactive LFG card"),
+        ("/team", "🤝 ابحث عن فريق — بطاقة تجميع لاعبين تفاعلية | Find a team"),
         ("/leaderboard", "لوحة الشرف (كل الأوقات/الشهر) | Top players"),
         ("/invites", "دعواتك وترتيب الدعاة | Your invites"),
         ("/myroom", "🎛️ لوحة تحكم رومك الذكية | Your smart room"),
