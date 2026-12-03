@@ -870,6 +870,129 @@ check("fix #14: verify role overwrite + LFG unified fallback + cumulative level 
       and "name=C.GAM_LFG" in src[src.find("async def _sr_announce_lfg"):src.find("async def delete_smart_room")]
       and "break" not in src[src.find("async def grant_level_roles"):src.find("def _levelup_target")])
 
+# ─── 21. المراجعة الشاملة من الصفر (ثغرات الصلاحيات + الأعطال + الأداء والذاكرة) ───
+print("═══ 21) المراجعة الشاملة (الصلاحيات + التزامن + الأداء والذاكرة) ═══")
+# 1) سحب manage_channels / move_members / mute_members من الأعضاء العاديين
+_sr_ow = bot._sr_owner_overwrite()
+check("sec: smart room owner has NO manage_channels/move/mute",
+      _sr_ow.manage_channels is not True
+      and _sr_ow.move_members is not True
+      and _sr_ow.mute_members is not True
+      and _sr_ow.manage_messages is True)
+_tv_join_seg = src[src.find("async def handle_temp_voice_join"):src.find("class TempVoiceNameModal")]
+_tv_claim_seg = src[src.find("async def claim("):src.find("async def move_member(")]
+check("sec: temp voice removes manage_channels & move_members + revokes old owner",
+      "manage_channels=True" not in _tv_join_seg
+      and "move_members=True" not in _tv_join_seg
+      and "manage_channels=True" not in _tv_claim_seg
+      and "new_ows.pop(old_owner, None)" in _tv_claim_seg)
+_hub_seg = src[src.find("async def create_streamer_hub"):src.find("async def remove_streamer_hub")]
+check("sec: streamer hub category removes manage_channels",
+      "manage_channels=True" not in _hub_seg)
+# 2) سجلات الإدارة قراءة فقط (منع حذف الأدلة)
+check("sec: audit_log_ows read-only for punish/server logs",
+      "def audit_log_ows(" in src
+      and "manage_messages=False" in src[src.find("def audit_log_ows"):src.find("def verified_ows")]
+      and "overwrites=log_ows" in setup_seg
+      and "audit_log_ows(guild)" in fix_seg)
+# 3) سد ثغرة الحروف غير المرئية Zero-Width + فحص المتجر والرومات
+check("sec: zero-width profanity bypass blocked (AR)",
+      bot.profanity_hit("ك\u200bس\u200bم\u200bك") is not None
+      and bot.profanity_hit("ط\u200dي\u200dز") is not None)
+check("sec: zero-width profanity bypass blocked (EN)",
+      bot.profanity_hit("f\u200bu\u200bc\u200bk") is not None)
+check("sec: zero-width & shortener invite links blocked",
+      bot._has_blocked_link("discor\u200bd.gg/abc123")
+      and bot._has_blocked_link("https://dsc.gg/raid")
+      and bot._has_blocked_link("https://invite.gg/raid"))
+# 4) منع حقن GraphQL و Path Traversal في منصات الستريمرز + حد قراءة HTTP
+check("sec: _bare_platform rejects GraphQL/path injection",
+      bot._bare_platform("twitch", 'evil") { x }') is None
+      and bot._bare_platform("kick", "../../admin") is None
+      and bot._bare_platform("youtube", "valid_channel") == "@valid_channel"
+      and bot._bare_platform("twitch", "ValidUser_1") == "validuser_1")
+check("sec: _twitch_probe uses GraphQL variables & _fetch_text caps bytes",
+      '"variables": {"login": login}' in src
+      and "_MAX_HTTP_BYTES" in src
+      and "r.read(_MAX_HTTP_BYTES)" in src)
+# 5) Anti-Nuke يراقب أي مستخدم غير مستثنى + webhook_create + فحص TrapAlertView
+check("sec: anti-nuke covers webhook_create & non-exempt actors",
+      "AuditLogAction.webhook_create" in src
+      and "if staff_level(actor" not in nuke_seg)
+_trap_ban_seg = src[src.find("async def ban(self, interaction"):src.find("async def handle_spam")]
+check("sec: trap alert ban checks target_id and hierarchy",
+      "if not target_id" in _trap_ban_seg
+      and "staff_level(member) >= staff_level(interaction.user)" in _trap_ban_seg)
+# 6) منع أعطال الرسائل الخاصة (DM) على أوامر السيرفر
+for _cmd_fn in ("streamer_list_cmd", "streamer_connect_cmd", "streamer_status_cmd",
+                "profile_cmd", "leaderboard_cmd", "invites_cmd", "myroom_cmd",
+                "announce_cmd", "tournament_cmd", "live_cmd"):
+    _pos = src.find(f"async def {_cmd_fn}(")
+    _hdr = src[max(0, _pos - 600):_pos + 450]
+    check(f"dm-guard: {_cmd_fn} has guild_only + guild None check",
+          "@app_commands.guild_only()" in _hdr
+          and ("interaction.guild is None" in _hdr or "if guild is None:" in _hdr))
+# 7) أقفال التزامن + منع السباق (Lockdown, Tickets, Deals, Smart Rooms)
+check("concurrency: lockdown uses per-guild asyncio.Lock",
+      "_LOCKDOWN_LOCKS" in src
+      and "async with lock:" in src[src.find("async def start_lockdown"):src.find("async def _start_lockdown_inner")]
+      and "async with lock:" in src[src.find("async def end_lockdown"):src.find("async def _end_lockdown_inner")])
+check("concurrency: ticket/deal/smart/tv inflight & closing guards",
+      "_USER_CREATE_INFLIGHT" in src
+      and "_CLOSING_CHANNELS" in src
+      and "TEMP_VOICE_COOLDOWN" in src)
+# 8) تفادي مهلة 3 ثواني في الأوامر والأزرار البطيئة
+for _fn_nm in ("announce_cmd", "tournament_cmd", "profile_cmd", "live_cmd",
+               "_set_nation", "_set_games", "_create_ticket", "_create_deal_ticket"):
+    _p = src.find(f"async def {_fn_nm}(")
+    check(f"3s-timeout: {_fn_nm} defers interaction",
+          "interaction.response.defer(" in src[_p:_p + 2000])
+# 9) أداء قاعدة البيانات: busy_timeout + الفهارس الثانوية + النسخ الاحتياطي غير المحظور
+_pragmas_ok = (
+    bot._db.execute("PRAGMA busy_timeout").fetchone()[0] >= 5000
+    and bot._db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+)
+_indexes = {r[0] for r in bot._db.execute(
+    "SELECT name FROM sqlite_master WHERE type='index'")}
+check("perf-db: WAL + busy_timeout>=5000 + 13 secondary indexes",
+      _pragmas_ok and {
+          "idx_services_msg", "idx_services_seller", "idx_deals_channel",
+          "idx_deals_buyer", "idx_warnings_user", "idx_xp_rank",
+          "idx_xp_month_rank", "idx_tournaments_msg", "idx_smart_chat",
+          "idx_smart_owner", "idx_temp_voices_ch", "idx_vouches_seller",
+          "idx_invite_stats_top",
+      }.issubset(_indexes))
+# 10) عدم تجميد Event Loop (make_rank_card + backup + memory_janitor)
+check("perf-async: make_rank_card & backups offloaded via asyncio.to_thread",
+      "def _render_rank_card_sync(" in src
+      and "asyncio.to_thread(\n        _render_rank_card_sync" in src
+      and "asyncio.to_thread(_sqlite_backup_sync" in src)
+# اختبار حي لمنظّف الذاكرة
+_now_t = bot.time.time()
+bot.XP_COOLDOWN[(999999, 1)] = _now_t - 99999
+bot.SPAM_MARKS.setdefault(999999, {})[1] = _now_t - 999999
+bot.AUTO_SLOW_BUF[999999] = [_now_t - 9999]
+_pruned = bot.prune_memory_caches()
+_hook_seg = src[src.find("async def setup_hook"):src.find("bot = SamBot()")]
+check("perf-mem: prune_memory_caches evicts stale entries & task started",
+      _pruned >= 3
+      and (999999, 1) not in bot.XP_COOLDOWN
+      and 999999 not in bot.SPAM_MARKS
+      and 999999 not in bot.AUTO_SLOW_BUF
+      and "memory_janitor_task.start()" in _hook_seg)
+# 11) استقرار التنظيف والـ Docker WAL-safe backup
+check("ops: on_command_error silences CommandNotFound & SamBot.close checkpoints WAL",
+      "async def on_command_error(" in src
+      and "commands.CommandNotFound" in src
+      and "PRAGMA wal_checkpoint(TRUNCATE)" in src)
+check("ops: smart_reconcile guarded by _BOOT_RECONCILED & SMART_MIN_LIFE",
+      "_BOOT_RECONCILED" in src
+      and 'time.time() - room["created_at"] >= C.SMART_MIN_LIFE' in src)
+_dc_txt = open(os.path.join(HERE, "docker-compose.yml"), encoding="utf-8").read()
+check("ops: docker-compose uses WAL-safe sqlite3 .backup instead of raw cp",
+      "sqlite3 /data/clan_brothers.db" in _dc_txt and ".backup" in _dc_txt
+      and "cp /data/clan_brothers.db" not in _dc_txt)
+
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
 print(f"النتيجة: {len(PASSED)} ناجح ✅ | {len(FAILED)} فاشل ❌")

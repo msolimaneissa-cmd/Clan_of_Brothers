@@ -520,6 +520,7 @@ SCAM_PATTERNS = [
 ]
 INVITE_PATTERNS = [
     r"discord(?:app)?\.com/invite/", r"discord\.gg/",
+    r"dsc\.gg/", r"invite\.gg/", r"discord\.me/",
 ]
 # السلو مود التلقائي — الرومات اللي بيتراقب ضغطها (اسم الروم = نفس المفتاح)
 AUTO_SLOW_NAMES = [CH_CHAT, CH_ENGLISH_CHAT, GAM_CHAT, GCH_CHAT]

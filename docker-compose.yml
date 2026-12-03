@@ -30,8 +30,11 @@ services:
       - ./data:/data
       - ./backups:/backups
     command: >
-      sh -c 'while true; do
-        cp /data/clan_brothers.db /backups/manual_$(date +%Y%m%d_%H%M%S).db 2>/dev/null;
-        ls -1t /backups/manual_*.db 2>/dev/null | tail -n +8 | xargs -r rm -f;
+      sh -c 'apk add --no-cache sqlite >/dev/null 2>&1 || true;
+      while true; do
+        if [ -f /data/clan_brothers.db ]; then
+          sqlite3 /data/clan_brothers.db ".timeout 5000" ".backup /backups/manual_$(date +%Y%m%d_%H%M%S).db" 2>/dev/null || true;
+          ls -1t /backups/manual_*.db 2>/dev/null | tail -n +8 | xargs -r rm -f;
+        fi;
         sleep 43200;
       done'
