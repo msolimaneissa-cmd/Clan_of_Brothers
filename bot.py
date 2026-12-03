@@ -110,16 +110,6 @@ _db.execute("""CREATE TABLE IF NOT EXISTS vouches (
     seller_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL,
     stars INTEGER NOT NULL, created_at REAL NOT NULL,
     PRIMARY KEY (guild_id, service_id, buyer_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS tournaments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
-    channel_id INTEGER, message_id INTEGER, title TEXT NOT NULL,
-    game TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 8,
-    starts_at REAL NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open')""")
-_db.execute("""CREATE TABLE IF NOT EXISTS tournament_entries (
-    tid INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    backup INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (tid, user_id))""")
 _db.execute("""CREATE TABLE IF NOT EXISTS profanity_strikes (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     strikes INTEGER NOT NULL DEFAULT 0,
@@ -171,7 +161,6 @@ for _idx_ddl in (
     "CREATE INDEX IF NOT EXISTS idx_warnings_user ON warnings(guild_id, user_id)",
     "CREATE INDEX IF NOT EXISTS idx_xp_rank ON xp(guild_id, xp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_xp_month_rank ON xp_month(guild_id, month, xp DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_tournaments_msg ON tournaments(message_id)",
     "CREATE INDEX IF NOT EXISTS idx_smart_chat ON smart_rooms(chat_id)",
     "CREATE INDEX IF NOT EXISTS idx_smart_owner ON smart_rooms(guild_id, owner_id)",
     "CREATE INDEX IF NOT EXISTS idx_temp_voices_ch ON temp_voices(channel_id)",
@@ -397,7 +386,7 @@ def roles_panel_embeds():
         description=(
             "### 🔔 **خصّص إشعاراتك بضغطة**\n"
             "> 📺 تابع الستريمر المفضل عندك ليصلك تنبيه فور دخوله بث مباشر.\n"
-            "> 📢 أزرار التنبيهات تحت: **الأخبار • البطولات • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
+            "> 📢 أزرار التنبيهات تحت: **الأخبار • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
             "-# ✦ Streamers & Alerts • Click Once To Subscribe, Again To Unsubscribe"),
         color=0xE74C3C)
     return [e1, e2, e3]
@@ -860,12 +849,6 @@ class StreamerPanelView(_SafeView):
     async def alert_news(self, interaction: discord.Interaction,
                          button: discord.ui.Button):
         await _toggle_alert_role(interaction, C.NEWS_ROLE)
-
-    @discord.ui.button(label="🏆 البطولات | Tournaments", style=discord.ButtonStyle.secondary,
-                       custom_id="alert_tournaments")
-    async def alert_tournaments(self, interaction: discord.Interaction,
-                                button: discord.ui.Button):
-        await _toggle_alert_role(interaction, C.TOURNAMENT_ROLE)
 
     @discord.ui.button(label="🔔 تنبيهات | Pings", style=discord.ButtonStyle.secondary,
                        custom_id="alert_pings")
@@ -1819,7 +1802,6 @@ class SamBot(commands.Bot):
         self.add_view(GameRoomPanelView())
         self.add_view(GameKnockApproveView())
         self.add_view(AdminRoomManagerView())
-        self.add_view(TournamentSignupView())
         # أوامر سلاش
         if C.GUILD_ID:
             gobj = discord.Object(id=C.GUILD_ID)
@@ -1839,7 +1821,6 @@ class SamBot(commands.Bot):
         stats_task.start()
         auto_slow_task.start()
         stream_watch_task.start()
-        daily_poll_task.start()
         memory_janitor_task.start()
 
     async def close(self):
@@ -3344,12 +3325,10 @@ async def run_setup(guild: discord.Guild, progress=None):
     await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
     await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
 
-    # ── 6.5) الكلان والبثوث (شات سري للكلان + بطولات + 5 قنوات بثوث ملوّنة حسب المنصة) ──
+    # ── 6.5) الكلان والبثوث (شات سري للكلان + 5 قنوات بثوث ملوّنة حسب المنصة + قنوات الستريمرز) ──
     clan_cat = cats[C.CAT_CLAN]
     await ensure_text(guild, clan_cat, C.CH_CLAN_CHAT, errors,
                       overwrites=clan_chat_ows(guild))
-    await ensure_text(guild, clan_cat, C.CH_TOURNAMENTS, errors,
-                      overwrites={**verified_ows(guild, send=False), **psows})
     for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
         await ensure_text(guild, clan_cat, stream_ch_name, errors,
                           overwrites={**verified_ows(guild, send=False), **psows})
@@ -3755,109 +3734,121 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             member = await guild.fetch_member(user_id)
         except Exception:
             return "❌ مقدرتش ألاقي العضو."
-    row = _db.execute("SELECT category_id FROM streamers WHERE guild_id=? AND user_id=?",
+    row = _db.execute("SELECT ch_live FROM streamers WHERE guild_id=? AND user_id=?",
                       (guild.id, user_id)).fetchone()
     if row and row[0] and guild.get_channel(row[0]):
-        return f"⚠️ قسم {member.mention} موجود بالفعل: <#{row[0]}>"
+        return f"⚠️ قناة الستريمر {member.mention} موجودة بالفعل: <#{row[0]}>"
 
     sows = staff_ows(guild)
     name = member.display_name[:20]
 
-    # رتبة المتابعين الخاصة (mentionable=False لمنع Mass-Ping — الستريمر يمنشنها داخل قنواته فقط)
+    # رتبة المتابعين الخاصة (mentionable=False لمنع Mass-Ping — البوت فقط يمنشنها عند البث)
     frole = get_role(guild, f"💖・محبي {name}｜𝗙𝗮𝗻𝘀") or get_role(guild, f"💖・محبي {name}｜Fans")
     if frole is None:
         try:
             frole = await guild.create_role(
                 name=f"💖・محبي {name}｜𝗙𝗮𝗻𝘀", colour=discord.Colour(0xE74C3C),
-                mentionable=False, reason=f"قسم ستريمر {member}")
+                mentionable=False, reason=f"قناة ستريمر {member}")
         except Exception as e:
             return f"❌ مقدرتش أعمل رتبة المتابعين: {e}"
-    # تحديث عضوية صاحب القسم في رتبته لا يُنفَّذ — صاحب القسم يملك رتبة 📺 أعلى
 
-    # القسم المغلق (بدون manage_channels وبدون mention_everyone لمنع @everyone/@here)
-    # المنشن لرتبة المتابعين يتم عبر البوت فقط (/live أو زر الإعلان أو الكشف التلقائي)
-    c_ows = {
+    # قناة واحدة ذكية تحت قسم ⚔️ ┇ الكلان والبثوث (بدل كاتيجوري منفصل بـ 4 قنوات)
+    clan_cat = find_category(guild, C.CAT_CLAN)
+    if clan_cat is None:
+        try:
+            clan_cat = await guild.create_category(
+                C.CAT_CLAN,
+                overwrites={**verified_ows(guild, send=False), **sows},
+                reason="streamer hub parent category")
+        except Exception as e:
+            return f"❌ مقدرتش ألاقي أو أنشئ قسم {C.CAT_CLAN}: {e}"
+
+    # صلاحيات القناة الواحدة: مخفية عن الجميع، يراها الستريمر + متابعوه + الإدارة
+    # الستريمر يدير الرسائل والثريدات بدون manage_channels وبدون mention_everyone
+    ch_ows = {
         guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
-        frole: ov(view_channel=True, send_messages=True, read_message_history=True,
-                  connect=True, speak=True, **_ZERO_NOISE_MEMBER_LOCK),
-        member: ov(view_channel=True, send_messages=True, read_message_history=True,
-                   connect=True, speak=True, attach_files=True, embed_links=True,
+        frole: ov(view_channel=True, send_messages=True, send_messages_in_threads=True,
+                  read_message_history=True, attach_files=False, embed_links=True,
+                  **_ZERO_NOISE_MEMBER_LOCK),
+        member: ov(view_channel=True, send_messages=True, send_messages_in_threads=True,
+                   create_public_threads=True, read_message_history=True,
+                   attach_files=True, embed_links=True,
                    mention_everyone=False, send_tts_messages=False,
-                   use_soundboard=False, use_external_apps=False,
+                   use_soundboard=False, use_external_apps=False, send_polls=False,
                    manage_messages=True, manage_threads=True),
         **sows,
     }
-    cat = discord.utils.get(guild.categories, name=f"📺 {name}")
-    if cat is None:
+    ch_name = f"📺・{name}"
+    ch = discord.utils.get(clan_cat.text_channels, name=ch_name)
+    if ch is None:
         try:
-            cat = await guild.create_category(f"📺 {name}", overwrites=c_ows,
-                                              reason=f"streamer hub {member}")
+            ch = await clan_cat.create_text_channel(
+                ch_name, overwrites=ch_ows, slowmode_delay=5,
+                topic=(f"📺 قناة {member.display_name} الخاصة — بثوث + فيديوهات + شات المتابعين (سلو مود 5ث) "
+                       f"+ Thread 💡 أفكار المحتوى ｜ Streamer Hub"),
+                reason=f"streamer single channel {member}")
         except Exception as e:
-            return f"❌ مقدرتش أعمل القسم: {e}"
-
-    # 1) البث المباشر — مقفول على المتابعين، والمنشن لرتبة المحبين يتم عبر البوت فقط (mention_everyone=False)
-    live_ows = {**c_ows,
-                frole: ov(view_channel=True, send_messages=False,
-                          read_message_history=True, mention_everyone=False),
-                member: ov(view_channel=True, send_messages=True,
-                           read_message_history=True, attach_files=True,
-                           embed_links=True, mention_everyone=False,
-                           send_tts_messages=False, manage_messages=True)}
-    live = discord.utils.get(cat.text_channels, name=C.SCH_LIVE) or \
-        await cat.create_text_channel(C.SCH_LIVE, overwrites=live_ows,
-                                      reason="streamer hub")
-    # 2) فيديوهات يوتيوب — نفس المنطق
-    yt_ows = dict(live_ows)
-    yt = discord.utils.get(cat.text_channels, name=C.SCH_YT) or \
-        await cat.create_text_channel(C.SCH_YT, overwrites=yt_ows,
-                                      reason="streamer hub")
-    # 3) شات المتابعين — Slowmode 5 ثوانٍ
-    fans_ows = {**c_ows}
-    fans = discord.utils.get(cat.text_channels, name=C.SCH_FANS) or \
-        await cat.create_text_channel(C.SCH_FANS, overwrites=fans_ows,
-                                      slowmode_delay=5, reason="streamer hub")
-    # 4) منتدى الأفكار — Forum حقيقي لو Community مفعّل، وإلا شات منتدى
-    ideas = discord.utils.get(cat.text_channels, name=C.SCH_IDEAS)
-    if ideas is None:
-        is_community = "COMMUNITY" in [f for f in guild.features]
+            return f"❌ مقدرتش أعمل قناة الستريمر: {e}"
+    else:
         try:
-            if is_community:
-                ideas = await cat.create_forum(
-                    C.SCH_IDEAS, overwrites=c_ows,
-                    topic="💡 أفكاركم للمحتوى | Content ideas",
-                    reason="streamer hub forum")
-            else:
-                ideas = await cat.create_text_channel(
-                    C.SCH_IDEAS, overwrites=c_ows,
-                    topic="💡 منتدى الأفكار (وضع Community مطفأ — شات مؤقت) | Ideas",
-                    reason="streamer hub ideas")
+            await ch.edit(overwrites=ch_ows, slowmode_delay=5, reason="streamer hub sync")
         except Exception:
-            try:
-                ideas = await cat.create_text_channel(C.SCH_IDEAS, overwrites=c_ows,
-                                                      reason="streamer hub ideas")
-            except Exception as e:
-                return f"❌ القسم اتعمل بس بمشاكل: {e}"
+            pass
 
+    # إنشاء Thread عام مثبّت داخل نفس القناة باسم «💡 أفكار المحتوى» بدل قناة رابعة
+    ideas_thread = None
+    for dur in (10080, 4320, 1440):
+        try:
+            ideas_thread = await ch.create_thread(
+                name="💡 أفكار المحتوى | Content Ideas",
+                type=discord.ChannelType.public_thread,
+                auto_archive_duration=dur,
+                reason=f"streamer ideas thread {member}")
+            break
+        except Exception:
+            continue
+    if ideas_thread is not None:
+        try:
+            t_msg = await ideas_thread.send(
+                embed=discord.Embed(
+                    title="💡 أفكار المحتوى ｜ 𝗖𝗼𝗻𝘁𝗲𝗻𝘁 𝗜𝗱𝗲𝗮𝘀",
+                    description=(
+                        f"### 🎬 **مساحة أفكار متابعين {member.display_name}**\n"
+                        "> اكتبوا هنا كل اقتراحاتكم للألعاب، التحديات، ومواضيع البثوث والفيديوهات الجاية!\n"
+                        "-# Share your stream & video ideas right inside this thread"),
+                    color=0xF1C40F))
+            try:
+                await t_msg.pin()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    ideas_id = ideas_thread.id if ideas_thread else ch.id
     _db.execute(
         "INSERT INTO streamers (guild_id, user_id, followers_role_id, category_id, "
         "ch_live, ch_yt, ch_fans, ch_ideas, live_until) VALUES (?,?,?,?,?,?,?,?,0) "
         "ON CONFLICT(guild_id, user_id) DO UPDATE SET followers_role_id=excluded.followers_role_id, "
         "category_id=excluded.category_id, ch_live=excluded.ch_live, ch_yt=excluded.ch_yt, "
         "ch_fans=excluded.ch_fans, ch_ideas=excluded.ch_ideas",
-        (guild.id, user_id, frole.id, cat.id, live.id, yt.id, fans.id, ideas.id))
+        (guild.id, user_id, frole.id, clan_cat.id, ch.id, ch.id, ch.id, ideas_id))
     _db.commit()
 
-    # تثبيت لوحة إعلان البث للستريمر داخل قناة البث (البوت يمنشن المتابعين فقط بدون @everyone)
+    # تثبيت لوحة إعلان البث للستريمر في أول القناة (البوت يمنشن المتابعين فقط بدون @everyone)
     try:
+        ideas_line = (f"> 💡 **أفكار المحتوى:** {ideas_thread.mention}\n"
+                      if ideas_thread else "")
         panel_e = discord.Embed(
-            title="🔴 لوحة إعلان البث المباشر ｜ 𝗚𝗼 𝗟𝗶𝘃𝗲 𝗣𝗮𝗻𝗲𝗹",
+            title="🔴 لوحة قناة الستريمر والبث المباشر ｜ 𝗚𝗼 𝗟𝗶𝘃𝗲 𝗣𝗮𝗻𝗲𝗹",
             description=(
                 f"### 📺 **أهلًا {member.display_name}!**\n"
                 f"> 🔔 اضغط الزر تحت (أو استخدم `/live`) لإرسال تنبيه فوري لمتابعينك **{frole.mention}**.\n"
-                "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone` ولا إزعاج للسيرفر) وبكولداون 4 ساعات.\n"
-                "-# ✦ Streamer Live Panel • Safe Follower-Only Alerts"),
+                "> 🎬 إشعارات البث المباشر وفيديوهات يوتيوب الجديدة بتنزل هنا تلقائيًا مع شات المتابعين (سلو مود 5ث).\n"
+                + ideas_line
+                + "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone` ولا إزعاج للسيرفر) وبكولداون 4 ساعات.\n"
+                "-# ✦ Single-Channel Streamer Hub • Safe Follower-Only Alerts"),
             color=0xFF0000)
-        m = await live.send(embed=panel_e, view=StreamerLiveButtonView())
+        m = await ch.send(embed=panel_e, view=StreamerLiveButtonView())
         try:
             await m.pin()
         except Exception:
@@ -3867,23 +3858,30 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
 
     # تحديث قايمة اختيار الستريمرز في لوحة الرتب لحظيًا
     await refresh_streamer_select(guild)
-    await log_action(guild, "📺 قسم ستريمر",
-                     f"اتنشأ قسم {member.mention}: <#{cat.id}> + رتبة {frole.mention}",
+    await log_action(guild, "📺 قناة ستريمر",
+                     f"اتنشأت قناة {member.mention}: {ch.mention} + رتبة {frole.mention}",
                      0x2ECC71, C.CH_SERVER_LOG)
-    return (f"✅ تم إنشاء قسم الستريمر لـ {member.mention}\n"
-            f"📂 {cat.mention}\n"
-            f"👥 {frole.mention} • 🎬 {live.mention} • 💬 {fans.mention}")
+    return (f"✅ تم إنشاء قناة الستريمر الذكية لـ {member.mention}\n"
+            f"📺 القناة: {ch.mention} (تحت {clan_cat.name})\n"
+            f"👥 الرتبة: {frole.mention}"
+            + (f" • 💡 {ideas_thread.mention}" if ideas_thread else ""))
 
 
 async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
-    row = _db.execute("SELECT followers_role_id, category_id FROM streamers "
-                      "WHERE guild_id=? AND user_id=?",
-                      (guild.id, user_id)).fetchone()
+    row = _db.execute(
+        "SELECT followers_role_id, category_id, ch_live, ch_yt, ch_fans FROM streamers "
+        "WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id)).fetchone()
     if not row:
-        return "❌ مفيش قسم مسجّل للعضو ده."
-    fr, cat_id = row
+        return "❌ مفيش قناة مسجّلة للعضو ده."
+    fr, cat_id, ch_live, ch_yt, ch_fans = row
+    clan_cat = find_category(guild, C.CAT_CLAN)
     cat = guild.get_channel(cat_id) if cat_id else None
-    if cat:
+    # لو فيه كاتيجوري قديم مستقل خاص بالستريمر فقط (يبدأ بـ 📺 وليس CAT_CLAN) نحذفه؛
+    # أما في النظام الجديد (قناة واحدة تحت CAT_CLAN) فنحذف قناة الستريمر فقط دون لمس CAT_CLAN أبدًا!
+    if cat and isinstance(cat, discord.CategoryChannel) \
+            and (clan_cat is None or cat.id != clan_cat.id) \
+            and cat.name.startswith("📺 "):
         for ch in list(getattr(cat, "channels", [])):
             try:
                 await ch.delete(reason="streamer remove")
@@ -3893,6 +3891,14 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             await cat.delete(reason="streamer remove")
         except Exception:
             pass
+    else:
+        for cid in {cid for cid in (ch_live, ch_yt, ch_fans) if cid}:
+            ch = guild.get_channel(cid)
+            if ch is not None and not isinstance(ch, discord.CategoryChannel):
+                try:
+                    await ch.delete(reason="streamer remove")
+                except Exception:
+                    pass
     if fr:
         r = guild.get_role(fr)
         if r:
@@ -3904,7 +3910,7 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
                 (guild.id, user_id))
     _db.commit()
     await refresh_streamer_select(guild)
-    return "🗑️ اتشال قسم الستريمر بالكامل."
+    return "🗑️ اتشالت قناة الستريمر ورتبة متابعيه بالكامل."
 
 
 async def refresh_streamer_select(guild: discord.Guild):
@@ -6583,8 +6589,10 @@ class GameRoomPanelView(_SafeView):
                 f"❌ روم {C.GAM_CHAT} مش موجود — شغّل `/setup`.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
 
-        # سياسة «صفر إزعاج»: منشن رتبة اللعبة المستهدفة فقط إن وُجدت (ولا @everyone ولا رتب عامة)
+        # سياسة «صفر إزعاج»: ممنوع منشن رتبة 🎮 جيمر العامة ولا @everyone؛ فقط رتبة لعبة مخصّصة إن وُجدت
         game_role = get_role(guild, C.game_role_name(room["emoji"], room["game"]))
+        if game_role and C.normalize_discord_name(game_role.name) == C.normalize_discord_name(C.GAMER_ROLE):
+            game_role = None
         allowed = discord.AllowedMentions(
             everyone=False, users=False,
             roles=[game_role] if game_role else False)
@@ -7809,167 +7817,6 @@ async def manage_rooms_cmd(interaction: discord.Interaction):
         embed=admin_rooms_panel_embed(), view=AdminRoomManagerView(), ephemeral=True)
 
 
-# ── 4) /tournament — بطولات مصغرة بأزرار تسجيل ──
-def _tournament_embed(guild: discord.Guild, t_row, mains, backups):
-    """كارت البطولة — t_row من جدول tournaments، mains/backups = أعضاء."""
-    title, game, size, starts_at = t_row[1], t_row[2], t_row[3], t_row[4]
-    e = discord.Embed(title=f"🏆 {title}",
-                      color=0xE67E22, timestamp=discord.utils.utcnow())
-    e.description = (
-        "سجّل نفسك بأزرار التسجيل تحت — الأساسي الأول والاحتياطي يدخل لو مكان فتح.\n"
-        "اضغط الزر تاني = إلغاء التسجيل.\n"
-        "───────────────\n"
-        "Sign up with the buttons — press again to cancel.")
-    if game:
-        e.add_field(name="🎮 اللعبة", value=game, inline=True)
-    e.add_field(name="👥 المقاعد", value=f"{len(mains)}/{size}", inline=True)
-    if starts_at:
-        e.add_field(name="🕒 البدء (بتوقيت بلدك)",
-                    value=C.discord_ts_full(starts_at), inline=True)
-    if mains:
-        e.add_field(name="✅ الأساسيون",
-                    value=", ".join(m.mention for m in mains[:20]) or "-", inline=False)
-    if backups:
-        e.add_field(name="🪑 الاحتياطي",
-                    value=", ".join(m.mention for m in backups[:20]), inline=False)
-    e.set_footer(text="ممنوع النصب في البطولات — اللعب النظيف أولاً | Fair play only")
-    return e
-
-
-class TournamentSignupView(_SafeView):
-    """أزرار تسجيل البطولة — stateless: البطولة تتقرا من message_id."""
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="✅ تسجيل أساسي | Main", style=discord.ButtonStyle.success,
-                       custom_id="tour_main")
-    async def main(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._signup(interaction, 0)
-
-    @discord.ui.button(label="🪑 احتياطي | Backup", style=discord.ButtonStyle.secondary,
-                       custom_id="tour_backup")
-    async def backup(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._signup(interaction, 1)
-
-    async def _signup(self, interaction: discord.Interaction, is_backup: int):
-        row = _db.execute(
-            "SELECT id, title, game, size, starts_at, status FROM tournaments "
-            "WHERE message_id=?", (interaction.message.id,)).fetchone()
-        if not row:
-            return await interaction.response.send_message(
-                "❌ البطولة دي مش متسجلة — اكتب `/tournament` تاني.", ephemeral=True)
-        tid, title, game, size, starts_at, status = row
-        if status != "open":
-            return await interaction.response.send_message(
-                "🔒 التسجيل مقفول للبطولة دي.", ephemeral=True)
-        existing = _db.execute(
-            "SELECT backup FROM tournament_entries WHERE tid=? AND user_id=?",
-            (tid, interaction.user.id)).fetchone()
-        if existing:
-            await interaction.response.defer(ephemeral=True)
-            _db.execute("DELETE FROM tournament_entries WHERE tid=? AND user_id=?",
-                        (tid, interaction.user.id))
-            _db.commit()
-            await self._refresh_card(interaction, tid)
-            return await interaction.followup.send(
-                "➖ اتشيل تسجيلك من البطولة.", ephemeral=True)
-        mains_n = _db.execute(
-            "SELECT COUNT(*) FROM tournament_entries WHERE tid=? AND backup=0",
-            (tid,)).fetchone()[0]
-        if is_backup == 0 and mains_n >= size:
-            return await interaction.response.send_message(
-                f"✋ المقاعد الأساسية مليانة ({mains_n}/{size}) — سجل احتياطي 🪑 "
-                "لو حصل فكان هنبّهك.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True)
-        _db.execute("INSERT INTO tournament_entries (tid, user_id, backup) "
-                    "VALUES (?,?,?)", (tid, interaction.user.id, is_backup))
-        _db.commit()
-        await self._refresh_card(interaction, tid)
-        if is_backup:
-            msg = f"🪑 اتسجلت **احتياطي** في **{title}** — لو مكان فتح هننبهوك."
-        else:
-            msg = (f"✅ اتسجلت **أساسي — مقعد {mains_n + 1}/{size}** "
-                   f"في **{title}**!")
-        await interaction.followup.send(msg, ephemeral=True)
-
-    async def _refresh_card(self, interaction: discord.Interaction, tid: int):
-        t_row = _db.execute(
-            "SELECT id, title, game, size, starts_at FROM tournaments WHERE id=?",
-            (tid,)).fetchone()
-        if not t_row:
-            return
-        entries = _db.execute(
-            "SELECT user_id, backup FROM tournament_entries WHERE tid=?",
-            (tid,)).fetchall()
-        mains = [interaction.guild.get_member(uid) for uid, bk in entries if not bk]
-        backups = [interaction.guild.get_member(uid) for uid, bk in entries if bk]
-        mains = [m for m in mains if m]
-        backups = [m for m in backups if m]
-        try:
-            e = _tournament_embed(interaction.guild, t_row, mains, backups)
-            await interaction.message.edit(embed=e)
-        except Exception:
-            pass
-
-
-@bot.tree.command(name="tournament",
-                  description="بطولة مصغرة بأزرار تسجيل أساسي واحتياطي")
-@app_commands.guild_only()
-@need_level(3)
-@app_commands.describe(title="اسم البطولة", game="اللعبة (اختياري)",
-                       size="عدد مقاعد الأساسيين (2-64)",
-                       hours_after="البدء بعد كام ساعة (اختياري — بيعمل إيفنت ديسكورد)")
-async def tournament_cmd(interaction: discord.Interaction, title: str,
-                         game: str = "", size: int = 8, hours_after: float = 0.0):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    size = max(2, min(int(size), 64))
-    ch = discord.utils.get(guild.text_channels, name=C.CH_TOURNAMENTS) \
-        or interaction.channel
-    starts_at = time.time() + hours_after * 3600 if hours_after > 0 else 0
-    cur = _db.execute(
-        "INSERT INTO tournaments (guild_id, channel_id, title, game, size, starts_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (guild.id, ch.id, title, game, size, starts_at))
-    tid = cur.lastrowid
-    _db.commit()
-    t_row = _db.execute(
-        "SELECT id, title, game, size, starts_at FROM tournaments WHERE id=?",
-        (tid,)).fetchone()
-    e = _tournament_embed(guild, t_row, [], [])
-    event_note = ""
-    if hours_after > 0:
-        try:
-            vt = (C.now_cairo() + timedelta(hours=hours_after)).astimezone(timezone.utc)
-            evt = await guild.create_scheduled_event(
-                name=f"🏆 {title}"[:100], start_time=vt,
-                end_time=vt + timedelta(hours=2),
-                entity_type=discord.EntityType.external,
-                privacy_level=discord.PrivacyLevel.guild_only,
-                location=ch.jump_url,
-                reason="tournament")
-            event_note = (f"\n📅 [إيفنت ديسكورد اتعمل]({evt.url}) — "
-                          f"يبدأ {C.discord_ts_full(vt)}")
-        except Exception as ex:
-            event_note = f"\n⚠️ الإيفنت متعملش: {ex}"
-    if event_note:
-        e.description += event_note
-    tr_role = get_role(guild, C.TOURNAMENT_ROLE)
-    m = await ch.send(
-        content=tr_role.mention if tr_role else None,
-        embed=e, view=TournamentSignupView(),
-        allowed_mentions=discord.AllowedMentions(
-            everyone=False, users=False, roles=[tr_role] if tr_role else False))
-    _db.execute("UPDATE tournaments SET message_id=?, channel_id=? WHERE id=?",
-                (m.id, ch.id, tid))
-    _db.commit()
-    await interaction.followup.send(
-        f"✅ بطولة **{title}** اتعلقت في {ch.mention} — الأعضاء يسجلوا بالأزرار.",
-        ephemeral=True)
-
-
 # ── 5) تقييم البائعين بالنجوم (Vouch) ──
 class VouchStarsView(_SafeView):
     """اختيار عدد النجوم لتقييم البائع — ephemeral قصير."""
@@ -8068,40 +7915,6 @@ async def report_message(interaction: discord.Interaction, message: discord.Mess
         return await interaction.response.send_message(
             "الرسايل التلقائية بتاعة البوت مش محتاجة بلاغ.", ephemeral=True)
     await interaction.response.send_modal(ReportModal(message))
-
-
-# ── 7) التصويت اليومي (بول ديسكورد الأصلي بتوقيت مصر — بدون أي شبه قمار) ──
-@tasks.loop(minutes=15)
-async def daily_poll_task():
-    """بيبعت تصويت اليوم مرة واحدة — في الساعة المحددة بتوقيت مصر (Africa/Cairo)."""
-    now = C.now_cairo()
-    if now.hour != C.DAILY_POLL_HOUR:
-        return
-    if not hasattr(discord, "Poll"):
-        return
-    today = now.strftime("%Y-%m-%d")
-    for guild in bot.guilds:
-        try:
-            cfg = get_cfg(guild.id)
-            if cfg.get("last_poll") == today:
-                continue
-            ch = discord.utils.get(guild.text_channels, name=C.CH_CHAT)
-            if ch is None:
-                continue
-            q, answers = C.DAILY_POLLS[
-                int(now.strftime("%Y%m%d")) % len(C.DAILY_POLLS)]
-            poll = discord.Poll(question=q[:300], duration=timedelta(hours=24))
-            for text, emoji in answers[:10]:
-                poll.add_answer(text=text, emoji=emoji)
-            await ch.send(poll=poll)
-            cfg_update(guild.id, lambda d: d.__setitem__("last_poll", today))
-        except Exception as ex:
-            print(f"[daily-poll] {ex}")
-
-
-@daily_poll_task.before_loop
-async def _before_poll():
-    await bot.wait_until_ready()
 
 
 # ══════════════════════ أحداث البوت ══════════════════════
@@ -8295,12 +8108,12 @@ async def raidmode_cmd(interaction: discord.Interaction,
             "🔓 تم فك الطوارئ." if ok else "مفيش طوارئ شغّال.", ephemeral=True)
 
 
-@bot.tree.command(name="announce", description="إرسال إعلان رسمي + إيفنت ديسكورد اختياري")
+@bot.tree.command(name="announce", description="إرسال إعلان رسمي + إيفنت ديسكورد اختياري (للإدارة العليا)")
 @app_commands.guild_only()
 @app_commands.describe(
     text="نص الإعلان",
     event_time="وقت الإيفنت بصيغة 2026-12-05 21:00 (بتوقيت مصر — يظهر لكل عضو بتوقيت بلده)")
-@need_level(3)
+@need_level(4)
 async def announce_cmd(interaction: discord.Interaction, text: str,
                        event_time: str = None):
     guild = interaction.guild
@@ -9554,7 +9367,7 @@ async def stream_watch_task():
         rows = _db.execute(
             "SELECT guild_id, user_id, ch_live, ch_yt, followers_role_id, "
             "platforms, is_live, auto_live, live_platform, live_until, last_video_id "
-            "FROM streamers WHERE category_id IS NOT NULL "
+            "FROM streamers WHERE ch_live IS NOT NULL "
             "AND platforms IS NOT NULL AND platforms != '{}'").fetchall()
     except Exception as ex:
         print(f"[stream-watch] db: {ex}")
