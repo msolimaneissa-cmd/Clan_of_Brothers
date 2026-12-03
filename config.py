@@ -355,10 +355,74 @@ CAPS_MAX_RATIO = 0.72          # أكتر من72% حروف لاتينية كبي
 CAPS_MIN_LEN = 14
 EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
-# قنوات ساحة الألعاب الموحدة — جيمرز إنجليزي
+# قنوات ساحة الألعاب الموحدة — جيمرز إنجليزي + منظومة روومات الألعاب عند الطلب
+CH_GAME_PLAY = "🎮・play-ابدأ-اللعب"          # لوحة إنشاء روومات الألعاب + نفس آخر روم + استئذان
+CH_GAME_JOIN = "➕・join-to-play-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
 GAM_CHAT = "💬・gaming-chat-شات-الجيمرز"
 GAM_LFG = "🤝・lfg-دور-فريقك"
 GAM_CLIPS = "🎬・clips-لقطات-الجيمرز"
+
+# ── روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms — Voice + Built-in Chat) ──
+GAME_ROOM_EMPTY_GRACE = 60     # مهلة 60 ثانية بعد خروج آخر لاعب قبل الحذف التلقائي
+GAME_ROOM_ABANDON_LIFE = 90    # حذف الروم لو محدش دخلها خالص خلال 90 ثانية
+GAME_ROOM_COOLDOWN = 15        # ثواني بين كل إنشاء وآخر لنفس العضو
+GAME_ROOM_KNOCK_COOLDOWN = 45  # كولداون الاستئذان (Knock) ضد السبام
+GAME_ROOM_RENAME_WINDOW = 600  # نافذة حد ديسكورد لتغيير الأسماء (10 دقائق)
+GAME_ROOM_RENAME_MAX = 2       # أقصى تعديلين للاسم خلال 10 دقائق
+GAME_ROOM_MAX_PER_OWNER = 1    # روم واحدة نشطة لكل مالك
+GAME_ROOM_MAX_ACTIVE = 25      # أقصى عدد روومات ألعاب نشطة في السيرفر
+# (أيقونة، الاسم الإنجليزي، الوصف العربي، الحد الافتراضي [None=عدد سكواد اللعبة / 0=مفتوح]، مقفول افتراضيًا؟)
+GAME_ROOM_MODES = {
+    "general": ("🌐", "General", "عام — مفتوح للجميع", 0, False),
+    "squad":   ("⚔️", "Squad",   "سكواد — بعدد اللعبة", None, False),
+    "trio":    ("🔺", "Trio",    "تريو — 3 لاعبين", 3, False),
+    "duo":     ("✌️", "Duo",     "ديو — لاعبين فقط", 2, False),
+    "solo":    ("🧍", "Solo",    "سولو — لاعب واحد", 1, True),
+}
+GAME_ROOM_STATUS_PRESETS = [
+    ("🎯", "Ranked • محتاجين لاعبين"),
+    ("🔥", "Casual • الكل مرحّب"),
+    ("🔇", "Solo Focus • تركيز"),
+    ("🎙️", "Mic Required • مايك إجباري"),
+    ("🏆", "Scrims • تدريب"),
+]
+# أنشطة ديسكورد الجماعية داخل الفويس (آمنة تمامًا بدون أي ألعاب قمار)
+VOICE_ACTIVITIES = [
+    ("youtube", "📺", "YouTube Watch Together", 880218394199220334),
+    ("gartic",  "🎨", "Gartic Phone",           1007373802981822582),
+    ("chess",   "♟️", "Chess in the Park",      832012774040141894),
+    ("sketch",  "✏️", "Sketch Heads",           902271654783242291),
+    ("putt",    "⛳", "Putt Party",             945737671223967745),
+    ("letter",  "🔤", "Letter League",          879863686565621790),
+]
+# مطابقة أسماء الألعاب من نشاط ديسكورد (Presence) مع ألعاب السيرفر
+GAME_ACTIVITY_ALIASES = {
+    "valorant": ("🎯", "VALORANT"),
+    "pubg": ("🪖", "PUBG MOBILE"),
+    "pubg mobile": ("🪖", "PUBG MOBILE"),
+    "pubg: battlegrounds": ("🪖", "PUBG MOBILE"),
+    "call of duty": ("💣", "CALL OF DUTY"),
+    "warzone": ("💣", "CALL OF DUTY"),
+    "grand theft auto v": ("🚗", "GTA V"),
+    "gta v": ("🚗", "GTA V"),
+    "fivem": ("🚗", "GTA V"),
+    "ea sports fc": ("⚽", "EA SPORTS FC"),
+    "fc 24": ("⚽", "EA SPORTS FC"),
+    "fc 25": ("⚽", "EA SPORTS FC"),
+    "fc 26": ("⚽", "EA SPORTS FC"),
+    "fifa": ("⚽", "EA SPORTS FC"),
+    "fortnite": ("🛡️", "FORTNITE"),
+    "free fire": ("🔥", "FREE FIRE"),
+    "minecraft": ("⛏️", "MINECRAFT"),
+    "rocket league": ("🚀", "ROCKET LEAGUE"),
+    "league of legends": ("🐉", "LEAGUE OF LEGENDS"),
+    "counter-strike 2": ("🔫", "CS2"),
+    "counter-strike": ("🔫", "CS2"),
+    "cs2": ("🔫", "CS2"),
+    "apex legends": ("🦅", "APEX LEGENDS"),
+    "overwatch 2": ("🦾", "OVERWATCH 2"),
+    "roblox": ("🧱", "ROBLOX"),
+}
 # رومات أقسام الألعاب المنفصلة (لو فعّلت GAME_SECTIONS_SEPARATE)
 GCH_CHAT = "💬・chat"
 GCH_LFG = "🤝・lfg"
@@ -401,6 +465,8 @@ CHANNEL_SPECS = {
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا / Every punishment logged here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل / Joins, leaves, edits, deletes", 0),
     CH_ADMIN_VOICE: ("🔊 فويس الإدارة / Staff voice", 0),
+    CH_GAME_PLAY: ("🎮 اختار لعبتك والوضع (General / Squad / Trio / Duo / Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
+    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه | Auto-detect game & create voice room", 0),
     GAM_CHAT:    ("💬 شات الجيمرز العام — كل الألعاب في مكان واحد / All games, one chat", 3),
     GAM_LFG:     ("🤝 دور فريقك — اكتب /lfg واعمل بطاقة أو اكتب هنا / Looking for group", 5),
     GAM_CLIPS:   ("🎬 لقطات وفيديوهات فقط — Media only / نص فاضي يتمسح", 5),
@@ -698,6 +764,7 @@ HELP_SECTIONS = [
         ("/leaderboard", "لوحة الشرف (كل الأوقات/الشهر) | Top players"),
         ("/invites", "دعواتك وترتيب الدعاة | Your invites"),
         ("/myroom", "🎛️ لوحة تحكم رومك الذكية | Your smart room"),
+        ("/gameroom", "🎮 لوحة تحكم روم اللعبة الصوتي | Your active game room"),
         ("/help", "دليل الأوامر حسب رتبتك | Rank-aware help"),
         ("زر يمين على أي رسالة", "🚨 إبلاغ سري للإدارة | Right-click → Report"),
     ]),

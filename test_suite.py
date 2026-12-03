@@ -993,6 +993,84 @@ check("ops: docker-compose uses WAL-safe sqlite3 .backup instead of raw cp",
       "sqlite3 /data/clan_brothers.db" in _dc_txt and ".backup" in _dc_txt
       and "cp /data/clan_brothers.db" not in _dc_txt)
 
+# ─── 22. منظومة روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms) ───
+print("═══ 22) منظومة روومات الألعاب الذكية عند الطلب (5 أوضاع + 8 ميزات + 60ث) ═══")
+check("gamerooms: config channels CH_GAME_PLAY & CH_GAME_JOIN + specs",
+      C.CH_GAME_PLAY in C.CHANNEL_SPECS and C.CH_GAME_JOIN in C.CHANNEL_SPECS)
+check("gamerooms: 5 modes (general, squad, trio, duo, solo)",
+      set(C.GAME_ROOM_MODES.keys()) == {"general", "squad", "trio", "duo", "solo"}
+      and C.GAME_ROOM_EMPTY_GRACE == 60
+      and C.GAME_ROOM_RENAME_MAX == 2 and C.GAME_ROOM_RENAME_WINDOW == 600
+      and C.GAME_ROOM_KNOCK_COOLDOWN >= 30)
+check("gamerooms: mode limits accurate per game",
+      bot._gr_mode_limit("VALORANT", "general") == 0
+      and bot._gr_mode_limit("VALORANT", "squad") == 5
+      and bot._gr_mode_limit("PUBG MOBILE", "squad") == 4
+      and bot._gr_mode_limit("VALORANT", "trio") == 3
+      and bot._gr_mode_limit("VALORANT", "duo") == 2
+      and bot._gr_mode_limit("VALORANT", "solo") == 1)
+check("gamerooms: SQLite tables & indexes created",
+      {"game_rooms", "game_room_presets"}.issubset(
+          {r[0] for r in bot._db.execute("SELECT name FROM sqlite_master WHERE type='table'")})
+      and {"idx_game_rooms_guild", "idx_game_rooms_owner"}.issubset(_indexes))
+check("gamerooms: persistent views & cleanup task registered in setup_hook",
+      all(x in _hook_seg for x in (
+          "GameHubPanelView()", "GameRoomPanelView()",
+          "GameKnockApproveView()", "game_room_cleanup.start()")))
+check("gamerooms: wired in run_setup, run_fixperms, wipe, voice, presence, leave, ready",
+      "C.CH_GAME_PLAY" in setup_seg and "C.CH_GAME_JOIN" in setup_seg
+      and 'upsert_panel(\n                guild, game_play_ch, "game_hub"' in setup_seg
+      and "C.CH_GAME_PLAY" in fix_seg
+      and "game_rooms" in wipe_seg and "game_room_presets" in wipe_seg
+      and "handle_game_join_voice(" in src
+      and "game_voice_track(member, before, after)" in src
+      and "game_presence_track(before, after)" in src
+      and "game_owner_left_guild(member)" in src
+      and "game_rooms_reconcile(g)" in src)
+# اختبار حي لحد تغيير الاسم (مرتين فقط كل 10 دقائق)
+_test_cid = 88888881
+bot._GR_RENAME_TS.pop(_test_cid, None)
+_ok1, _ = bot._gr_can_rename(_test_cid)
+bot._gr_record_rename(_test_cid)
+_ok2, _ = bot._gr_can_rename(_test_cid)
+bot._gr_record_rename(_test_cid)
+_ok3, _w3 = bot._gr_can_rename(_test_cid)
+bot._GR_RENAME_TS.pop(_test_cid, None)
+check("gamerooms: rename rate limit enforces max 2 per 10 min",
+      _ok1 is True and _ok2 is True and _ok3 is False and _w3 > 0)
+# اختبار حي لحفظ واسترجاع Preset (نفس آخر روم)
+bot._gr_save_preset(999888, 777666, "VALORANT", "🎯", "duo", "🎯 Ranked")
+_pr = bot._gr_get_preset(999888, 777666)
+bot._db.execute("DELETE FROM game_room_presets WHERE guild_id=999888")
+bot._db.commit()
+check("gamerooms: saved preset persists & reloads cleanly",
+      _pr is not None and _pr["game"] == "VALORANT" and _pr["mode"] == "duo")
+# اختبار حي لاكتشاف اللعبة من Presence + مطابقة الأسماء
+check("gamerooms: game activity matching works",
+      bot._gr_match_game_name("VALORANT") == ("🎯", "VALORANT")
+      and bot._gr_match_game_name("Grand Theft Auto V") == ("🚗", "GTA V")
+      and bot._gr_match_game_name("EA SPORTS FC 25") == ("⚽", "EA SPORTS FC")
+      and bot._gr_match_game_name("Elden Ring") == ("🎮", "Elden Ring"))
+# اختبار أمان البلوك ضد الإدارة + عدم منح manage_channels/move/mute للمالك
+_gr_blk_seg = src[src.find("class GameBlockSelectView"):src.find("class GameTransferSelectView")]
+_gr_ow_seg = src[src.find("def _gr_build_overwrites"):src.find("async def _gr_apply_status")]
+check("gamerooms: block protects staff & owner gets no raw manage_channels/move/mute",
+      "staff_level(target) >= 2" in _gr_blk_seg
+      and "_is_exempt(guild, target)" in _gr_blk_seg
+      and "manage_channels=True" not in _gr_ow_seg[_gr_ow_seg.find("if owner:"):]
+      and "move_members=True" not in _gr_ow_seg[_gr_ow_seg.find("if owner:"):]
+      and "mute_members=True" not in _gr_ow_seg[_gr_ow_seg.find("if owner:"):])
+# اختبار أنشطة ديسكورد خالية من القمار + أمر /gameroom
+check("gamerooms: voice activities safe (no gambling) & /gameroom command exists",
+      all(k not in ("poker", "blackjack", "casino") for k, _, _, _ in C.VOICE_ACTIVITIES)
+      and len(C.VOICE_ACTIVITIES) >= 5
+      and "async def gameroom_cmd(" in src)
+# اختبار تنظيم لوحة التحكم (صفين فقط: 4 أزرار + قائمة منسدلة واحدة)
+_gr_panel_seg = src[src.find("class GameRoomPanelView"):src.find("class GameModeSwitchView")]
+check("gamerooms: clean 2-row control panel (4 buttons + 1 dropdown)",
+      _gr_panel_seg.count("@discord.ui.button(") == 4
+      and _gr_panel_seg.count("@discord.ui.select(") == 1)
+
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
 print(f"النتيجة: {len(PASSED)} ناجح ✅ | {len(FAILED)} فاشل ❌")
