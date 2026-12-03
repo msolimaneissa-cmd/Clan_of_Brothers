@@ -394,8 +394,8 @@ check("presence intent documented", "Presence" in open("README.md",
 
 
 print("═══ 17) إصلاحات النسخة النهائية ═══")
-check("fix: category order (protect on top)",
-      "enumerate(ordered)" in src and "reversed(ordered)" not in src)
+check("fix: category order (gateway on top via batched bulk order)",
+      "await _bulk_order_positions(guild, [ordered]" in src and "reversed(ordered)" not in src)
 check("fix: stats channel tracked by id", "stats_channel_id" in src)
 check("fix: stats counts online too", "متصلين" in src and 'str(m.status)' in src)
 check("fix: suggestion thread closes", 'getattr(interaction.message, "thread", None)' in src)
@@ -489,8 +489,8 @@ check("8 categories exact order (Streams right at top after Gateway & News)",
       and "البثوث" in C.CAT_STREAMS)
 check("old protect/tickets cats gone from config",
       not hasattr(C, "CAT_PROTECT") and not hasattr(C, "CAT_TICKETS"))
-check("category order via edit(position)",
-      "cat.edit(position=idx" in src and "cat.move(offset" not in src)
+check("category order via batched bulk_channel_update",
+      "bulk_channel_update(" in src and "cat.move(offset" not in src)
 check("trap at end of gateway", "trap at end of gateway" in setup_seg)
 check("trap no longer first in server",
       "trap.move(beginning=True)" not in src)
