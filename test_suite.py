@@ -889,7 +889,8 @@ check("sec: temp voice removes manage_channels & move_members + revokes old owne
       "manage_channels=True" not in _tv_join_seg
       and "move_members=True" not in _tv_join_seg
       and "manage_channels=True" not in _tv_claim_seg
-      and "new_ows.pop(old_owner, None)" in _tv_claim_seg)
+      and ("new_ows.pop(old_owner, None)" in _tv_claim_seg
+           or "_tv_sync_overwrites(ch" in _tv_claim_seg))
 _hub_seg = src[src.find("async def create_streamer_hub"):src.find("async def remove_streamer_hub")]
 check("sec: streamer hub category removes manage_channels",
       "manage_channels=True" not in _hub_seg)
@@ -1207,20 +1208,32 @@ _tv_idx = src.find("class TempVoiceNameModal")
 _tv_seg2 = src[max(0, _tv_idx - 2500):_tv_idx]
 check("zero-noise: TempVoice lets squad chat while blocking @everyone/TTS/Soundboard",
       "verified_ows(guild, send=True)" in _tv_seg2
-      and "mention_everyone=False" in _tv_seg2)
+      and ("mention_everyone=False" in _tv_seg2 or "_ZERO_NOISE_MEMBER_LOCK" in _tv_seg2))
 # 6) end_lockdown يحرس media_ows و clan_chat_ows و READONLY_CHANNELS
 _end_seg3 = src[src.find("async def _end_lockdown_inner"):src.find("class LockdownEndView")]
 check("zero-noise: end_lockdown preserves media_ows, clan_chat_ows & readonly rooms",
       "clan_chat_ows(guild)" in _end_seg3
       and "media_ows(guild)" in _end_seg3
       and "readonly_norms" in _end_seg3)
-# 7) فلتر الميديا يقبل روابط الصور/الفيديو الموثوقة فقط ويرفض الروابط الغريبة
-check("zero-noise: media filter allows trusted media URLs & rejects random spam links",
+# 7) فلتر الميديا يقبل دومينات الصور/الفيديو الموثوقة عبر hostname فقط ويرفض الروابط المشبوهة والمهربة
+check("zero-noise: media filter uses urlparse.hostname strictly & rejects spoofed/mixed links",
       bot._is_allowed_media_url("https://youtu.be/dQw4w9WgXcQ") is True
       and bot._is_allowed_media_url("https://clips.twitch.tv/Clip123") is True
-      and bot._is_allowed_media_url("https://example.com/pic.png") is True
-      and bot._is_allowed_media_url("https://random-spam-site.xyz/promo") is False
+      and bot._is_allowed_media_url("https://i.imgur.com/pic.png") is True
+      and bot._is_allowed_media_url("https://evil.xyz/youtube.com/watch?v=1") is False
+      and bot._is_allowed_media_url("https://evil.xyz/?ref=youtube.com") is False
+      and bot._is_allowed_media_url("https://evil.xyz/fake.png") is False
+      and bot._is_allowed_media_url("https://youtu.be/abc https://evil.xyz/spam") is False
       and bot._is_allowed_media_url("سلام عليكم يا شباب") is False)
+# 8) قفل use_external_apps و send_polls على الأعضاء العاديين + قفل شات الفويس عن اللي برّه عند القفل/الامتلاء
+check("zero-noise: external apps & polls locked + voice chat restricted when locked/solo/full",
+      "send_polls" not in C.EVERYONE_SAFE_PERMS
+      and "use_external_apps" not in C.EVERYONE_SAFE_PERMS
+      and bot._ZERO_NOISE_MEMBER_LOCK["use_external_apps"] is False
+      and bot._ZERO_NOISE_MEMBER_LOCK["send_polls"] is False
+      and "def _tv_build_overwrites(" in src
+      and "chat_restricted = is_closed or is_full" in src
+      and "chat_restricted = locked or is_full" in src)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)

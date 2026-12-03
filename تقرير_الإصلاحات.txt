@@ -417,7 +417,13 @@ Dockerfile + docker-compose.yml — الأفضل تحمّل الحزمة كام�
 • فتح الكتابة في شات الفويس المؤقت (TempVoice) لجميع أعضاء السكواد مع منع الإزعاج.
 • تقوية فك الطوارئ (end_lockdown) لحراسة media_ows و clan_chat_ows و READONLY_CHANNELS.
 • تشديد فلتر الميديا (handle_media_filter) ليسمح بالمرفقات وروابط الصور/الفيديو
-  الموثوقة فقط (YouTube/Twitch/Kick/TikTok/Medal/Imgur/Tenor/...) ويحذف أي رابط غريب.
+  الموثوقة فقط عبر فحص urlparse(url).hostname الحقيقي على كل الروابط بالرسالة
+  (منع وضع youtube.com جوه رابط مشبوه أو تهريب رابط سبام بجانب رابط موثوق).
+• قفل شات الفويس المؤقت (TempVoice) وروومات الألعاب (GameRooms) عن اللي برّه
+  الروم تلقائيًا وقت ما تكون مقفولة أو Solo أو مكتملة العدد (الكتابة للي جوه فقط).
+• قفل use_external_apps=False و send_polls=False على @everyone و Verified لمنع
+  استخدام التطبيقات الخارجية أو الاستطلاعات المزعجة في الشات العام.
+
 
 
 
