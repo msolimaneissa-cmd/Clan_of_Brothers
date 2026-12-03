@@ -5365,13 +5365,14 @@ async def smart_reconcile(guild: discord.Guild):
 # ══════════════════════ روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms) ══════════════════════
 # روم صوتي واحد بشاته المدمج مباشرة تحت قسم الألعاب (صفر زحمة تصنيفات):
 # • 5 أوضاع: General (مفتوح) • Squad (بعدد اللعبة) • Trio (3) • Duo (2) • Solo (1 خاص)
-# • حذف تلقائي بعد مهلة 60 ثانية من خروج آخر لاعب (يمسح الصوت والشات وكل الرسايل + كارت LFG)
+# • حذف تلقائي بعد مهلة 10 ثوانٍ من خروج آخر لاعب (يمسح الصوت والشات وكل الرسايل + كارت النداء)
 # • 8 ميزات ذكية: اكتشاف تلقائي للعبة + احترام حد 2/10د وتثبيت الاسم • استئذان Knock بكولداون
 #   • سماح/بلوك مع حماية الإدارة • حالة الفويس الحيّة • نقل الملكية التلقائي لأقدم لاعب
-#   • حفظ آخر روم (⚡ نفس آخر روم) • تبديل الوضع لحظيًا • نداء السكواد الذكي + أنشطة ديسكورد
+#   • حفظ آخر روم (⚡ نفس آخر روم) • تبديل الوضع لحظيًا • نداء السكواد الذكي بكولداون + أنشطة ديسكورد
 
 _GR_COOLDOWN: dict[tuple[int, int], float] = {}      # (guild_id, user_id) -> last_create_ts
 _GR_KNOCK_CD: dict[tuple[int, int], float] = {}      # (requester_id, channel_id) -> last_knock_ts
+_GR_CALL_CD: dict[tuple[int, int], float] = {}       # (guild_id, user_id) -> last_call_ts (كولداون 5 دقائق)
 _GR_RENAME_TS: dict[int, list[float]] = {}           # channel_id -> [rename_timestamps in 10m]
 _GR_JOIN_ORDER: dict[int, dict[int, float]] = {}     # channel_id -> {member_id: joined_ts}
 _GR_DELETING: set[int] = set()
@@ -5773,8 +5774,8 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         locked = C.GAME_ROOM_MODES[mode][4]
         status_text = (custom_status or "").strip() or _gr_default_status(game, mode, limit_n)
         ch_name = _gr_channel_name(emoji, game, mode)
-        cat = discord.utils.get(guild.categories, name=C.CAT_GAMING)
-        ows = _gr_build_overwrites(guild, owner.id, mode, locked, [], [])
+        cat = find_category(guild, C.CAT_GAMING)
+        ows = _gr_build_overwrites(guild, owner.id, mode, locked, [], [], limit_n=limit_n)
 
         try:
             vc = await guild.create_voice_channel(
@@ -5824,7 +5825,7 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         _USER_CREATE_INFLIGHT.discard(inflight_key)
 
 
-async def delete_game_room(room: dict, reason: str = "انتهت مهلة 60 ثانية"):
+async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ثوانٍ"):
     """حذف روم اللعبة الصوتي (مع شاته المدمج وكل رسايله + حذف كارت LFG تلقائيًا)."""
     cid = room["channel_id"]
     if cid in _GR_DELETING:
@@ -6071,9 +6072,9 @@ async def game_owner_left_guild(member: discord.Member):
             _gr_save(room)
 
 
-@tasks.loop(seconds=10)
+@tasks.loop(seconds=5)
 async def game_room_cleanup():
-    """تنظيف روومات الألعاب الفاضية بعد مهلة الـ 60 ثانية بالظبط (أو 90ث لو محدش دخلها)."""
+    """تنظيف روومات الألعاب الفاضية بعد مهلة الـ 10 ثوانٍ بالظبط (أو 90ث لو محدش دخلها)."""
     now = time.time()
     rows = _db.execute("SELECT channel_id FROM game_rooms").fetchall()
     for (cid,) in rows:
@@ -6474,15 +6475,82 @@ class GameRoomPanelView(_SafeView):
             f"🔄 اختار الوضع الجديد لروم **{room['emoji']} {room['game']}** (تبديل لحظي):",
             view=GameModeSwitchView(vc.id), ephemeral=True)
 
-    @discord.ui.button(label="💬 حالة الفويس", style=discord.ButtonStyle.success,
-                       custom_id="grp_status", row=0)
-    async def status_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="📣 نادي لاعبين", style=discord.ButtonStyle.success,
+                       custom_id="grp_call", row=0)
+    async def call_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         vc, room = await self._check_owner(interaction)
         if room is None:
             return
-        await interaction.response.send_message(
-            "💬 اختار حالة جاهزة أو اكتب حالة مخصصة تظهر على الروم الصوتي:",
-            view=GameStatusView(vc.id), ephemeral=True)
+        guild = interaction.guild
+        humans = _gr_humans(vc)
+        cap = room["limit_n"]
+        if room["locked"] or room["mode"] == "solo":
+            return await interaction.response.send_message(
+                "❌ الروم مقفولة أو Solo — افتحها الأول عشان تنادي لاعبين.", ephemeral=True)
+        if cap > 0 and len(humans) >= cap:
+            return await interaction.response.send_message(
+                f"✅ السكواد مكتمل بالفعل (`{len(humans)}/{cap}`)!", ephemeral=True)
+        now = time.time()
+        cd_key = (guild.id, interaction.user.id)
+        last = _GR_CALL_CD.get(cd_key, 0.0)
+        if now - last < C.GAME_ROOM_CALL_COOLDOWN and staff_level(interaction.user) < 3:
+            remain = int(C.GAME_ROOM_CALL_COOLDOWN - (now - last)) + 1
+            mins, secs = divmod(remain, 60)
+            wait_txt = f"{mins} دقيقة و {secs} ثانية" if mins else f"{secs} ثانية"
+            return await interaction.response.send_message(
+                f"⏳ كولداون نداء السكواد شغّال (كل {C.GAME_ROOM_CALL_COOLDOWN // 60} دقائق) — "
+                f"جرّب تاني بعد **{wait_txt}**.", ephemeral=True)
+
+        target_ch = find_text_channel(guild, C.GAM_CHAT)
+        if target_ch is None:
+            return await interaction.response.send_message(
+                f"❌ روم {C.GAM_CHAT} مش موجود — شغّل `/setup`.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+
+        # سياسة «صفر إزعاج»: منشن رتبة اللعبة المستهدفة فقط إن وُجدت (ولا @everyone ولا رتب عامة)
+        game_role = get_role(guild, C.game_role_name(room["emoji"], room["game"]))
+        allowed = discord.AllowedMentions(
+            everyone=False, users=False,
+            roles=[game_role] if game_role else False)
+
+        # حذف الكارت القديم لو موجود عشان ما تتكدسش الإعلانات لنفس الروم
+        if room["lfg_msg_id"] and room["lfg_channel_id"]:
+            old_ch = guild.get_channel(room["lfg_channel_id"])
+            if isinstance(old_ch, discord.TextChannel):
+                try:
+                    old_m = await old_ch.fetch_message(room["lfg_msg_id"])
+                    await old_m.delete()
+                except Exception:
+                    pass
+
+        m_icon, m_en, _, _, _ = _gr_mode_meta(room["mode"])
+        need = max(cap - len(humans), 0) if cap else 0
+        need_txt = f"محتاجين **+{need}**" if cap else "مفتوح للجميع"
+        names = "، ".join(m.display_name for m in humans[:10]) or interaction.user.display_name
+        e = discord.Embed(
+            title=f"📣 {room['emoji']} {C.beautify_en(room['game'])} ｜ {m_en} — {need_txt}"[:256],
+            description=(
+                f"👑 **القائد:** <@{room['owner_id']}>\n"
+                f"🔊 **ادخل مباشرة:** {vc.mention} (`{len(humans)}/{cap or '∞'}`)\n"
+                f"👥 **داخل الروم:** {names}\n"
+                + (f"💬 **الحالة:** `{room['status_text']}`\n" if room["status_text"] else "")
+                + "-# ✦ يتحدّث تلقائيًا ويُحذف فور إغلاق الروم • Auto-Updates & Auto-Cleans"),
+            color=0x2ECC71, timestamp=discord.utils.utcnow())
+        try:
+            sent = await target_ch.send(
+                content=game_role.mention if game_role else None,
+                embed=e, allowed_mentions=allowed)
+        except Exception as ex:
+            return await interaction.followup.send(f"❌ مقدرتش أنشر النداء: {ex}", ephemeral=True)
+
+        room["lfg_msg_id"] = sent.id
+        room["lfg_channel_id"] = target_ch.id
+        _gr_save(room)
+        _GR_CALL_CD[cd_key] = now
+        await interaction.followup.send(
+            f"📣 تم نشر نداء السكواد في {target_ch.mention}! "
+            f"(سيتحدّث تلقائيًا ويُحذف فور إغلاق الروم — النداء التالي بعد {C.GAME_ROOM_CALL_COOLDOWN // 60} دقائق).",
+            ephemeral=True)
 
     @discord.ui.button(label="🗑️ إغلاق", style=discord.ButtonStyle.danger,
                        custom_id="grp_delete", row=0)
@@ -9911,6 +9979,7 @@ def prune_memory_caches(now: float = None) -> int:
     for cache, ttl in (
         (_GR_COOLDOWN, max(C.GAME_ROOM_COOLDOWN * 4, 300)),
         (_GR_KNOCK_CD, max(C.GAME_ROOM_KNOCK_COOLDOWN * 4, 300)),
+        (_GR_CALL_CD, max(C.GAME_ROOM_CALL_COOLDOWN * 2, 600)),
     ):
         stale = [k for k, ts in list(cache.items()) if now - ts > ttl]
         for k in stale:
