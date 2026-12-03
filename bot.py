@@ -3040,15 +3040,59 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
     return ch
 
 
+async def _bulk_order_positions(guild: discord.Guild, groups: list, reason: str = "ترتيب القنوات والأقسام") -> int:
+    """يرتّب الأقسام والقنوات في طلب PATCH مجمّع واحد (bulk_channel_update) بدون أي 429 Rate Limit.
+    يفصل تلقائيًا بين الأقسام والقنوات النصية والصوتية داخل كل مجموعة لتفادي تضارب فهارس ديسكورد."""
+    payload = []
+    seen_ids = set()
+    for grp in groups:
+        valid = [c for c in grp if c is not None]
+        if not valid:
+            continue
+        # فصل الفئات (categories) عن القنوات النصية عن القنوات الصوتية لأن ديسكورد يرقّم كل نوع مستقلًا
+        buckets = [[], [], []]
+        for ch in valid:
+            if isinstance(ch, discord.CategoryChannel):
+                buckets[0].append(ch)
+            elif isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+                buckets[2].append(ch)
+            else:
+                buckets[1].append(ch)
+        for b in buckets:
+            if not b:
+                continue
+            # نتحقق هل الترتيب الفعلي مختلف قبل إضافته للـ payload
+            if all(ch.position == idx for idx, ch in enumerate(b)):
+                continue
+            for idx, ch in enumerate(b):
+                if ch.id not in seen_ids:
+                    payload.append({"id": ch.id, "position": idx})
+                    seen_ids.add(ch.id)
+    if not payload:
+        return 0
+    try:
+        await guild._state.http.bulk_channel_update(guild.id, payload, reason=reason)
+        return len(payload)
+    except Exception:
+        # fallback آمن لو فشل الطلب المجمّع
+        done = 0
+        for item in payload:
+            ch = guild.get_channel(item["id"])
+            if ch is not None:
+                try:
+                    await ch.edit(position=item["position"], reason=reason)
+                    done += 1
+                except Exception:
+                    pass
+        return done
+
+
 async def _order_channels(channels: list):
-    """يرتّب القنوات داخل القسم بدقة حسب التسلسل المطلوب (عند الاختلاف فقط)."""
+    """يرتّب القنوات داخل القسم بدقة في طلب مجمّع واحد بدون Rate Limit."""
     valid = [c for c in channels if c is not None]
-    for idx, ch in enumerate(valid):
-        try:
-            if ch.position != idx:
-                await ch.edit(position=idx, reason="/setup — ترتيب القنوات")
-        except Exception:
-            pass
+    if not valid:
+        return
+    await _bulk_order_positions(valid[0].guild, [valid], reason="/setup — ترتيب القنوات")
 
 
 async def ensure_voice(guild, cat, name, errors, overwrites=None):
@@ -3313,12 +3357,10 @@ async def run_setup(guild: discord.Guild, progress=None):
     for name, ows in cat_defs.items():
         cats[name] = await ensure_category(guild, name, ows, errors)
 
-    # ترتيب التصنيفات من فوق لتحت بالظبط زي MAIN_CATEGORIES
+    # ترتيب التصنيفات من فوق لتحت في طلب مجمّع واحد بدون Rate Limit
     try:
         ordered = [cats[n] for n in C.MAIN_CATEGORIES if cats.get(n)]
-        for idx, cat in enumerate(ordered):
-            if cat.position != idx:
-                await cat.edit(position=idx, reason="/setup — ترتيب الأقسام")
+        await _bulk_order_positions(guild, [ordered], reason="/setup — ترتيب الأقسام")
     except Exception:
         pass
 
@@ -8231,15 +8273,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
 
     cats = {nm: find_category(guild, nm) for nm in C.MAIN_CATEGORIES}
     ordered_cats = [cats[nm] for nm in C.MAIN_CATEGORIES if cats.get(nm) is not None]
-    for idx, cat in enumerate(ordered_cats):
-        try:
-            if cat.position != idx:
-                await cat.edit(position=idx, reason="/update — ترتيب الأقسام")
-                stats["cats_ordered"] += 1
-        except Exception:
-            pass
 
-    # 5) نقل شات الكلان السري إلى الساحة العامة (بدون مسح أي رسايل) + ترتيب القنوات داخل كل قسم
+    # 5) نقل شات الكلان السري إلى الساحة العامة (بدون مسح أي رسايل)
     gen_cat = cats.get(C.CAT_GENERAL)
     clan_ch = find_text_channel(guild, C.CH_CLAN_CHAT)
     if gen_cat is not None and clan_ch is not None and clan_ch.category_id != gen_cat.id:
@@ -8249,7 +8284,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception as ex:
             errors.append(f"نقل شات الكلان: {ex}")
 
-    # ترتيب القنوات في كل قسم
+    # ترتيب الأقسام الـ 8 وكل القنوات داخلها في طلب PATCH مجمّع واحد (صفر 429 Rate Limit)
     gw_cat = cats.get(C.CAT_GATEWAY)
     news_cat = cats.get(C.CAT_NEWS)
     str_cat = cats.get(C.CAT_STREAMS)
@@ -8264,6 +8299,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                         if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
 
     order_plan = [
+        ordered_cats,
         [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
         [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
         [find_text_channel(guild, n, cat=str_cat) for n in C.STREAM_PLATFORM_CHANNELS] if str_cat else [],
@@ -8279,11 +8315,9 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         ([find_text_channel(guild, n, cat=ops_cat) for n in (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
          + [find_voice_channel(guild, C.CH_ADMIN_VOICE, cat=ops_cat)]) if ops_cat else [],
     ]
-    for grp in order_plan:
-        valid = [c for c in grp if c is not None]
-        if valid:
-            await _order_channels(valid)
-            stats["channels_ordered"] += len(valid)
+    moved = await _bulk_order_positions(guild, order_plan, reason="/update — ترتيب الأقسام والقنوات دفعة واحدة")
+    stats["cats_ordered"] = len(ordered_cats)
+    stats["channels_ordered"] = moved
 
     # 6) تحديث رسالة المصيدة المثبّتة ولوحة الرتب في مكانها (بدون مسح رسايل الأعضاء)
     trap_ch = find_text_channel(guild, C.CH_TRAP)

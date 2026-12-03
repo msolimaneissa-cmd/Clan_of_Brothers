@@ -1286,6 +1286,8 @@ check("owner-and-bots: BOTS_ROLE auto-assigned & OWNER_IDS 542790662609698846 ha
 check("live-update: /update command upgrades roles/categories/channels/bots/panels in-place",
       'name="update"' in src
       and "async def run_live_update(" in src
+      and "bulk_channel_update(" in src
+      and "await _bulk_order_positions(" in src[src.find("async def run_live_update"):src.find("async def update_cmd")]
       and "LEGACY_ROLE_RENAMES" in src[src.find("async def run_live_update"):src.find("async def update_cmd")]
       and "C.BOTS_ROLE" in src[src.find("async def run_live_update"):src.find("async def update_cmd")]
       and "C.CH_CLAN_CHAT" in src[src.find("async def run_live_update"):src.find("async def update_cmd")])
