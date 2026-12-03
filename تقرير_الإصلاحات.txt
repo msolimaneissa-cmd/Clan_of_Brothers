@@ -366,6 +366,18 @@ Dockerfile + docker-compose.yml — الأفضل تحمّل الحزمة كام�
   وتثبيته تلقائيًا بأسلوب ديسكورد الاحترافي (### • **Bold** • > • -# • خط مضلّع).
 • التحقق: 391 اختبار ناجح (شامل قسم 23) + محاكاة حية 100% + pyflakes نظيف.
 
+── لمسات جمالية وتنسيق إنجليزي احترافي (Proper Title Case + Bold Unicode) ──
+• تجميل أسماء كل القنوات والرتب والأقسام بحروف Bold Sans Unicode بأول حرف
+  كبير حقيقي كما في الواقع (YouTube / TikTok / Facebook / Kick / Twitch /
+  General-Chat / Rules / Verify / AFK / Manage-Rooms / Founder / Head Admin)
+  بحيث يحافظ ديسكورد على الحروف الكبيرة حتى داخل القنوات النصية!
+• تحويل أسماء الألعاب لكتابتها الواقعية الرسمية (Valorant / PUBG Mobile /
+  Call of Duty / GTA V / EA Sports FC / Fortnite / Free Fire / Minecraft /
+  Rocket League / League of Legends).
+• تجميل تلقائي لأي اسم روم أو محتوى إنجليزي تكتبه الإدارة في لوحة إدارة
+  الرومات عبر proper_english_case / beautify_en / beautify_channel_name.
+
+
 
 
 

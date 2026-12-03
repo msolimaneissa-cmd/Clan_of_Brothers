@@ -318,52 +318,52 @@ async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNIS
 
 def roles_panel_embeds():
     e1 = discord.Embed(
-        title="🌍 الجنسيات | 𝗡𝗔𝗧𝗜𝗢𝗡𝗦",
+        title="🌍 الجنسيات ｜ 𝗡𝗮𝘁𝗶𝗼𝗻𝘀",
         description=(
             "### 🏳️ **اختر دولتك من القائمة تحت**\n"
             "> 🏴 **عربي؟** اختر من القائمة العربية.\n"
             "> 🌐 **أجنبي أو دول أخرى؟** اختر من القائمة العالمية أو **"
             f"{C.INTERNATIONAL_ROLE}**.\n"
-            f"-# Nations panel • اختر جنسيتك لتظهر بجانب اسمك"),
+            "-# ✦ Nations Panel • Pick Your Country To Display Your Flag"),
         color=0x3498DB)
     e2 = discord.Embed(
-        title="🎮 نوع العضو والتقديمات | 𝗚𝗔𝗠𝗘𝗥 & 𝗔𝗣𝗣𝗟𝗜𝗖𝗔𝗧𝗜𝗢𝗡𝗦",
+        title="🎮 نوع العضو والتقديمات ｜ 𝗚𝗮𝗺𝗲𝗿 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
         description=(
             "### ✦ **الرتب المنظمة — بدون فوضى**\n"
             f"> 🎮 **{C.GAMER_ROLE}** — اضغط الزر تحت لأخذها أو إزالتها في أي وقت.\n"
             f"> 📺 **{C.STREAMER_ROLE}** — **تُمنح يدويًا بعد المراجعة فقط** (اضغط زر التقديم).\n"
             f"> 🌸 **{C.PRINCESS_ROLE}** — **تُمنح يدويًا بعد التقديم والتأكد فقط** (اضغط زر التقديم).\n"
             "> 🔐 **رتب الإدارة والمسؤولين** — تُمنح يدويًا من المؤسس فقط.\n"
-            "-# Controlled Roles • كل الرتب الخاصة بيد الإدارة فقط لمنع أي عبث"),
+            "-# ✦ Controlled Roles • Special & Staff Roles Are Granted Manually Only"),
         color=0x5865F2)
     e3 = discord.Embed(
-        title="📺 متابعة الستريمرز والتنبيهات | 𝗦𝗧𝗥𝗘𝗔𝗠𝗘𝗥𝗦 & 𝗔𝗟𝗘𝗥𝗧𝗦",
+        title="📺 متابعة الستريمرز والتنبيهات ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀 & 𝗔𝗹𝗲𝗿𝘁𝘀",
         description=(
             "### 🔔 **خصّص إشعاراتك بضغطة**\n"
             "> 📺 تابع الستريمر المفضل عندك ليصلك تنبيه فور دخوله بث مباشر.\n"
             "> 📢 أزرار التنبيهات تحت: **الأخبار • البطولات • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
-            "-# Streamers & Alerts • اضغط مرة للاشتراك ومرة للإلغاء"),
+            "-# ✦ Streamers & Alerts • Click Once To Subscribe, Again To Unsubscribe"),
         color=0xE74C3C)
     return [e1, e2, e3]
 
 
 def ticket_panel_embed():
     return discord.Embed(
-        title="🎫 الدعم والتقديمات والصفقات | 𝗦𝗨𝗣𝗣𝗢𝗥𝗧 & 𝗔𝗣𝗣𝗟𝗜𝗖𝗔𝗧𝗜𝗢𝗡𝗦",
+        title="🎫 الدعم والتقديمات والصفقات ｜ 𝗦𝘂𝗽𝗽𝗼𝗿𝘁 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
         description=(
             "### ✦ **اختر نوع التذكرة المطلوبة**\n"
-            "> 🛠️ **دعم فني** — أي مشكلة أو استفسار | `Support`\n"
-            "> 📺 **تقديم ستريمر** — قدّم قنواتك للمراجعة ومنح الرتبة يدويًا | `Streamer App`\n"
-            "> 🌸 **تقديم رتبة بنات (Girls)** — تذكرة خاصة مع الإدارة لمنح الرتبة يدويًا | `Girls App`\n"
-            "> 🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة | `Deal Ticket`\n"
-            "> ⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة | `Appeal`\n"
-            "-# All special roles are reviewed & granted manually by staff"),
+            "> 🛠️ **دعم فني** — أي مشكلة أو استفسار ｜ `Support`\n"
+            "> 📺 **تقديم ستريمر** — قدّم قنواتك للمراجعة ومنح الرتبة يدويًا ｜ `Streamer Application`\n"
+            "> 🌸 **تقديم رتبة بنات (`Girls`)** — تذكرة خاصة مع الإدارة لمنح الرتبة يدويًا ｜ `Girls Application`\n"
+            "> 🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة ｜ `Deal Ticket`\n"
+            "> ⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة ｜ `Punishment Appeal`\n"
+            "-# ✦ All Special Roles Are Reviewed & Granted Manually By Staff"),
         color=0xE74C3C)
 
 
 def shop_panel_embed():
     return discord.Embed(
-        title="🛒 سوق الخدمات — حماية مزدوجة | 𝗗𝗨𝗔𝗟-𝗣𝗥𝗢𝗧𝗘𝗖𝗧𝗘𝗗 𝗠𝗔𝗥𝗞𝗘𝗧",
+        title="🛒 سوق الخدمات — حماية مزدوجة ｜ 𝗗𝘂𝗮𝗹-𝗣𝗿𝗼𝘁𝗲𝗰𝘁𝗲𝗱 𝗠𝗮𝗿𝗸𝗲𝘁",
         description=(
             "### 🛡️ **حماية المتجر المزدوجة**\n"
             f"> 1️⃣ **المستوى `{C.SHOP_MIN_LEVEL}+` فقط** — عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى "
@@ -371,7 +371,7 @@ def shop_panel_embed():
             "> 2️⃣ **تذكرة صفقة إلزامية** — اضغط **🤝 تذكرة صفقة** على أي خدمة لفتح روم صفقة خاصة "
             "مع البائع بإشراف الإدارة وحفظ السجل كاملًا.\n"
             "> 🚫 أي خدمة مخالفة أو نصب = **حظر دائم**.\n"
-            "-# Level 5+ & Deal Tickets only • Scam = permanent ban"),
+            "-# ✦ Level 5+ & Deal Tickets Only • Scam = Permanent Ban"),
         color=0x2ECC71)
 
 
@@ -5020,19 +5020,20 @@ def _gr_channel_name(emoji: str, game: str, mode: str) -> str:
     m_ar_short = _GR_MODE_AR_SHORT.get(mode, "عام")
     if game == "General":
         if mode == "general":
-            return f"{m_icon}・لعب-عام｜General"[:100]
-        return f"{m_icon}・عام｜{m_ar_short} {m_en}"[:100]
-    return f"{emoji}・{game}｜{m_ar_short} {m_en}"[:100]
+            return f"{m_icon}・لعب عام ｜ {C.beautify_en('General')}"[:100]
+        return f"{m_icon}・عام ｜ {m_ar_short} {C.beautify_en(m_en)}"[:100]
+    return f"{emoji}・{C.beautify_en(game)} ｜ {m_ar_short} {C.beautify_en(m_en)}"[:100]
 
 
 def _gr_default_status(game: str, mode: str, limit_n: int) -> str:
     m_icon, m_en, _, _, _ = _gr_mode_meta(mode)
     m_ar_short = _GR_MODE_AR_SHORT.get(mode, "عام")
+    g_clean = C.proper_english_case(game)
     if mode == "solo":
-        return f"🧍 سولو Solo • {game}"
+        return f"🧍 سولو Solo • {g_clean}"
     if mode == "general":
-        return f"🌐 عام General • الكل مرحّب | {game}"
-    return f"{m_icon} {m_ar_short} {m_en} ({limit_n} لاعبين) • {game}"
+        return f"🌐 عام General • الكل مرحّب ｜ {g_clean}"
+    return f"{m_icon} {m_ar_short} {m_en} ({limit_n} لاعبين) • {g_clean}"
 
 
 def _gr_can_rename(channel_id: int) -> tuple[bool, int]:
@@ -5151,21 +5152,21 @@ async def _gr_apply_status(vc: discord.VoiceChannel, status_text: str):
 
 
 def game_hub_panel_embed() -> discord.Embed:
-    """لوحة مدخل ساحة الألعاب (🎮・play-ابدأ-اللعب) — نضيفة ومصمّمة بإبداعات ديسكورد."""
+    """لوحة مدخل ساحة الألعاب (🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب) — نضيفة ومصمّمة بإبداعات ديسكورد."""
     e = discord.Embed(
-        title="🎮 ساحة الألعاب الذكية | 𝗢𝗡-𝗗𝗘𝗠𝗔𝗡𝗗 𝗚𝗔𝗠𝗘 𝗥𝗢𝗢𝗠𝗦",
+        title="🎮 ساحة الألعاب الذكية ｜ 𝗢𝗻-𝗗𝗲𝗺𝗮𝗻𝗱 𝗚𝗮𝗺𝗲 𝗥𝗼𝗼𝗺𝘀",
         description=(
             "### ✦ **افتح رومك في ثانية واستنّى صحابك يدخلوا عليك**\n"
             f"> اضغط الزر تحت أو ادخل **`{C.CH_GAME_JOIN}`** مباشرة:\n"
-            "• 🌐 **عام (`General`)** — مفتوحة للجميع بلا حدود\n"
-            "• ⚔️ **سكواد (`Squad`)** — على عدد سكواد اللعبة تلقائيًا\n"
-            "• 🔺 **تريو (`3`)** • ✌️ **ديو (`2`)** • 🧍 **سولو (`1 خاص`)**\n"
-            "• 🤖 **اكتشاف تلقائي للعبة:** الفويس يتسمّى باللعبة اللي فاتحها\n"
-            "• 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
-            f"• 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
-            f"-# Pick your game & mode or join {C.CH_GAME_JOIN} • Auto-deletes {C.GAME_ROOM_EMPTY_GRACE}s after everyone leaves"),
+            "◈ 🌐 **عام (`General`)** — مفتوحة للجميع بلا حدود\n"
+            "◈ ⚔️ **سكواد (`Squad`)** — على عدد سكواد اللعبة تلقائيًا\n"
+            "◈ 🔺 **تريو (`Trio - 3`)** • ✌️ **ديو (`Duo - 2`)** • 🧍 **سولو (`Solo - 1`)**\n"
+            "◈ 🤖 **اكتشاف تلقائي للعبة:** الفويس يتسمّى باللعبة اللي فاتحها\n"
+            "◈ 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
+            f"◈ 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
+            f"-# ✦ Pick Your Game & Mode Or Join {C.CH_GAME_JOIN} • Auto-Deletes {C.GAME_ROOM_EMPTY_GRACE}s After Everyone Leaves"),
         color=0x5865F2, timestamp=discord.utils.utcnow())
-    e.set_footer(text="🎮 إنشاء جديد • ⚡ نفس آخر روم بضغطة • 🔔 استئذان للدخول")
+    e.set_footer(text="✦ 🎮 إنشاء جديد • ⚡ نفس آخر روم بضغطة • 🔔 استئذان للدخول")
     return e
 
 
@@ -6703,14 +6704,14 @@ async def daily_cmd(interaction: discord.Interaction):
 # ══════════════════════ لوحة إدارة الرومات الذكية (إنشاء + تعديل + تنسيق محتوى) ══════════════════════
 def admin_rooms_panel_embed() -> discord.Embed:
     return discord.Embed(
-        title="🛠️ لوحة إدارة الرومات | 𝗦𝗧𝗔𝗙𝗙 𝗥𝗢𝗢𝗠 𝗠𝗔𝗡𝗔𝗚𝗘𝗥",
+        title="🛠️ لوحة إدارة الرومات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗥𝗼𝗼𝗺 𝗠𝗮𝗻𝗮𝗴𝗲𝗿",
         description=(
             "### ✦ **تحكّم كامل في رومات السيرفر بضغطة زر**\n"
-            "> ➕ **إنشاء روم جديدة:** اختار القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
-            "والبوت ينسّقها لك تلقائيًا بكل إبداعات تنسيق ديسكورد (`###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!\n"
+            "> ➕ **إنشاء روم جديدة:** اختر القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
+            "والبوت يجمّل الاسم تلقائيًا (أول حرف كبير مضلّع + تنسيقات ديسكورد `###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!\n"
             "> ✏️ **تعديل روم / محتوى:** غيّر الاسم أو الوصف، انشر/حدّث رسالة منسّقة ومثبتة، أو اقفل/افتح الكتابة ووضع الصور والفيديو.\n"
             "> 🗑️ **حذف روم:** حذف آمن مع خطوة تأكيد وتسجيل فوري في سجل السيرفر.\n"
-            "-# Staff Level 3+ only • يمكنك أيضًا فتح هذه اللوحة من أي مكان بأمر /managerooms"),
+            "-# ✦ Staff Level 3+ Only • Auto-Beautifies English Names & Discord Formatting"),
         color=0x5865F2, timestamp=discord.utils.utcnow())
 
 
@@ -6770,8 +6771,9 @@ class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة �
         cat = guild.get_channel(self.category_id)
         if not isinstance(cat, discord.CategoryChannel):
             cat = None
-        name = str(self.room_name.value).strip()[:95]
-        topic = str(self.room_topic.value or "").strip()[:250]
+        name = C.beautify_channel_name(
+            str(self.room_name.value), is_voice=(self.room_kind == "voice"))
+        topic = C.proper_english_case(str(self.room_topic.value or "").strip())[:250]
         c_title = str(self.content_title.value or "").strip()
         c_body = str(self.content_body.value or "").strip()
         color_int = _parse_color_input(self.color_key, 0x5865F2)
@@ -6906,9 +6908,10 @@ class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف ال
         if ch is None:
             return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
-        edits = {"name": str(self.new_name.value).strip()[:95]}
+        is_v = isinstance(ch, discord.VoiceChannel)
+        edits = {"name": C.beautify_channel_name(str(self.new_name.value), is_voice=is_v)}
         if isinstance(ch, discord.TextChannel):
-            edits["topic"] = str(self.new_topic.value or "").strip()[:250]
+            edits["topic"] = C.proper_english_case(str(self.new_topic.value or "").strip())[:250]
         try:
             await ch.edit(**edits, reason=f"AdminRoomManager edit by {interaction.user}")
             await interaction.followup.send(f"✅ تم تحديث {ch.mention}!", ephemeral=True)
@@ -8396,12 +8399,12 @@ async def live_cmd(interaction: discord.Interaction,
     fr = interaction.guild.get_role(fr_role) if fr_role else None
     safe_url = url.strip() if (url and url.strip().startswith(("http://", "https://"))) else None
     e = discord.Embed(
-        title=f"{p_em} مباشر الآن — {C.to_bold_unicode(p_nm)} | 𝗟𝗜𝗩𝗘 𝗡𝗢𝗪",
+        title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
         description=(
             f"### 🎬 **{member.display_name}** دخل لايف على **{p_nm}**!\n"
             f"{('> ' + fr.mention + chr(10)) if fr else ''}"
-            + (f"> ▶️ [اضغط هنا لمشاهدة البث]({safe_url})\n" if safe_url else "")
-            + "-# Come hang out • يلا نشوف اللعب!"),
+            + (f"> ▶️ [**اضغط هنا لمشاهدة البث**]({safe_url})\n" if safe_url else "")
+            + f"-# ✦ {p_nm} Live • Come Hang Out!"),
         color=p_col, timestamp=discord.utils.utcnow())
     e.set_thumbnail(url=member.display_avatar.url)
     btns = discord.ui.View(timeout=None)
@@ -8756,7 +8759,7 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
     emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
     plat_color = C.PLATFORM_COLORS.get(plat, 0xFF0000)
     e = discord.Embed(
-        title=f"{emoji} مباشر الآن — {C.to_bold_unicode(name)} | 𝗟𝗜𝗩𝗘 𝗡𝗢𝗪",
+        title=f"{emoji} مباشر الآن — {C.beautify_en(name)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
         color=plat_color, timestamp=discord.utils.utcnow())
     e.description = (
         f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
@@ -8766,14 +8769,14 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
         e.description += f"\n> 👥 المشاهدون الآن: **`{viewers:,}`**"
     if probe.get("url"):
         e.description += f"\n> ▶️ اتفرج دلوقتي: [**افتح البث على {name}**]({probe['url']})"
-    e.description += f"\n-# {name} Live • كشف تلقائي مجاني"
+    e.description += f"\n-# ✦ {name} Live • Auto-Detected Free Alert"
     if member:
         e.set_author(name=member.display_name,
                      icon_url=member.display_avatar.url)
     if plat == "youtube" and probe.get("video_id"):
         e.set_thumbnail(
             url=f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg")
-    e.set_footer(text=f"بث {name} — رتبة المتابعين اتنبهت | Auto-detected")
+    e.set_footer(text=f"✦ بث {name} — رتبة المتابعين اتنبهت ｜ Auto-Detected")
     fr = guild.get_role(fr_id) if fr_id else None
     # إشعار عام في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
     try:
@@ -8782,16 +8785,16 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
             discord.utils.get(guild.text_channels, name=C.CH_SERVER_STREAMS)
         if pub is not None and pub.id != ch.id and probe.get("url"):
             pe = discord.Embed(
-                title=f"{emoji} {(member.display_name if member else 'ستريمر من السيرفر')} مباشر على {C.to_bold_unicode(name)}!",
+                title=f"{emoji} {(member.display_name if member else 'ستريمر من السيرفر')} مباشر على {C.beautify_en(name)}!",
                 description=(
                     f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
-                    f"> ▶️ البث شغال على **{name}** — ادخله من الزر تحت.\n"
-                    "-# Live now • Watch via the button below"),
+                    f"> ▶️ البث شغال الآن على **{name}** — ادخله من الزر تحت.\n"
+                    f"-# ✦ {name} Live Now • Watch Via The Button Below"),
                 color=plat_color, timestamp=discord.utils.utcnow())
             if member:
                 pe.set_thumbnail(url=member.display_avatar.url)
             btns = discord.ui.View(timeout=None)
-            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {name} | Watch now",
+            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {name} ｜ Watch Now",
                                             url=probe["url"]))
             await pub.send(embed=pe, view=btns)
     except Exception:

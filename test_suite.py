@@ -209,7 +209,7 @@ check("harden in run_setup", src[src.find("async def run_setup"):
       .count("harden_guild") >= 1)
 fix_i = src.find("async def run_fixperms")
 check("harden in run_fixperms", "harden_guild" in src[fix_i:fix_i + 6000])
-check("trap channel const", "dont-type" in C.CH_TRAP)
+check("trap channel const", "𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲" in C.CH_TRAP or "dont-type" in C.CH_TRAP.lower())
 check("join raid → lockdown", "async def handle_join_raid" in src
       and src[src.find("async def handle_join_raid"):
               src.find("async def handle_join_raid") + 2400]
@@ -684,7 +684,7 @@ check("poll presets safe (no gambling)",
 check("live notify to server streams",
       "CH_SERVER_STREAMS" in src[src.find("async def _post_live"):
                                  src.find("async def _post_off")]
-      and "Watch now" in src)
+      and "Watch Now" in src)
 check("intro xp handler wired",
       "async def handle_intro_xp" in src
       and "await handle_intro_xp(message, member)" in src)
@@ -1046,11 +1046,11 @@ bot._db.execute("DELETE FROM game_room_presets WHERE guild_id=999888")
 bot._db.commit()
 check("gamerooms: saved preset persists & reloads cleanly",
       _pr is not None and _pr["game"] == "VALORANT" and _pr["mode"] == "duo")
-# اختبار حي لاكتشاف اللعبة من Presence + مطابقة الأسماء
+# اختبار حي لاكتشاف اللعبة من Presence + مطابقة الأسماء الواقعية
 check("gamerooms: game activity matching works",
-      bot._gr_match_game_name("VALORANT") == ("🎯", "VALORANT")
+      bot._gr_match_game_name("VALORANT") == ("🎯", "Valorant")
       and bot._gr_match_game_name("Grand Theft Auto V") == ("🚗", "GTA V")
-      and bot._gr_match_game_name("EA SPORTS FC 25") == ("⚽", "EA SPORTS FC")
+      and bot._gr_match_game_name("EA SPORTS FC 25") == ("⚽", "EA Sports FC")
       and bot._gr_match_game_name("Elden Ring") == ("🎮", "Elden Ring"))
 # اختبار أمان البلوك ضد الإدارة + عدم منح manage_channels/move/mute للمالك
 _gr_blk_seg = src[src.find("class GameBlockSelectView"):src.find("class GameTransferSelectView")]
@@ -1123,6 +1123,13 @@ check("formatting: to_bold_unicode & format_discord_showcase produce rich Discor
       and _sc.color.value == 0xFF0000
       and "-#" in _sc.description and "> **" in _sc.description
       and all("𝗚" in C.CAT_GAMING and "𝗦" in C.CAT_OPS for _ in (0,)))
+check("formatting: proper English capitalization & beautified bold channel names",
+      C.proper_english_case("youtube & tiktok & general chat") == "YouTube & TikTok & General Chat"
+      and C.beautify_channel_name("valorant news") == "𝗩𝗮𝗹𝗼𝗿𝗮𝗻𝘁-𝗡𝗲𝘄𝘀"
+      and "𝗬𝗼𝘂𝗧𝘂𝗯𝗲" in C.CH_STREAM_YOUTUBE
+      and "𝗧𝗶𝗸𝗧𝗼𝗸" in C.CH_STREAM_TIKTOK
+      and "𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁" in C.CH_CHAT
+      and "𝗙𝗼𝘂𝗻𝗱𝗲𝗿" in C.FOUNDER_ROLE)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)

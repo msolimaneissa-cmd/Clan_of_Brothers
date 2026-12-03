@@ -86,12 +86,12 @@ def discord_ts_full(dt_or_ts) -> str:
     return f"{discord_ts(dt_or_ts, 'F')} ({discord_ts(dt_or_ts, 'R')})"
 
 # ══════════════════════ الرتب ══════════════════════
-# ── الأسماء: emoji + عربي │ إنجليزي — كل رتبة بتحكي عن أصحابها ──
-FOUNDER_ROLE = "👑・المؤسس｜Founder"
-CO_FOUNDER_ROLE = "⚜️・شريك التأسيس｜Co-Founder"
-HEAD_ADMIN_ROLE = "🛡️・رئيس الإدارة｜Head Admin"
-MODERATOR_ROLE = "⚖️・المشرف｜Moderator"
-SUPPORT_ROLE = "🎧・الدعم｜Support"
+# ── الأسماء: emoji + عربي ｜ إنجليزي مضلّع سميك بأول حرف كبير زي الواقع ──
+FOUNDER_ROLE = "👑・المؤسس｜𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
+CO_FOUNDER_ROLE = "⚜️・شريك التأسيس｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
+HEAD_ADMIN_ROLE = "🛡️・رئيس الإدارة｜𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻"
+MODERATOR_ROLE = "⚖️・المشرف｜𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿"
+SUPPORT_ROLE = "🎧・الدعم｜𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 
 CLAN_ROLE = "⚔️・محارب الكلان｜𝗖𝗹𝗮𝗻 𝗪𝗮𝗿𝗿𝗶𝗼𝗿"
 VIP_ROLE = "💎・نخبة السيرفر｜𝗘𝗹𝗶𝘁𝗲"
@@ -225,18 +225,18 @@ def nation_role_name(emoji, country):
 
 ALL_NATION_NAMES = [nation_role_name(e, c) for e, c in ARAB_NATIONS + FOREIGN_NATIONS]
 
-# ══════════════════════ الألعاب (10) — مصطلحات الجيمرز إنجليزي ══════════════════════
+# ══════════════════════ الألعاب (10) — بأسمائها الواقعية الرسمية ══════════════════════
 GAMES = [
-    ("🎯", "VALORANT"),
-    ("🪖", "PUBG MOBILE"),
-    ("💣", "CALL OF DUTY"),
+    ("🎯", "Valorant"),
+    ("🪖", "PUBG Mobile"),
+    ("💣", "Call of Duty"),
     ("🚗", "GTA V"),
-    ("⚽", "EA SPORTS FC"),
-    ("🛡️", "FORTNITE"),
-    ("🔥", "FREE FIRE"),
-    ("⛏️", "MINECRAFT"),
-    ("🚀", "ROCKET LEAGUE"),
-    ("🐉", "LEAGUE OF LEGENDS"),
+    ("⚽", "EA Sports FC"),
+    ("🛡️", "Fortnite"),
+    ("🔥", "Free Fire"),
+    ("⛏️", "Minecraft"),
+    ("🚀", "Rocket League"),
+    ("🐉", "League of Legends"),
 ]
 
 def game_role_name(emoji, name):
@@ -244,70 +244,69 @@ def game_role_name(emoji, name):
 
 GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 
-# ══════════════════════ التصنيفات والرومات — عناوين مضلّعة 𝗔𝗥｜𝗘𝗡 ══════════════════════
+# ══════════════════════ التصنيفات والرومات — عناوين مضلّعة 𝗔𝗥｜𝗘𝗡 بأول حرف كبير ══════════════════════
 # ترتيب السيرفر من فوق لتحت:
 # البوابة ← الأخبار والإنجازات ← الساحة العامة ← الصوت والروومات
 # ← ساحة الألعاب ← الكلان والبثوث ← السوق والدعم ← غرفة العمليات
-CAT_GATEWAY = "🚪 ┇ البوابة ｜ 𝗚𝗔𝗧𝗘𝗪𝗔𝗬"
-CAT_NEWS = "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗘𝗪𝗦"
-CAT_GENERAL = "💬 ┇ الساحة العامة ｜ 𝗚𝗘𝗡𝗘𝗥𝗔𝗟"
-CAT_VOICE = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗢𝗜𝗖𝗘 𝗭𝗢𝗡𝗘"
-CAT_GAMING = "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗔𝗠𝗜𝗡𝗚 𝗛𝗨𝗕"
-CAT_CLAN = "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗟𝗔𝗡 & 𝗦𝗧𝗥𝗘𝗔𝗠𝗦"
-CAT_SHOP = "🛒 ┇ السوق والدعم ｜ 𝗠𝗔𝗥𝗞𝗘𝗧 & 𝗦𝗨𝗣𝗣𝗢𝗥𝗧"
-CAT_OPS = "🔐 ┇ غرفة العمليات ｜ 𝗦𝗧𝗔𝗙𝗙 𝗢𝗣𝗦"
+CAT_GATEWAY = "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
+CAT_NEWS = "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀"
+CAT_GENERAL = "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
+CAT_VOICE = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
+CAT_GAMING = "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯"
+CAT_CLAN = "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
+CAT_SHOP = "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
+CAT_OPS = "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
 MAIN_CATEGORIES = [CAT_GATEWAY, CAT_NEWS, CAT_GENERAL, CAT_VOICE,
                    CAT_GAMING, CAT_CLAN, CAT_SHOP, CAT_OPS]
 
-# — البوابة (القوانين والترحيب ظاهرين للزائر قبل التفعيل — والمصيدة آخر روم
-#   عشان مستخدمي الموبايل الجدد ما يقعوش فيها بالغلط) —
-CH_RULES = "📜・rules-القوانين"
-CH_VERIFY = "✅・verify-تفعيل-الحساب"
-CH_WELCOME = "🎉・welcome-الترحيب"
-CH_ROLES = "🎭・roles-الرتب"
-CH_TRAP = "🚨・dont-type-لا-تكتب"        # مصيدة أمنية — آخر روم في البوابة
+# — البوابة (حروف Bold Unicode تحفظ أول حرف كبير حقيقي داخل ديسكورد!) —
+CH_RULES = "📜・𝗥𝘂𝗹𝗲𝘀-القوانين"
+CH_VERIFY = "✅・𝗩𝗲𝗿𝗶𝗳𝘆-تفعيل-الحساب"
+CH_WELCOME = "🎉・𝗪𝗲𝗹𝗰𝗼𝗺𝗲-الترحيب"
+CH_ROLES = "🎭・𝗥𝗼𝗹𝗲𝘀-الرتب"
+CH_TRAP = "🚨・𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲-لا-تكتب"         # مصيدة أمنية — آخر روم في البوابة
 # — الأخبار والإنجازات —
-CH_ANNOUNCE = "📢・announcements-الإعلانات"
-CH_LEVELUP = "⭐・level-ups-الترقيات"     # روم ترقيات المستويات (اسم صغير عشان البحث يلاقيها)
-# — الساحة العامة (شات واحد عام متكامل بدون شات إنجليزي منفصل) —
-CH_CHAT = "💬・general-chat-الشات-العام"
-CH_ENGLISH_CHAT = "💬・general-chat-الشات-العام"   # موحّد داخل الشات العام (بدون شات إنجليزي منفصل)
-CH_INTRO = "👋・intro-عرف-نفسك"                    # كسر الجليد — أول تعريف = مكافأة XP
-CH_MEDIA = "🖼️・media-صور-وفيديو"                  # قناة ثابتة للصور والفيديوهات
-CH_SUGGESTIONS = "💡・suggestions-الاقتراحات"
-# — الكلان والبثوث (5 قنوات بثوث ملوّنة حسب المنصة) —
-CH_CLAN_CHAT = "⚔️・clan-chat-شات-الكلان"
-CH_TOURNAMENTS = "🏆・tournaments-البطولات"
-CH_STREAM_YOUTUBE  = "🔴・youtube-بثوث-يوتيوب"     # أحمر #FF0000
-CH_STREAM_KICK     = "🟢・kick-بثوث-كيك"           # أخضر #53FC18
-CH_STREAM_TIKTOK   = "⚫・tiktok-بثوث-تيكتوك"      # أسود #111111
-CH_STREAM_FACEBOOK = "🔵・facebook-بثوث-فيسبوك"    # أزرق #1877F2
-CH_STREAM_TWITCH   = "🟣・twitch-بثوث-تويتش"       # بنفسجي #9146FF
+CH_ANNOUNCE = "📢・𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀-الإعلانات"
+CH_LEVELUP = "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات"
+# — الساحة العامة (شات واحد عام متكامل) —
+CH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
+CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
+CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
+CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
+CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
+# — الكلان والبثوث (5 قنوات بثوث ملوّنة بأسماء المنصات الواقعية) —
+CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
+CH_TOURNAMENTS = "🏆・𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀-البطولات"
+CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب"     # أحمر #FF0000
+CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك"           # أخضر #53FC18
+CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك"      # أسود #111111
+CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك"    # أزرق #1877F2
+CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش"       # بنفسجي #9146FF
 CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE             # مرجع احتياطي للتوافق
 STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
     CH_STREAM_FACEBOOK, CH_STREAM_TWITCH,
 ]
 # — الصوت —
-CH_VOICE_MAIN = "🔊・voice-صوتي-عام"
-CH_AFK = "🔇・afk-غائب-مؤقتا"
-CH_TEMP_VOICE = "➕・temp-voice-اصنع-صوتك"
+CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"
+CH_AFK = "🔇・𝗔𝗙𝗞-غائب-مؤقتا"
+CH_TEMP_VOICE = "➕・𝗧𝗲𝗺𝗽-𝗩𝗼𝗶𝗰𝗲-اصنع-صوتك"
 # — السوق والدعم —
-CH_SHOP = "🛒・shop-السوق"
-CH_TICKETS = "🎫・support-الدعم-والتذاكر"
+CH_SHOP = "🛒・𝗦𝗵𝗼𝗽-السوق"
+CH_TICKETS = "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر"
 # — العمليات —
-CH_ADMIN = "🔐・staff-chat-شات-الإدارة"
-CH_ADMIN_ROOMS = "🛠️・manage-rooms-إدارة-الرومات"  # لوحة الإدارة لإنشاء وتعديل وتنسيق أي روم
-CH_PUNISH_LOG = "🔨・punish-log-سجل-العقوبات"
-CH_SERVER_LOG = "👁️・server-log-سجل-السيرفر"
-CH_ADMIN_VOICE = "🔊・staff-voice-فويس-الإدارة"
+CH_ADMIN = "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة"
+CH_ADMIN_ROOMS = "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات"
+CH_PUNISH_LOG = "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات"
+CH_SERVER_LOG = "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر"
+CH_ADMIN_VOICE = "🔊・𝗦𝘁𝗮𝗳𝗳-𝗩𝗼𝗶𝗰𝗲-فويس-الإدارة"
 
 # روم الإبقاء اللي بيسيبه /wipe عشان تكتب فيه /setup (بيتمسح بعد البناء)
-SETUP_CHANNEL = "🔧・setup"
+SETUP_CHANNEL = "🔧・𝗦𝗲𝘁𝘂𝗽"
 
 # روم الإحصائيات — صوتي بيتحدّث لوحده (أعضاء + متصلين)
-CH_STATS = "👥・الأعضاء | Members"
+CH_STATS = "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀"
 STATS_INTERVAL = 300           # تحديث كل 5 دقايق — بعيد عن حدود ديسكورد في تعديل الأسماء
 
 # ══════════════════════ أنظمة التنشيط ══════════════════════
@@ -325,36 +324,37 @@ LFG_RANKS = [
 
 # أسئلة التصويت اليومي — بتتدور بالترتيب (بدون أي شبه قمار)
 DAILY_POLLS = [
-    ("مين أحسن لعبة في السيرفر؟ | Best game on the server?", [
-        ("VALORANT", "🎯"), ("PUBG MOBILE", "🪖"), ("CALL OF DUTY", "💣"),
-        ("GTA V", "🚗"), ("EA SPORTS FC", "⚽"), ("FORTNITE", "🛡️"),
-        ("FREE FIRE", "🔥"), ("MINECRAFT", "⛏️")]),
-    ("أحسن وقت للعب مع بعض؟ | Best time to squad up?", [
+    ("مين أحسن لعبة في السيرفر؟ ｜ Best Game On The Server?", [
+        ("Valorant", "🎯"), ("PUBG Mobile", "🪖"), ("Call of Duty", "💣"),
+        ("GTA V", "🚗"), ("EA Sports FC", "⚽"), ("Fortnite", "🛡️"),
+        ("Free Fire", "🔥"), ("Minecraft", "⛏️")]),
+    ("أحسن وقت للعب مع بعض؟ ｜ Best Time To Squad Up?", [
         ("بعد الفجر", "🌅"), ("بعد المدرسة/الشغل", "🌆"),
         ("بالليل", "🌙"), ("الويكند", "📅")]),
-    ("أهم حاجة في الأعضاء؟ | What matters most in a member?", [
+    ("أهم حاجة في الأعضاء؟ ｜ What Matters Most In A Member?", [
         ("الاحترام", "🤝"), ("الحماية", "🛡️"), ("النشاط", "⚡"),
         ("الروح الكوميدية", "😂")]),
-    ("نضيف إيه للسيرفر؟ | What should we add next?", [
+    ("نضيف إيه للسيرفر؟ ｜ What Should We Add Next?", [
         ("بطولات أكتر", "🏆"), ("إيفنتات صوتية", "🎙️"),
         ("مسابقات خبرة", "📈"), ("روومات ذكية أكتر", "🎮")]),
-    ("أحسن حاجة في الروومات الذكية؟ | Best part of smart rooms?", [
+    ("أحسن حاجة في الروومات الذكية؟ ｜ Best Part Of Smart Rooms?", [
         ("بتتعمل بضغطة", "⚡"), ("بتتحذف لوحدها", "🧹"),
         ("سكواد اللعبة تلقائي", "🎯"), ("شات + فويسين مع بعض", "💬")]),
 ]
 
 # ── الروومات الذكية (Smart Rooms) — رومات مؤقتة كاملة تتولد بالضغطة ──
-# ضغطة زر → اختار النوع (لعب/دردشة/سينما) → لو لعبة اختار اللعبة →
-# بتتعمل روم كاملة (شات + فويسين) باسم اللعبة وأيقونتها، وبتتحذف
-# لوحدها أول ما الفويس يفضى — صفر رومات مهجورة.
-CH_SMART_ROOM = "🏠・smart-rooms-روومات-ذكية"   # روم لوحة إنشاء الروومات الذكية (شات + فويسين)
+CH_SMART_ROOM = "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية"   # روم لوحة إنشاء الروومات الذكية (شات + فويسين)
 SMART_EMPTY_GRACE = 10     # ثواني بعد ما الفويس يفضى ← حذف تلقائي (على طول تقريبًا)
 SMART_MIN_LIFE = 90        # روم محدش دخل فويسها خالص بتتحذف بعد كده (ضد المهجور)
 SMART_COOLDOWN = 45        # ثواني بين كل إنشاء وآخر لنفس العضو
 SMART_MAX_PER_OWNER = 1    # روم واحدة نشطة لكل صاحب
 SMART_MAX_ACTIVE = 12      # أقصى رومات ذكية نشطة في السيرفر
 SMART_GAME_SQUADS = {      # حد السكواد التلقائي لكل لعبة (0 = بلا حدود)
-    "VALORANT": 5, "PUBG MOBILE": 4, "CALL OF DUTY": 4, "GTA V": 8,
+    "Valorant": 5, "PUBG Mobile": 4, "Call of Duty": 4, "GTA V": 8,
+    "EA Sports FC": 2, "Fortnite": 4, "Free Fire": 4, "Minecraft": 8,
+    "Rocket League": 3, "League of Legends": 5,
+    # توافق مع أسماء قديمة في قاعدة البيانات إن وُجدت
+    "VALORANT": 5, "PUBG MOBILE": 4, "CALL OF DUTY": 4,
     "EA SPORTS FC": 2, "FORTNITE": 4, "FREE FIRE": 4, "MINECRAFT": 8,
     "ROCKET LEAGUE": 3, "LEAGUE OF LEGENDS": 5,
 }
@@ -366,12 +366,12 @@ CAPS_MAX_RATIO = 0.72          # أكتر من72% حروف لاتينية كبي
 CAPS_MIN_LEN = 14
 EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
-# قنوات ساحة الألعاب الموحدة — واضحة بالعربي والإنجليزي (بدون روم بحث عن فريق)
-CH_GAME_PLAY = "🎮・play-ابدأ-اللعب"          # لوحة إنشاء روومات الألعاب + نفس آخر روم + استئذان
-CH_GAME_JOIN = "➕・join-to-play-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
-GAM_CHAT = "💬・gaming-chat-شات-الألعاب"
-GAM_NEWS = "📰・gaming-news-أخبار-الألعاب"    # قناة ثابتة لأخبار الألعاب (قراءة فقط للأعضاء)
-GAM_CLIPS = "🎬・clips-لقطات-الألعاب"         # قناة ثابتة للقطات وفيديوهات الألعاب
+# قنوات ساحة الألعاب الموحدة — واضحة بالعربي والإنجليزي بأول حرف كبير
+CH_GAME_PLAY = "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب"          # لوحة إنشاء روومات الألعاب + نفس آخر روم + استئذان
+CH_GAME_JOIN = "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
+GAM_CHAT = "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب"
+GAM_NEWS = "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب"    # قناة ثابتة لأخبار الألعاب (قراءة فقط للأعضاء)
+GAM_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب"         # قناة ثابتة للقطات وفيديوهات الألعاب
 GAM_LFG = GAM_CHAT                            # تم إلغاء روم البحث عن فريق بالكامل (مرجع داخلي للتوافق)
 
 # ── روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms — Voice + Built-in Chat) ──
@@ -407,87 +407,86 @@ VOICE_ACTIVITIES = [
     ("putt",    "⛳", "Putt Party",             945737671223967745),
     ("letter",  "🔤", "Letter League",          879863686565621790),
 ]
-# مطابقة أسماء الألعاب من نشاط ديسكورد (Presence) مع ألعاب السيرفر
+# مطابقة أسماء الألعاب من نشاط ديسكورد (Presence) مع ألعاب السيرفر بأسمائها الواقعية
 GAME_ACTIVITY_ALIASES = {
-    "valorant": ("🎯", "VALORANT"),
-    "pubg": ("🪖", "PUBG MOBILE"),
-    "pubg mobile": ("🪖", "PUBG MOBILE"),
-    "pubg: battlegrounds": ("🪖", "PUBG MOBILE"),
-    "call of duty": ("💣", "CALL OF DUTY"),
-    "warzone": ("💣", "CALL OF DUTY"),
+    "valorant": ("🎯", "Valorant"),
+    "pubg": ("🪖", "PUBG Mobile"),
+    "pubg mobile": ("🪖", "PUBG Mobile"),
+    "pubg: battlegrounds": ("🪖", "PUBG Mobile"),
+    "call of duty": ("💣", "Call of Duty"),
+    "warzone": ("💣", "Call of Duty"),
     "grand theft auto v": ("🚗", "GTA V"),
     "gta v": ("🚗", "GTA V"),
     "fivem": ("🚗", "GTA V"),
-    "ea sports fc": ("⚽", "EA SPORTS FC"),
-    "fc 24": ("⚽", "EA SPORTS FC"),
-    "fc 25": ("⚽", "EA SPORTS FC"),
-    "fc 26": ("⚽", "EA SPORTS FC"),
-    "fifa": ("⚽", "EA SPORTS FC"),
-    "fortnite": ("🛡️", "FORTNITE"),
-    "free fire": ("🔥", "FREE FIRE"),
-    "minecraft": ("⛏️", "MINECRAFT"),
-    "rocket league": ("🚀", "ROCKET LEAGUE"),
-    "league of legends": ("🐉", "LEAGUE OF LEGENDS"),
+    "ea sports fc": ("⚽", "EA Sports FC"),
+    "fc 24": ("⚽", "EA Sports FC"),
+    "fc 25": ("⚽", "EA Sports FC"),
+    "fc 26": ("⚽", "EA Sports FC"),
+    "fifa": ("⚽", "EA Sports FC"),
+    "fortnite": ("🛡️", "Fortnite"),
+    "free fire": ("🔥", "Free Fire"),
+    "minecraft": ("⛏️", "Minecraft"),
+    "rocket league": ("🚀", "Rocket League"),
+    "league of legends": ("🐉", "League of Legends"),
     "counter-strike 2": ("🔫", "CS2"),
     "counter-strike": ("🔫", "CS2"),
     "cs2": ("🔫", "CS2"),
-    "apex legends": ("🦅", "APEX LEGENDS"),
-    "overwatch 2": ("🦾", "OVERWATCH 2"),
-    "roblox": ("🧱", "ROBLOX"),
+    "apex legends": ("🦅", "Apex Legends"),
+    "overwatch 2": ("🦾", "Overwatch 2"),
+    "roblox": ("🧱", "Roblox"),
 }
 # رومات أقسام الألعاب المنفصلة (لو فعّلت GAME_SECTIONS_SEPARATE)
-GCH_CHAT = "💬・chat-شات-اللعبة"
-GCH_LFG = "🤝・find-team-ابحث-عن-فريق"
-GCH_CLIPS = "🎬・clips-لقطات"
+GCH_CHAT = "💬・𝗖𝗵𝗮𝘁-شات-اللعبة"
+GCH_LFG = GCH_CHAT
+GCH_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات"
 # False = قسم ألعاب واحد موحد (الافتراضي — أقل تشتت) • True = قسم لكل لعبة
 GAME_SECTIONS_SEPARATE = False
 
 # قنوات قسم الستريمر
-SCH_LIVE = "🔴・live-البث-المباشر"
-SCH_YT = "🎬・videos-فيديوهات-يوتيوب"
-SCH_FANS = "💬・fans-شات-المتابعين"
-SCH_IDEAS = "📋・ideas-أفكار-المتابعين"
+SCH_LIVE = "🔴・𝗟𝗶𝘃𝗲-البث-المباشر"
+SCH_YT = "🎬・𝗩𝗶𝗱𝗲𝗼𝘀-فيديوهات-يوتيوب"
+SCH_FANS = "💬・𝗙𝗮𝗻𝘀-شات-المتابعين"
+SCH_IDEAS = "📋・𝗜𝗱𝗲𝗮𝘀-أفكار-المتابعين"
 
-# ══════════════════════ المواصفات (Topic + Slowmode) ══════════════════════
+# ══════════════════════ المواصفات (Topic + Slowmode) — بكتابة إنجليزية سليمة ومجمّلة ══════════════════════
 CHANNEL_SPECS = {
-    CH_TRAP:     ("⚠️ لا تكتب هنا أبدًا / DO NOT TYPE — أي رسالة = تايم آوت 7 أيام تلقائيًا\nكتابة هنا = هتخسر حسابك. دي مصيدة للمخترقين — والتحذير مثبت فوق", 0),
-    CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤه قبل أي شيء / Read the rules first", 0),
-    CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA — Press verify and solve the captcha", 0),
-    CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد / Welcome newcomers", 0),
-    CH_ANNOUNCE: ("📢 إشعارات السيرفر — الإرسال للإدارة فقط / Staff announcements only", 0),
-    CH_ROLES:    ("🎭 اختار جنسيتك أو رتبة جيمر، وقدّم يدويًا للستريمرز والبنات / Pick nation, Gamer, or apply", 5),
-    CH_CHAT:     ("💬 الشات العام الشامل للجميع — احترام الجميع مطلوب / General chat for everyone", 3),
-    CH_MEDIA:    ("🖼️ قناة ثابتة للصور والفيديوهات والميمز فقط — نص فاضي هيتمسح / Photos & videos only", 5),
-    CH_SUGGESTIONS: ("💡 اكتب اقتراحك وهيتحول لكارت تصويت تلقائيًا / Ideas become vote cards", 10),
-    CH_INTRO:    ("👋 عرّف نفسك: اسمك + بلدك + لعبتك المفضلة — أول تعريف = مكافأة خبرة! / Introduce yourself for an XP bonus", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات — للقراءة فقط: كل من يصعد مستوى يتنبّه هنا / Read-only: level-ups announced here", 0),
-    CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط — Clan members & staff only", 3),
-    CH_TOURNAMENTS: ("🏆 بطولات السيرفر — للقراءة فقط: التسجيل بأزرار الكروت / Read-only: sign up via card buttons", 30),
-    CH_STREAM_YOUTUBE:  ("🔴 بثوث يوتيوب المباشرة — للقراءة فقط | YouTube Live Streams (Red)", 0),
-    CH_STREAM_KICK:     ("🟢 بثوث كيك المباشرة — للقراءة فقط | Kick Live Streams (Green)", 0),
-    CH_STREAM_TIKTOK:   ("⚫ بثوث تيك توك المباشرة — للقراءة فقط | TikTok Live Streams (Black)", 0),
-    CH_STREAM_FACEBOOK: ("🔵 بثوث فيسبوك المباشرة — للقراءة فقط | Facebook Live Streams (Blue)", 0),
-    CH_STREAM_TWITCH:   ("🟣 بثوث تويتش المباشرة — للقراءة فقط | Twitch Live Streams (Purple)", 0),
-    CH_VOICE_MAIN: ("🔊 رومات صوتية عامة / Public voice rooms", 0),
-    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون / Auto-AFK after 15 min", 0),
-    CH_TEMP_VOICE: ("➕ ادخل وهيتعمل روم فويس بسيط باسمك — قفل/اسم/عدد من لوحة التحكم | Quick temp voice room", 0),
-    CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر | Level 5+ & Deal Tickets only", 0),
-    CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر | Open support, application or deal ticket", 0),
+    CH_TRAP:     ("⚠️ لا تكتب هنا أبدًا ｜ Do Not Type — أي رسالة = تايم آوت 7 أيام تلقائيًا\nكتابة هنا = هتخسر حسابك. دي مصيدة للمخترقين — والتحذير مثبت فوق", 0),
+    CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ｜ Read The Rules First", 0),
+    CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
+    CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
+    CH_ANNOUNCE: ("📢 إعلانات السيرفر — الإرسال للإدارة فقط ｜ Staff Announcements Only", 0),
+    CH_ROLES:    ("🎭 اختر جنسيتك أو رتبة جيمر، وقدّم يدويًا للستريمرز والبنات ｜ Pick Nation, Gamer, Or Apply", 5),
+    CH_CHAT:     ("💬 الشات العام الشامل للجميع — احترام الجميع مطلوب ｜ General Chat For Everyone", 3),
+    CH_MEDIA:    ("🖼️ قناة ثابتة للصور والفيديوهات والميمز فقط — النص الفاضي يُحذف ｜ Photos & Videos Only", 5),
+    CH_SUGGESTIONS: ("💡 اكتب اقتراحك وهيتحول لكارت تصويت تلقائيًا ｜ Ideas Become Vote Cards", 10),
+    CH_INTRO:    ("👋 عرّف نفسك: اسمك + بلدك + لعبتك المفضلة — أول تعريف = مكافأة خبرة! ｜ Introduce Yourself For Bonus XP", 10),
+    CH_LEVELUP:    ("⭐ روم الترقيات — للقراءة فقط: كل من يصعد مستوى يتنبّه هنا ｜ Read-Only: Level-Ups Announced Here", 0),
+    CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
+    CH_TOURNAMENTS: ("🏆 بطولات السيرفر — للقراءة فقط: التسجيل بأزرار الكروت ｜ Read-Only: Sign Up Via Card Buttons", 30),
+    CH_STREAM_YOUTUBE:  ("🔴 بثوث YouTube المباشرة — للقراءة فقط ｜ YouTube Live Streams (Red)", 0),
+    CH_STREAM_KICK:     ("🟢 بثوث Kick المباشرة — للقراءة فقط ｜ Kick Live Streams (Green)", 0),
+    CH_STREAM_TIKTOK:   ("⚫ بثوث TikTok المباشرة — للقراءة فقط ｜ TikTok Live Streams (Black)", 0),
+    CH_STREAM_FACEBOOK: ("🔵 بثوث Facebook المباشرة — للقراءة فقط ｜ Facebook Live Streams (Blue)", 0),
+    CH_STREAM_TWITCH:   ("🟣 بثوث Twitch المباشرة — للقراءة فقط ｜ Twitch Live Streams (Purple)", 0),
+    CH_VOICE_MAIN: ("🔊 رومات صوتية عامة ｜ Public Voice Rooms", 0),
+    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
+    CH_TEMP_VOICE: ("➕ ادخل وهيتعمل روم فويس بسيط باسمك — قفل/اسم/عدد من لوحة التحكم ｜ Quick Temp Voice Room", 0),
+    CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),
+    CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر ｜ Open Support, Application, Or Deal Ticket", 0),
     CH_SMART_ROOM: ("🏠 اضغط الزر واعمل روم ذكية كاملة: شات + فويسين باسم لعبتك — "
-                    "بتتحذف لوحدها لما تفضى | Press the button — full rooms, "
-                    "auto-deleted when empty", 0),
-    CH_ADMIN:    ("🔐 شات الإدارة — للإدارة فقط / Staff only", 0),
-    CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا | Staff Room Manager", 0),
-    CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا / Every punishment logged here", 0),
-    CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل / Joins, leaves, edits, deletes", 0),
-    CH_ADMIN_VOICE: ("🔊 فويس الإدارة / Staff voice", 0),
-    CH_GAME_PLAY: ("🎮 اختار لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
-    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه | Auto-detect game & create voice room", 0),
-    GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد / All games, one chat", 3),
-    GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط | Gaming News (Read-only)", 0),
-    GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — Media only / نص فاضي يتمسح", 5),
-    GCH_CHAT:    ("💬 شات اللعبة — Keep it friendly / ممنوع سبام", 3),
-    GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — Media only / نص فاضي يتمسح", 5),
+                    "بتتحذف لوحدها لما تفضى ｜ Press The Button — Full Rooms, Auto-Deleted When Empty", 0),
+    CH_ADMIN:    ("🔐 شات الإدارة — للإدارة فقط ｜ Staff Only", 0),
+    CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا ｜ Staff Room Manager", 0),
+    CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
+    CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
+    CH_ADMIN_VOICE: ("🔊 فويس الإدارة ｜ Staff Voice", 0),
+    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
+    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه ｜ Auto-Detect Game & Create Voice Room", 0),
+    GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
+    GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
+    GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
+    GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
+    GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
 }
 
 # الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة/أزرار البوت)
@@ -793,16 +792,61 @@ def lockdown_alert(title, desc, color=0xE74C3C):
     e.set_footer(text="وضع الطوارئ يتفك تلقائيًا بعد 15 دقيقة هدوء تام | Auto-release after 15 min quiet")
     return e
 
-# ══════════════════════ تنسيق ديسكورد الاحترافي (Bold + Headers + Subtext + Blockquote) ══════════════════════
+# ══════════════════════ تنسيق ديسكورد الاحترافي (Bold + Proper Title Case + Headers + Subtext) ══════════════════════
 _BOLD_SANS_MAP = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
     "𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"
 )
 
+# أسماء العلامات والمصطلحات الإنجليزية بكتابتها الواقعية الدقيقة
+_PROPER_BRAND_CASE = {
+    "youtube": "YouTube", "tiktok": "TikTok", "facebook": "Facebook",
+    "kick": "Kick", "twitch": "Twitch", "discord": "Discord",
+    "pubg": "PUBG", "gta": "GTA", "cs2": "CS2", "ea": "EA", "fc": "FC",
+    "fifa": "FIFA", "afk": "AFK", "vip": "VIP", "xp": "XP", "2fa": "2FA",
+    "captcha": "CAPTCHA", "pc": "PC", "ps5": "PS5", "ps4": "PS4",
+    "xbox": "Xbox", "ios": "iOS", "valorant": "Valorant",
+    "fortnite": "Fortnite", "minecraft": "Minecraft", "roblox": "Roblox",
+    "lol": "LoL", "cod": "COD", "fps": "FPS", "pvp": "PvP", "rp": "RP",
+}
+
 
 def to_bold_unicode(text: str) -> str:
     """تحويل الأحرف اللاتينية والأرقام لخط مضلّع سميك أنيق (Bold Sans Unicode)."""
     return (text or "").translate(_BOLD_SANS_MAP)
+
+
+def proper_english_case(text: str) -> str:
+    """ضبط كل كلمة إنجليزية بأول حرف كبير زي ما بتتكتب في الواقع (YouTube / TikTok / General Chat...)."""
+    import re
+    if not text:
+        return ""
+    def _fix_word(m):
+        w = m.group(0)
+        low = w.lower()
+        if low in _PROPER_BRAND_CASE:
+            return _PROPER_BRAND_CASE[low]
+        # لو الكلمة كلها صغيرة أو مختلطة عادي → نكبر أول حرف
+        if w.islower():
+            return w[0].upper() + w[1:]
+        return w
+    return re.sub(r"[A-Za-z][A-Za-z0-9']*", _fix_word, text)
+
+
+def beautify_en(text: str) -> str:
+    """تجميل أي نص إنجليزي: ضبط أول حرف كبير صح + تحويله لخط مضلّع سميك أنيق."""
+    return to_bold_unicode(proper_english_case(text))
+
+
+def beautify_channel_name(raw_name: str, is_voice: bool = False) -> str:
+    """تجميل اسم أي قناة جديدة: حروف إنجليزية بأول حرف كبير مضلّعة تحافظ على جمالها داخل ديسكورد."""
+    s = (raw_name or "").strip()
+    if not s:
+        return s
+    styled = beautify_en(s)
+    if not is_voice:
+        styled = styled.replace(" ", "-")
+    return styled[:95]
 
 
 def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
@@ -811,65 +855,65 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
     import discord
     lines = []
     if subtitle:
-        lines.append(f"> **{subtitle}**")
+        lines.append(f"> **{proper_english_case(subtitle)}**")
         lines.append("╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈")
     raw_lines = [ln.rstrip() for ln in (body or "").splitlines()]
     formatted = []
     for ln in raw_lines:
-        s = ln.strip()
+        s = proper_english_case(ln.strip())
         if not s:
             formatted.append("")
-        elif s.startswith(("#", ">", "-", "*", "•", "▪")):
+        elif s.startswith(("#", ">", "-", "*", "•", "▪", "◈", "✦")):
             formatted.append(s)
         else:
-            formatted.append(f"• **{s}**" if len(s) <= 70 else s)
+            formatted.append(f"◈ **{s}**" if len(s) <= 75 else f"> {s}")
     if formatted:
         lines.append("\n".join(formatted))
-    lines.append(f"\n-# ✦ {SERVER_NAME} • تنسيق تلقائي ذكي")
+    lines.append(f"\n-# ✦ {SERVER_NAME} • Smart Discord Showcase")
     desc = "\n".join(lines)[:4000]
     e = discord.Embed(
-        title=f"✦ {to_bold_unicode(title)}"[:256],
+        title=f"✦ {beautify_en(title)}"[:256],
         description=desc,
         color=color,
         timestamp=discord.utils.utcnow())
     if footer:
-        e.set_footer(text=footer[:2048])
+        e.set_footer(text=proper_english_case(footer)[:2048])
     return e
 
 
 # ══════════════════════ مساعدات نصوص الأوامر ══════════════════════
 HELP_SECTIONS = [
-    (1, "🌍 للجميع | 𝗘𝗩𝗘𝗥𝗬𝗢𝗡𝗘", [
-        ("/profile", "مستواك وخبرتك | Your level & XP"),
-        ("/daily", "🎁 مكافأة يومية متصاعدة بالاستمرار | Daily streak reward"),
-        ("/leaderboard", "لوحة الشرف (كل الأوقات/الشهر) | Top players"),
-        ("/invites", "دعواتك وترتيب الدعاة | Your invites"),
-        ("/myroom", "🎛️ لوحة تحكم رومك الذكية | Your smart room"),
-        ("/gameroom", "🎮 لوحة تحكم روم اللعبة الصوتي | Your active game room"),
-        ("/help", "دليل الأوامر حسب رتبتك | Rank-aware help"),
-        ("زر يمين على أي رسالة", "🚨 إبلاغ سري للإدارة | Right-click → Report"),
+    (1, "🌍 للجميع ｜ 𝗘𝘃𝗲𝗿𝘆𝗼𝗻𝗲", [
+        ("/profile", "مستواك وخبرتك ｜ Your Level & XP"),
+        ("/daily", "🎁 مكافأة يومية متصاعدة بالاستمرار ｜ Daily Streak Reward"),
+        ("/leaderboard", "لوحة الشرف (كل الأوقات/الشهر) ｜ Top Players"),
+        ("/invites", "دعواتك وترتيب الدعاة ｜ Your Invites"),
+        ("/myroom", "🎛️ لوحة تحكم رومك الذكية ｜ Your Smart Room"),
+        ("/gameroom", "🎮 لوحة تحكم روم اللعبة الصوتي ｜ Your Active Game Room"),
+        ("/help", "دليل الأوامر حسب رتبتك ｜ Rank-Aware Help"),
+        ("زر يمين على أي رسالة", "🚨 إبلاغ سري للإدارة ｜ Right-Click → Report"),
     ]),
-    (2, "🛡️ الإشراف | Moderation", [
-        ("/warn • /warnings • /clearwarn", "إنذارات | Warnings"),
-        ("/mute • /unmute", "كتم مؤقت | Timeout"),
-        ("/clear", "مسح رسايل | Purge"),
-        ("/lock • /unlock • /slowmode", "قفل الرومات | Channel control"),
+    (2, "🛡️ الإشراف ｜ 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗶𝗼𝗻", [
+        ("/warn • /warnings • /clearwarn", "إنذارات ｜ Warnings"),
+        ("/mute • /unmute", "كتم مؤقت ｜ Timeout"),
+        ("/clear", "مسح رسايل ｜ Purge Messages"),
+        ("/lock • /unlock • /slowmode", "قفل الرومات ｜ Channel Control"),
     ]),
-    (3, "⚖️ قيادة | Leadership", [
-        ("/kick", "طرد | Kick"),
-        ("/giverank • /takerank", "منح/سحب رتب | Ranks"),
-        ("/announce", "إعلان | Announce"),
-        ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق الرومات | Room Manager"),
-        ("/tournament", "🏆 بطولة مصغرة بأزرار تسجيل | Mini tournament"),
-        ("/streamer add|remove|list", "إدارة الستريمرز | Streamers"),
-        ("/live", "بث مباشر (كل 4 ساعات) | Go live"),
+    (3, "⚖️ قيادة ｜ 𝗟𝗲𝗮𝗱𝗲𝗿𝘀𝗵𝗶𝗽", [
+        ("/kick", "طرد ｜ Kick Member"),
+        ("/giverank • /takerank", "منح/سحب رتب ｜ Manage Ranks"),
+        ("/announce", "إعلان ｜ Server Announcement"),
+        ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق الرومات ｜ Room Manager"),
+        ("/tournament", "🏆 بطولة مصغرة بأزرار تسجيل ｜ Mini Tournament"),
+        ("/streamer add|remove|list", "إدارة الستريمرز ｜ Manage Streamers"),
+        ("/live", "بث مباشر ملوّن حسب منصتك ｜ Go Live Alert"),
     ]),
-    (4, "🛡️ إدارة عليا | Senior", [
-        ("/ban", "حظر نهائي | Ban"),
-        ("/raidmode", "وضع الطوارئ يدويًا | Manual lockdown"),
-        ("/setup • /fixperms", "بناء وإصلاح السيرفر | Build & repair"),
+    (4, "🛡️ إدارة عليا ｜ 𝗦𝗲𝗻𝗶𝗼𝗿 𝗦𝘁𝗮𝗳𝗳", [
+        ("/ban", "حظر نهائي ｜ Permanent Ban"),
+        ("/raidmode", "وضع الطوارئ يدويًا ｜ Manual Lockdown"),
+        ("/setup • /fixperms", "بناء وإصلاح السيرفر ｜ Build & Repair"),
     ]),
-    (5, "👑 المؤسس | Founder", [
-        ("/wipe", "مسح كل شيء (خطر) | Nuclear wipe"),
+    (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
+        ("/wipe", "مسح كل شيء (خطر) ｜ Nuclear Wipe"),
     ]),
 ]
