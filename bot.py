@@ -222,8 +222,61 @@ def cfg_update(guild_id: int, fn):
 
 # ══════════════════════ مساعدات عامة ══════════════════════
 
+_STAFF_LEVELS_NORM = {C.normalize_discord_name(k): v for k, v in C.STAFF_LEVELS.items()}
+
+
 def get_role(guild, name):
-    return discord.utils.get(guild.roles, name=name)
+    if guild is None or not name:
+        return None
+    r = discord.utils.get(guild.roles, name=name)
+    if r is not None:
+        return r
+    target = C.normalize_discord_name(name)
+    for role in guild.roles:
+        if C.normalize_discord_name(role.name) == target:
+            return role
+    return None
+
+
+def find_category(guild, name):
+    if guild is None or not name:
+        return None
+    cat = discord.utils.get(guild.categories, name=name)
+    if cat is not None:
+        return cat
+    target = C.normalize_discord_name(name)
+    for c in guild.categories:
+        if C.normalize_discord_name(c.name) == target:
+            return c
+    return None
+
+
+def find_text_channel(guild, name, cat=None):
+    pool = cat.text_channels if cat is not None else (guild.text_channels if guild else [])
+    if not pool or not name:
+        return None
+    ch = discord.utils.get(pool, name=name)
+    if ch is not None:
+        return ch
+    target = C.normalize_discord_name(name)
+    for c in pool:
+        if C.normalize_discord_name(c.name) == target:
+            return c
+    return None
+
+
+def find_voice_channel(guild, name, cat=None):
+    pool = cat.voice_channels if cat is not None else (guild.voice_channels if guild else [])
+    if not pool or not name:
+        return None
+    ch = discord.utils.get(pool, name=name)
+    if ch is not None:
+        return ch
+    target = C.normalize_discord_name(name)
+    for c in pool:
+        if C.normalize_discord_name(c.name) == target:
+            return c
+    return None
 
 
 def staff_level(member) -> int:
@@ -237,7 +290,10 @@ def staff_level(member) -> int:
         pass
     best = 1
     for r in getattr(member, "roles", []):
-        best = max(best, C.STAFF_LEVELS.get(r.name, 1))
+        lvl = C.STAFF_LEVELS.get(r.name)
+        if lvl is None:
+            lvl = _STAFF_LEVELS_NORM.get(C.normalize_discord_name(r.name), 1)
+        best = max(best, lvl)
     return best
 
 
@@ -300,7 +356,7 @@ async def send_asset_gif(target, *, embed=None, asset=None, **kw):
 async def log_channel(guild, name: str):
     if guild is None:
         return None
-    return discord.utils.get(guild.text_channels, name=name)
+    return find_text_channel(guild, name)
 
 
 async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNISH_LOG):
@@ -657,9 +713,9 @@ class ForeignNationSelect(discord.ui.Select):
                                      value=nation_role_name_safe(e, c))
                 for e, c in C.FOREIGN_NATIONS]
         opts.append(discord.SelectOption(
-            label="International — دولتي مش موجودة", emoji="🌐",
+            label="International — دولتي غير موجودة", emoji="🌐",
             value=C.INTERNATIONAL_ROLE,
-            description=f"وهيديك {C.ENGLISH_ROLE} تلقائيًا"))
+            description="اخترها لو بلدك مش موجودة في القايمة"))
         super().__init__(placeholder="🌐 لو مش عربي — اختار دولتك",
                          options=opts, min_values=1, max_values=1,
                          custom_id="sel_nation_fr")
@@ -2405,17 +2461,25 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
     saved = {}
     locked = []
     # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
-    public_names = {n for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
+    public_norms = {C.normalize_discord_name(n) for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
     if C.GAME_SECTIONS_SEPARATE:
-        public_names |= {f"{e} {n}" for e, n in C.GAMES}
+        public_norms |= {C.normalize_discord_name(f"{e} {n}") for e, n in C.GAMES}
+    skip_norms = {
+        C.normalize_discord_name(C.CH_VERIFY),
+        C.normalize_discord_name(C.CH_TRAP),
+        C.normalize_discord_name(C.CH_AFK),
+        C.normalize_discord_name(C.CH_STATS),
+    }
+    stats_cid = cfg.get("stats_channel_id")
     for cat in guild.categories:
-        if cat.name in public_names:
+        if C.normalize_discord_name(cat.name) in public_norms:
             for ch in cat.channels:
                 try:
                     if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
                         continue
-                    if ch.name == C.CH_VERIFY:
-                        continue  # البوابة لها قفل مخصص تحت بدون حفظ مزدوج
+                    if (ch.id == stats_cid or ch.name.startswith("👥・الأعضاء")
+                            or C.normalize_discord_name(ch.name) in skip_norms):
+                        continue  # البوابة لها قفل مخصص، والمصيدة/AFK/الإحصائيات لا تُقفل
                     entry = {}
                     new_ows = dict(ch.overwrites)
                     is_text = isinstance(ch, discord.TextChannel)
@@ -2433,7 +2497,7 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
                 except Exception:
                     pass
     # إغلاق بوابة التفعيل مؤقتًا (الزائر + الموثّق)
-    verify_ch = discord.utils.get(guild.text_channels, name=C.CH_VERIFY)
+    verify_ch = find_text_channel(guild, C.CH_VERIFY)
     if verify_ch:
         try:
             entry = {"gate": True}
@@ -2624,9 +2688,11 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
                 errors.append(f"رتبة {name}: {e}")
             return None
     else:
-        # تحديث اللون/الخاصيات في طلب API واحد لتقليل استهلاك Rate Limits
+        # تحديث الاسم/اللون/الخاصيات في طلب API واحد (ترقية ذكية بدون تكرار)
         try:
             edits = {}
+            if r.name != name:
+                edits["name"] = name
             if color is not None and r.colour.value != color:
                 edits["colour"] = discord.Colour(color)
             if perms is not None and r.permissions != perms:
@@ -2642,14 +2708,32 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
     return r
 
 
-def staff_ows(guild):
+def staff_ows(guild, *, min_level: int = 2, send: bool = True, manage: bool = True):
+    """صلاحيات فريق الإدارة على القنوات مع دعم تحديد أقل مستوى مسموح له بالرؤية/الكتابة."""
     ows = {}
-    for name in C.STAFF_LEVELS:
+    for name, lvl in C.STAFF_LEVELS.items():
+        if lvl < min_level:
+            continue
         r = get_role(guild, name)
         if r:
-            ows[r] = ov(view_channel=True, send_messages=True,
+            can_manage = manage and (lvl >= 3)
+            ows[r] = ov(view_channel=True, send_messages=send,
                         read_message_history=True, connect=True, speak=True,
-                        manage_messages=True)
+                        attach_files=send, embed_links=send,
+                        manage_messages=can_manage)
+    return ows
+
+
+def panel_staff_ows(guild):
+    """لقنوات اللوحات الثابتة (القوانين/التفعيل/الرتب/السوق/التذاكر...):
+    كل الإدارة تراها، لكن الإرسال وتعديل الرسائل للإدارة العليا (level >= 4) فقط."""
+    ows = {}
+    for name, lvl in C.STAFF_LEVELS.items():
+        r = get_role(guild, name)
+        if r:
+            high = lvl >= 4
+            ows[r] = ov(view_channel=True, send_messages=high,
+                        read_message_history=True, manage_messages=high)
     return ows
 
 
@@ -2669,17 +2753,51 @@ def audit_log_ows(guild):
     return ows
 
 
-def verified_ows(guild, send=True, connect=True):
+def verified_ows(guild, send=True, connect=True, attach_files=None):
     ows = {guild.default_role: ov(view_channel=False)}
     v = get_role(guild, C.VERIFIED_ROLE)
     if v:
-        ows[v] = ov(view_channel=True, send_messages=send,
-                    read_message_history=True, connect=connect, speak=True)
+        kw = dict(view_channel=True, send_messages=send,
+                  read_message_history=True, connect=connect, speak=True)
+        if attach_files is not None:
+            kw["attach_files"] = attach_files
+            kw["embed_links"] = attach_files
+        ows[v] = ov(**kw)
+    return ows
+
+
+def media_ows(guild):
+    """قنوات الصور والفيديوهات واللقطات: تسمح برفع المرفقات لكل عضو موثّق (حتى لفل 0)."""
+    return {**verified_ows(guild, send=True, attach_files=True), **staff_ows(guild)}
+
+
+def clan_chat_ows(guild):
+    """شات الكلان السرّي: مخفي عن غير الكلان — يراه محاربو الكلان والإدارة فقط."""
+    ows = {guild.default_role: ov(view_channel=False)}
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    if vr:
+        ows[vr] = ov(view_channel=False)
+    cr = get_role(guild, C.CLAN_ROLE)
+    if cr:
+        ows[cr] = ov(view_channel=True, send_messages=True,
+                     read_message_history=True, attach_files=True,
+                     embed_links=True)
+    ows.update(staff_ows(guild))
+    return ows
+
+
+def afk_voice_ows(guild):
+    """غرفة AFK: للموثّقين فقط (مخفية عن الزوار) وصامتة تمامًا بدون مايك أو بث."""
+    ows = {guild.default_role: ov(view_channel=False)}
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    if vr:
+        ows[vr] = ov(view_channel=True, connect=True, speak=False, stream=False)
+    ows.update(staff_ows(guild, send=False, manage=False))
     return ows
 
 
 async def ensure_category(guild, name, overwrites, errors):
-    cat = discord.utils.get(guild.categories, name=name)
+    cat = find_category(guild, name)
     if cat is None:
         try:
             cat = await guild.create_category(name, overwrites=overwrites,
@@ -2689,7 +2807,10 @@ async def ensure_category(guild, name, overwrites, errors):
             return None
     else:
         try:
-            await cat.edit(overwrites=overwrites, reason="/setup fix")
+            edits = {"overwrites": overwrites}
+            if cat.name != name:
+                edits["name"] = name
+            await cat.edit(**edits, reason="/setup fix")
         except Exception:
             pass
     return cat
@@ -2699,19 +2820,21 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
                       overwrites=None):
     if cat is None:
         return None
-    ch = discord.utils.get(cat.text_channels, name=name)
+    ch = find_text_channel(guild, name, cat=cat)
     if ch is None:
         try:
             ch = await cat.create_text_channel(name, reason="/setup")
         except Exception as e:
             errors.append(f"روم {name}: {e}")
             return None
-    # تثبيت المواصفات والـ Slowmode
+    # تثبيت الاسم المجمّل والمواصفات والـ Slowmode
     try:
         spec_topic, spec_slow = C.CHANNEL_SPECS.get(name, (topic, slowmode))
         final_topic = topic if topic is not None else spec_topic
         final_slow = slowmode if slowmode is not None else spec_slow
         edits = {}
+        if ch.name != name:
+            edits["name"] = name
         if final_topic and ch.topic != final_topic:
             edits["topic"] = final_topic
         if final_slow is not None and ch.slowmode_delay != final_slow:
@@ -2728,16 +2851,21 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
 async def ensure_voice(guild, cat, name, errors, overwrites=None):
     if cat is None:
         return None
-    ch = discord.utils.get(cat.voice_channels, name=name)
+    ch = find_voice_channel(guild, name, cat=cat)
     if ch is None:
         try:
             ch = await cat.create_voice_channel(name, reason="/setup")
         except Exception as e:
             errors.append(f"فويس {name}: {e}")
             return None
-    if overwrites:
+    edits = {}
+    if ch.name != name:
+        edits["name"] = name
+    if overwrites is not None:
+        edits["overwrites"] = overwrites
+    if edits:
         try:
-            await ch.edit(overwrites=overwrites, reason="/setup")
+            await ch.edit(**edits, reason="/setup")
         except Exception:
             pass
     return ch
@@ -2832,18 +2960,25 @@ async def harden_guild(guild: discord.Guild, errors: list):
     #    (attach_files و use_external_emojis و change_nickname و
     #     create_public_threads بقت مكافأة رتب المستويات مش للكل)
     staff_names = set(C.STAFF_LEVELS)
+    level_perms_norm = {C.normalize_discord_name(k): v for k, v in C.LEVEL_ROLE_PERMS.items()}
     for r in list(guild.roles):
-        if r.is_default() or r.managed or r.name in staff_names:
+        if (r.is_default() or r.managed or r.name in staff_names
+                or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM):
             continue
-        keys = C.LEVEL_ROLE_PERMS.get(r.name)
+        keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(C.normalize_discord_name(r.name))
         if keys:
             want = discord.Permissions(**{k: True for k in keys})
         else:
             want = discord.Permissions.none()
         try:
+            edits = {}
             if r.permissions.value != want.value:
-                await r.edit(permissions=want,
-                             reason="harden: level ladder / zero perms")
+                edits["permissions"] = want
+            # منع Mass-Ping من أي رتبة عادية (إلا لو كانت في MENTIONABLE_ROLES)
+            if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
+                edits["mentionable"] = False
+            if edits:
+                await r.edit(**edits, reason="harden: level ladder / zero perms / anti-mass-ping")
         except Exception:
             pass
     # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى + 2FA للإدارة
@@ -2894,14 +3029,10 @@ async def run_setup(guild: discord.Guild, progress=None):
     for e, cn in C.ARAB_NATIONS + C.FOREIGN_NATIONS:
         nm = C.nation_role_name(e, cn)
         before = get_role(guild, nm)
-        r = await _ensure_role(guild, nm, None, False, None, errors)
+        r = await _ensure_role(guild, nm, None, False, None, errors, mentionable=False)
         if before is None and r:
             created += 1
-    before = get_role(guild, C.INTERNATIONAL_ROLE)
-    if not await _ensure_role(guild, C.INTERNATIONAL_ROLE, None, False, None, errors):
-        pass
-    elif before is None:
-        created += 1
+    # (INTERNATIONAL_ROLE مُنشأة بالفعل ضمن SPECIAL_ROLE_DEFS — بدون تكرار)
     # لا ننشئ رتب أسماء الألعاب الـ 10 — نكتفي برتبة 🎮 جيمر فقط لمنع الفوضى في الرتب
 
     # ── 2) ترتيب الهرم + التقوية الأمنية ──
@@ -2912,19 +3043,20 @@ async def run_setup(guild: discord.Guild, progress=None):
     # البوابة ← الأخبار والإنجازات ← الساحة العامة ← الصوت والروومات
     # ← ساحة الألعاب ← الكلان والبثوث ← السوق والدعم ← غرفة العمليات
     sows = staff_ows(guild)
+    psows = panel_staff_ows(guild)
     cats = {}
     cat_defs = {
         # البوابة: القوانين والترحيب ظاهرين للزائر (قراءة بس) — التفعيل بعدهم
         C.CAT_GATEWAY: {guild.default_role: ov(view_channel=True,
                                                send_messages=False,
                                                read_message_history=True),
-                        **sows},
-        C.CAT_NEWS: verified_ows(guild, send=False),
-        C.CAT_GENERAL: verified_ows(guild),
-        C.CAT_VOICE: verified_ows(guild, send=False),
-        C.CAT_GAMING: verified_ows(guild),
-        C.CAT_CLAN: verified_ows(guild, send=False),
-        C.CAT_SHOP: verified_ows(guild, send=False),
+                        **psows},
+        C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
+        C.CAT_GENERAL: {**verified_ows(guild), **sows},
+        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
+        C.CAT_GAMING: {**verified_ows(guild), **sows},
+        C.CAT_CLAN: {**verified_ows(guild, send=False), **sows},
+        C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
     }
     for name, ows in cat_defs.items():
@@ -2942,27 +3074,34 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
     # (المصيدة في آخر البوابة عشان مستخدمي الموبايل الجدد ما يقعوش فيها بالغلط)
     gw = cats[C.CAT_GATEWAY]
-    rules_ch = await ensure_text(guild, gw, C.CH_RULES, errors)
+    gw_public_ows = {
+        guild.default_role: ov(view_channel=True, send_messages=False,
+                               read_message_history=True),
+        **psows,
+    }
+    rules_ch = await ensure_text(guild, gw, C.CH_RULES, errors,
+                                 overwrites=gw_public_ows)
     v_role = get_role(guild, C.VERIFIED_ROLE)
     verify_ows = {
         guild.default_role: ov(view_channel=True, send_messages=False,
                                read_message_history=True),
-        **sows,
+        **psows,
     }
     if v_role:
         verify_ows[v_role] = ov(view_channel=False)
     verify_ch = await ensure_text(guild, gw, C.CH_VERIFY, errors,
                                   overwrites=verify_ows)
-    welcome_ch = await ensure_text(guild, gw, C.CH_WELCOME, errors)
+    welcome_ch = await ensure_text(guild, gw, C.CH_WELCOME, errors,
+                                   overwrites=gw_public_ows)
     roles_ch = await ensure_text(guild, gw, C.CH_ROLES, errors,
                                  overwrites={**verified_ows(guild, send=False),
-                                             **sows})
+                                             **psows})
     trap = await ensure_text(guild, gw, C.CH_TRAP, errors)
     # ⚠️ حرج: المصيدة لازم يبقى الإرسال فيها مفتوح للجميع (علشان تمسك المخالفين)
     if trap:
         try:
             await trap.edit(overwrites={
-                **staff_ows(guild),
+                **psows,
                 guild.default_role: ov(view_channel=True, send_messages=True,
                                        read_message_history=True)},
                 reason="trap channel must accept messages")
@@ -2988,41 +3127,36 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 5) الأخبار والإنجازات ──
     news = cats[C.CAT_NEWS]
     await ensure_text(guild, news, C.CH_ANNOUNCE, errors,
-                      overwrites={**verified_ows(guild, send=False), **sows})
+                      overwrites={**verified_ows(guild, send=False), **psows})
     await ensure_text(guild, news, C.CH_LEVELUP, errors,
-                      overwrites={**verified_ows(guild, send=False), **sows})
+                      overwrites={**verified_ows(guild, send=False), **psows})
 
-    # ── 6) الساحة العامة (شات عام شامل موحّد بدون شات إنجليزي منفصل) ──
+    # ── 6) الساحة العامة (شات عام شامل موحّد + ميديا بـ attach_files لكل الموثّقين) ──
     gen = cats[C.CAT_GENERAL]
     await ensure_text(guild, gen, C.CH_CHAT, errors)
     await ensure_text(guild, gen, C.CH_INTRO, errors)
-    await ensure_text(guild, gen, C.CH_MEDIA, errors)
+    await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
     await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
 
     # ── 6.5) الكلان والبثوث (شات سري للكلان + بطولات + 5 قنوات بثوث ملوّنة حسب المنصة) ──
     clan_cat = cats[C.CAT_CLAN]
-    clan_ows = verified_ows(guild, send=False)
-    clan_role = get_role(guild, C.CLAN_ROLE)
-    if clan_role:
-        clan_ows[clan_role] = ov(view_channel=True, send_messages=True,
-                                 read_message_history=True, connect=True, speak=True)
     await ensure_text(guild, clan_cat, C.CH_CLAN_CHAT, errors,
-                      overwrites={**clan_ows, **sows})
+                      overwrites=clan_chat_ows(guild))
     await ensure_text(guild, clan_cat, C.CH_TOURNAMENTS, errors,
-                      overwrites={**verified_ows(guild, send=False), **sows})
+                      overwrites={**verified_ows(guild, send=False), **psows})
     for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
         await ensure_text(guild, clan_cat, stream_ch_name, errors,
-                          overwrites={**verified_ows(guild, send=False), **sows})
+                          overwrites={**verified_ows(guild, send=False), **psows})
 
     # ── 8) الصوت والروومات (فويس مؤقت سريع + روم ذكية كاملة — لكل واحدة وظيفة واضحة) ──
     vcat = cats[C.CAT_VOICE]
-    v_ows = verified_ows(guild, send=False)
+    v_ows = {**verified_ows(guild, send=False), **sows}
     await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
-    afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors,
-                               {guild.default_role: ov(view_channel=True)})
+    afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors, afk_voice_ows(guild))
     await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
-    # ── 8.5) لوحة الروومات الذكية: شات + فويسين بالضغطة ──
-    smart_ch = await ensure_text(guild, vcat, C.CH_SMART_ROOM, errors)
+    # ── 8.5) لوحة الروومات الذكية: شات + فويسين بالضغطة (للقراءة فقط للأعضاء) ──
+    smart_ch = await ensure_text(guild, vcat, C.CH_SMART_ROOM, errors,
+                                 overwrites={**verified_ows(guild, send=False), **psows})
     try:
         if smart_ch:
             await upsert_panel(guild, smart_ch, "smart_room",
@@ -3039,16 +3173,15 @@ async def run_setup(guild: discord.Guild, progress=None):
             if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS:
                 stats_v = v
                 break
+        stats_ows = {guild.default_role: ov(view_channel=True, connect=False), **psows}
         if stats_v is None:
             stats_v = await guild.create_voice_channel(
                 C.CH_STATS, category=vcat,
-                overwrites={guild.default_role: ov(view_channel=True,
-                                                   connect=False)},
+                overwrites=stats_ows,
                 reason="/setup — stats channel")
         else:
             await stats_v.edit(
-                overwrites={guild.default_role: ov(view_channel=True,
-                                                   connect=False)},
+                overwrites=stats_ows,
                 reason="/setup — stats overwrites")
         if stats_v:
             cfg_update(guild.id, lambda d: d.__setitem__("stats_channel_id",
@@ -3065,20 +3198,22 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 9) السوق والدعم (في تصنيف واحد) ──
     shop_cat = cats[C.CAT_SHOP]
     shop_ch = await ensure_text(guild, shop_cat, C.CH_SHOP, errors,
-                                overwrites={**verified_ows(guild, send=False), **sows})
+                                overwrites={**verified_ows(guild, send=False), **psows})
     tickets_ch = await ensure_text(guild, shop_cat, C.CH_TICKETS, errors,
-                                   overwrites={**verified_ows(guild, send=False), **sows})
+                                   overwrites={**verified_ows(guild, send=False), **psows})
 
-    # ── 10) غرفة العمليات (بها لوحة إدارة الرومات الذكية) ──
+    # ── 10) غرفة العمليات (بها لوحة إدارة الرومات الذكية للمشرف فما فوق) ──
     ops = cats[C.CAT_OPS]
     log_ows = audit_log_ows(guild)
-    await ensure_text(guild, ops, C.CH_ADMIN, errors)
+    ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
+    ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
+    await ensure_text(guild, ops, C.CH_ADMIN, errors, overwrites=ops_all_ows)
     admin_rooms_ch = await ensure_text(
         guild, ops, C.CH_ADMIN_ROOMS, errors,
-        overwrites={guild.default_role: ov(view_channel=False), **sows})
+        overwrites=ops_mod_ows)
     await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors, overwrites=log_ows)
     await ensure_text(guild, ops, C.CH_SERVER_LOG, errors, overwrites=log_ows)
-    await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, sows)
+    await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, overwrites=ops_all_ows)
     if admin_rooms_ch is not None:
         try:
             await upsert_panel(
@@ -3125,20 +3260,20 @@ async def run_setup(guild: discord.Guild, progress=None):
             gcat = await ensure_category(guild, nm, {**verified_ows(guild), **sows}, errors)
             if gcat:
                 await ensure_text(guild, gcat, C.GCH_CHAT, errors)
-                await ensure_text(guild, gcat, C.GCH_CLIPS, errors)
+                await ensure_text(guild, gcat, C.GCH_CLIPS, errors, overwrites=media_ows(guild))
     else:
         gcat = cats[C.CAT_GAMING]
         game_play_ch = await ensure_text(
             guild, gcat, C.CH_GAME_PLAY, errors,
-            overwrites={**verified_ows(guild, send=False), **sows})
+            overwrites={**verified_ows(guild, send=False), **psows})
         await ensure_voice(
             guild, gcat, C.CH_GAME_JOIN, errors,
             overwrites={**verified_ows(guild, send=False), **sows})
         await ensure_text(guild, gcat, C.GAM_CHAT, errors)
         await ensure_text(
             guild, gcat, C.GAM_NEWS, errors,
-            overwrites={**verified_ows(guild, send=False), **sows})
-        await ensure_text(guild, gcat, C.GAM_CLIPS, errors)
+            overwrites={**verified_ows(guild, send=False), **psows})
+        await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
     if game_play_ch is not None:
         try:
             await upsert_panel(
@@ -3242,61 +3377,88 @@ async def run_setup(guild: discord.Guild, progress=None):
 async def run_fixperms(guild: discord.Guild):
     errors = []
     sows = staff_ows(guild)
+    psows = panel_staff_ows(guild)
+    ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
+    ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
+    gw_public_ows = {guild.default_role: ov(view_channel=True, send_messages=False,
+                                            read_message_history=True), **psows}
     cat_defs = {
-        C.CAT_GATEWAY: {guild.default_role: ov(view_channel=True,
-                                               send_messages=False,
-                                               read_message_history=True),
-                        **sows},
-        C.CAT_NEWS: verified_ows(guild, send=False),
-        C.CAT_GENERAL: verified_ows(guild),
-        C.CAT_VOICE: verified_ows(guild, send=False),
-        C.CAT_GAMING: verified_ows(guild),
-        C.CAT_CLAN: verified_ows(guild, send=False),
-        C.CAT_SHOP: verified_ows(guild, send=False),
-        C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
+        C.CAT_GATEWAY: gw_public_ows,
+        C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
+        C.CAT_GENERAL: {**verified_ows(guild), **sows},
+        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
+        C.CAT_GAMING: {**verified_ows(guild), **sows},
+        C.CAT_CLAN: {**verified_ows(guild, send=False), **sows},
+        C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
+        C.CAT_OPS: ops_all_ows,
     }
+    # خريطة تطبيع لترقية أي اسم قديم تلقائيًا أثناء /fixperms
+    canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
+    canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
     fixed = 0
     for name, ows in cat_defs.items():
-        cat = discord.utils.get(guild.categories, name=name)
+        cat = find_category(guild, name)
         if cat is None:
             errors.append(f"تصنيف ناقص: {name} — شغّل /setup")
             continue
         try:
-            await cat.edit(overwrites=ows, reason="/fixperms")
+            edits = {"overwrites": ows}
+            if cat.name != name:
+                edits["name"] = name
+            await cat.edit(**edits, reason="/fixperms")
             fixed += 1
         except Exception as e:
             errors.append(f"{name}: {e}")
-        # الرومات المتخصصة جوّه
+        # الرومات المتخصصة جوّه (نصية + صوتية)
         for ch in cat.channels:
             try:
-                spec_name = ch.name
+                norm = C.normalize_discord_name(ch.name)
+                spec_name = canonical_by_norm.get(norm, ch.name)
+                rename_kw = {"name": spec_name} if (spec_name in C.CHANNEL_SPECS and ch.name != spec_name) else {}
                 if spec_name == C.CH_TRAP:
-                    await ch.edit(overwrites={**ows, guild.default_role:
-                                              ov(view_channel=True,
-                                                 send_messages=True,
-                                                 read_message_history=True)},
-                                  reason="/fixperms trap")
+                    await ch.edit(
+                        **rename_kw,
+                        overwrites={**psows, guild.default_role: ov(
+                            view_channel=True, send_messages=True,
+                            read_message_history=True)},
+                        reason="/fixperms trap")
                     fixed += 1
-                elif spec_name in (C.CH_ADMIN, C.CH_ADMIN_ROOMS):
-                    await ch.edit(overwrites={guild.default_role: ov(view_channel=False),
-                                              **sows}, reason="/fixperms ops")
+                elif spec_name in (C.CH_RULES, C.CH_WELCOME) and isinstance(ch, discord.TextChannel):
+                    await ch.edit(**rename_kw, overwrites=gw_public_ows,
+                                  reason="/fixperms gateway readonly")
+                    fixed += 1
+                elif spec_name == C.CH_ADMIN:
+                    await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                                  reason="/fixperms ops chat")
+                    fixed += 1
+                elif spec_name == C.CH_ADMIN_ROOMS:
+                    await ch.edit(**rename_kw, overwrites=ops_mod_ows,
+                                  reason="/fixperms ops rooms (mod+)")
+                    fixed += 1
+                elif spec_name == C.CH_ADMIN_VOICE and isinstance(ch, discord.VoiceChannel):
+                    await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                                  reason="/fixperms ops voice")
                     fixed += 1
                 elif spec_name in (C.CH_PUNISH_LOG, C.CH_SERVER_LOG):
-                    await ch.edit(overwrites=audit_log_ows(guild),
+                    await ch.edit(**rename_kw, overwrites=audit_log_ows(guild),
                                   reason="/fixperms readonly audit log")
                     fixed += 1
                 elif spec_name == C.CH_CLAN_CHAT:
-                    clan_ows = verified_ows(guild, send=False)
-                    cr = get_role(guild, C.CLAN_ROLE)
-                    if cr:
-                        clan_ows[cr] = ov(view_channel=True, send_messages=True,
-                                          read_message_history=True)
-                    await ch.edit(overwrites={**clan_ows, **sows},
-                                  reason="/fixperms clan")
+                    await ch.edit(**rename_kw, overwrites=clan_chat_ows(guild),
+                                  reason="/fixperms secret clan chat")
+                    fixed += 1
+                elif spec_name in C.MEDIA_ONLY_CHANNELS and isinstance(ch, discord.TextChannel):
+                    topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                    edits = {**rename_kw, "overwrites": media_ows(guild)}
+                    if topic and ch.topic != topic:
+                        edits["topic"] = topic
+                    if slow is not None and ch.slowmode_delay != slow:
+                        edits["slowmode_delay"] = slow
+                    await ch.edit(**edits, reason="/fixperms media attach_files")
                     fixed += 1
                 elif spec_name in C.READONLY_CHANNELS and isinstance(ch, discord.TextChannel):
-                    await ch.edit(overwrites={**verified_ows(guild, send=False),
-                                              **sows},
+                    await ch.edit(**rename_kw,
+                                  overwrites={**verified_ows(guild, send=False), **psows},
                                   reason="/fixperms readonly")
                     fixed += 1
                 elif spec_name == C.CH_VERIFY and isinstance(ch, discord.TextChannel):
@@ -3304,25 +3466,41 @@ async def run_fixperms(guild: discord.Guild):
                     v_ows = {
                         guild.default_role: ov(view_channel=True, send_messages=False,
                                                read_message_history=True),
-                        **sows,
+                        **psows,
                     }
                     if vr:
                         v_ows[vr] = ov(view_channel=False)
-                    await ch.edit(overwrites=v_ows, reason="/fixperms verify gate")
+                    await ch.edit(**rename_kw, overwrites=v_ows, reason="/fixperms verify gate")
                     fixed += 1
                 elif spec_name == C.CH_ROLES and isinstance(ch, discord.TextChannel):
-                    await ch.edit(overwrites={**verified_ows(guild, send=False),
-                                              **sows},
+                    await ch.edit(**rename_kw,
+                                  overwrites={**verified_ows(guild, send=False), **psows},
                                   reason="/fixperms roles panel")
                     fixed += 1
                 elif spec_name == C.CH_GAME_PLAY and isinstance(ch, discord.TextChannel):
-                    await ch.edit(overwrites={**verified_ows(guild, send=False),
-                                              **sows},
+                    await ch.edit(**rename_kw,
+                                  overwrites={**verified_ows(guild, send=False), **psows},
                                   reason="/fixperms game hub panel")
+                    fixed += 1
+                elif spec_name == C.CH_AFK and isinstance(ch, discord.VoiceChannel):
+                    await ch.edit(**rename_kw, overwrites=afk_voice_ows(guild),
+                                  reason="/fixperms afk silent")
+                    fixed += 1
+                elif isinstance(ch, discord.VoiceChannel) and (
+                        ch.name.startswith("👥・الأعضاء") or spec_name == C.CH_STATS):
+                    await ch.edit(
+                        overwrites={guild.default_role: ov(view_channel=True, connect=False),
+                                    **psows},
+                        reason="/fixperms stats")
+                    fixed += 1
+                elif spec_name in (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN) and isinstance(ch, discord.VoiceChannel):
+                    await ch.edit(**rename_kw,
+                                  overwrites={**verified_ows(guild, send=False), **sows},
+                                  reason="/fixperms voice")
                     fixed += 1
                 elif spec_name in C.CHANNEL_SPECS and isinstance(ch, discord.TextChannel):
                     topic, slow = C.CHANNEL_SPECS[spec_name]
-                    edits = {}
+                    edits = dict(rename_kw)
                     if topic and ch.topic != topic:
                         edits["topic"] = topic
                     if slow is not None and ch.slowmode_delay != slow:
@@ -3363,13 +3541,13 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     sows = staff_ows(guild)
     name = member.display_name[:20]
 
-    # رتبة المتابعين الخاصة
-    frole = get_role(guild, f"💖・محبي {name}｜Fans")
+    # رتبة المتابعين الخاصة (mentionable=False لمنع Mass-Ping — الستريمر يمنشنها داخل قنواته فقط)
+    frole = get_role(guild, f"💖・محبي {name}｜𝗙𝗮𝗻𝘀") or get_role(guild, f"💖・محبي {name}｜Fans")
     if frole is None:
         try:
             frole = await guild.create_role(
-                name=f"💖・محبي {name}｜Fans", colour=discord.Colour(0xE74C3C),
-                mentionable=True, reason=f"قسم ستريمر {member}")
+                name=f"💖・محبي {name}｜𝗙𝗮𝗻𝘀", colour=discord.Colour(0xE74C3C),
+                mentionable=False, reason=f"قسم ستريمر {member}")
         except Exception as e:
             return f"❌ مقدرتش أعمل رتبة المتابعين: {e}"
     # تحديث عضوية صاحب القسم في رتبته لا يُنفَّذ — صاحب القسم يملك رتبة 📺 أعلى
@@ -3380,8 +3558,8 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         frole: ov(view_channel=True, send_messages=True, read_message_history=True,
                   connect=True, speak=True),
         member: ov(view_channel=True, send_messages=True, read_message_history=True,
-                   connect=True, speak=True, manage_messages=True,
-                   manage_threads=True),
+                   connect=True, speak=True, attach_files=True, embed_links=True,
+                   manage_messages=True, manage_threads=True),
         **sows,
     }
     cat = discord.utils.get(guild.categories, name=f"📺 {name}")
@@ -3392,12 +3570,14 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         except Exception as e:
             return f"❌ مقدرتش أعمل القسم: {e}"
 
-    # 1) البث المباشر — مقفول على المتابعين، الإرسال للستريمر فقط
+    # 1) البث المباشر — مقفول على المتابعين، الإرسال والمنشن للستريمر فقط
     live_ows = {**c_ows,
                 frole: ov(view_channel=True, send_messages=False,
                           read_message_history=True),
                 member: ov(view_channel=True, send_messages=True,
-                           read_message_history=True, manage_messages=True)}
+                           read_message_history=True, attach_files=True,
+                           embed_links=True, mention_everyone=True,
+                           manage_messages=True)}
     live = discord.utils.get(cat.text_channels, name=C.SCH_LIVE) or \
         await cat.create_text_channel(C.SCH_LIVE, overwrites=live_ows,
                                       reason="streamer hub")
@@ -3517,18 +3697,19 @@ async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceC
     _USER_CREATE_INFLIGHT.add(inflight_key)
     TEMP_VOICE_COOLDOWN[key] = now
     try:
-        # اسم الروم = اسم اللعبة اللي فاتحها (أو اسمه)
-        game_name = None
-        for r in member.roles:
-            if r.name in C.GAME_ROLE_NAMES:
-                game_name = r.name
-                break
-        ch_name = f"{game_name or member.display_name}"[:32]
-        vcat = discord.utils.get(guild.categories, name=C.CAT_VOICE) or channel.category
+        # اسم الروم = اللعبة التي يلعبها العضو حاليًا من نشاط ديسكورد (أو اسمه)
+        detected = _gr_detect_member_game(member)
+        if detected:
+            em, gn = detected
+            ch_name = f"{em}・{C.beautify_en(gn)} ｜ {member.display_name}"[:32]
+        else:
+            ch_name = f"🔊・{member.display_name}"[:32]
+        vcat = find_category(guild, C.CAT_VOICE) or channel.category
         # بدون manage_channels أو move_members الخام — التحكم يتم عبر أزرار اللوحة المحمية
         overwrites = {
             **verified_ows(guild, send=False),
-            member: ov(view_channel=True, connect=True, speak=True, stream=True),
+            member: ov(view_channel=True, connect=True, speak=True, stream=True,
+                       send_messages=True, read_message_history=True),
             **staff_ows(guild),
         }
         try:
@@ -6482,8 +6663,10 @@ async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
         overwrites = {
             guild.default_role: ov(view_channel=False),
             guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
-            member: ov(view_channel=True, send_messages=True, read_message_history=True),
-            **staff_ows(guild),
+            member: ov(view_channel=True, send_messages=True,
+                       read_message_history=True, attach_files=True,
+                       embed_links=True),
+            **staff_ows(guild, manage=True),
         }
         prefix = {"support": "دعم", "streamer": "ستريمر", "princess": "أميرات",
                   "appeal": "استئناف"}[kind_key]
@@ -6787,7 +6970,9 @@ class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة �
                     reason=f"AdminRoomManager by {interaction.user}")
             else:
                 if self.room_kind == "readonly":
-                    ows = {**verified_ows(guild, send=False), **sows}
+                    ows = {**verified_ows(guild, send=False), **panel_staff_ows(guild)}
+                elif self.room_kind == "media":
+                    ows = media_ows(guild)
                 else:
                     ows = {**verified_ows(guild), **sows}
                 ch = await guild.create_text_channel(
@@ -7014,7 +7199,17 @@ class AdminEditRoomActionsView(_SafeView):
             state = "❌ تم إلغاء وضع الميديا فقط"
         else:
             lst.append(ch.id)
-            state = "🖼️ تم تفعيل وضع الصور والفيديوهات فقط (يمسح النص الفاضي تلقائيًا)"
+            state = "🖼️ تم تفعيل وضع الصور والفيديوهات فقط (يمسح النص الفاضي تلقائيًا + يسمح برفع الصور لكل الموثّقين)"
+            vr = get_role(guild, C.VERIFIED_ROLE)
+            if vr:
+                try:
+                    cur = ch.overwrites_for(vr)
+                    cur.attach_files = True
+                    cur.embed_links = True
+                    await ch.set_permissions(vr, overwrite=cur,
+                                             reason=f"AdminRoomManager media attach_files by {interaction.user}")
+                except Exception:
+                    pass
         cfg_update(guild.id, lambda d: d.__setitem__("media_channels", lst))
         await interaction.response.send_message(f"{state} في {ch.mention}.", ephemeral=True)
 
@@ -8089,7 +8284,12 @@ async def unlock_cmd(interaction: discord.Interaction):
                                  reason=f"unlock by {interaction.user}")
         vr = get_role(interaction.guild, C.VERIFIED_ROLE)
         if vr:
-            if ch.name in C.INHERIT_CHANNELS:
+            custom_media = get_cfg(interaction.guild.id).get("media_channels", [])
+            if ch.name in C.MEDIA_ONLY_CHANNELS or ch.id in custom_media:
+                await ch.set_permissions(vr, send_messages=True,
+                                         attach_files=True, embed_links=True,
+                                         reason=f"unlock media by {interaction.user}")
+            elif ch.name in C.INHERIT_CHANNELS:
                 await ch.set_permissions(vr, overwrite=None,
                                          reason=f"unlock by {interaction.user}")
             else:
@@ -8121,9 +8321,9 @@ async def slowmode_cmd(interaction: discord.Interaction,
         f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية.")
 
 
-# ── الرتب ──
+# ── الرتب (الرتب الموجودة والمدعومة فقط — بدون ENGLISH_ROLE الملغاة) ──
 GRANTABLE = [C.CLAN_ROLE, C.VIP_ROLE, C.STREAMER_ROLE, C.PRINCESS_ROLE,
-             C.ENGLISH_ROLE, C.INTERNATIONAL_ROLE]
+             C.INTERNATIONAL_ROLE]
 
 
 @bot.tree.command(name="giverank", description="منح رتبة مميزة")
@@ -9176,13 +9376,14 @@ async def auto_slow_task():
             if ch.name not in slow_names:
                 continue
             lst = AUTO_SLOW_BUF.get(ch.id)
-            target = 0
+            base_slow = (C.CHANNEL_SPECS.get(ch.name, (None, 0))[1] or 0)
+            target = base_slow
             if lst:
                 lst[:] = [t for t in lst if now - t <= 60]
                 count = len(lst)
                 for threshold, secs in C.AUTO_SLOW_RULES:  # تنازلي
                     if count >= threshold:
-                        target = secs
+                        target = max(base_slow, secs)
                         break
             try:
                 if ch.slowmode_delay != target:

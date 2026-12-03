@@ -208,7 +208,7 @@ check("harden in run_setup", src[src.find("async def run_setup"):
                                  src.find("async def run_setup") + 9000]
       .count("harden_guild") >= 1)
 fix_i = src.find("async def run_fixperms")
-check("harden in run_fixperms", "harden_guild" in src[fix_i:fix_i + 6000])
+check("harden in run_fixperms", "harden_guild" in src[fix_i:src.find("async def create_streamer_hub")])
 check("trap channel const", "𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲" in C.CH_TRAP or "dont-type" in C.CH_TRAP.lower())
 check("join raid → lockdown", "async def handle_join_raid" in src
       and src[src.find("async def handle_join_raid"):
@@ -510,7 +510,8 @@ check("readonly rooms enforced in fixperms",
       "C.READONLY_CHANNELS" in src)
 check("readonly list exact",
       C.READONLY_CHANNELS == [
-          C.CH_SHOP, C.CH_ANNOUNCE, C.CH_LEVELUP, C.CH_TOURNAMENTS, C.GAM_NEWS,
+          C.CH_SHOP, C.CH_TICKETS, C.CH_SMART_ROOM, C.CH_ANNOUNCE, C.CH_LEVELUP,
+          C.CH_TOURNAMENTS, C.GAM_NEWS,
           C.CH_STREAM_YOUTUBE, C.CH_STREAM_KICK, C.CH_STREAM_TIKTOK,
           C.CH_STREAM_FACEBOOK, C.CH_STREAM_TWITCH,
       ])
@@ -600,16 +601,16 @@ check("suggestions uses guild.id",
       "message.guild.id" in sug_seg and "message.guild_id" not in sug_seg)
 
 # — إصلاحات مراجعة الـ setup —
-check("alert roles mentionable list",
-      C.MENTIONABLE_ROLES == [C.NEWS_ROLE, C.TOURNAMENT_ROLE, C.PING_ROLE])
+check("alert roles protected from member mass-ping (mentionable=False)",
+      C.MENTIONABLE_ROLES == []
+      and all("mention_everyone" in d[3] for d in C.STAFF_ROLE_DEFS
+              if d[0] in (C.CO_FOUNDER_ROLE, C.HEAD_ADMIN_ROLE)))
 check("_ensure_role supports mentionable",
       "mentionable=None" in src and "r.mentionable != mentionable" in src)
 check("setup passes mentionable to special roles",
       "name in C.MENTIONABLE_ROLES" in setup_seg)
 check("inherit channels list exists",
-      C.INHERIT_CHANNELS == [C.CH_CHAT, C.CH_INTRO,
-                             C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_SMART_ROOM,
-                             C.GAM_CHAT, C.GAM_CLIPS])
+      C.INHERIT_CHANNELS == [C.CH_CHAT, C.CH_INTRO, C.CH_SUGGESTIONS, C.GAM_CHAT])
 fix_seg = src[src.find("async def run_fixperms"):src.find("async def create_streamer_hub")]
 check("fixperms heals inherit channels",
       "C.INHERIT_CHANNELS" in fix_seg and "new_ows.pop" in fix_seg)
@@ -851,9 +852,11 @@ check("fix #9: discord.Poll(timedelta(hours=24)) serializes cleanly", _poll_ok)
 check("fix #10: scheduled events pass privacy_level & entity_type",
       src.count("PrivacyLevel.guild_only") >= 2
       and src.count("EntityType.external") >= 2)
-# Bug #11: start_lockdown skips CH_VERIFY in generic loop & LockdownEndView defers
+# Bug #11: start_lockdown skips CH_VERIFY/CH_TRAP/CH_AFK/CH_STATS & LockdownEndView defers
 check("fix #11: lockdown skips CH_VERIFY double-save & end defers",
-      "if ch.name == C.CH_VERIFY:" in ld_seg
+      "C.normalize_discord_name(C.CH_VERIFY)" in ld_seg
+      and "C.normalize_discord_name(C.CH_TRAP)" in ld_seg
+      and "C.normalize_discord_name(C.CH_AFK)" in ld_seg
       and "await interaction.response.defer(ephemeral=True)" in
       src[src.find("class LockdownEndView"):src.find("@tasks.loop(seconds=30)")])
 # Bug #12: Transcript uses UTF-8 BytesIO (not StringIO)
@@ -1130,6 +1133,43 @@ check("formatting: proper English capitalization & beautified bold channel names
       and "𝗧𝗶𝗸𝗧𝗼𝗸" in C.CH_STREAM_TIKTOK
       and "𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁" in C.CH_CHAT
       and "𝗙𝗼𝘂𝗻𝗱𝗲𝗿" in C.FOUNDER_ROLE)
+
+print("═══ 24) تدقيق الرتب والقنوات والصلاحيات والترقية الذكية ═══")
+# 1) كل الرتب المعرّفة في SPECIAL_ROLE_DEFS و STAFF_ROLE_DEFS موجودة في ROLE_HIERARCHY
+_all_def_roles = [d[0] for d in C.STAFF_ROLE_DEFS] + [d[0] for d in C.SPECIAL_ROLE_DEFS]
+check("audit: every defined role is in ROLE_HIERARCHY",
+      set(_all_def_roles) == set(C.ROLE_HIERARCHY))
+# 2) فصل صلاحيات الإدارة العليا: Head Admin بدون manage_guild، ودعم فني بدون manage_messages شامل
+_ha_perms = [d[3] for d in C.STAFF_ROLE_DEFS if d[0] == C.HEAD_ADMIN_ROLE][0]
+_cf_perms = [d[3] for d in C.STAFF_ROLE_DEFS if d[0] == C.CO_FOUNDER_ROLE][0]
+_sup_perms = [d[3] for d in C.STAFF_ROLE_DEFS if d[0] == C.SUPPORT_ROLE][0]
+_mod_perms = [d[3] for d in C.STAFF_ROLE_DEFS if d[0] == C.MODERATOR_ROLE][0]
+check("audit: staff role permission ladder separated cleanly",
+      "manage_guild" in _cf_perms and "manage_guild" not in _ha_perms
+      and "manage_threads" in _ha_perms and "deafen_members" in _mod_perms
+      and "manage_messages" not in _sup_perms)
+# 3) الترقية الذكية عبر NFKD تطابق الأسماء القديمة العادية مع Bold Unicode الجديدة بدون تكرار
+check("audit: NFKD smart matching bridges ASCII <-> Bold Unicode seamlessly",
+      C.normalize_discord_name("👑・المؤسس｜Founder") == C.normalize_discord_name(C.FOUNDER_ROLE)
+      and C.normalize_discord_name("💬・general-chat-الشات-العام") == C.normalize_discord_name(C.CH_CHAT)
+      and C.normalize_discord_name("🔴・youtube-بثوث-يوتيوب") == C.normalize_discord_name(C.CH_STREAM_YOUTUBE)
+      and C.normalize_discord_name("🛠️・manage-rooms-إدارة-الرومات") == C.normalize_discord_name(C.CH_ADMIN_ROOMS))
+# 4) قنوات الميديا واللقطات تعطي attach_files للموثقين، وشات الكلان سري، وفويس الإدارة مخفي، وAFK صامت
+_fix_seg2 = src[src.find("async def run_fixperms"):src.find("async def create_streamer_hub")]
+check("audit: media attach_files + secret clan chat + private admin voice + silent AFK",
+      "def media_ows(" in src and "attach_files=True" in src[src.find("def media_ows"):src.find("def clan_chat_ows")]
+      and "overwrites=media_ows(guild)" in setup_seg
+      and "overwrites=clan_chat_ows(guild)" in setup_seg and "overwrites=clan_chat_ows(guild)" in _fix_seg2
+      and "overwrites=ops_all_ows" in setup_seg and "C.CH_ADMIN_VOICE" in _fix_seg2
+      and "afk_voice_ows(guild)" in setup_seg and "afk_voice_ows(guild)" in _fix_seg2
+      and "speak=False" in src[src.find("def afk_voice_ows"):src.find("async def ensure_category")])
+# 5) التذاكر تسمح برفع الصور للعضو، و GRANTABLE بلا ENGLISH_ROLE، و CH_ADMIN_ROOMS للمشرف+ فقط
+_tk_seg = src[src.find("async def _create_ticket"):src.find("XP_COOLDOWN = {}")]
+check("audit: tickets attach_files + clean GRANTABLE + admin rooms mod-only",
+      "attach_files=True" in _tk_seg
+      and C.ENGLISH_ROLE not in bot.GRANTABLE
+      and "min_level=3" in setup_seg and "min_level=3" in _fix_seg2
+      and "mentionable=False" in src[src.find("async def create_streamer_hub"):src.find("async def create_streamer_hub") + 1400])
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
