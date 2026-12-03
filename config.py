@@ -959,7 +959,7 @@ HELP_SECTIONS = [
         ("/ban", "حظر نهائي ｜ Permanent Ban"),
         ("/raidmode", "وضع الطوارئ يدويًا ｜ Manual Lockdown"),
         ("/backup", "نسخة احتياطية يدوية لقاعدة البيانات ｜ Manual DB Backup"),
-        ("/setup • /fixperms", "بناء وإصلاح السيرفر ｜ Build & Repair"),
+        ("/setup • /update • /fixperms", "بناء وتحديث وإصلاح السيرفر ｜ Build, Live Update & Repair"),
     ]),
     (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
         ("/wipe", "مسح كل شيء (خطر) ｜ Nuclear Wipe"),

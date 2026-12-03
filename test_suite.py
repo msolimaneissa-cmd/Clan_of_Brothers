@@ -1282,6 +1282,13 @@ check("owner-and-bots: BOTS_ROLE auto-assigned & OWNER_IDS 542790662609698846 ha
       and "C.BOTS_ROLE" in setup_seg
       and "member.id in C.OWNER_IDS" in src
       and "if member.bot:" in src[src.find("async def on_member_join"):src.find("async def on_member_remove")])
+# 14) أمر /update للتحديث الحي المباشر على السيرفر المبني مسبقًا بدون مسح
+check("live-update: /update command upgrades roles/categories/channels/bots/panels in-place",
+      'name="update"' in src
+      and "async def run_live_update(" in src
+      and "LEGACY_ROLE_RENAMES" in src[src.find("async def run_live_update"):src.find("async def update_cmd")]
+      and "C.BOTS_ROLE" in src[src.find("async def run_live_update"):src.find("async def update_cmd")]
+      and "C.CH_CLAN_CHAT" in src[src.find("async def run_live_update"):src.find("async def update_cmd")])
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)

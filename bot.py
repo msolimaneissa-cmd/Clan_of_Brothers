@@ -8151,6 +8151,191 @@ async def setup_cmd(interaction: discord.Interaction):
                 pass
 
 
+async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
+    """تحديث حي ومباشر للسيرفر المبني مسبقًا بدون مسح أي رسائل أو إعادة بناء:
+    يرقّي أسماء الرتب والأقسام، ينشئ ويوزّع رتبة البوتات والمؤسس، يرفع البثوث للقمة،
+    ينقل شات الكلان للساحة العامة، يرتّب القنوات، ينظّف بقايا البطولات، ويحدّث اللوحات."""
+    errors = []
+    stats = {
+        "roles_renamed": 0, "bots_assigned": 0, "owner_assigned": 0,
+        "cats_ordered": 0, "channels_ordered": 0, "cleaned_legacy": 0,
+        "panels_refreshed": 0,
+    }
+    me = guild.me
+    if not me.guild_permissions.administrator:
+        return stats, ["❌ البوت محتاج صلاحية Administrator."]
+
+    # 1) ترقية أسماء الرتب القديمة للأسماء الفخمة الجديدة في مكانها (بدون فقدان أي عضو)
+    for old_nm, new_nm in C.LEGACY_ROLE_RENAMES.items():
+        if get_role(guild, new_nm) is None:
+            old_r = get_role(guild, old_nm)
+            if old_r is not None and old_r < me.top_role:
+                try:
+                    await old_r.edit(name=new_nm, reason="/update — ترقية اسم الرتبة")
+                    stats["roles_renamed"] += 1
+                except Exception as ex:
+                    errors.append(f"رتبة {old_nm}: {ex}")
+
+    # 2) حذف بقايا البطولات الملغاة إن وُجدت من /setup سابق
+    old_tr_role = get_role(guild, "🏆・البطولات｜𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀")
+    if old_tr_role and old_tr_role < me.top_role:
+        try:
+            await old_tr_role.delete(reason="/update — إزالة رتبة البطولات الملغاة")
+            stats["cleaned_legacy"] += 1
+        except Exception:
+            pass
+    old_tr_ch = find_text_channel(guild, "🏆・𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀-البطولات")
+    if old_tr_ch is not None:
+        try:
+            await old_tr_ch.delete(reason="/update — إزالة قناة البطولات الملغاة")
+            stats["cleaned_legacy"] += 1
+        except Exception:
+            pass
+
+    # 3) ضمان وجود رتبة البوتات ومنحها لكل بوت + منح المالك رتبة المؤسس + ترتيب الهرم
+    bots_r = get_role(guild, C.BOTS_ROLE)
+    if bots_r is None:
+        bots_r = await _ensure_role(guild, C.BOTS_ROLE, 0x607D8B, True, None, errors, mentionable=False)
+    await edit_role_positions(guild, errors)
+    if bots_r and bots_r < me.top_role:
+        for bm in guild.members:
+            if bm.bot and bots_r not in bm.roles:
+                try:
+                    await bm.add_roles(bots_r, reason="/update — رتبة البوتات التلقائية")
+                    stats["bots_assigned"] += 1
+                except Exception:
+                    pass
+    founder_r = get_role(guild, C.FOUNDER_ROLE)
+    if founder_r and founder_r < me.top_role:
+        owner_ids = set(C.OWNER_IDS)
+        if guild.owner_id:
+            owner_ids.add(guild.owner_id)
+        for oid in owner_ids:
+            om = guild.get_member(oid)
+            if om and founder_r not in om.roles:
+                try:
+                    await om.add_roles(founder_r, reason="/update — رتبة المؤسس للمالك")
+                    stats["owner_assigned"] += 1
+                except Exception:
+                    pass
+
+    # 4) ترقية قسم «الكلان والبثوث» القديم إلى «البثوث المباشرة» + ترتيب كل الأقسام الـ 8
+    for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        if find_category(guild, new_cat_nm) is None:
+            old_c = find_category(guild, old_cat_nm)
+            if old_c is not None:
+                try:
+                    await old_c.edit(name=new_cat_nm, reason="/update — ترقية قسم البثوث")
+                except Exception as ex:
+                    errors.append(f"قسم {old_cat_nm}: {ex}")
+
+    cats = {nm: find_category(guild, nm) for nm in C.MAIN_CATEGORIES}
+    ordered_cats = [cats[nm] for nm in C.MAIN_CATEGORIES if cats.get(nm) is not None]
+    for idx, cat in enumerate(ordered_cats):
+        try:
+            if cat.position != idx:
+                await cat.edit(position=idx, reason="/update — ترتيب الأقسام")
+                stats["cats_ordered"] += 1
+        except Exception:
+            pass
+
+    # 5) نقل شات الكلان السري إلى الساحة العامة (بدون مسح أي رسايل) + ترتيب القنوات داخل كل قسم
+    gen_cat = cats.get(C.CAT_GENERAL)
+    clan_ch = find_text_channel(guild, C.CH_CLAN_CHAT)
+    if gen_cat is not None and clan_ch is not None and clan_ch.category_id != gen_cat.id:
+        try:
+            await clan_ch.edit(category=gen_cat, overwrites=clan_chat_ows(guild),
+                               reason="/update — نقل شات الكلان تحت الساحة العامة")
+        except Exception as ex:
+            errors.append(f"نقل شات الكلان: {ex}")
+
+    # ترتيب القنوات في كل قسم
+    gw_cat = cats.get(C.CAT_GATEWAY)
+    news_cat = cats.get(C.CAT_NEWS)
+    str_cat = cats.get(C.CAT_STREAMS)
+    gam_cat = cats.get(C.CAT_GAMING)
+    v_cat = cats.get(C.CAT_VOICE)
+    shop_cat = cats.get(C.CAT_SHOP)
+    ops_cat = cats.get(C.CAT_OPS)
+
+    stats_v = None
+    if v_cat:
+        stats_v = next((v for v in v_cat.voice_channels
+                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
+
+    order_plan = [
+        [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
+        [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
+        [find_text_channel(guild, n, cat=str_cat) for n in C.STREAM_PLATFORM_CHANNELS] if str_cat else [],
+        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
+        ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
+         + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat)]) if gam_cat else [],
+        ([find_text_channel(guild, C.CH_SMART_ROOM, cat=v_cat),
+          find_voice_channel(guild, C.CH_VOICE_MAIN, cat=v_cat),
+          find_voice_channel(guild, C.CH_TEMP_VOICE, cat=v_cat),
+          find_voice_channel(guild, C.CH_AFK, cat=v_cat),
+          stats_v]) if v_cat else [],
+        [find_text_channel(guild, n, cat=shop_cat) for n in (C.CH_TICKETS, C.CH_SHOP)] if shop_cat else [],
+        ([find_text_channel(guild, n, cat=ops_cat) for n in (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
+         + [find_voice_channel(guild, C.CH_ADMIN_VOICE, cat=ops_cat)]) if ops_cat else [],
+    ]
+    for grp in order_plan:
+        valid = [c for c in grp if c is not None]
+        if valid:
+            await _order_channels(valid)
+            stats["channels_ordered"] += len(valid)
+
+    # 6) تحديث رسالة المصيدة المثبّتة ولوحة الرتب في مكانها (بدون مسح رسايل الأعضاء)
+    trap_ch = find_text_channel(guild, C.CH_TRAP)
+    if trap_ch is not None:
+        try:
+            await upsert_panel(guild, trap_ch, "trap_warn",
+                               await _panel_sender(trap_ch, C.trap_warning_embed(),
+                                                   None, image_name="warning"))
+            await _pin_panel(trap_ch, "trap_warn")
+            stats["panels_refreshed"] += 1
+        except Exception:
+            pass
+    roles_ch = find_text_channel(guild, C.CH_ROLES)
+    if roles_ch is not None:
+        cfg = get_cfg(guild.id)
+        roles_msgs = cfg.get("panels", {}).get("roles_multi") or []
+        ems = roles_panel_embeds()
+        views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
+        for mid, emb, vw in zip(roles_msgs, ems, views):
+            try:
+                mm = await roles_ch.fetch_message(mid)
+                await mm.edit(embed=emb, view=vw)
+                stats["panels_refreshed"] += 1
+            except Exception:
+                pass
+    return stats, errors
+
+
+@bot.tree.command(name="update",
+                  description="تحديث السيرفر الحالي فورًا بدون مسح (أسماء الرتب + ترتيب البثوث والقنوات + البوتات)")
+@app_commands.guild_only()
+@need_level(4)
+async def update_cmd(interaction: discord.Interaction):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    st, errors = await run_live_update(interaction.guild)
+    msg = (
+        "✅ **تم تحديث السيرفر الحالي فورًا بدون مسح أي رسايل!**\n"
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
+        f"🤖 بوتات أخدت رتبة البوتات: **{st['bots_assigned']}** | 👑 تعيين المؤسس: **{st['owner_assigned']}**\n"
+        f"📂 أقسام اتعاد ترتيبها (البثوث في القمة): **{st['cats_ordered']}**\n"
+        f"💬 قنوات اتظبط ترتيبها/نقلها: **{st['channels_ordered']}**\n"
+        f"🧹 بقايا بطولات قديمة اتمسحت: **{st['cleaned_legacy']}**\n"
+        f"🖼️ لوحات اتحدّثت في مكانها: **{st['panels_refreshed']}**"
+    )
+    if errors:
+        msg += "\n⚠️ ملاحظات: " + " | ".join(errors[:5])
+    await interaction.followup.send(msg, ephemeral=True)
+
+
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
 @need_level(4)
 async def fixperms_cmd(interaction: discord.Interaction):
