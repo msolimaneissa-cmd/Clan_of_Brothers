@@ -383,10 +383,11 @@ GAM_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب"         # ق
 GAM_LFG = GAM_CHAT                            # تم إلغاء روم البحث عن فريق بالكامل (مرجع داخلي للتوافق)
 
 # ── روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms — Voice + Built-in Chat) ──
-GAME_ROOM_EMPTY_GRACE = 60     # مهلة 60 ثانية بعد خروج آخر لاعب قبل الحذف التلقائي
+GAME_ROOM_EMPTY_GRACE = 10     # مهلة 10 ثوانٍ احتياطي بعد خروج آخر لاعب قبل الحذف التلقائي
 GAME_ROOM_ABANDON_LIFE = 90    # حذف الروم لو محدش دخلها خالص خلال 90 ثانية
 GAME_ROOM_COOLDOWN = 15        # ثواني بين كل إنشاء وآخر لنفس العضو
 GAME_ROOM_KNOCK_COOLDOWN = 45  # كولداون الاستئذان (Knock) ضد السبام
+GAME_ROOM_CALL_COOLDOWN = 300  # كولداون زر «📣 نادي لاعبين» (5 دقائق لمنع سبام الإعلانات)
 GAME_ROOM_RENAME_WINDOW = 600  # نافذة حد ديسكورد لتغيير الأسماء (10 دقائق)
 GAME_ROOM_RENAME_MAX = 2       # أقصى تعديلين للاسم خلال 10 دقائق
 GAME_ROOM_MAX_PER_OWNER = 1    # روم واحدة نشطة لكل مالك
@@ -488,7 +489,7 @@ CHANNEL_SPECS = {
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
     CH_ADMIN_VOICE: ("🔊 فويس الإدارة ｜ Staff Voice", 0),
-    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 60ث من خروج آخر لاعب", 0),
+    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 10ث من خروج آخر لاعب", 0),
     CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه ｜ Auto-Detect Game & Create Voice Room", 0),
     GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),

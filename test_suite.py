@@ -999,12 +999,13 @@ check("ops: docker-compose uses WAL-safe sqlite3 .backup instead of raw cp",
       and "cp /data/clan_brothers.db" not in _dc_txt)
 
 # ─── 22. منظومة روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms) ───
-print("═══ 22) منظومة روومات الألعاب الذكية عند الطلب (5 أوضاع + 8 ميزات + 60ث) ═══")
+print("═══ 22) منظومة روومات الألعاب الذكية عند الطلب (5 أوضاع + 8 ميزات + 10ث) ═══")
 check("gamerooms: config channels CH_GAME_PLAY & CH_GAME_JOIN + specs",
       C.CH_GAME_PLAY in C.CHANNEL_SPECS and C.CH_GAME_JOIN in C.CHANNEL_SPECS)
-check("gamerooms: 5 modes (general, squad, trio, duo, solo)",
+check("gamerooms: 5 modes (general, squad, trio, duo, solo) + 10s grace + 5m call cooldown",
       set(C.GAME_ROOM_MODES.keys()) == {"general", "squad", "trio", "duo", "solo"}
-      and C.GAME_ROOM_EMPTY_GRACE == 60
+      and C.GAME_ROOM_EMPTY_GRACE == 10
+      and C.GAME_ROOM_CALL_COOLDOWN == 300
       and C.GAME_ROOM_RENAME_MAX == 2 and C.GAME_ROOM_RENAME_WINDOW == 600
       and C.GAME_ROOM_KNOCK_COOLDOWN >= 30)
 check("gamerooms: mode limits accurate per game",
@@ -1070,11 +1071,15 @@ check("gamerooms: voice activities safe (no gambling) & /gameroom command exists
       all(k not in ("poker", "blackjack", "casino") for k, _, _, _ in C.VOICE_ACTIVITIES)
       and len(C.VOICE_ACTIVITIES) >= 5
       and "async def gameroom_cmd(" in src)
-# اختبار تنظيم لوحة التحكم (صفين فقط: 4 أزرار + قائمة منسدلة واحدة)
+# اختبار تنظيم لوحة التحكم (صفين فقط: 4 أزرار منها «📣 نادي لاعبين» بكولداون وAllowedMentions + قائمة منسدلة واحدة)
 _gr_panel_seg = src[src.find("class GameRoomPanelView"):src.find("class GameModeSwitchView")]
-check("gamerooms: clean 2-row control panel (4 buttons + 1 dropdown)",
+check("gamerooms: clean 2-row control panel (4 buttons + call-squad cooldown/AllowedMentions + 1 dropdown)",
       _gr_panel_seg.count("@discord.ui.button(") == 4
-      and _gr_panel_seg.count("@discord.ui.select(") == 1)
+      and _gr_panel_seg.count("@discord.ui.select(") == 1
+      and 'custom_id="grp_call"' in _gr_panel_seg
+      and "C.GAME_ROOM_CALL_COOLDOWN" in _gr_panel_seg
+      and "everyone=False, users=False" in _gr_panel_seg
+      and "roles=[game_role] if game_role else False" in _gr_panel_seg)
 # التأكد من أن كل أسماء الرومات واضحة بالعربي والإنجليزي وخالية من اختصار LFG
 _all_ch_names = [
     C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP,
