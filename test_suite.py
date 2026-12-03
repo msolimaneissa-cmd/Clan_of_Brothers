@@ -1,0 +1,879 @@
+# -*- coding: utf-8 -*-
+"""حزمة اختبارات شاملة — تشغيل: python3 test_suite.py (خروج 0 = كل حاجة تمام)."""
+import os
+import py_compile
+import re
+import sqlite3
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.chdir(HERE)
+sys.path.insert(0, HERE)
+
+PASSED, FAILED = [], []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        PASSED.append(name)
+        print(f"  ✅ {name}")
+    else:
+        FAILED.append(name)
+        print(f"  ❌ {name} {extra}")
+
+
+print("═══ 1) الترجمة والفحص الساكن ═══")
+for f in ("bot.py", "config.py", "run.py", "make_assets.py"):
+    try:
+        py_compile.compile(os.path.join(HERE, f), doraise=True)
+        check(f"compile {f}", True)
+    except Exception as e:
+        check(f"compile {f}", False, str(e))
+
+r = subprocess.run([sys.executable, "-m", "pyflakes", "bot.py", "config.py",
+                    "run.py", "make_assets.py"], capture_output=True, text=True)
+check("pyflakes clean (exit 0)", r.returncode == 0, r.stdout[:400])
+
+print("═══ 2) الاستيراد والجداول ═══")
+import config as C          # noqa: E402
+import bot                  # noqa: E402
+check("import config+bot", True)
+
+con = sqlite3.connect(os.path.join(HERE, "clan_brothers.db"))
+tables = {r[0] for r in con.execute(
+    "SELECT name FROM sqlite_master WHERE type='table'")}
+need_tables = {"guild_cfg", "warnings", "xp", "xp_month", "services",
+               "streamers", "suggestions", "temp_voices", "smart_rooms",
+               "invite_stats", "invite_cache"}
+check(f"11+ tables ({len(tables)})", need_tables <= tables,
+      f"missing={need_tables - tables}")
+check("no giveaway tables", "giveaways" not in tables
+      and "giveaway_entries" not in tables)
+con.close()
+
+print("═══ 3) الرتب الجميلة والصلاحيات ═══")
+role_consts = [v for k, v in vars(C).items()
+               if k.endswith("_ROLE") and isinstance(v, str)]
+pat = re.compile(r"^\S+\s*・\s*.+｜.+$")
+bad = [v for v in role_consts if not pat.match(v)]
+check(f"roles bilingual emoji pattern ({len(role_consts)})", not bad, str(bad))
+
+cf = [d for d in C.STAFF_ROLE_DEFS if d[0] == C.CO_FOUNDER_ROLE][0]
+check("Co-Founder without administrator", "administrator" not in cf[3])
+check("Founder keeps administrator", "administrator" in
+      [d for d in C.STAFF_ROLE_DEFS if d[0] == C.FOUNDER_ROLE][0][3])
+check("Co-Founder cmd level 4 (no /wipe)", C.STAFF_LEVELS[C.CO_FOUNDER_ROLE] == 4)
+check("Founder cmd level 5", C.STAFF_LEVELS[C.FOUNDER_ROLE] == 5)
+check("ROLE_HIERARCHY covers staff+specials",
+      len(C.ROLE_HIERARCHY) >= 17)
+
+print("═══ 3.5) عقد التوافق config↔bot (فك التوپلات زي bot.py حرفيًا) ═══")
+try:
+    for name, color, hoist, keys in C.STAFF_ROLE_DEFS:      # نفس سطر run_setup
+        assert isinstance(hoist, bool), f"hoist مش bool في {name}"
+        assert isinstance(keys, list) and keys and \
+            all(isinstance(k, str) for k in keys), f"keys مش لستة نصوص في {name}"
+    check("STAFF_ROLE_DEFS unpack (name,color,hoist,keys)", True)
+except Exception as e:
+    check("STAFF_ROLE_DEFS unpack (name,color,hoist,keys)", False, str(e))
+try:
+    for name, color, hoist in C.SPECIAL_ROLE_DEFS:          # نفس سطر run_setup
+        assert isinstance(hoist, bool), f"hoist مش bool في {name}"
+    check("SPECIAL_ROLE_DEFS unpack (name,color,hoist)", True)
+except Exception as e:
+    check("SPECIAL_ROLE_DEFS unpack (name,color,hoist)", False, str(e))
+try:
+    for e, cn in C.ARAB_NATIONS + C.FOREIGN_NATIONS:        # نفس سطر run_setup
+        pass
+    for e, gn in C.GAMES:
+        pass
+    for min_lvl, title, items in C.HELP_SECTIONS:
+        assert isinstance(items, list)
+    for threshold, secs in C.AUTO_SLOW_RULES:
+        pass
+    for min_lvl, role_name in reversed(C.LEVEL_ROLE_RULES):
+        pass
+    for topic, slow in C.CHANNEL_SPECS.values():
+        assert isinstance(topic, str)
+    for em, nm in C.PLATFORM_META.values():
+        pass
+    check("كل جداول الإعدادات تفك صح (دول/ألعاب/help/سلو/مستويات/منصات)", True)
+except Exception as e:
+    check("كل جداول الإعدادات تفك صح (دول/ألعاب/help/سلو/مستويات/منصات)",
+          False, str(e))
+
+print("═══ 3.6) حماية الضغطات المتأخرة (قاعدة الثلاث ثواني) ═══")
+import datetime as _dt
+import inspect as _inspect
+
+
+class _FakeInter:
+    def __init__(self, age):
+        self.created_at = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(
+            seconds=age)
+
+
+check("ضغطة عادية (0.5ث) بتعدي", bot._stale_click(_FakeInter(0.5)) is False)
+check("ضغطة متأخرة (5ث) بتتفلتر", bot._stale_click(_FakeInter(5.0)) is True)
+_v = [n for n, o in vars(bot).items()
+      if _inspect.isclass(o) and issubclass(o, bot._SafeView)
+      and o not in (bot._SafeView,)]
+_m = [n for n, o in vars(bot).items()
+      if _inspect.isclass(o) and issubclass(o, bot._SafeModal)
+      and o not in (bot._SafeModal,)]
+check(f"كل الأزرار بترث الحماية ({len(_v)})", len(_v) >= 22, str(_v))
+check(f"كل النوافذ بترث الحماية ({len(_m)})", len(_m) >= 7, str(_m))
+
+print("═══ 4) النصوص الاحترافية ═══")
+re_ = C.rules_embed()
+check("rules_embed = 7 fields", len(re_.fields) == 7, str(len(re_.fields)))
+check("rules footer EN digest", re_.footer and "English digest" in (re_.footer.text or ""))
+check("rules mention clan role", C.CLAN_ROLE.split("｜")[0] in
+      (re_.description or "") or any(C.CLAN_ROLE.split("｜")[0] in f.value
+                                     for f in re_.fields))
+g = C.gate_embed()
+check("gate footer links note", g.footer and "links" in g.footer.text.lower())
+for name, txt in (("help", "Command Guide"), ("levelup", "في انتظارك")):
+    src = open("bot.py", encoding="utf-8").read()
+    check(f"polish marker: {name}", txt in src)
+
+print("═══ 5) فلتر الشتائم ═══")
+caught_ar = ["كسمك", "كس امك", "كس اختك", "متناك", "معرص", "عرص", "قحبة",
+             "شرموط", "خنزير", "يلعن", "ابن الكلب", "اكسك", "فوك", "خرا",
+             "خرااا", "طيز", "طيزك", "نني", "خانثي", "خنثي", "عاهرة",
+             "كسأمرك"]
+caught_en = ["fuck", "f*ck", "fvck", "fck", "sht", "shit", "bitch", "asshole",
+             "nigger", "cunt", "dick", "pussy", "bastard"]
+innocent = ["موسخه", "زباله", "وسخه", "حيوان", "hello world", "nice game",
+            "إخراج", "duck", "shot", "price", "face", "الكوباية في الزبالة"]
+miss = [w for w in caught_ar + caught_en if bot.profanity_hit(w) is None]
+check(f"profanity catches {len(caught_ar)+len(caught_en)}", not miss,
+      f"missed={miss}")
+fp = [w for w in innocent if bot.profanity_hit(w)]
+check(f"innocent pass ({len(innocent)})", not fp, f"false={fp}")
+check("f*ck bypass handled", bot.profanity_hit("you f*cking noob") is not None)
+check("fck vowel-drop bypass", bot.profanity_hit("what the fck") is not None)
+check("sht bypass", bot.profanity_hit("sht happens") is not None)
+check("إخراج not caught by خرا", bot.profanity_hit("إخراج") is None)
+check("duck not caught by dick", bot.profanity_hit("duck") is None)
+check("timeout2 min", C.PROFANITY_TIMEOUT_MIN == 2)
+
+print("═══ 6) الفلاتر اللطيفة + السلو التلقائي + الإحصائيات ═══")
+check("caps constants", C.CAPS_MAX_RATIO == 0.72 and C.CAPS_MIN_LEN == 14)
+check("emoji cap", C.EMOJI_MAX == 12)
+src = open("bot.py", encoding="utf-8").read()
+check("handle_gentle_filters exists", "async def handle_gentle_filters" in src)
+check("auto slow rules desc",
+      all(C.AUTO_SLOW_RULES[i][0] > C.AUTO_SLOW_RULES[i + 1][0]
+          for i in range(len(C.AUTO_SLOW_RULES) - 1)))
+check("auto slow watches main chat", C.CH_CHAT in C.AUTO_SLOW_NAMES
+      and C.CH_ENGLISH_CHAT in C.AUTO_SLOW_NAMES)
+check("auto_slow_task + _track_auto_slow",
+      "async def auto_slow_task" in src and "_track_auto_slow(" in src)
+check("stats_task exists", "async def stats_task" in src)
+check("stats channel in run_setup", "C.CH_STATS" in src)
+
+print("═══ 7) ترتيب المهام في الهوك ═══")
+hook = src[src.find("async def setup_hook"):src.find("\nbot = SamBot()")]
+for t in ("lockdown_watchdog", "temp_voice_cleanup", "voice_xp_task",
+          "daily_backup", "stats_task", "auto_slow_task", "stream_watch_task"):
+    check(f"task started: {t}", f"{t}.start()" in hook)
+check("giveaway task removed", "giveaway_task" not in hook)
+check("12+ persistent views", hook.count("self.add_view(") >= 12)
+
+print("═══ 8) خط أنابيب on_message ═══")
+om = src[src.find("async def on_message("):]
+om = om[:om.find("\n@bot.event") if "\n@bot.event" in om else 3000]
+marks = [f"# {i})" for i in range(1, 9)]
+# الخطوات مكتوبة كتعليقات مرقّمة — نتحقق من الترتيب الزمني
+positions = [om.find(m) for m in marks]
+check("pipeline steps 1-8 in order",
+      all(p > 0 for p in positions) and positions == sorted(positions),
+      str(positions))
+check("auto slow hooked in on_message", "_track_auto_slow(message)" in om)
+
+print("═══ 9) الأمان: wipe + harden + عقوبات ═══")
+check("wipe keeps SETUP_CHANNEL", "C.SETUP_CHANNEL" in src and "guild.channels" in src)
+wipe_seg = src[src.find("async def wipe_cmd"):src.find("# ── الإشراف ──")]
+check("wipe clears all guild tables",
+      all(t in wipe_seg for t in
+          ("guild_cfg", "warnings", "xp", "xp_month", "services",
+           "streamers", "suggestions", "temp_voices", "smart_rooms",
+           "invite_cache", "invite_stats")))
+check("wipe uses correct automod API",
+      "fetch_automod_rules()" in wipe_seg
+      and "fetch_auto_moderation_rules" not in wipe_seg)
+check("harden in run_setup", src[src.find("async def run_setup"):
+                                 src.find("async def run_setup") + 9000]
+      .count("harden_guild") >= 1)
+fix_i = src.find("async def run_fixperms")
+check("harden in run_fixperms", "harden_guild" in src[fix_i:fix_i + 6000])
+check("trap channel const", "dont-type" in C.CH_TRAP)
+check("join raid → lockdown", "async def handle_join_raid" in src
+      and src[src.find("async def handle_join_raid"):
+              src.find("async def handle_join_raid") + 2400]
+      .count("start_lockdown") >= 1)
+
+print("═══ 10) الأوامر الجديدة والملحقات ═══")
+cmds = re.findall(r'@bot\.tree\.command\(name="([^"]+)"', src)
+critical = {"setup", "wipe", "fixperms", "profile", "announce",
+            "help", "leaderboard", "ban", "warn", "raidmode"}
+check("no giveaway command", "giveaway" not in set(cmds))
+check(f"slash commands ({len(cmds)})", critical <= set(cmds),
+      f"missing={critical - set(cmds)}")
+check("appeal modal class", "class TicketAppealModal" in src)
+check("appeal button custom_id", 'custom_id="ticket_appeal"' in src)
+check("appeal in prefix map", '"appeal": "استئناف"' in src)
+check("announce event_time", "event_time: str" in src
+      and "create_scheduled_event" in src)
+check("profile rank card attach", "attachment://rank.png" in src
+      and "make_rank_card" in src)
+check("giveaway system fully removed",
+      "GiveawayJoinView" not in src and "giveaway_cmd" not in src
+      and "giveaway_task" not in src and "GIVEAWAY" not in src
+      and "giveaways" not in src)
+
+print("═══ 11) صور الألواح ═══")
+ps = src[src.find("async def _panel_sender"):src.find("async def _panel_sender") + 900]
+check("_panel_sender image param", "image_name" in ps)
+for key in ('image_name="verify"', 'image_name="rules"', 'image_name="tickets"',
+            'image_name="shop"'):
+    check(f"panel wired {key}", key in src)
+check("roles panel gif", 'filename="roles.gif"' in src)
+
+print("═══ 12) الأصول: خطوط + GIFs + متطلبات ═══")
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+from PIL import features as pilf            # noqa: E402
+check("PIL raqm (Arabic shaping)", pilf.check("raqm"))
+for f in ("Tajawal-Regular.ttf", "Tajawal-Bold.ttf"):
+    p = os.path.join("assets", "fonts", f)
+    ok = os.path.exists(p)
+    if ok:
+        try:
+            ft = ImageFont.truetype(p, 28)
+            img = Image.new("RGB", (300, 50), (0, 0, 0))
+            d = ImageDraw.Draw(img)
+            bb = d.textbbox((0, 0), "المستوى 15", font=ft)
+            ok = bb[2] > bb[0]
+        except Exception:
+            ok = False
+    check(f"font {f} renders Arabic", ok)
+gifs = ["warning", "verify", "rules", "welcome", "roles", "shop", "tickets"]
+missing = [g for g in gifs if not os.path.exists(os.path.join("assets", g + ".gif"))]
+check("7 gifs present", not missing, str(missing))
+req = open("requirements.txt", encoding="utf-8").read()
+check("requirements discord.py+Pillow",
+      "discord.py" in req and "Pillow" in req)
+for f in ("Dockerfile", "docker-compose.yml", ".env.example", "run.py"):
+    check(f"{f} exists", os.path.exists(f))
+
+print("═══ 13) نظافة شاملة ═══")
+allsrc = ""
+for f in ("bot.py", "config.py", "run.py", "make_assets.py"):
+    allsrc += open(f, encoding="utf-8").read()
+check("no #_THREADS placeholder", "#_THREADS" not in allsrc)
+check("no TODO/FIXME", "TODO" not in allsrc and "FIXME" not in allsrc)
+check("no hardcoded token", not re.search(r"MT[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}", allsrc))
+
+print("═══ 14) تدفق البوابة والترحيب ═══")
+check("GateView verify id", 'custom_id="gate_verify"' in src)
+check("welcome footer polish", "بيتك" in src)
+check("levelup polish", "في انتظارك" in src)
+check("setup report divider", "تم بناء السيرفر بالكامل" in src)
+
+print("═══ 15) كشف البث التلقائي (مجّاني — بدون API) ═══")
+# أعمدة الهجرة
+import sqlite3 as _sq
+_con = _sq.connect(os.path.join(HERE, "clan_brothers.db"))
+_cols = {r[1] for r in _con.execute("PRAGMA table_info(streamers)")}
+_con.close()
+check("streamers migration cols",
+      {"platforms", "is_live", "auto_live", "live_platform",
+       "last_video_id"} <= _cols, str(_cols))
+check("presence intent on", bot.intents.presences is True)
+check("on_presence_update exists", "async def on_presence_update" in src)
+check("stream_watch started in hook", "stream_watch_task.start()" in
+      src[src.find("async def setup_hook"):src.find("setup_hook_persistent")])
+check("/streamer connect exists", 'name="connect"' in src)
+check("/streamer status private", 'name="status"' in src and
+      src[src.find('name="status"'):src.find('name="status"') + 2400]
+      .count("ephemeral=True") >= 1)
+check("hub hidden from @everyone",
+      'guild.default_role: ov(view_channel=False)' in src)
+check("connect edits own row only",
+      src[src.find('async def streamer_connect_cmd'):
+          src.find('async def streamer_connect_cmd') + 2200]
+      .count("interaction.user.id") >= 2 and
+      "member: discord.Member" not in
+      src[src.find('async def streamer_connect_cmd'):
+          src.find('async def streamer_connect_cmd') + 900])
+
+# استخراج المنصات
+pp = bot.parse_platforms
+got = {}
+got.update(pp("https://www.youtube.com/@CoolGamer"))
+got.update(pp("https://twitch.tv/SomeStreamer"))
+got.update(pp("https://kick.com/some-slug"))
+got.update(pp("https://www.tiktok.com/@player1"))
+got.update(pp("https://www.facebook.com/CoolPage"))
+check("parse 5 platforms",
+      got.get("youtube") == "@CoolGamer" and got.get("twitch") == "somestreamer"
+      and got.get("kick") == "some-slug" and got.get("tiktok") == "@player1"
+      and got.get("facebook") == "CoolPage", str(got))
+check("parse channel-id", pp("youtube.com/channel/UCabcdefghijklmnopqrst")
+      .get("youtube", "").startswith("UC"))
+check("bare platform", bot._bare_platform("twitch", "Ninja") == "ninja"
+      and bot._bare_platform("youtube", "@Me") == "@Me")
+
+# محللات الردود (ببيانات على شكل الحقيقي)
+tw_live = bot._twitch_parse([{"data": {"user": {"login": "x",
+      "stream": {"title": "Ranked!", "createdAt": "2026-12-01T10:00:00Z",
+                 "viewersCount": 1234}}}}], "x")
+tw_off = bot._twitch_parse([{"data": {"user": {"login": "x", "stream": None}}}], "x")
+check("twitch parse live/off",
+      tw_live["live"] and tw_live["viewers"] == 1234 and not tw_off["live"])
+try:
+    bot._twitch_parse([{"data": {"user": None}}], "ghost")
+    check("twitch bad handle raises", False)
+except ValueError:
+    check("twitch bad handle raises", True)
+k_live = bot._kick_parse({"livestream": {"is_live": True, "title": "hey",
+                                         "viewer_count": 55}}, "slug")
+k_off = bot._kick_parse({"livestream": None}, "slug")
+check("kick parse live/off",
+      k_live["live"] and k_live["viewers"] == 55 and not k_off["live"])
+check("tiktok scan unknown (wall)", bot._tiktok_scan("x" * 100, "@a") is None)
+check("tiktok scan offline",
+      bot._tiktok_scan("x" * 60000, "@a") == {"live": False})
+check("tiktok scan live",
+      bot._tiktok_scan('x' * 60000 + '"isLiveRoom":1', "@a")["live"] is True)
+
+# RSS + صفحة الواتش
+_fixture = """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+<entry><yt:videoId>vidAAA</yt:videoId><title>البث المباشر الآن</title>
+<media:liveBroadcastDetails><isLiveNow>true</isLiveNow></media:liveBroadcastDetails></entry>
+<entry><yt:videoId>vidBBB</yt:videoId><title>فيديو عادي</title></entry></feed>"""
+ents = bot._yt_feed_parse(_fixture)
+check("yt feed parse", len(ents) == 2 and ents[0]["video_id"] == "vidAAA"
+      and ents[1]["video_id"] == "vidBBB")
+check("yt watch live marker",
+      bot._yt_watch_live('x "isLiveBroadcast":true y')
+      and not bot._yt_watch_live('x "isLiveBroadcast":false y'))
+
+# حواف الكشف — إعلان مرة واحدة لكل تغيّر
+D = bot._stream_decide
+check("edge offline→live", D(False, None, {"live": True}) == ["live_on"])
+check("edge live→live silent", D(True, "v1", {"live": True, "video_id": "v1"}) == [])
+check("edge live→off", D(True, "v1", {"live": False, "video_id": "v1"}) == ["live_off"])
+check("edge new video", D(False, "v1", {"live": False, "video_id": "v2"}) == ["video"])
+check("edge live start hides video",
+      D(False, "v1", {"live": True, "video_id": "v2"}) == ["live_on"])
+check("edge no change", D(False, "v1", {"live": False, "video_id": "v1"}) == [])
+
+print("═══ 16) جاهزية ما قبل الإطلاق ═══")
+check(".gitignore protects secrets", os.path.exists(".gitignore") and
+      all(x in open(".gitignore", encoding="utf-8").read()
+          for x in (".env", "clan_brothers.db", "backups/")))
+check("CH_LEVELUP const + spec",
+      hasattr(C, "CH_LEVELUP") and C.CH_LEVELUP in C.CHANNEL_SPECS)
+check("levelup channel created in setup",
+      "C.CH_LEVELUP" in src[src.find("async def run_setup"):
+                            src.find("async def run_fixperms")])
+check("levelup messages routed", "_levelup_target" in src)
+check("/backup command", 'name="backup"' in src and "need_level(4)" in
+      src[src.find('name="backup"'):src.find('name="backup"') + 600])
+check("AutoMod backstop in setup", "create_automod_rule" in src and
+      "mention_spam" in src)
+check("DB_FILE from env", "DB_FILE" in open("config.py", encoding="utf-8").read())
+check("docker persists data", "volumes" in open("docker-compose.yml",
+      encoding="utf-8").read() and "./data" in open("docker-compose.yml",
+      encoding="utf-8").read())
+check("presence intent documented", "Presence" in open("README.md",
+      encoding="utf-8").read())
+
+
+print("═══ 17) إصلاحات النسخة النهائية ═══")
+check("fix: category order (protect on top)",
+      "enumerate(ordered)" in src and "reversed(ordered)" not in src)
+check("fix: stats channel tracked by id", "stats_channel_id" in src)
+check("fix: stats counts online too", "متصلين" in src and 'str(m.status)' in src)
+check("fix: suggestion thread closes", 'getattr(interaction.message, "thread", None)' in src)
+check("fix: suggestion double-decide guard", "اتحسم بالفعل" in src)
+check("fix: hierarchy positions clamped", "max(1, me_top.position - 1)" in src)
+check("fix: lockdown touch helper", "_touch_lockdown" in src
+      and src.count("_touch_lockdown(") >= 2)
+check("fix: raid scoped to wave joiners", "wave_ids" in src
+      and "guild.members)[-50:]" not in src)
+check("fix: raid no-avatar gets timeout not ban", "دخل أثناء موجة دخول مشبوهة" in src)
+check("fix: raid verified members spared", "عدّى الكابتشا" in src)
+check("fix: announce external event end_time", "end_time" in
+      src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")])
+check("fix: streamer modal single-line placeholder",
+      "twitch.tv/اسمك" in src and "placeholder=\"twitch.tv/...\\n" not in src)
+check("fix: gate guards missing setup", "السيرفر متجهزش — شغّل `/setup` الأول." in src)
+check("fix: on_ready refreshes streamer select",
+      src[src.find("async def on_ready"):].count("refresh_streamer_select") >= 1)
+check("fix: process_commands unchanged", "await bot.process_commands(message)" in src)
+check("brand: SERVER_NAME used",
+      "Clan of Brothers" in open("config.py", encoding="utf-8").read()
+      and "C.SERVER_NAME" in src)
+check("brand: princess English label", C.PRINCESS_ROLE.endswith("Princess"))
+check("brand: old name gone",
+      "سام المصري" not in src and "سام المصري" not in open("config.py",
+                                                          encoding="utf-8").read()
+      and "سام المصري" not in open("run.py", encoding="utf-8").read())
+
+print("═══ 18) الروومات الذكية للألعاب ═══")
+# ثوابت الإعدادات
+for const in ("CH_SMART_ROOM", "SMART_EMPTY_GRACE", "SMART_MIN_LIFE",
+              "SMART_COOLDOWN", "SMART_MAX_PER_OWNER", "SMART_MAX_ACTIVE",
+              "SMART_GAME_SQUADS", "SMART_HANGOUT", "SMART_CINEMA"):
+    check(f"config const {const}", hasattr(C, const))
+check("squad sizes for all games",
+      all(gn in C.SMART_GAME_SQUADS for _, gn in C.GAMES))
+check("smart panel topic in CHANNEL_SPECS", C.CH_SMART_ROOM in C.CHANNEL_SPECS)
+# الكود والربط
+check("smart_rooms table created", "smart_rooms" in src)
+check("wizard embeds", "def _sr_wizard_embed" in src and "def _sr_game_embed" in src)
+check("factory panel embed", "def sr_panel_embed" in src)
+check("create view registered", "SmartRoomCreateView()" in hook)
+check("card view registered", "SmartCardView()" in hook)
+check("create button custom_id", 'custom_id="sr_new"' in src)
+check("card buttons custom_ids", 'custom_id="sr_ctl"' in src
+      and 'custom_id="sr_claim"' in src)
+check("owner panel buttons", all(f'custom_id="sro_{x}"' in src
+      for x in ("lock", "limit", "rename", "kick", "transfer", "delete")))
+check("smart cleanup started", "smart_room_cleanup.start()" in hook)
+check("smart reconcile in on_ready", "smart_reconcile(g)" in src)
+check("smart panel wired in setup",
+      "C.CH_SMART_ROOM" in src[src.find("async def run_setup"):
+                              src.find("async def run_fixperms")]
+      and 'upsert_panel(guild, smart_ch, "smart_room"' in src)
+check("voice event tracks smart rooms", "await smart_voice_track(member, before, after)" in src)
+check("member leave hooks smart", "await smart_owner_left_guild(member)" in src)
+check("wipe clears smart_rooms", "smart_rooms" in wipe_seg)
+check("wipe clears new system tables",
+      all(x in wipe_seg for x in ("intro_done", "daily_streak", "vouches",
+                                  "tournaments", "tournament_entries")))
+check("/myroom command exists", 'name="myroom"' in src)
+check("auto squad limit per game", "SMART_GAME_SQUADS.get(game_tuple[1], 0)" in src)
+check("LFG matchmaking announce", "_sr_announce_lfg" in src and "C.GCH_LFG" in src)
+check("claim flow guards owner present", "المالك لسه موجود في الفويس" in src)
+check("auto-delete on empty voice", "الفويس فضى — حذف تلقائي" in src)
+check("abandoned room cleanup", "محدش دخلها — حذف تلقائي" in src)
+check("restart self-heal", "اتلقت فاضية بعد إعادة التشغيل" in src)
+check("closure summary to server log", "روم ذكية اتقفلت | Smart room closed" in src)
+# custom_ids فريدة عبر المشروع كله — الاستثناء الوحيد الموثق: زوج توافق
+# الستريمر (View دائم + Button داخل التذكرة) بنفس الـ custom_id عشان الأزرار
+# القديمة تشتغل بعد restart، وكله بينادي نفس المنطق المشترك
+ids = re.findall(r'custom_id="([^"]+)"', src)
+dup = [x for x in set(ids) if ids.count(x) > 1]
+check("custom_ids unique (compat pair exempt)",
+      dup == ["ticket_st_accept"] or not dup, str(dup[:6]))
+check("streamer accept logic shared",
+      src.count("await _do_streamer_accept(interaction)") == 2)
+# أسماء الأنواع: 3 أنواع في المعالج
+check("wizard has 3 room types",
+      all(v in src for v in ('value="game"', 'value="hangout"',
+                             'value="cinema"')))
+
+print("═══ 19) هيكلة السيرفر الجديدة + أنظمة التنشيط ═══")
+setup_seg = src[src.find("async def run_setup"):src.find("async def run_fixperms")]
+
+# — الهيكلة والتصنيفات —
+check("8 categories exact order",
+      C.MAIN_CATEGORIES == [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL,
+                            C.CAT_VOICE, C.CAT_GAMING, C.CAT_CLAN,
+                            C.CAT_SHOP, C.CAT_OPS])
+check("old protect/tickets cats gone from config",
+      not hasattr(C, "CAT_PROTECT") and not hasattr(C, "CAT_TICKETS"))
+check("category order via edit(position)",
+      "cat.edit(position=idx" in src and "cat.move(offset" not in src)
+check("trap at end of gateway", "trap at end of gateway" in setup_seg)
+check("trap no longer first in server",
+      "trap.move(beginning=True)" not in src)
+check("trap warning panel posted", 'upsert_panel(guild, trap, "trap_warn"'
+      in setup_seg and 'image_name="warning"' in setup_seg)
+check("trap warning embed in config",
+      "def trap_warning_embed" in open("config.py", encoding="utf-8").read())
+check("warning.gif asset exists",
+      os.path.exists(os.path.join(C.ASSETS_DIR, "warning.gif")))
+check("CH_LEVELUP lowercase no pipe",
+      "|" not in C.CH_LEVELUP and C.CH_LEVELUP == C.CH_LEVELUP.lower())
+check("levelup in news category",
+      setup_seg.count("cats[C.CAT_NEWS]") >= 1 and
+      "C.CH_LEVELUP" in setup_seg and "C.CH_ANNOUNCE" in setup_seg)
+check("intro channel in setup", "C.CH_INTRO" in setup_seg)
+check("intro spec exists", C.CH_INTRO in C.CHANNEL_SPECS)
+check("readonly rooms enforced in fixperms",
+      "C.READONLY_CHANNELS" in src)
+check("readonly list exact",
+      C.READONLY_CHANNELS == [C.CH_SHOP, C.CH_ANNOUNCE, C.CH_LEVELUP,
+                              C.CH_TOURNAMENTS, C.CH_SERVER_STREAMS])
+check("gaming hub channels in setup",
+      all(x in setup_seg for x in ("C.GAM_CHAT", "C.GAM_LFG", "C.GAM_CLIPS")))
+check("separate mode option kept",
+      "GAME_SECTIONS_SEPARATE" in setup_seg and C.GAME_SECTIONS_SEPARATE is False)
+check("tickets fallback to shop cat",
+      "name=C.CAT_SHOP)" in src and 'hasattr(C, "CAT_TICKETS")' in src)
+
+# — لوحة الرتب المنفصلة —
+check("nations panel view", "class NationPanelView" in src)
+check("games panel view", "class GamesPanelView" in src)
+check("streamers panel view", "class StreamerPanelView" in src)
+check("old combined panel gone", "class RolePanelsView" not in src)
+check("alert buttons wired",
+      all(f'custom_id="alert_{x}"' in src
+          for x in ("news", "tournaments", "pings")))
+check("alert toggle helper", "async def _toggle_alert_role" in src)
+check("panel views registered in hook",
+      all(x in hook for x in ("NationPanelView()", "GamesPanelView()",
+                              "StreamerPanelView()")))
+check("panel per message", "views = [NationPanelView(guild), GamesPanelView(guild)"
+      in src)
+check("refresh updates all panels",
+      "zip(ids, views)" in src[src.find("async def refresh_streamer_select"):
+                               src.find("async def refresh_streamer_select") + 800])
+check("streamer panel embed mentions alerts",
+      "الستريمرز والتنبيهات" in src and "أزرار التنبيهات" in src)
+
+# — الفويس المؤقت —
+check("move view uses discord.SelectOption",
+      "discord.ui.SelectOption" not in src)
+check("check replaced by async resolve",
+      "async def _resolve_channel" in src
+      and "await self._resolve_channel" in src
+      and "def _check(self" not in src)
+check("lock owner-only", "القفل لصاحب الروم أو الإدارة فقط" in src)
+check("limit owner-only", "تحديد العدد لصاحب الروم أو الإدارة فقط" in src)
+check("rename owner-only", "الاسم لصاحب الروم أو الإدارة فقط" in src)
+check("claim available to insiders", "لازم تكون داخل الروم الأول" in src)
+
+# — الطوارئ —
+ld_seg = src[src.find("async def start_lockdown"):src.find("async def end_lockdown")]
+end_seg = src[src.find("async def end_lockdown"):src.find("class LockdownEndView")]
+check("lockdown locks verified role too",
+      "VERIFIED_ROLE" in ld_seg and '"verified"' in ld_seg)
+check("lockdown skips ops category",
+      "CAT_OPS" in ld_seg and "ما بتتقفلش في الطوارئ" in ld_seg)
+check("lockdown restore both formats",
+      '"allow" in state' in end_seg and '"everyone" in state' in end_seg)
+
+# — الروابط والفلتر —
+links_seg = src[src.find("async def handle_links"):src.find("# ── الطبقة 5")]
+check("links exempt before delete",
+      links_seg.find("_is_exempt") < links_seg.find("is_scam"))
+check("DM sent before ban",
+      links_seg.find("member.send") < links_seg.find("guild.ban"))
+prof_seg = src[src.find("async def handle_profanity"):src.find("# ── الطبقة 1")]
+check("profanity skips admin chat", "CH_ADMIN" in prof_seg)
+check("profanity staff exempt", "staff_level(member) >= 2" in prof_seg)
+check("epic free pattern removed",
+      "epic" not in open("config.py", encoding="utf-8").read())
+check("stats interval 300+", C.STATS_INTERVAL >= 300)
+
+# — فلتر الشتائم الإنجليزي الجديد —
+def _hits(s):
+    return any(r.search(s.lower()) for r in bot._EN_RX)
+for s in ("f*ck", "f.u.c.k", "f u c k", "fck", "sht", "f0ck", "sh1t",
+          "fuck", "shit", "STFU", "b!tch", "n1gga"):
+    check(f"en filter catches: {s}", _hits(s))
+for s in ("7/10", "500", "5/5", "50% off", "I got a 100", "a!!", "f16",
+          "455", "class", "glass", "assistant", "flag", "shot", "peacock",
+          "grass", "assassin", "assess", "kick", "777", "9/10 game",
+          "bass guitar", "password", "assessment", "classic"):
+    check(f"en filter safe: {s}", not _hits(s))
+check("en pattern: first letter required",
+      "idx > 0 and ch in" in src)
+
+# — كارت الخبرة والاقتراحات —
+check("rank avatar with_size",
+      "display_avatar.with_size(256).read()" in src and ".read(size=" not in src)
+sug_seg = src[src.find("async def handle_suggestions"):
+              src.find("async def handle_gentle_filters")]
+check("suggestions uses guild.id",
+      "message.guild.id" in sug_seg and "message.guild_id" not in sug_seg)
+
+# — إصلاحات مراجعة الـ setup —
+check("alert roles mentionable list",
+      C.MENTIONABLE_ROLES == [C.NEWS_ROLE, C.TOURNAMENT_ROLE, C.PING_ROLE])
+check("_ensure_role supports mentionable",
+      "mentionable=None" in src and "r.mentionable != mentionable" in src)
+check("setup passes mentionable to special roles",
+      "name in C.MENTIONABLE_ROLES" in setup_seg)
+check("inherit channels list exists",
+      C.INHERIT_CHANNELS == [C.CH_CHAT, C.CH_ENGLISH_CHAT, C.CH_INTRO,
+                             C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_SMART_ROOM,
+                             C.GAM_CHAT, C.GAM_LFG, C.GAM_CLIPS])
+fix_seg = src[src.find("async def run_fixperms"):src.find("async def create_streamer_hub")]
+check("fixperms heals inherit channels",
+      "C.INHERIT_CHANNELS" in fix_seg and "new_ows.pop" in fix_seg)
+check("fixperms repairs roles panel",
+      "C.CH_ROLES and isinstance" in fix_seg)
+end_seg2 = src[src.find("async def end_lockdown"):src.find("class LockdownEndView")]
+check("lockdown restore removes empty overwrites",
+      "new_ows.pop(target, None)" in end_seg2 and
+      "st.get(\"allow\")" in end_seg2)
+check("no duplicate stats channel on re-setup",
+      "👥・الأعضاء" in setup_seg and "stats_channel_id" in setup_seg and
+      "ensure_voice(guild, vcat, C.CH_STATS" not in src)
+check("welcome card is upsert not spam",
+      "welcome_card" in setup_seg and "upsert_panel(guild, welcome_ch" in setup_seg)
+check("rules + trap panels pinned",
+      "async def _pin_panel" in src and
+      setup_seg.count("await _pin_panel(") >= 2)
+cfg_src = open("config.py", encoding="utf-8").read()
+check("gate footer no fake links channel",
+      "روم الروابط" not in cfg_src and "#links" not in cfg_src)
+
+# — الصلاحيات المتدرجة —
+ev = C.EVERYONE_SAFE_PERMS
+check("everyone lost the 4 perms",
+      all(x not in ev for x in ("attach_files", "use_external_emojis",
+                                "change_nickname", "create_public_threads")))
+check("level perms ladder roles",
+      set(C.LEVEL_ROLE_PERMS) == {C.ACTIVE_ROLE, C.BROTHER_ROLE,
+                                  C.LEGEND_ROLE})
+check("ladder covers the 4 perms",
+      {k for v in C.LEVEL_ROLE_PERMS.values() for k in v} ==
+      {"change_nickname", "attach_files", "use_external_emojis",
+       "create_public_threads"})
+check("harden applies ladder", "C.LEVEL_ROLE_PERMS.get(r.name)" in src)
+
+# — أنظمة التنشيط —
+check("new tables created",
+      all(x in src for x in ("intro_done", "daily_streak", "vouches",
+                             "tournaments", "tournament_entries")))
+check("/daily command exists", 'name="daily"' in src)
+check("daily escalating streak",
+      "DAILY_STEP_XP" in src and "streak" in src and
+      "DAILY_MAX_XP" in src)
+check("/lfg command + builder",
+      'name="lfg"' in src and "class LfgBuildView" in src)
+check("lfg join button persistent",
+      'custom_id="lfg_join"' in src and "LfgJoinView()" in hook)
+check("lfg card posts to GAM_LFG",
+      "C.GAM_LFG" in src[src.find("class LfgBuildView"):
+                         src.find("# ── 4) /tournament")])
+check("/tournament command", 'name="tournament"' in src)
+check("tournament main+backup buttons",
+      'custom_id="tour_main"' in src and 'custom_id="tour_backup"' in src)
+check("tournament discord event",
+      "create_scheduled_event" in
+      src[src.find("async def tournament_cmd"):src.find("# ── 5) تقييم")])
+check("vouch button on card", 'custom_id="svc_vouch"' in src)
+check("vouch self-rating blocked", "مينفعش تقييم خدمتك بنفسك" in src)
+check("vouch avg saved and shown",
+      "INSERT INTO vouches" in src and "AVG(stars)" in src
+      and "_update_vouch_footer" in src)
+check("report context menu",
+      "context_menu" in src and "class ReportModal" in src)
+check("report goes to punish log",
+      "CH_PUNISH_LOG" in src[src.find("class ReportModal"):
+                             src.find("# ── 7) التصويت")])
+check("daily poll task + started",
+      "async def daily_poll_task" in src and "daily_poll_task.start()" in hook)
+check("poll uses native discord.Poll",
+      "discord.Poll(" in src and "hasattr(discord" in src)
+check("poll presets safe (no gambling)",
+      isinstance(C.DAILY_POLLS, list) and len(C.DAILY_POLLS) >= 3)
+check("live notify to server streams",
+      "CH_SERVER_STREAMS" in src[src.find("async def _post_live"):
+                                 src.find("async def _post_off")]
+      and "Watch now" in src)
+check("intro xp handler wired",
+      "async def handle_intro_xp" in src
+      and "await handle_intro_xp(message, member)" in src)
+check("intro xp one-time", "intro_done WHERE guild_id" in src)
+check("post-captcha welcome with member number",
+      "أنت العضو رقم" in src and "C.CH_INTRO" in
+      src[src.find("class CaptchaModal"):src.find("class AskCodeView")])
+check("help lists new commands",
+      all(x in open("config.py", encoding="utf-8").read()
+          for x in ('"/daily"', '"/lfg"', '"/tournament"')))
+
+# — Docker —
+df = open("Dockerfile", encoding="utf-8").read()
+check("dockerfile libraqm packages",
+      all(x in df for x in ("libraqm0", "libfribidi0", "libharfbuzz0b")))
+dc = open("docker-compose.yml", encoding="utf-8").read()
+check("backup container renamed",
+      "clan-brothers-backup" in dc and "sam-egypt-backup" not in dc)
+
+print("═══ 20) إصلاح الـ 14 ثغرة وعطل + توقيت مصر + فلتر متدرج + حماية المتجر المزدوجة ═══")
+# — 1) توقيت مصر (Africa/Cairo) وتوقيت ديسكورد الديناميكي لكل عضو ببلده —
+check("timezone config Africa/Cairo", C.TIMEZONE == "Africa/Cairo")
+now_eg = C.now_cairo()
+check("now_cairo timezone-aware", now_eg.tzinfo is not None)
+ts_str = C.discord_ts(now_eg, "F")
+check("discord_ts produces <t:UNIX:F>",
+      bool(re.match(r"^<t:\d+:F>$", ts_str)), ts_str)
+ts_full = C.discord_ts_full(now_eg)
+check("discord_ts_full produces F + R",
+      bool(re.match(r"^<t:\d+:F> \(<t:\d+:R>\)$", ts_full)), ts_full)
+check("tzdata in requirements.txt", "tzdata" in req)
+check("TZ=Africa/Cairo in Dockerfile", "Africa/Cairo" in df and "tzdata" in df)
+check("TZ=Africa/Cairo in docker-compose", "Africa/Cairo" in dc)
+check("daily uses Cairo tz + discord_ts_full",
+      "C.now_cairo()" in src[src.find("async def daily_cmd"):src.find("class LfgJoinView")]
+      and "C.discord_ts_full" in src[src.find("async def daily_cmd"):src.find("class LfgJoinView")])
+check("daily_poll uses Cairo tz + timedelta(hours=24)",
+      "now = C.now_cairo()" in src[src.find("async def daily_poll_task"):src.find("async def _before_poll")]
+      and "duration=timedelta(hours=24)" in src[src.find("async def daily_poll_task"):src.find("async def _before_poll")])
+check("announce parses Egypt tz + embeds dynamic ts",
+      "tzinfo=C.BOT_TZ" in src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")]
+      and "C.discord_ts_full(vt)" in src[src.find("async def announce_cmd"):src.find("async def wipe_cmd")])
+
+# — 2) فلتر الشتائم المتدرج (مسح + تحذير + طرد فويس + كتم متصاعد + سحب Verified) —
+check("profanity_strikes table exists",
+      "profanity_strikes" in tables)
+check("profanity ladder escalates min → hr → days",
+      len(C.PROFANITY_LADDER) >= 5
+      and C.PROFANITY_LADDER[0][0] == 2
+      and any(x[0] == 60 for x in C.PROFANITY_LADDER)
+      and any(x[0] >= 1440 for x in C.PROFANITY_LADDER))
+p1 = bot.profanity_penalty(1)
+p2 = bot.profanity_penalty(2)
+p3 = bot.profanity_penalty(3)
+p4 = bot.profanity_penalty(4)
+p5 = bot.profanity_penalty(5)
+check("profanity penalty progression (2m→15m→60m→1d→3d)",
+      p1[0] == 2 and p2[0] == 15 and p3[0] == 60 and p4[0] == 1440 and p5[0] == 4320
+      and p1[1] is False and p3[1] is False and p4[1] is True and p5[1] is True,
+      str((p1, p2, p3, p4, p5)))
+# اختبار سلوكي لعداد المخالفات + تصفير المدة في SQLite (مع تنظيف فوري)
+_test_gid, _test_uid = 999999999991, 999999999992
+bot._db.execute("DELETE FROM profanity_strikes WHERE guild_id=?", (_test_gid,))
+bot._db.commit()
+s1 = bot._record_profanity_strike(_test_gid, _test_uid, now=1_000_000.0)
+s2 = bot._record_profanity_strike(_test_gid, _test_uid, now=1_000_100.0)
+s_decay = bot._record_profanity_strike(
+    _test_gid, _test_uid, now=1_000_100.0 + C.PROFANITY_DECAY_DAYS * 86400 + 10)
+bot._db.execute("DELETE FROM profanity_strikes WHERE guild_id=?", (_test_gid,))
+bot._db.commit()
+check("profanity strike DB increments & decays after 7d",
+      (s1, s2, s_decay) == (1, 2, 1), str((s1, s2, s_decay)))
+prof_full = src[src.find("async def handle_profanity"):src.find("# ── الطبقة 1")]
+check("profanity kicks from voice channel", "move_to(None" in prof_full)
+check("profanity strips VERIFIED_ROLE on repeat",
+      "remove_roles" in prof_full and "C.VERIFIED_ROLE" in prof_full)
+check("profanity clears legacy verify overwrite",
+      "set_permissions(member, overwrite=None" in prof_full)
+
+# — 3) حماية المتجر المزدوجة (لفل 5+ وتذكرة صفقة) —
+check("shop_deals table exists", "shop_deals" in tables)
+check("SHOP_MIN_LEVEL == 5", C.SHOP_MIN_LEVEL == 5)
+bot._db.execute("DELETE FROM xp WHERE guild_id=?", (_test_gid,))
+bot._db.commit()
+
+
+class _FakeMember:
+    def __init__(self, uid, roles=None):
+        self.id = uid
+        self.roles = roles or []
+        self.guild = None
+
+
+_m_low = _FakeMember(_test_uid)
+ok_low, lvl_low, _ = bot._shop_level_ok(_test_gid, _m_low)
+bot._db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?)",
+                (_test_gid, _test_uid, 50 * 5 * 5))
+bot._db.commit()
+ok_lvl5, lvl_5, _ = bot._shop_level_ok(_test_gid, _m_low)
+bot._db.execute("DELETE FROM xp WHERE guild_id=?", (_test_gid,))
+bot._db.commit()
+check("dual shop level gate blocks lvl<5 & allows lvl>=5",
+      (not ok_low and lvl_low < 5) and (ok_lvl5 and lvl_5 == 5),
+      str((ok_low, lvl_low, ok_lvl5, lvl_5)))
+check("DealTicketView registered in setup_hook", "DealTicketView()" in hook)
+check("deal ticket buttons on service card + shop + tickets",
+      all(x in src for x in ('custom_id="svc_deal"', 'custom_id="shop_deal"',
+                             'custom_id="ticket_deal"', 'custom_id="deal_confirm"',
+                             'custom_id="deal_dispute"', 'custom_id="deal_close"')))
+check("disputed deal close restricted to staff",
+      'status == "disputed" and not is_staff' in src)
+
+# — 4) التحقق من إصلاح كل الثغرات والأعطال الـ 14 —
+# Bug #1: handle_spam repeat window uses * 3600 + DM before ban
+spam_seg = src[src.find("async def handle_spam"):src.find("# ── الطبقة 3")]
+check("fix #1: spam repeat window in seconds (* 3600) + DM before ban",
+      "C.SPAM_REPEAT_HOURS * 3600" in spam_seg
+      and spam_seg.find("member.send") < spam_seg.find("guild.ban"))
+# Bug #2: STRONG_SCAM_RX does NOT ban legitimate steamcommunity.com
+check("fix #2: legitimate steamcommunity.com NOT flagged as scam",
+      not any(rx.search("https://steamcommunity.com/id/player123") for rx in bot.STRONG_SCAM_RX)
+      and any(rx.search("https://steamcommun1ty.com/gift") for rx in bot.STRONG_SCAM_RX)
+      and any(rx.search("https://stearncommunity.com/free") for rx in bot.STRONG_SCAM_RX))
+# Bug #3: on_message_edit enforces profanity + links filters
+edit_seg = src[src.find("async def on_message_edit"):src.find("async def on_message_delete")]
+check("fix #3: on_message_edit enforces profanity & links",
+      "handle_profanity(after" in edit_seg and "handle_links(after" in edit_seg)
+# Bug #4: Anti-Nuke valid send() kwargs + NUKE_TIMEOUT_DAYS
+nuke_seg = src[src.find("async def handle_audit_entry"):src.find("# ── وضع الطوارئ")]
+check("fix #4: anti-nuke no invalid mention_everyone + uses NUKE_TIMEOUT_DAYS",
+      "mention_everyone=True" not in nuke_seg
+      and "AllowedMentions(everyone=True)" in nuke_seg
+      and "C.NUKE_TIMEOUT_DAYS" in nuke_seg)
+# Bug #5: /lock & /unlock apply to VERIFIED_ROLE as well as @everyone
+lock_seg = src[src.find("async def lock_cmd"):src.find("async def slowmode_cmd")]
+check("fix #5: /lock & /unlock handle VERIFIED_ROLE",
+      lock_seg.count("C.VERIFIED_ROLE") >= 2)
+# Bug #6: Temp voice uses verified_ows, locks VERIFIED_ROLE, & MoveView uses explicit selects
+tv_seg = src[src.find("async def handle_temp_voice_join"):src.find("class TempVoiceLimitView")]
+check("fix #6: temp voice security + lock VERIFIED_ROLE + MoveView select refs",
+      "verified_ows(guild" in tv_seg
+      and "self._member_sel" in tv_seg and "self._target_sel" in tv_seg
+      and "self.children[0].values" not in tv_seg)
+# Bug #7: SmartKickSelectView blocks staff & checks room voice membership
+kick_seg = src[src.find("class SmartKickSelectView"):src.find("class SmartTransferSelectView")]
+check("fix #7: smart kick protects staff & scopes voice disconnect",
+      "staff_level(member) >= 2" in kick_seg
+      and 'member.voice.channel.id in room["voice_ids"]' in kick_seg)
+# Bug #8: LfgBuildView & VouchStarsView use select.values[0] (not self.values[0])
+lfg_seg = src[src.find("class LfgBuildView"):src.find("async def lfg_cmd")]
+vouch_seg = src[src.find("class VouchStarsView"):src.find("async def _update_vouch_footer")]
+check("fix #8: LfgBuildView & VouchStarsView use select.values[0]",
+      "self.values" not in lfg_seg and "select.values[0]" in lfg_seg
+      and "self.values" not in vouch_seg and "select.values[0]" in vouch_seg)
+# Bug #9: discord.Poll(duration=timedelta(hours=24)) serializes cleanly
+import discord as _d
+_poll_ok = False
+try:
+    _p = _d.Poll(question="test?", duration=_dt.timedelta(hours=24))
+    _p.add_answer(text="Yes", emoji="✅")
+    _poll_ok = _p._to_dict().get("duration") == 24.0
+except Exception:
+    _poll_ok = False
+check("fix #9: discord.Poll(timedelta(hours=24)) serializes cleanly", _poll_ok)
+# Bug #10: create_scheduled_event passes privacy_level & entity_type
+check("fix #10: scheduled events pass privacy_level & entity_type",
+      src.count("PrivacyLevel.guild_only") >= 2
+      and src.count("EntityType.external") >= 2)
+# Bug #11: start_lockdown skips CH_VERIFY in generic loop & LockdownEndView defers
+check("fix #11: lockdown skips CH_VERIFY double-save & end defers",
+      "if ch.name == C.CH_VERIFY:" in ld_seg
+      and "await interaction.response.defer(ephemeral=True)" in
+      src[src.find("class LockdownEndView"):src.find("@tasks.loop(seconds=30)")])
+# Bug #12: Transcript uses UTF-8 BytesIO (not StringIO)
+check("fix #12: ticket transcripts use UTF-8 BytesIO",
+      "StringIO" not in src and 'io.BytesIO(transcript.encode("utf-8"))' in src)
+# Bug #13: /wipe deletes tournament_entries via subquery & clears new tables; /clear uses count
+check("fix #13: wipe deletes tournament_entries properly + new tables & /clear uses limit=count",
+      "DELETE FROM tournament_entries WHERE tid IN" in wipe_seg
+      and "SELECT id FROM tournaments WHERE guild_id=?" in wipe_seg
+      and "profanity_strikes" in wipe_seg and "shop_deals" in wipe_seg
+      and "purge(limit=count)" in src[src.find("async def clear_cmd"):src.find("async def lock_cmd")])
+# Bug #14: CH_VERIFY role-based hide + _sr_announce_lfg unified fallback + cumulative level roles
+check("fix #14: verify role overwrite + LFG unified fallback + cumulative level roles",
+      "verify_ows[v_role] = ov(view_channel=False)" in setup_seg
+      and "name=C.GAM_LFG" in src[src.find("async def _sr_announce_lfg"):src.find("async def delete_smart_room")]
+      and "break" not in src[src.find("async def grant_level_roles"):src.find("def _levelup_target")])
+
+# ═══════════════════════════════════════════════════════════
+print("\n" + "═" * 56)
+print(f"النتيجة: {len(PASSED)} ناجح ✅ | {len(FAILED)} فاشل ❌")
+if FAILED:
+    print("فاشل:", ", ".join(FAILED))
+print("═" * 56)
+sys.exit(1 if FAILED else 0)

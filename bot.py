@@ -1,0 +1,7182 @@
+# -*- coding: utf-8 -*-
+# ════════════════════════════════════════════════════════════════
+#   bot.py — محرك بوت Clan of Brothers (النسخة الاحترافية)
+#   البنية: config.py (الإعدادات) + SQLite (clan_brothers.db — WAL)
+#   18 جدول: guild_cfg / warnings / xp / services / streamers /
+#            suggestions / temp_voices / smart_rooms / invite_cache /
+#            invite_stats / xp_month / intro_done / daily_streak /
+#            vouches / tournaments / tournament_entries /
+#            profanity_strikes / shop_deals
+# ════════════════════════════════════════════════════════════════
+
+import asyncio
+import io
+import json
+import ssl
+import urllib.request
+import math
+import os
+import random
+import re
+import sqlite3
+import time
+from datetime import timedelta, datetime, timezone
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+import config as C
+
+# ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
+_db = sqlite3.connect(C.DB_FILE, check_same_thread=False)
+_db.execute("PRAGMA journal_mode=WAL")
+_db.execute("PRAGMA synchronous=NORMAL")
+_db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
+    guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}')""")
+_db.execute("""CREATE TABLE IF NOT EXISTS warnings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL, reason TEXT NOT NULL,
+    by_id INTEGER NOT NULL, created_at REAL NOT NULL)""")
+_db.execute("""CREATE TABLE IF NOT EXISTS xp (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS services (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    seller_id INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+    price TEXT NOT NULL, contact TEXT NOT NULL,
+    message_id INTEGER, channel_id INTEGER, created_at REAL NOT NULL)""")
+_db.execute("""CREATE TABLE IF NOT EXISTS streamers (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    followers_role_id INTEGER, category_id INTEGER,
+    ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER, ch_ideas INTEGER,
+    live_until REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_st_cols = {r[1] for r in _db.execute("PRAGMA table_info(streamers)")}
+for _c, _ddl in (
+    ("platforms", "ALTER TABLE streamers ADD COLUMN platforms TEXT NOT NULL DEFAULT '{}'"),
+    ("is_live", "ALTER TABLE streamers ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0"),
+    ("auto_live", "ALTER TABLE streamers ADD COLUMN auto_live INTEGER NOT NULL DEFAULT 0"),
+    ("live_platform", "ALTER TABLE streamers ADD COLUMN live_platform TEXT"),
+    ("last_video_id", "ALTER TABLE streamers ADD COLUMN last_video_id TEXT"),
+):
+    if _c not in _st_cols:
+        _db.execute(_ddl)
+_db.commit()
+_db.execute("""CREATE TABLE IF NOT EXISTS suggestions (
+    guild_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL, thread_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'open',
+    up_votes TEXT NOT NULL DEFAULT '[]', down_votes TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (guild_id, message_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS temp_voices (
+    guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL, created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, channel_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS smart_rooms (
+    guild_id INTEGER NOT NULL, category_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL, voice_ids TEXT NOT NULL DEFAULT '[]',
+    owner_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'game',
+    game TEXT NOT NULL DEFAULT '', limit_n INTEGER NOT NULL DEFAULT 0,
+    locked INTEGER NOT NULL DEFAULT 0, peak INTEGER NOT NULL DEFAULT 0,
+    card_id INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, category_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS invite_cache (
+    guild_id INTEGER NOT NULL, code TEXT NOT NULL, uses INTEGER DEFAULT 0,
+    inviter_id INTEGER DEFAULT 0,
+    PRIMARY KEY (guild_id, code))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS invite_stats (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, uses INTEGER DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
+    xp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id, month))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS intro_done (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS daily_streak (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    last_claim TEXT NOT NULL DEFAULT '', streak INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS vouches (
+    guild_id INTEGER NOT NULL, service_id INTEGER NOT NULL,
+    seller_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL,
+    stars INTEGER NOT NULL, created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, service_id, buyer_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS tournaments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    channel_id INTEGER, message_id INTEGER, title TEXT NOT NULL,
+    game TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 8,
+    starts_at REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open')""")
+_db.execute("""CREATE TABLE IF NOT EXISTS tournament_entries (
+    tid INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    backup INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tid, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS profanity_strikes (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    strikes INTEGER NOT NULL DEFAULT 0,
+    last_offense REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS shop_deals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL, service_id INTEGER NOT NULL DEFAULT 0,
+    buyer_id INTEGER NOT NULL, seller_id INTEGER NOT NULL DEFAULT 0,
+    details TEXT NOT NULL DEFAULT '', price TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    buyer_ok INTEGER NOT NULL DEFAULT 0, seller_ok INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL)""")
+_db.commit()
+
+
+def get_cfg(guild_id: int) -> dict:
+    row = _db.execute("SELECT data FROM guild_cfg WHERE guild_id=?",
+                      (guild_id,)).fetchone()
+    try:
+        return json.loads(row[0]) if row else {}
+    except Exception:
+        return {}
+
+
+def save_cfg(guild_id: int, data: dict):
+    _db.execute("INSERT INTO guild_cfg (guild_id, data) VALUES (?, ?) "
+                "ON CONFLICT(guild_id) DO UPDATE SET data=excluded.data",
+                (guild_id, json.dumps(data, ensure_ascii=False)))
+    _db.commit()
+
+
+def cfg_update(guild_id: int, fn):
+    """يعدّل الـ cfg ويعيد الحفظ في خطوة واحدة."""
+    data = get_cfg(guild_id)
+    fn(data)
+    save_cfg(guild_id, data)
+    return data
+
+# ══════════════════════ مساعدات عامة ══════════════════════
+
+def get_role(guild, name):
+    return discord.utils.get(guild.roles, name=name)
+
+
+def staff_level(member) -> int:
+    """5 مؤسس/مالك — 4 رئيس أدمن — 3 مشرف — 2 دعم — 1 عضو"""
+    if member is None:
+        return 1
+    try:
+        if member.guild and member.id == member.guild.owner_id:
+            return 5
+    except Exception:
+        pass
+    best = 1
+    for r in getattr(member, "roles", []):
+        best = max(best, C.STAFF_LEVELS.get(r.name, 1))
+    return best
+
+
+def need_level(level: int):
+    async def predicate(interaction: discord.Interaction) -> bool:
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message("❌ الأمر ده للسيرفرات فقط.",
+                                                    ephemeral=True)
+            return False
+        if staff_level(interaction.user) >= level:
+            return True
+        await interaction.response.send_message("❌ صلاحيتك مش كفاية للأمر ده.",
+                                                ephemeral=True)
+        return False
+    return app_commands.check(predicate)
+
+
+def level_of(xp: int) -> int:
+    return int(math.sqrt(max(xp, 0) / 50))
+
+
+def next_level_xp(lvl: int) -> int:
+    return 50 * (lvl + 1) ** 2
+
+
+def member_level(guild_id: int, user_id: int) -> tuple[int, int]:
+    """يرجع (المستوى الحالي، إجمالي الخبرة) للعضو في السيرفر."""
+    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                      (guild_id, user_id)).fetchone()
+    xp = row[0] if row else 0
+    return level_of(xp), xp
+
+
+def ov(**kw):
+    return discord.PermissionOverwrite(**kw)
+
+
+def asset_path(name: str):
+    """مسار ملف GIF محلي لو موجود في assets/ (warning/verify/rules/...)."""
+    p = os.path.join(C.ASSETS_DIR, f"{name}.gif")
+    return p if os.path.exists(p) else None
+
+
+async def send_asset_gif(target, *, embed=None, asset=None, **kw):
+    """يرسل embed مع GIF محلي لو موجود (idempotent ومش بيطلع وقت الانتهاء)."""
+    path = asset_path(asset) if asset else None
+    if path:
+        try:
+            file = discord.File(path, filename=os.path.basename(path))
+            if embed:
+                embed.set_image(url=f"attachment://{file.filename}")
+            return await target.send(file=file, embed=embed, **kw)
+        except Exception:
+            pass
+    if embed is not None:
+        kw.setdefault("embed", embed)
+    return await target.send(**kw)
+
+
+async def log_channel(guild, name: str):
+    if guild is None:
+        return None
+    return discord.utils.get(guild.text_channels, name=name)
+
+
+async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNISH_LOG):
+    ch = await log_channel(guild, channel_name)
+    if ch is None:
+        return
+    try:
+        e = discord.Embed(title=title, description=desc, color=color,
+                          timestamp=discord.utils.utcnow())
+        await ch.send(embed=e)
+    except Exception:
+        pass
+
+# ══════════════════════ نصوص وألواح ══════════════════════
+
+def roles_panel_embeds():
+    e1 = discord.Embed(
+        title="🌍 الجنسيات | Nations",
+        description=(
+            "📣 **الرسالة دي للجنسيات بس** — اختار دولتك من القايمة تحت.\n"
+            "🏴 **عربي؟** القايمة العربية • 🌐 **أجنبي؟** القايمة العالمية — "
+            "ولو دولتك مش موجودة اختار **"
+            f"{C.INTERNATIONAL_ROLE}** وهتاخد `{C.ENGLISH_ROLE}` تلقائيًا.\n"
+            "───────────────\n"
+            "🌐 Nations panel — pick your country below. No country? "
+            f"Pick **{C.INTERNATIONAL_ROLE}**."),
+        color=0x3498DB)
+    e2 = discord.Embed(
+        title="🎮 الألعاب | Games",
+        description=(
+            "📣 **الرسالة دي للألعاب بس** — اختار لحد 4 ألعاب من القايمة تحت.\n"
+            "رتبة كل لعبة بتوصلك بناسها + سكوادها التلقائي في الروومات الذكية، "
+            f"ولعبك كله في `{C.CAT_GAMING}`: شات + LFG + لقطات في مكان واحد.\n"
+            "🧹 `شيل كل ألعابي` بيرجّع كل حاجة مكانها.\n"
+            "───────────────\n"
+            "🎮 Games panel — pick up to 4 games below."),
+        color=0x9B59B6)
+    e3 = discord.Embed(
+        title="📺 الستريمرز والتنبيهات | Streamers & Alerts",
+        description=(
+            "📣 **الرسالة دي للستريمرز وأزرار التنبيهات بس**.\n"
+            "📺 اتبع الستريمر المفضل عندك وهتاخد رتبة متابعيه + قنواته الخاصة.\n"
+            "🔔 وأزرار التنبيهات تحت: أخبار • بطولات • تنبيهات عامة — "
+            "اضغط للاشتراك واضغط تاني للإلغاء.\n"
+            "───────────────\n"
+            "📺 Streamers panel — follow below + alert role buttons."),
+        color=0xE74C3C)
+    return [e1, e2, e3]
+
+
+def ticket_panel_embed():
+    return discord.Embed(
+        title="🎫 الدعم والتقديمات والصفقات | Tickets & Deals",
+        description=(
+            "🛠️ **دعم فني** — أي مشكلة | Any problem\n"
+            "📺 **تقديم ستريمر** — ابعت قناتك وخد قسمك الخاص | Apply for your hub\n"
+            "🌸 **تقديم أميرات** — رتبة البنات المميزة | Princess application\n"
+            "🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة | Protected Deal Ticket\n"
+            "⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة | Punishment appeal"),
+        color=0xE74C3C)
+
+
+def shop_panel_embed():
+    return discord.Embed(
+        title="🛒 سوق الخدمات — حماية مزدوجة | Dual-Protected Market",
+        description=(
+            "🛡️ **حماية المتجر المزدوجة | Dual Shop Protection:**\n"
+            f"1️⃣ **المستوى {C.SHOP_MIN_LEVEL}+ فقط** — عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى "
+            f"(حد أقصى {C.MAX_SERVICES_PER_SELLER} خدمات).\n"
+            "2️⃣ **تذكرة صفقة إلزامية** — اضغط **🤝 تذكرة صفقة** على أي خدمة لفتح روم صفقة خاصة "
+            "مع البائع بإشراف الإدارة وحفظ السجل كاملًا.\n"
+            "───────────────\n"
+            f"1️⃣ **Level {C.SHOP_MIN_LEVEL}+ required** to list services (max {C.MAX_SERVICES_PER_SELLER}).\n"
+            "2️⃣ **Deal Ticket** — press **🤝 Deal Ticket** on any listing for a staff-monitored trade room.\n"
+            "🚫 أي خدمة مخالفة أو نصب = حظر دائم. | Scam = permanent ban."),
+        color=0x2ECC71)
+
+
+def suggest_card_embed(message: discord.Message):
+    e = discord.Embed(
+        title="💡 اقتراح | Suggestion",
+        description=message.content or "*(بدون نص | no text)*",
+        color=0xF1C40F, timestamp=discord.utils.utcnow())
+    e.add_field(name="✍️ صاحب الاقتراح | Author",
+                value=message.author.mention, inline=True)
+    e.add_field(name="🗳️ التصويت | Votes",
+                value="👍 0  •  👎 0", inline=True)
+    e.set_footer(text=f"user:{message.author.id}")
+    return e
+# ══════════════════════ الألواح التفاعلية (Persistent Views) ══════════════════════
+async def reply_with_asset(interaction, embed, asset):
+    """يرسل embed مع GIF محلي كـ reply إبدالي (assets/verify.gif وغيره)."""
+    p = asset_path(asset)
+    try:
+        if p:
+            embed.set_image(url=f"attachment://{os.path.basename(p)}")
+            await interaction.response.send_message(
+                embed=embed, file=discord.File(p, os.path.basename(p)), ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+    except Exception:
+        try:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+        except Exception:
+            pass
+
+
+# ══════════════════════ حماية التفاعلات (قاعدة الثلاث ثواني) ══════════════════════
+def _stale_click(interaction) -> bool:
+    """True لو الضغطة وصلت للبوت بعد انتهاء صلاحيتها.
+    ديسكورد بيسمح بالرد خلال 3 ثواني من الضغطة بس — لو الجهاز كان مشغول
+    لحظة (فحص ويندوز/ضغط/برامج تانية) والضغطة اتأخرت، أي محاولة رد بتطلع
+    خطأ 404 Unknown interaction. الحل: نتجاهل الضغطة المتأخرة بأمان —
+    الزر لسه شغال فالضغطة الجاية بتشتغل عادي."""
+    try:
+        age = (discord.utils.utcnow() - interaction.created_at).total_seconds()
+    except Exception:
+        return False
+    if age > 2.5:
+        print(f"⚠️ ضغطة وصلت متأخرة ({age:.1f} ثانية) — تجاهلتها بأمان، اضغط تاني.")
+        return True
+    return False
+
+
+class _SafeView(discord.ui.View):
+    """أساس كل أزرار البوت — بيرفض الضغطات المتأخرة قبل ما توصل للكود نفسه."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if _stale_click(interaction):
+            return False
+        return True
+
+
+class _SafeModal(discord.ui.Modal):
+    """نفس حماية الأزرار — لكن للنوافذ (الكابتشا، التقديمات، المتجر…)."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if _stale_click(interaction):
+            return False
+        return True
+
+
+class CaptchaModal(_SafeModal):
+    def __init__(self, expected: str):
+        super().__init__(title="🔒 التحقق ضد البوتات | Captcha")
+        self.expected = expected
+        self.code_input = discord.ui.TextInput(
+            label="اكتب الكود اللي فوق | Type the code above",
+            placeholder="0000", min_length=4, max_length=4)
+        self.add_item(self.code_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        entered = str(self.code_input.value).strip()
+        if entered != self.expected:
+            return await interaction.response.send_message(
+                "❌ كود غلط — اضغط التفعيل تاني | Wrong code, try again.",
+                ephemeral=True)
+        guild = interaction.guild
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        if guild is None or member is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        role = get_role(guild, C.VERIFIED_ROLE)
+        if role is None:
+            return await interaction.response.send_message(
+                "⚠️ السيرفر متجهزش — شغّل `/setup`", ephemeral=True)
+        if role not in member.roles:
+            await member.add_roles(role, reason="كابتشا ناجح")
+        # إخفاء روم التفعيل بيتم برتبة VERIFIED_ROLE على مستوى الروم نفسه
+        # (بدون per-member overwrites عشان ما نوصلش لحد ديسكورد ولا نمنع إعادة التفعيل)
+        verify_ch = discord.utils.get(guild.text_channels, name=C.CH_VERIFY)
+        if verify_ch and member in verify_ch.overwrites:
+            try:
+                await verify_ch.set_permissions(member, overwrite=None,
+                                                reason="تنظيف صلاحية فردية قديمة")
+            except Exception:
+                pass
+        await reply_with_asset(interaction, C.verify_success_embed(), "verify")
+        # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية
+        try:
+            n = guild.member_count or len(guild.members)
+            steps = discord.Embed(
+                title=f"🎉 أهلاً بيك في البيت — أنت العضو رقم **{n}**!",
+                description=(
+                    "خطواتك في 3 دقايق:\n"
+                    f"1️⃣ {C.CH_ROLES} — اختار جنسيتك وألعابك وستريمرزك.\n"
+                    f"2️⃣ {C.CH_INTRO} — عرّف نفسك وخد **+{C.INTRO_XP_BONUS} XP** هدية.\n"
+                    f"3️⃣ {C.CH_CHAT} — انزل سلام على الجماعة.\n"
+                    f"4️⃣ {C.CH_SMART_ROOM} — محتاج سكواد؟ اعمل روم كاملة بضغطة.\n"
+                    "───────────────\n"
+                    f"You're member **#{n}** — roles → intro (+XP bonus) → "
+                    "say hi → smart rooms."),
+                color=0x2ECC71)
+            await interaction.followup.send(embed=steps, ephemeral=True)
+        except Exception:
+            pass
+
+
+class AskCodeView(_SafeView):
+    """بيعرض الكود إبدائيًا (خاص بالعضو) قبل فتح المودال."""
+    def __init__(self, code: str):
+        super().__init__(timeout=120)
+        self.code = code
+
+    @discord.ui.button(label="🚀 أنا جاهز — افتح الكابتشا | Continue",
+                       style=discord.ButtonStyle.success)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(CaptchaModal(self.code))
+
+
+class GateView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ تفعيل عضويتي | Verify",
+                       style=discord.ButtonStyle.success, custom_id="gate_verify")
+    async def enter(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        role = get_role(interaction.guild, C.VERIFIED_ROLE)
+        if role is None:
+            return await interaction.response.send_message(
+                "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
+        if role in interaction.user.roles:
+            return await interaction.response.send_message(
+                "✅ عضويتك مفعّلة بالفعل | Already verified.", ephemeral=True)
+        code = str(random.randint(1000, 9999))
+        e = discord.Embed(
+            title="🔑 كود التحقق بتاعك | Your code",
+            description=(f"### `{code}`\n"
+                         "احفظه واضغط الزر تحت عشان تدخله في الكابتشا.\n"
+                         "Memorize it, then press the button below to enter it."),
+            color=0x3498DB)
+        await interaction.response.send_message(embed=e, view=AskCodeView(code),
+                                                ephemeral=True)
+
+
+# ── منطق اختيار الجنسيات والألعاب ──
+async def _set_nation(interaction, chosen: str):
+    member = interaction.user
+    guild = interaction.guild
+    if guild is None or not isinstance(member, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    added, removed = None, []
+    for rname in C.ALL_NATION_NAMES + [C.INTERNATIONAL_ROLE]:
+        r = get_role(guild, rname)
+        if r is None:
+            continue
+        if rname == chosen:
+            added = r
+        elif r in member.roles:
+            try:
+                await member.remove_roles(r, reason="تحديث الجنسية")
+                removed.append(rname)
+            except Exception:
+                pass
+    if added is None:
+        return await interaction.response.send_message(
+            "⚠️ رتبة الجنسية مش موجودة — شغّل `/setup`", ephemeral=True)
+    if added not in member.roles:
+        try:
+            await member.add_roles(added, reason="تحديث الجنسية")
+        except Exception as e:
+            return await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+    # 🌐 التوجيه التلقائي: دولة أجنبية أو International → رتبة English + نصيحة الروم
+    is_foreign = (chosen == C.INTERNATIONAL_ROLE) or any(
+        chosen == C.nation_role_name(e, c) for e, c in C.FOREIGN_NATIONS)
+    if is_foreign:
+        er = get_role(guild, C.ENGLISH_ROLE)
+        if er and er not in member.roles:
+            try:
+                await member.add_roles(er, reason="دولة أجنبية → English role")
+            except Exception:
+                pass
+    msg = f"🌍 جنسيتك دلوقتي: **{added.name}**"
+    if removed:
+        msg += "\n🗑️ اتشالت: " + ", ".join(removed)
+    msg += "\n" + (C.NATION_TIP_EN if is_foreign else C.NATION_TIP_AR)
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+async def _set_games(interaction, values):
+    member = interaction.user
+    guild = interaction.guild
+    if guild is None or not isinstance(member, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    chosen = [] if "__none__" in values else [v for v in values if v in C.GAME_ROLE_NAMES]
+    added, removed = [], []
+    for rname in C.GAME_ROLE_NAMES:
+        r = get_role(guild, rname)
+        if r is None:
+            continue
+        if rname in chosen and r not in member.roles:
+            try:
+                await member.add_roles(r, reason="تحديث الألعاب")
+                added.append(rname)
+            except Exception:
+                pass
+        elif rname not in chosen and r in member.roles:
+            try:
+                await member.remove_roles(r, reason="تحديث الألعاب")
+                removed.append(rname)
+            except Exception:
+                pass
+    if chosen:
+        msg = "🎮 ألعابك: " + "، ".join(chosen)
+    else:
+        msg = "🧹 اتشالت كل رتب الألعاب."
+    if added:
+        msg += "\n➕ جديد: " + ", ".join(added)
+    if removed:
+        msg += "\n➖ اتشالت: " + ", ".join(removed)
+    if chosen:
+        msg += "\n👀 افتح قايمة التشانلات — تشانلات الألعاب دي ظهرت ليك."
+    await interaction.response.send_message(msg, ephemeral=True)
+
+
+# ── اختيار الجنسيات ──
+class ArabNationSelect(discord.ui.Select):
+    def __init__(self):
+        opts = [discord.SelectOption(label=c, emoji=e,
+                                     value=nation_role_name_safe(e, c))
+                for e, c in C.ARAB_NATIONS]
+        super().__init__(placeholder="🏴 لو عربي — اختار دولتك العربية",
+                         options=opts, min_values=1, max_values=1,
+                         custom_id="sel_nation_ar")
+
+    async def callback(self, interaction: discord.Interaction):
+        await _set_nation(interaction, self.values[0])
+
+
+def nation_role_name_safe(e, c):
+    return f"{e} {c}"
+
+
+class ForeignNationSelect(discord.ui.Select):
+    def __init__(self):
+        opts = [discord.SelectOption(label=c, emoji=e,
+                                     value=nation_role_name_safe(e, c))
+                for e, c in C.FOREIGN_NATIONS]
+        opts.append(discord.SelectOption(
+            label="International — دولتي مش موجودة", emoji="🌐",
+            value=C.INTERNATIONAL_ROLE,
+            description=f"وهيديك {C.ENGLISH_ROLE} تلقائيًا"))
+        super().__init__(placeholder="🌐 لو مش عربي — اختار دولتك",
+                         options=opts, min_values=1, max_values=1,
+                         custom_id="sel_nation_fr")
+
+    async def callback(self, interaction: discord.Interaction):
+        await _set_nation(interaction, self.values[0])
+
+
+class GamesSelect(discord.ui.Select):
+    def __init__(self):
+        opts = [discord.SelectOption(label=n, emoji=e,
+                                     value=nation_role_name_safe(e, n),
+                                     description="يفتح تشانلات اللعبة")
+                for e, n in C.GAMES]
+        opts.append(discord.SelectOption(label="شيل كل ألعابي", emoji="🧹",
+                                         value="__none__"))
+        super().__init__(placeholder="🎮 اختار ألعابك (لحد 4)",
+                         options=opts, min_values=1, max_values=4,
+                         custom_id="sel_games")
+
+    async def callback(self, interaction: discord.Interaction):
+        await _set_games(interaction, list(self.values))
+
+
+class StreamerFollowSelect(discord.ui.Select):
+    """قايمة الستريمرز — بتتحدث لحظيًا مع /streamer add|remove."""
+
+    def __init__(self, guild: discord.Guild = None):
+        opts = []
+        if guild is not None:
+            rows = _db.execute("SELECT user_id FROM streamers WHERE guild_id=?",
+                               (guild.id,)).fetchall()
+            for (uid,) in rows[:25]:
+                member = guild.get_member(uid)
+                label = (member.display_name if member else f"streamer-{uid}")[:100]
+                opts.append(discord.SelectOption(label=label, value=str(uid),
+                                                 emoji="📺",
+                                                 description="اتبع وخد رتبة المتابعين"))
+        if not opts:
+            opts = [discord.SelectOption(label="مفيش ستريمرز لسه | No streamers yet",
+                                         value="__none__", emoji="💤")]
+        super().__init__(placeholder="📺 اتبع ستريمر | Follow a streamer",
+                         options=opts, custom_id="sel_follow_streamer")
+
+    async def callback(self, interaction: discord.Interaction):
+        if self.values[0] == "__none__":
+            return await interaction.response.send_message(
+                "لسه مفيش ستريمرز — قدّم من 🎫 الدعم!", ephemeral=True)
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.",
+                                                           ephemeral=True)
+        uid = int(self.values[0])
+        row = _db.execute("SELECT followers_role_id FROM streamers "
+                          "WHERE guild_id=? AND user_id=?",
+                          (guild.id, uid)).fetchone()
+        if not row or not row[0]:
+            return await interaction.response.send_message(
+                "❌ قسم الستريمر ده مش موجود.", ephemeral=True)
+        role = guild.get_role(row[0])
+        if role is None:
+            return await interaction.response.send_message(
+                "❌ رتبة المتابعين اتشالت — بلّغ الإدارة.", ephemeral=True)
+        member = interaction.user
+        if role in member.roles:
+            await member.remove_roles(role, reason="unfollow streamer")
+            await interaction.response.send_message(
+                f"➖ اتشيلت من متابعين **{role.name}**.", ephemeral=True)
+        else:
+            await member.add_roles(role, reason="follow streamer")
+            await interaction.response.send_message(
+                f"✅ اتبعت **{role.name}** — روح شوف قنواته!", ephemeral=True)
+
+
+class NationPanelView(_SafeView):
+    """لوحة الجنسيات — رسالة بتاعت قوائم الدول بس."""
+    def __init__(self, guild: discord.Guild = None):
+        super().__init__(timeout=None)
+        self.add_item(ArabNationSelect())
+        self.add_item(ForeignNationSelect())
+
+
+class GamesPanelView(_SafeView):
+    """لوحة الألعاب — رسالة بتاعة قايمة الألعاب بس."""
+    def __init__(self, guild: discord.Guild = None):
+        super().__init__(timeout=None)
+        self.add_item(GamesSelect())
+
+
+async def _toggle_alert_role(interaction: discord.Interaction, role_name: str) -> None:
+    guild = interaction.guild
+    if guild is None or not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    role = get_role(guild, role_name)
+    if role is None:
+        return await interaction.response.send_message(
+            "⚠️ الرتبة مش موجودة — شغّل `/setup`.", ephemeral=True)
+    member = interaction.user
+    if role in member.roles:
+        await member.remove_roles(role, reason="إلغاء اشتراك التنبيهات")
+        return await interaction.response.send_message(
+            f"➖ اتشالت منك رتبة **{role.name}** — مش هتنبّهولك تاني.", ephemeral=True)
+    await member.add_roles(role, reason="اشتراك التنبيهات")
+    await interaction.response.send_message(
+        f"✅ اتبعتلك رتبة **{role.name}** — هننبهك فورًا!", ephemeral=True)
+
+
+class StreamerPanelView(_SafeView):
+    """لوحة الستريمرز — قايمة المتابعة + أزرار رتب التنبيهات."""
+    def __init__(self, guild: discord.Guild = None):
+        super().__init__(timeout=None)
+        self.add_item(StreamerFollowSelect(guild))
+
+    @discord.ui.button(label="📢 الأخبار | News", style=discord.ButtonStyle.secondary,
+                       custom_id="alert_news")
+    async def alert_news(self, interaction: discord.Interaction,
+                         button: discord.ui.Button):
+        await _toggle_alert_role(interaction, C.NEWS_ROLE)
+
+    @discord.ui.button(label="🏆 البطولات | Tournaments", style=discord.ButtonStyle.secondary,
+                       custom_id="alert_tournaments")
+    async def alert_tournaments(self, interaction: discord.Interaction,
+                                button: discord.ui.Button):
+        await _toggle_alert_role(interaction, C.TOURNAMENT_ROLE)
+
+    @discord.ui.button(label="🔔 تنبيهات | Pings", style=discord.ButtonStyle.secondary,
+                       custom_id="alert_pings")
+    async def alert_pings(self, interaction: discord.Interaction,
+                          button: discord.ui.Button):
+        await _toggle_alert_role(interaction, C.PING_ROLE)
+
+
+# ── التذاكر ──
+class TicketPrincessModal(_SafeModal, title="🌸 تقديم أميرات | Princess App"):
+    about = discord.ui.TextInput(label="عرّفي بنفسك | About you",
+                                 style=discord.TextStyle.paragraph,
+                                 max_length=500)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _create_ticket(interaction, "princess", "🌸 تقديم أميرات",
+                             intro=str(self.about.value))
+
+
+class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Streamer App"):
+    channel_url = discord.ui.TextInput(label="رابط قناتك | Channel URL",
+                                       placeholder="https://youtube.com/@...")
+    followers = discord.ui.TextInput(label="عدد المتابعين | Followers",
+                                     placeholder="1000")
+    platforms_url = discord.ui.TextInput(
+        label="منصاتك (روابط — سطر لكل منصة) — للكشف التلقائي",
+        placeholder="twitch.tv/اسمك  •  kick.com/اسمك  •  tiktok.com/@اسمك",
+        required=False, style=discord.TextStyle.paragraph, max_length=500)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        # حفظ المنصات فورًا (الكشف التلقائي يبدأ أول ما الإدارة تقبل)
+        try:
+            text = f"{self.channel_url.value}\n{self.platforms_url.value or ''}"
+            found = parse_platforms(text)
+            if found:
+                row = _db.execute(
+                    "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, interaction.user.id)).fetchone()
+                merged = json.loads(row[0] or "{}") if row else {}
+                merged.update(found)
+                _db.execute(
+                    "INSERT INTO streamers (guild_id, user_id, platforms) "
+                    "VALUES (?,?,?) ON CONFLICT(guild_id, user_id) "
+                    "DO UPDATE SET platforms=excluded.platforms",
+                    (interaction.guild_id, interaction.user.id,
+                     json.dumps(merged, ensure_ascii=False)))
+                _db.commit()
+        except Exception:
+            pass
+        intro = f"🔗 {self.channel_url.value}\n👥 Followers: {self.followers.value}"
+        if self.platforms_url.value:
+            intro += f"\n📡 منصات: {self.platforms_url.value}"
+        await _create_ticket(interaction, "streamer", "📺 تقديم ستريمر", intro=intro)
+
+
+class TicketAppealModal(_SafeModal, title="⚖️ استئناف عقوبة | Appeal"):
+    punishment = discord.ui.TextInput(
+        label="عقوبتك الحالية (كتم/طرد/حظر؟)", max_length=200)
+    story = discord.ui.TextInput(
+        label="ليه تستاهل تفك العقوبة؟ احكِ حالك بصدق",
+        style=discord.TextStyle.paragraph, max_length=800)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _create_ticket(
+            interaction, "appeal", "⚖️ استئناف عقوبة",
+            intro=(f"**العقوبة الحالية:** {self.punishment.value}\n"
+                   f"**كلمة صاحب الحالة:**\n{self.story.value}"))
+
+
+class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر | Deal Ticket"):
+    seller_ref = discord.ui.TextInput(
+        label="اسم أو ID البائع | Seller username / ID",
+        placeholder="مثال: username أو 123456789", max_length=80)
+    details = discord.ui.TextInput(
+        label="تفاصيل الخدمة والاتفاق | Deal details",
+        style=discord.TextStyle.paragraph, max_length=500)
+    price_pay = discord.ui.TextInput(
+        label="السعر وطريقة الدفع | Price & payment method",
+        placeholder="مثال: 200 جنيه — فودافون كاش / انستاباي", max_length=120)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        # محاولة العثور على البائع بالـ ID أو الاسم
+        ref = str(self.seller_ref.value).strip()
+        seller = None
+        m_id = re.search(r"(\d{15,22})", ref)
+        if m_id:
+            seller = guild.get_member(int(m_id.group(1)))
+        if seller is None:
+            low = ref.lower().lstrip("@")
+            seller = next((m for m in guild.members
+                           if not m.bot and (m.name.lower() == low
+                                             or m.display_name.lower() == low)), None)
+        if seller and seller.id == interaction.user.id:
+            return await interaction.response.send_message(
+                "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
+        await _create_deal_ticket(
+            interaction,
+            seller=seller,
+            seller_label=seller.mention if seller else f"`{ref}` (غير محدد بالـ ID)",
+            service_id=0,
+            service_title="صفقة مخصصة | Custom Deal",
+            details=str(self.details.value),
+            price=str(self.price_pay.value),
+        )
+
+
+class TicketPanelView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🛠️ دعم فني | Support", style=discord.ButtonStyle.secondary,
+                       custom_id="ticket_support")
+    async def support(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _create_ticket(interaction, "support", "🛠️ دعم فني")
+
+    @discord.ui.button(label="📺 تقديم ستريمر | Streamer", style=discord.ButtonStyle.primary,
+                       custom_id="ticket_streamer")
+    async def streamer(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TicketStreamerModal())
+
+    @discord.ui.button(label="🌸 تقديم أميرات | Princess", style=discord.ButtonStyle.success,
+                       custom_id="ticket_princess")
+    async def princess(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TicketPrincessModal())
+
+    @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket", style=discord.ButtonStyle.primary,
+                       custom_id="ticket_deal")
+    async def deal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TicketDealModal())
+
+    @discord.ui.button(label="⚖️ استئناف عقوبة | Appeal", style=discord.ButtonStyle.danger,
+                       custom_id="ticket_appeal")
+    async def appeal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TicketAppealModal())
+
+
+async def _do_streamer_accept(interaction: discord.Interaction):
+    """منطق قبول تذكرة الستريمر — مشترك بين الواجهتين (الـ View والـ Button)
+    عشان التغيير في مكان واحد يكفي."""
+    if not interaction.guild or staff_level(interaction.user) < 3:
+        return await interaction.response.send_message(
+            "❌ للمشرف فما فوق.", ephemeral=True)
+    ch = interaction.channel
+    opener_id = None
+    if isinstance(ch, discord.TextChannel) and ch.topic and ch.topic.startswith("ticket|"):
+        try:
+            opener_id = int(ch.topic.split("|")[1])
+        except Exception:
+            pass
+    if opener_id is None:
+        return await interaction.response.send_message(
+            "❌ معرفتش صاحب التذكرة.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    result = await create_streamer_hub(interaction.guild, opener_id)
+    await interaction.followup.send(result, ephemeral=False)
+    # منح رتبة الستريمر لصاحب التذكرة
+    member = interaction.guild.get_member(opener_id)
+    st_role = get_role(interaction.guild, C.STREAMER_ROLE)
+    if member and st_role and st_role not in member.roles:
+        await member.add_roles(st_role, reason="قبول تقديم ستريمر")
+
+
+class StreamerTicketAcceptView(_SafeView):
+    """زر قبول داخل تذكرة التقديم — بينشئ قسم الستريمر فورًا.
+    ملاحظة: الـ custom_id "ticket_st_accept" مشترك مع _AcceptButton عمدًا
+    (نمط توافق): رسايل التذاكر القديمة بعد restart بتلاقي الماندل هنا."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ قبول وإنشاء قسم الستريمر | Approve",
+                       style=discord.ButtonStyle.success, custom_id="ticket_st_accept")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _do_streamer_accept(interaction)
+
+
+class _AcceptButton(discord.ui.Button):
+    """زر القبول — Button subclass عشان يتسريالز صح في الرسائل.
+    الـ custom_id المشترك مع StreamerTicketAcceptView مقصود (نمط توافق):
+    بعد أي restart الضغط على الزر القديم بيوصل لنفس المنطق المشترك."""
+
+    def __init__(self):
+        super().__init__(label="✅ قبول وإنشاء قسم الستريمر | Approve",
+                         style=discord.ButtonStyle.success,
+                         custom_id="ticket_st_accept")
+
+    async def callback(self, interaction: discord.Interaction):
+        await _do_streamer_accept(interaction)
+
+
+class TicketCloseView(_SafeView):
+    def __init__(self, with_accept: bool = False):
+        super().__init__(timeout=None)
+        if with_accept:
+            self.add_item(_AcceptButton())
+
+    @discord.ui.button(label="🔒 إغلاق + حفظ Transcript | Close",
+                       style=discord.ButtonStyle.danger, custom_id="ticket_close")
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = interaction.channel
+        member = interaction.user
+        opener_id = None
+        if isinstance(ch, discord.abc.Messageable) and getattr(ch, "topic", None) \
+                and ch.topic.startswith("ticket|"):
+            try:
+                opener_id = int(ch.topic.split("|")[1])
+            except Exception:
+                pass
+        allowed = (isinstance(member, discord.Member) and staff_level(member) >= 2) \
+            or member.id == opener_id
+        if not allowed:
+            return await interaction.response.send_message("❌ ده مش تذكرة ليك.",
+                                                           ephemeral=True)
+        await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
+        # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر)
+        try:
+            lines = []
+            async for m in ch.history(limit=500, oldest_first=True):
+                ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
+                lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed/attachment>'}")
+            transcript = "\n".join(lines) or "(فارغة)"
+            log_ch = await log_channel(interaction.guild, C.CH_PUNISH_LOG)
+            if log_ch:
+                buf = io.BytesIO(transcript.encode("utf-8"))
+                f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
+                e = discord.Embed(
+                    title=f"📄 Transcript — {ch.name}",
+                    description=(f"التذكرة اتقفلت من {member.mention}\n"
+                                 f"🕒 {C.discord_ts_full(time.time())}"),
+                    color=0x95A5A6, timestamp=discord.utils.utcnow())
+                await log_ch.send(embed=e, file=f)
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+        try:
+            await ch.delete(reason=f"تذكرة مقفولة من {member}")
+        except Exception:
+            pass
+
+
+class StreamerTicketCloseView(TicketCloseView):
+    """تذكرة ستريمر: زر إغلاق + زر قبول وإنشاء القسم."""
+    def __init__(self):
+        super().__init__(with_accept=True)
+
+
+# ── المتجر (حماية مزدوجة: لفل 5+ + تذكرة صفقة) ──
+def _shop_level_ok(guild_id: int, member: discord.Member) -> tuple[bool, int, int]:
+    """فحص الطبقة الأولى من حماية المتجر: مستوى 5 فأعلى (أو مشرف فما فوق)."""
+    lvl, xp = member_level(guild_id, member.id)
+    if lvl >= C.SHOP_MIN_LEVEL or staff_level(member) >= 3:
+        return True, lvl, xp
+    return False, lvl, xp
+
+
+def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
+    need_xp = 50 * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
+    remain = max(need_xp - xp, 0)
+    return discord.Embed(
+        title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",
+        description=(
+            f"🛡️ **حماية المتجر المزدوجة:** عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى فقط "
+            "عشان نحمي الأعضاء من الحسابات الوهمية والنصب.\n\n"
+            f"📊 **مستواك الحالي:** `{lvl}` (`{xp:,}` XP)\n"
+            f"🎯 **المطلوب للفل {C.SHOP_MIN_LEVEL}:** `{need_xp:,}` XP (فاضل `{remain:,}` XP)\n\n"
+            "💡 ازاي ترفع لفلك بسرعة؟\n"
+            "• استخدم `/daily` يوميًا • عرّف نفسك في روم التعارف • شارك في الشات والفويس.\n"
+            "───────────────\n"
+            f"Dual Shop Protection: you need **Level {C.SHOP_MIN_LEVEL}** (`{need_xp:,}` XP) "
+            f"to list services. You are Level **{lvl}** (`{remain:,}` XP left)."),
+        color=0xE67E22)
+
+
+async def _create_deal_ticket(interaction: discord.Interaction, *,
+                              seller: discord.Member | None,
+                              seller_label: str,
+                              service_id: int,
+                              service_title: str,
+                              details: str,
+                              price: str):
+    """الطبقة الثانية من حماية المتجر: إنشاء تذكرة صفقة خاصة بين المشتري والبائع بإشراف الإدارة."""
+    guild = interaction.guild
+    buyer = interaction.user
+    if guild is None or not isinstance(buyer, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
+    if cat is None:
+        return await interaction.response.send_message(
+            "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
+    # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد
+    if service_id:
+        dup = _db.execute(
+            "SELECT channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+            "AND service_id=? AND status IN ('open', 'disputed')",
+            (guild.id, buyer.id, service_id)).fetchone()
+        if dup and guild.get_channel(dup[0]):
+            return await interaction.response.send_message(
+                f"📍 عندك تذكرة صفقة مفتوحة بالفعل للخدمة دي: <#{dup[0]}>",
+                ephemeral=True)
+    open_rows = _db.execute(
+        "SELECT id, channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+        "AND status IN ('open', 'disputed')",
+        (guild.id, buyer.id)).fetchall()
+    alive_open = []
+    for did, cid in open_rows:
+        if guild.get_channel(cid):
+            alive_open.append(cid)
+        else:
+            _db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+    _db.commit()
+    if len(alive_open) >= C.SHOP_MAX_OPEN_DEALS:
+        return await interaction.response.send_message(
+            f"⚠️ عندك {len(alive_open)} تذاكر صفقات مفتوحة بالفعل — اقفل واحدة الأول.",
+            ephemeral=True)
+
+    seller_id = seller.id if seller else 0
+    overwrites = {
+        guild.default_role: ov(view_channel=False),
+        guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
+        buyer: ov(view_channel=True, send_messages=True,
+                  read_message_history=True, attach_files=True),
+        **staff_ows(guild),
+    }
+    if seller is not None:
+        overwrites[seller] = ov(view_channel=True, send_messages=True,
+                                read_message_history=True, attach_files=True)
+    ch_name = f"صفقة-{buyer.display_name}"[:100]
+    try:
+        ch = await cat.create_text_channel(
+            ch_name, overwrites=overwrites,
+            topic=f"deal|{buyer.id}|{seller_id}|{service_id}",
+            reason=f"تذكرة صفقة — {buyer}")
+    except Exception as err:
+        return await interaction.response.send_message(f"❌ مقدرتش أفتح تذكرة الصفقة: {err}",
+                                                       ephemeral=True)
+
+    now = time.time()
+    cur = _db.execute(
+        "INSERT INTO shop_deals (guild_id, channel_id, service_id, buyer_id, "
+        "seller_id, details, price, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (guild.id, ch.id, service_id, buyer.id, seller_id, details, price, "open", now))
+    deal_id = cur.lastrowid
+    _db.commit()
+
+    # بيانات أمان البائع (مستواه + متوسط تقييماته)
+    seller_trust = ""
+    if seller_id:
+        s_lvl, _ = member_level(guild.id, seller_id)
+        v_row = _db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                            "WHERE guild_id=? AND seller_id=?",
+                            (guild.id, seller_id)).fetchone()
+        avg = v_row[0] if v_row and v_row[0] else 0.0
+        cnt = v_row[1] if v_row else 0
+        rating_txt = f"⭐ {avg:.1f}/5 ({cnt} تقييم)" if cnt else "لسه بدون تقييمات"
+        seller_trust = f" (لفل **{s_lvl}** • {rating_txt})"
+
+    e = discord.Embed(
+        title=f"🤝 تذكرة صفقة #{deal_id} — {service_title}",
+        description=(
+            "🛡️ **صفقة محمية بإشراف الإدارة | Staff-Monitored Deal Ticket**\n"
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            f"👤 **المشتري | Buyer:** {buyer.mention}\n"
+            f"🏪 **البائع | Seller:** {seller_label}{seller_trust}\n"
+            f"💰 **السعر / الدفع:** {price}\n"
+            f"📋 **التفاصيل:**\n{details}\n"
+            f"🕒 **وقت فتح الصفقة:** {C.discord_ts_full(now)}\n\n"
+            "📌 **قواعد أمان الصفقة:**\n"
+            "• اكتبوا كل شروط الاتفاق وارفعوا إثباتات الدفع والتسليم هنا داخل التذكرة.\n"
+            "• بعد التسليم الناجح يضغط الطرفان **✅ تأكيد الإتمام**.\n"
+            "• في حالة أي خلاف أو شك في نصب اضغط **🚨 نزاع** لاستدعاء الإدارة فورًا."),
+        color=0x2ECC71, timestamp=discord.utils.utcnow())
+    e.set_footer(text=f"deal:{deal_id} • يتم حفظ السجل كاملًا عند الإغلاق")
+    mentions = buyer.mention + (f" {seller.mention}" if seller else "")
+    await ch.send(content=mentions, embed=e, view=DealTicketView())
+    await log_action(
+        guild, f"🤝 فتح تذكرة صفقة #{deal_id}",
+        f"الروم: {ch.mention}\nالمشتري: {buyer.mention} • البائع: {seller_label}\n"
+        f"الخدمة: **{service_title}** • السعر: `{price}`\n🕒 {C.discord_ts_full(now)}",
+        0x2ECC71, C.CH_SERVER_LOG)
+    await interaction.response.send_message(
+        f"✅ اتفتحت تذكرة الصفقة المحمية: {ch.mention}", ephemeral=True)
+
+
+class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة | Open Deal Ticket"):
+    details_f = discord.ui.TextInput(
+        label="تفاصيل طلبك للخدمة | Order details",
+        style=discord.TextStyle.paragraph, max_length=400)
+    pay_f = discord.ui.TextInput(
+        label="طريقة الدفع المفضلة | Payment method",
+        placeholder="مثال: فودافون كاش / انستاباي / PayPal", max_length=100)
+
+    def __init__(self, service_id: int, seller_id: int, title: str, price: str):
+        super().__init__()
+        self.service_id = service_id
+        self.seller_id = seller_id
+        self.service_title = title
+        self.service_price = price
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        seller = guild.get_member(self.seller_id) if guild else None
+        await _create_deal_ticket(
+            interaction,
+            seller=seller,
+            seller_label=seller.mention if seller else f"<@{self.seller_id}>",
+            service_id=self.service_id,
+            service_title=self.service_title,
+            details=str(self.details_f.value),
+            price=f"{self.service_price} — {self.pay_f.value}",
+        )
+
+
+class DealTicketView(_SafeView):
+    """أزرار تذكرة الصفقة — stateless من جدول shop_deals وتشتغل بعد أي restart."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    def _deal(self, channel_id: int):
+        return _db.execute(
+            "SELECT id, service_id, buyer_id, seller_id, status, buyer_ok, seller_ok "
+            "FROM shop_deals WHERE channel_id=? ORDER BY id DESC LIMIT 1",
+            (channel_id,)).fetchone()
+
+    @discord.ui.button(label="✅ تأكيد الإتمام | Confirm Deal",
+                       style=discord.ButtonStyle.success, custom_id="deal_confirm")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = self._deal(interaction.channel_id)
+        if not row:
+            return await interaction.response.send_message(
+                "❌ الصفقة غير مسجلة.", ephemeral=True)
+        did, svc_id, buyer_id, seller_id, status, b_ok, s_ok = row
+        if status == "completed":
+            return await interaction.response.send_message(
+                "✅ الصفقة مؤكدة ومكتملة بالفعل.", ephemeral=True)
+        uid = interaction.user.id
+        is_staff = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 2
+        if uid not in (buyer_id, seller_id) and not is_staff:
+            return await interaction.response.send_message(
+                "❌ التأكيد للمشتري أو البائع أو الإدارة فقط.", ephemeral=True)
+        if uid == buyer_id:
+            b_ok = 1
+        elif uid == seller_id:
+            s_ok = 1
+        elif is_staff:
+            b_ok, s_ok = 1, 1
+        done = bool(b_ok and (s_ok or not seller_id))
+        new_status = "completed" if done else status
+        _db.execute(
+            "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
+            (b_ok, s_ok, new_status, did))
+        _db.commit()
+        if done:
+            await interaction.response.send_message(
+                f"🎉 **تم تأكيد إتمام الصفقة #{did} بنجاح!**\n"
+                f"🕒 {C.discord_ts_full(time.time())}\n"
+                "⭐ المشتري يقدر يقيّم البائع من كارت الخدمة في المتجر، وتقدروا تقفلوا التذكرة دلوقتي.")
+            await log_action(
+                interaction.guild, f"✅ اكتمال صفقة #{did}",
+                f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                f"بواسطة: {interaction.user.mention} • {C.discord_ts_full(time.time())}",
+                0x2ECC71, C.CH_SERVER_LOG)
+        else:
+            who = "المشتري" if uid == buyer_id else "البائع"
+            waiting = f"<@{seller_id}>" if uid == buyer_id else f"<@{buyer_id}>"
+            await interaction.response.send_message(
+                f"✅ أكد **{who}** الإتمام — في انتظار تأكيد {waiting}.")
+
+    @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة | Dispute",
+                       style=discord.ButtonStyle.danger, custom_id="deal_dispute")
+    async def dispute(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = self._deal(interaction.channel_id)
+        if not row:
+            return await interaction.response.send_message(
+                "❌ الصفقة غير مسجلة.", ephemeral=True)
+        did, _svc_id, buyer_id, seller_id, status, _b, _s = row
+        uid = interaction.user.id
+        is_staff = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 2
+        if uid not in (buyer_id, seller_id) and not is_staff:
+            return await interaction.response.send_message(
+                "❌ لأطراف الصفقة فقط.", ephemeral=True)
+        _db.execute("UPDATE shop_deals SET status='disputed' WHERE id=?", (did,))
+        _db.commit()
+        ch = interaction.channel
+        await interaction.response.send_message(
+            f"🚨 **تم رفع حالة نزاع للصفقة #{did}** بواسطة {interaction.user.mention}!\n"
+            "🔒 تم قفل الإغلاق على الإدارة فقط — يرجى ترك جميع الأدلة والصور هنا دون حذف.")
+        await log_action(
+            interaction.guild, f"🚨 نزاع صفقة متجر #{did}",
+            f"التذكرة: {ch.mention}\nالمشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+            f"رفع النزاع: {interaction.user.mention}\n🕒 {C.discord_ts_full(time.time())}",
+            0xE74C3C, C.CH_PUNISH_LOG)
+
+    @discord.ui.button(label="🔒 إغلاق + حفظ السجل | Close",
+                       style=discord.ButtonStyle.secondary, custom_id="deal_close")
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = interaction.channel
+        member = interaction.user
+        row = self._deal(interaction.channel_id)
+        did = row[0] if row else 0
+        buyer_id = row[2] if row else 0
+        seller_id = row[3] if row else 0
+        status = row[4] if row else "open"
+        is_staff = isinstance(member, discord.Member) and staff_level(member) >= 2
+        if status == "disputed" and not is_staff:
+            return await interaction.response.send_message(
+                "🚨 الصفقة في حالة نزاع — الإدارة فقط تقدر تقفلها بعد المراجعة.",
+                ephemeral=True)
+        if not is_staff and member.id not in (buyer_id, seller_id):
+            return await interaction.response.send_message(
+                "❌ دي مش صفقة ليك.", ephemeral=True)
+        if did:
+            _db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+            _db.commit()
+        await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
+        try:
+            lines = []
+            async for m in ch.history(limit=500, oldest_first=True):
+                ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
+                att = " " + " ".join(a.url for a in m.attachments) if m.attachments else ""
+                lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+            transcript = "\n".join(lines) or "(فارغة)"
+            log_ch = await log_channel(interaction.guild, C.CH_PUNISH_LOG)
+            if log_ch:
+                buf = io.BytesIO(transcript.encode("utf-8"))
+                f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                e = discord.Embed(
+                    title=f"📄 سجل صفقة #{did} — {ch.name}",
+                    description=(f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                                 f"اتقفلت بواسطة {member.mention}\n"
+                                 f"🕒 {C.discord_ts_full(time.time())}"),
+                    color=0x95A5A6, timestamp=discord.utils.utcnow())
+                await log_ch.send(embed=e, file=f)
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+        try:
+            await ch.delete(reason=f"إغلاق تذكرة صفقة #{did} بواسطة {member}")
+        except Exception:
+            pass
+
+
+class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service"):
+    title_f = discord.ui.TextInput(label="اسم الخدمة | Title", max_length=80)
+    desc_f = discord.ui.TextInput(label="الوصف | Description",
+                                  style=discord.TextStyle.paragraph, max_length=500)
+    price_f = discord.ui.TextInput(label="السعر | Price", max_length=40)
+    contact_f = discord.ui.TextInput(label="طريقة التواصل | Contact", max_length=80)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        ok, lvl, xp = _shop_level_ok(guild.id, member)
+        if not ok:
+            return await interaction.response.send_message(
+                embed=_shop_level_denied_embed(lvl, xp), ephemeral=True)
+        count = _db.execute("SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
+                            (guild.id, member.id)).fetchone()[0]
+        if count >= C.MAX_SERVICES_PER_SELLER:
+            return await interaction.response.send_message(
+                f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
+                ephemeral=True)
+        ch = discord.utils.get(guild.text_channels, name=C.CH_SHOP) or interaction.channel
+        now = time.time()
+        e = discord.Embed(title=f"🛒 {self.title_f.value}",
+                          description=str(self.desc_f.value), color=0x2ECC71,
+                          timestamp=discord.utils.utcnow())
+        e.add_field(name="💰 السعر", value=str(self.price_f.value), inline=True)
+        e.add_field(name="📞 التواصل", value=str(self.contact_f.value), inline=True)
+        e.add_field(name="👤 البائع", value=f"{member.mention} (⭐ لفل {lvl})", inline=True)
+        e.add_field(name="🛡️ أمان الصفقة",
+                    value="اضغط **🤝 تذكرة صفقة** لفتح روم محمية بإشراف الإدارة", inline=False)
+        e.set_footer(text=f"حماية مزدوجة: بائع لفل {C.SHOP_MIN_LEVEL}+ • افتح تذكرة صفقة قبل الدفع")
+        try:
+            m = await ch.send(embed=e, view=ServiceActionsView())
+        except Exception as err:
+            return await interaction.response.send_message(
+                f"❌ مقدرتش أنشر: {err}", ephemeral=True)
+        _db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
+                    "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (guild.id, member.id, str(self.title_f.value),
+                     str(self.desc_f.value), str(self.price_f.value),
+                     str(self.contact_f.value), m.id, ch.id, now))
+        _db.commit()
+        await interaction.response.send_message(
+            f"✅ خدمتك اتنشرت في {ch.mention}", ephemeral=True)
+
+
+class ServiceActionsView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket",
+                       style=discord.ButtonStyle.success, custom_id="svc_deal")
+    async def deal_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = _db.execute("SELECT id, seller_id, title, price FROM services WHERE message_id=?",
+                          (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                           ephemeral=True)
+        service_id, seller_id, title, price = row
+        if interaction.user.id == seller_id:
+            return await interaction.response.send_message(
+                "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
+        await interaction.response.send_modal(
+            ServiceDealModal(service_id, seller_id, title, price))
+
+    @discord.ui.button(label="📩 تواصل مع البائع | Contact",
+                       style=discord.ButtonStyle.primary, custom_id="svc_contact")
+    async def contact(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = _db.execute("SELECT seller_id, title FROM services WHERE message_id=?",
+                          (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                           ephemeral=True)
+        seller_id, title = row
+        try:
+            await interaction.user.send(
+                f"🤝 **{title}** — البائع: <@{seller_id}>\n"
+                "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!\n"
+                "For your safety, open a **Deal Ticket** from the listing before paying.")
+            await interaction.response.send_message("📩 بعتتلك بيانات البائع في الخاص!",
+                                                    ephemeral=True)
+        except Exception:
+            await interaction.response.send_message(
+                f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
+                ephemeral=True)
+
+    @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
+                       custom_id="svc_vouch")
+    async def vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = _db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
+                          (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                           ephemeral=True)
+        service_id, seller_id = row
+        if interaction.user.id == seller_id:
+            return await interaction.response.send_message(
+                "😂 مينفعش تقييم خدمتك بنفسك!", ephemeral=True)
+        await interaction.response.send_message(
+            "⭐ تقييمك بيتحفظ باسم تقييم بس — اختار عدد النجوم:",
+            ephemeral=True, view=VouchStarsView(service_id, seller_id))
+
+    @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
+                       custom_id="svc_delete")
+    async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = _db.execute("SELECT seller_id FROM services WHERE message_id=?",
+                          (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message("❌ غير موجودة.", ephemeral=True)
+        is_seller = row[0] == interaction.user.id
+        if not is_seller and staff_level(interaction.user) < 2:
+            return await interaction.response.send_message("❌ دي مش خدمتك.",
+                                                           ephemeral=True)
+        _db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
+        _db.commit()
+        await interaction.response.send_message("🗑️ اتحذفت.", ephemeral=True)
+        try:
+            await interaction.message.delete()
+        except Exception:
+            pass
+
+
+class ShopPanelView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="➕ اعرض خدمتك (لفل 5+) | Add service",
+                       style=discord.ButtonStyle.success, custom_id="shop_create")
+    async def add(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        ok, lvl, xp = _shop_level_ok(interaction.guild.id, interaction.user)
+        if not ok:
+            return await interaction.response.send_message(
+                embed=_shop_level_denied_embed(lvl, xp), ephemeral=True)
+        await interaction.response.send_modal(ShopCreateModal())
+
+    @discord.ui.button(label="🤝 فتح تذكرة صفقة | Deal Ticket",
+                       style=discord.ButtonStyle.primary, custom_id="shop_deal")
+    async def open_deal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(TicketDealModal())
+
+
+# ── الاقتراحات: كارت تصويت + أزرار الإدارة ──
+class SuggestionView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    def _row(self, message_id, guild_id):
+        return _db.execute("SELECT up_votes, down_votes FROM suggestions "
+                           "WHERE guild_id=? AND message_id=?",
+                           (guild_id, message_id)).fetchone()
+
+    async def _toggle(self, interaction, key, other_key):
+        row = self._row(interaction.message.id, interaction.guild_id)
+        if row is None:
+            return await interaction.response.send_message("❌ غير موجود.", ephemeral=True)
+        ups, downs = json.loads(row[0]), json.loads(row[1])
+        uid = interaction.user.id
+        bucket = ups if key == "up" else downs
+        other = downs if key == "up" else ups
+        if uid in bucket:
+            bucket.remove(uid)
+        else:
+            bucket.append(uid)
+            if uid in other:
+                other.remove(uid)
+        _db.execute("UPDATE suggestions SET up_votes=?, down_votes=? "
+                    "WHERE guild_id=? AND message_id=?",
+                    (json.dumps(ups), json.dumps(downs),
+                     interaction.guild_id, interaction.message.id))
+        _db.commit()
+        e = interaction.message.embeds[0]
+        if e:
+            for f in e.fields:
+                if f.name.startswith("🗳️"):
+                    f.value = f"👍 {len(ups)}  •  👎 {len(downs)}"
+            try:
+                await interaction.message.edit(embed=e)
+            except Exception:
+                pass
+        await interaction.response.send_message("✅ اتسجل صوتك!", ephemeral=True)
+
+    @discord.ui.button(label="👍 موافق", style=discord.ButtonStyle.success,
+                       custom_id="sug_up")
+    async def up(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._toggle(interaction, "up", "down")
+
+    @discord.ui.button(label="👎 معارض", style=discord.ButtonStyle.secondary,
+                       custom_id="sug_down")
+    async def down(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._toggle(interaction, "down", "up")
+
+    @discord.ui.button(label="✅ موافقة", style=discord.ButtonStyle.primary,
+                       custom_id="sug_accept")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                           ephemeral=True)
+        await self._decide(interaction, "✅ اتوافق عليه | Accepted", 0x2ECC71)
+
+    @discord.ui.button(label="❌ رفض", style=discord.ButtonStyle.danger,
+                       custom_id="sug_reject")
+    async def reject(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                           ephemeral=True)
+        await self._decide(interaction, "❌ اترفض | Rejected", 0xE74C3C)
+
+    async def _decide(self, interaction, label, color):
+        row = _db.execute("SELECT status FROM suggestions WHERE guild_id=? AND message_id=?",
+                          (interaction.guild_id, interaction.message.id)).fetchone()
+        if row is None:
+            return await interaction.response.send_message("❌ غير موجود.", ephemeral=True)
+        if row[0] == "done":
+            return await interaction.response.send_message(
+                "✅ الاقتراح ده اتحسم بالفعل — مفيش قرار تاني.", ephemeral=True)
+        _db.execute("UPDATE suggestions SET status=? WHERE guild_id=? AND message_id=?",
+                    ("done", interaction.guild_id, interaction.message.id))
+        _db.commit()
+        e = interaction.message.embeds[0]
+        if e:
+            e.color = discord.Colour(color)
+            e.title = f"{label} — {e.title}"
+            try:
+                await interaction.message.edit(embed=e, view=None)
+            except Exception:
+                pass
+        await interaction.response.send_message(f"{label} بواسطة {interaction.user.mention}")
+        # إغلاق ثريد النقاش — الثريد بيتبني من رسالة الكارت نفسها
+        try:
+            th = getattr(interaction.message, "thread", None)
+            if isinstance(th, discord.Thread):
+                await th.edit(archived=True, locked=True)
+        except Exception:
+            pass
+# ══════════════════════ تشغيل البوت ══════════════════════
+intents = discord.Intents.default()
+intents.presences = True           # كشف بث الستريمرز لحظيًا (شغّله في Developer Portal)
+intents.members = True            # مراقبة دخول الأعضاء والعمر
+intents.message_content = True    # قراءة الرسايل (فلاتر السبام والروابط)
+intents.voice_states = True       # الفويس المؤقت + خبرة الفويس
+intents.guilds = True
+intents.reactions = True
+intents.moderation = True         # ⚠️ مطلوب لـ on_audit_log_entry_create (Anti-Nuke)
+
+
+class SamBot(commands.Bot):
+    def __init__(self):
+        super().__init__(command_prefix="!", intents=intents)
+
+    async def setup_hook(self):
+        # تسجيل جميع الألواح الثابتة (Persistent Views)
+        self.add_view(GateView())
+        self.add_view(NationPanelView())
+        self.add_view(GamesPanelView())
+        self.add_view(StreamerPanelView())
+        self.add_view(TicketPanelView())
+        self.add_view(TicketCloseView())
+        self.add_view(StreamerTicketAcceptView())
+        self.add_view(ShopPanelView())
+        self.add_view(ServiceActionsView())
+        self.add_view(DealTicketView())
+        self.add_view(SuggestionView())
+        self.add_view(LockdownEndView())
+        self.add_view(TrapAlertView())
+        self.add_view(TempVoiceControlView())
+        self.add_view(StreamerTicketCloseView())
+        self.add_view(SmartRoomCreateView())
+        self.add_view(SmartCardView())
+        self.add_view(LfgJoinView())
+        self.add_view(TournamentSignupView())
+        # أوامر سلاش
+        if C.GUILD_ID:
+            gobj = discord.Object(id=C.GUILD_ID)
+            self.tree.copy_global_to(guild=gobj)
+            await self.tree.sync(guild=gobj)
+            print(f"✅ الأوامر اتسّنت للسيرفر {C.GUILD_ID} فورًا")
+        else:
+            await self.tree.sync()
+            print("✅ الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
+        # مهام الخلفية
+        lockdown_watchdog.start()
+        temp_voice_cleanup.start()
+        smart_room_cleanup.start()
+        voice_xp_task.start()
+        daily_backup.start()
+        stats_task.start()
+        auto_slow_task.start()
+        stream_watch_task.start()
+        daily_poll_task.start()
+
+
+bot = SamBot()
+
+
+# ══════════════════════ منظومة الحماية الذاتية (Auto-Shield) ══════════════════════
+# 5 طبقات بتشتغل 24/7 من غير أي أمر منك:
+# 1) المصيدة الأمنية  2) صائد السبام + الطوارئ التلقائي  3) صد موجات الدخول
+# 4) صائد الروابط والاحتيال  5) الحماية ضد التخريب الداخلي (Anti-Nuke)
+
+SPAM_BUF = {}       # guild -> user -> [(ts, content), ...]
+SPAM_MARKS = {}     # guild -> user -> last_offense_ts (لлогика 24 ساعة)
+RAID_BUF = {}       # guild -> [(join_ts, member_id), ...]
+LOCKDOWN_ATTACKERS = {}  # guild -> [(ts, user_id), ...] لمهاجمي السبام
+NUKE_AUDIT = {}     # guild -> user -> [ts, ...] عمليات الحذف/الطرد
+
+
+def _touch_lockdown(guild_id: int):
+    """كل مخالفة جديدة أثناء الطوارئ بتجدّد عدّاد الهدوء —
+    عشان الطوارئ ما تتفكش إمبرافطة والهجوم لسه شغّال."""
+    cfg = get_cfg(guild_id)
+    ld = cfg.get("lockdown", {})
+    if ld.get("active"):
+        ld["last_activity"] = time.time()
+        cfg["lockdown"] = ld
+        save_cfg(guild_id, cfg)
+
+
+def _is_exempt(guild, member) -> bool:
+    """المالك والمؤسس وCo-Founder مستثنون من كل مراقبة المصيدة والعقوبات."""
+    if member is None or member.bot:
+        return True
+    if member.id == guild.owner_id:
+        return True
+    exempt = {C.FOUNDER_ROLE, C.CO_FOUNDER_ROLE}
+    return any(r.name in exempt for r in member.roles)
+
+
+# ══════════════════════ فلتر الشتائم — أي إساءة = كتم دقيقتين ══════════════════════
+def _ar_norm(s: str) -> str:
+    """توحيد الحروف العربية + إزالة التشكيل وعلامات الترقيم الزائدة."""
+    s = re.sub(r"[\u064B-\u0652\u0670\u0640]", "", s)   # تشكيل + تطويل
+    s = re.sub(r"[\u0623\u0625\u0622\u0671]", "\u0627", s)  # أ إ آ ٱ ← ا
+    s = s.replace("\u0629", "\u0647").replace("\u0649", "\u064a")  # ة ← ه ، ى ← ي
+    s = s.replace("\u0624", "\u0648").replace("\u0626", "\u064a")  # ؤ ← و ، ئ ← ي
+    return s.lower()
+
+
+_AR_SUB = [re.sub(r"[\s._*\-]+", "", w) for w in
+           (_ar_norm(w) for w in C.PROFANITY_AR_SUB) if w]
+_AR_WORD = {_ar_norm(w) for w in C.PROFANITY_AR_WORD}
+def _en_pattern(word: str) -> re.Pattern:
+    """كل حرف لازم يظهر فعليًا وبترتيبه — الرموز/المسافات مسموحين كفواصل
+    بين الحروف بس (f*ck / f.u.c.k / f u c k)، وحروف العلة بعد الأول ممكن
+    تتشال خالص (sht) أو تتكتب leet (f0ck / sh1t). أول حرف لازم يظهر مهما كان
+    — والأرقام ما بتاخدش مكان الحروف أبدًا — عشان كده "7/10" و"500" و"5/5"
+    و"a!!" و"f16" ما بتتصادش أبدًا."""
+    leet = {"o": "0", "u": "0", "i": "1!|", "e": "3"}
+    sep = r"[^a-z0-9]*"          # فاصل بين الحروف: رموز ومسافات — مش أرقام
+    body = ""
+    for idx, ch in enumerate(word):
+        chset = "[" + re.escape(ch) + leet.get(ch, "") + "]"
+        if idx > 0 and ch in "aeiou":
+            body += f"(?:{sep}{chset})?"   # حرف علة بعد الأول: اختياري (sht من shit)
+        else:
+            body += f"{sep}{chset}"        # أول حرف + السواكن: لازم يظهر
+    return re.compile(r"(?<![a-z])" + body + r"(?![a-z])")
+
+
+_EN_RX = [_en_pattern(w) for w in C.PROFANITY_EN]
+
+
+def profanity_hit(content: str):
+    """يرجع السبب لو الرسالة فيها شتيمة، و None لو نضيف."""
+    if not content:
+        return None
+    norm = _ar_norm(content)
+    flat = re.sub(r"[\s._*\-]+", "", norm)
+    for w in _AR_SUB:
+        if w and w in flat:
+            return w
+    tokens = {t for t in re.split(r"[^\u0600-\u06FF]+", norm) if t}
+    for w in _AR_WORD:
+        if w in tokens:
+            return w
+    low = content.lower()
+    for rx in _EN_RX:
+        if rx.search(low):
+            return "en"
+    return None
+
+
+def profanity_penalty(strikes: int) -> tuple[int, bool, str, str]:
+    """يرجع (دقائق الكتم، سحب Verified؟، وصف عربي، وصف إنجليزي) حسب رقم المخالفة."""
+    idx = max(0, min(int(strikes) - 1, len(C.PROFANITY_LADDER) - 1))
+    mins, strip_v, ar_lbl, en_lbl = C.PROFANITY_LADDER[idx]
+    strip_v = strip_v or (int(strikes) >= C.PROFANITY_STRIP_VERIFIED_STRIKE)
+    return mins, strip_v, ar_lbl, en_lbl
+
+
+def _record_profanity_strike(guild_id: int, user_id: int, now: float = None) -> int:
+    """يسجّل مخالفة شتيمة في SQLite مع تصفير تلقائي بعد PROFANITY_DECAY_DAYS يوم التزام."""
+    now = time.time() if now is None else now
+    row = _db.execute(
+        "SELECT strikes, last_offense FROM profanity_strikes "
+        "WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id)).fetchone()
+    if row and (now - row[1]) < C.PROFANITY_DECAY_DAYS * 86400:
+        strikes = row[0] + 1
+    else:
+        strikes = 1
+    _db.execute(
+        "INSERT INTO profanity_strikes (guild_id, user_id, strikes, last_offense) "
+        "VALUES (?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+        "strikes=excluded.strikes, last_offense=excluded.last_offense",
+        (guild_id, user_id, strikes, now))
+    _db.commit()
+    return strikes
+
+
+async def handle_profanity(message: discord.Message, member: discord.Member) -> bool:
+    """فلتر الشتائم المتدرج:
+    مسح فوري + تحذير مسجّل + طرد من الفويس + كتم متصاعد (دقايق → ساعة → أيام)
+    + سحب رتبة Verified مع التكرار. شات الإدارة والرتب العليا مستثنون."""
+    if message.channel.name == C.CH_ADMIN:
+        return False
+    if _is_exempt(message.guild, member) or staff_level(member) >= 2:
+        return False
+    hit = profanity_hit(message.content or "")
+    if hit is None:
+        return False
+    now = time.time()
+    strikes = _record_profanity_strike(message.guild.id, member.id, now)
+    mins, strip_verified, ar_lbl, en_lbl = profanity_penalty(strikes)
+
+    # 1) مسح الرسالة فورًا
+    try:
+        await message.delete(reason=f"فلتر الشتائم المتدرج — مخالفة #{strikes}")
+    except Exception:
+        pass
+
+    # 2) طرد من الفويس لو العضو داخل روم صوتي
+    kicked_voice = False
+    if member.voice and member.voice.channel is not None:
+        try:
+            await member.move_to(None, reason=f"طرد من الفويس — شتيمة #{strikes}")
+            kicked_voice = True
+        except Exception:
+            pass
+
+    # 3) كتم متصاعد (دقايق → ساعة → أيام)
+    until = discord.utils.utcnow() + timedelta(minutes=mins)
+    try:
+        await member.timeout(until, reason=f"شتيمة متدرجة #{strikes} ({ar_lbl}): {hit}")
+    except Exception:
+        pass
+
+    # 4) سحب رتبة Verified مع التكرار (عشان يعيد التحقق بعد انتهاء العقوبة)
+    verified_stripped = False
+    if strip_verified:
+        v_role = get_role(message.guild, C.VERIFIED_ROLE)
+        if v_role and v_role in member.roles:
+            try:
+                await member.remove_roles(
+                    v_role, reason=f"سحب Verified — تكرار الشتائم (مخالفة #{strikes})")
+                verified_stripped = True
+            except Exception:
+                pass
+        # إزالة أي overwrite فردي قديم على روم التفعيل عشان يقدر يعيد التفعيل لاحقًا
+        v_ch = discord.utils.get(message.guild.text_channels, name=C.CH_VERIFY)
+        if v_ch and member in v_ch.overwrites:
+            try:
+                await v_ch.set_permissions(member, overwrite=None,
+                                           reason="إتاحة إعادة التفعيل بعد سحب Verified")
+            except Exception:
+                pass
+
+    # 5) تحذير مسجّل في قاعدة البيانات
+    actions_ar = ["مسح الرسالة", f"كتم {ar_lbl}"]
+    if kicked_voice:
+        actions_ar.append("طرد من الفويس")
+    if verified_stripped:
+        actions_ar.append("سحب رتبة Verified")
+    _db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                "VALUES (?,?,?,?,?)",
+                (message.guild.id, member.id,
+                 f"شتيمة/إساءة — مخالفة #{strikes} ({' + '.join(actions_ar)})",
+                 bot.user.id if bot.user else 0, now))
+    _db.commit()
+
+    # 6) تنبيه خفيف في الشات + رسالة خاصة مفصلة بتوقيت بلد العضو
+    until_ts = C.discord_ts_full(until)
+    try:
+        extra_ch = " + سحب رتبة التوثيق" if verified_stripped else ""
+        voice_ch = " + طرد من الفويس" if kicked_voice else ""
+        await message.channel.send(
+            f"⚠️ {member.mention} **تحذير #{strikes}** — ممنوع الألفاظ البذيئة! "
+            f"(كتم **{ar_lbl}**{voice_ch}{extra_ch} — ينتهي {C.discord_ts(until, 'R')})",
+            delete_after=8)
+    except Exception:
+        pass
+    try:
+        next_mins, next_strip, next_ar, _ = profanity_penalty(strikes + 1)
+        next_note = (f"المخالفة الجاية: كتم **{next_ar}**"
+                     + (" + سحب رتبة Verified" if next_strip else ""))
+        dm_lines = [
+            f"⚠️ **تحذير #{strikes}** — ألفاظ بذيئة في `{message.channel.name}`",
+            f"🔇 اتكتمت **{ar_lbl}** — ينتهي: {until_ts}",
+        ]
+        if kicked_voice:
+            dm_lines.append("🔊 تم طردك من الروم الصوتي تلقائيًا.")
+        if verified_stripped:
+            dm_lines.append(
+                f"🚫 بسبب التكرار تم **سحب رتبة {C.VERIFIED_ROLE}** — هتحتاج تعيد التفعيل بعد انتهاء الكتم.")
+        dm_lines.append(f"📈 {next_note}")
+        dm_lines.append("───────────────")
+        dm_lines.append(
+            f"Strike **#{strikes}**: muted **{en_lbl}** (ends {until_ts})."
+            + (" Disconnected from voice." if kicked_voice else "")
+            + (" Verified role removed due to repeat offenses." if verified_stripped else ""))
+        await member.send("\n".join(dm_lines))
+    except Exception:
+        pass
+
+    await log_action(
+        message.guild, f"🤬 فلتر الشتائم المتدرج — مخالفة #{strikes}",
+        f"{member.mention} في {message.channel.mention}\n"
+        f"الرسالة: `{(message.content or '')[:120]}`\n"
+        f"⚡ الإجراء: **{' + '.join(actions_ar)}**\n"
+        f"⏳ ينتهي الكتم: {until_ts}",
+        0xE74C3C)
+    return True
+
+
+# ── الطبقة 1: المصيدة الأمنية 🚨・dont-type ──
+async def handle_trap(message: discord.Message, member: discord.Member) -> bool:
+    """يرجع True لو الرسالة اتعالجت كمصيدة (وعشان كده ما تتعالجش تاني)."""
+    guild = message.guild
+    if message.channel.name != C.CH_TRAP:
+        return False
+    if _is_exempt(guild, member) or staff_level(member) >= 2:
+        return False
+    # مسح فوري + Timeout 7 أيام
+    try:
+        await message.delete(reason="مصيدة dont-type")
+    except Exception:
+        pass
+    until = discord.utils.utcnow() + timedelta(days=C.TRAP_TIMEOUT_DAYS)
+    try:
+        await member.edit(timed_out_until=until, reason="كتابة في مصيدة dont-type")
+    except Exception:
+        pass
+    # رسالة خاصة بالعربي والإنجليزي
+    try:
+        await member.send(C.DM_TRAP_TEXT)
+    except Exception:
+        pass
+    # تنبيه سجل الإدارة بأزرار فك التايم آوت / الحظر
+    log_ch = await log_channel(guild, C.CH_PUNISH_LOG)
+    if log_ch:
+        e = discord.Embed(
+            title="🚨 مصيدة dont-type — مخالفة",
+            description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
+                         f"⏱️ تايم آوت {C.TRAP_TIMEOUT_DAYS} أيام تلقائيًا "
+                         f"— ينتهي {C.discord_ts_full(until)}\n"
+                         f"**{member.name}** | id:{member.id}"),
+            color=0xE74C3C, timestamp=discord.utils.utcnow())
+        await log_ch.send(embed=e, view=TrapAlertView(member.id))
+    await log_action(guild, "🚨 مصيدة أمنية",
+                     f"{member.mention} اتايم-آوت {C.TRAP_TIMEOUT_DAYS} أيام — التقط المصيدة\n"
+                     f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                     0xE74C3C)
+    return True
+
+
+class TrapAlertView(_SafeView):
+    """أزرار المصيدة — stateless عشان تفضل شغالة بعد أي restart."""
+    def __init__(self, target_id: int = 0):
+        super().__init__(timeout=None)
+        self.target_id = target_id
+
+    def _resolve(self, interaction) -> int:
+        if self.target_id:
+            return self.target_id
+        # بعد restart: نقرأ الـ id من نص الإيمبد المحفوظ في الرسالة
+        try:
+            for e in interaction.message.embeds:
+                m = re.search(r"id:(\d+)", e.description or "")
+                if m:
+                    return int(m.group(1))
+        except Exception:
+            pass
+        return 0
+
+    @discord.ui.button(label="🔓 فك التايم آوت | Unmute",
+                       style=discord.ButtonStyle.success, custom_id="trap_unmute")
+    async def unmute(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 2:
+            return await interaction.response.send_message("❌ للإدارة فقط.",
+                                                           ephemeral=True)
+        guild = interaction.guild
+        target_id = self._resolve(interaction)
+        member = guild.get_member(target_id) if guild else None
+        if member is None:
+            return await interaction.response.send_message("❌ العضو مش موجود.",
+                                                           ephemeral=True)
+        await member.edit(timed_out_until=None, reason="فك تايم آوت من المصيدة")
+        await interaction.response.send_message(
+            f"🔓 اتفك التايم آوت عن {member.mention}.", ephemeral=True)
+
+    @discord.ui.button(label="🔨 حظر نهائي | Ban",
+                       style=discord.ButtonStyle.danger, custom_id="trap_ban")
+    async def ban(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                           ephemeral=True)
+        guild = interaction.guild
+        target_id = self._resolve(interaction)
+        member = guild.get_member(target_id) if guild else None
+        target = member or discord.Object(id=target_id)
+        try:
+            await guild.ban(target, reason=f"حظر من مصيدة dont-type بواسطة {interaction.user}")
+        except Exception as err:
+            return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+        await interaction.response.send_message("🔨 اتحظر نهائيًا.", ephemeral=True)
+        await log_action(guild, "🔨 حظر (مصيدة)",
+                         f"<@{target_id}> بواسطة {interaction.user.mention}",
+                         0xE74C3C)
+
+
+# ── الطبقة 2: صائد السبام + وضع الطوارئ التلقائي ──
+async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
+    """يرجع True لو الرسالة ماسحة/اتعاقب عليها."""
+    guild = message.guild
+    gid, uid = guild.id, member.id
+    if _is_exempt(guild, member) or staff_level(member) >= 3:
+        return False
+    now = time.time()
+
+    # ── فلاتر السبام الثلاثة ──
+    buf = SPAM_BUF.setdefault(gid, {}).setdefault(uid, [])
+    buf[:] = [x for x in buf if now - x[0] < C.SPAM_RATE_WINDOW]
+    buf.append((now, message.content or ""))
+
+    is_rate = len(buf) >= C.SPAM_RATE_COUNT                       # 5 في 4 ثوانٍ
+    same = [c for _, c in buf if c and c == (message.content or "")]
+    is_dup = len(same) >= C.SPAM_DUP_COUNT                        # نفس الرسالة ×3
+    mentions = (len(message.mentions) + len(message.role_mentions)
+                + (2 if message.mention_everyone else 0))
+    is_mention = mentions >= C.SPAM_MENTION_COUNT                 # 5 منشن فأكثر
+
+    if not (is_rate or is_dup or is_mention):
+        return False
+
+    # ── مسح رسايل السبامر في الروم ده ──
+    try:
+        def _mine(m):
+            return m.author.id == uid
+        await message.channel.purge(limit=15, check=_mine, reason="صيد السبام")
+    except Exception:
+        try:
+            await message.delete(reason="صيد السبام")
+        except Exception:
+            pass
+    SPAM_BUF.get(gid, {}).pop(uid, None)
+
+    # تسجيل المخالفة وسجل الهجوم الجماعي (تحويل الساعات لثواني!)
+    marks = SPAM_MARKS.setdefault(gid, {})
+    last = marks.get(uid, 0)
+    repeat = (now - last) < (C.SPAM_REPEAT_HOURS * 3600)
+    marks[uid] = now
+    LOCKDOWN_ATTACKERS.setdefault(gid, []).append((now, uid))
+    # هجوم مستمر؟ نجدد عدّاد الهدوء عشان الطوارئ ما تتفكش امبرافطة
+    _touch_lockdown(gid)
+
+    # ── أول مخالفة: Timeout ساعة — تكرار خلال 24 ساعة: DM قبل الحظر ثم Ban ──
+    if repeat:
+        try:
+            await member.send(
+                "🔨 اتحظرت نهائيًا لتكرار السبام خلال 24 ساعة.\n"
+                "You were banned for repeating spam within 24 hours.")
+        except Exception:
+            pass
+        try:
+            await guild.ban(discord.Object(id=uid),
+                            reason="تكرار السبام خلال 24 ساعة")
+        except Exception:
+            try:
+                until = discord.utils.utcnow() + timedelta(days=C.NUKE_TIMEOUT_DAYS)
+                await member.edit(timed_out_until=until,
+                                  reason="تكرار السبام (حظر فاشل → 7 أيام)")
+            except Exception:
+                pass
+        await log_action(guild, "🔨 سبام متكرر",
+                         f"{member.mention} اتحظر — تكرار خلال 24 ساعة", 0xE74C3C)
+    else:
+        until = discord.utils.utcnow() + timedelta(minutes=C.SPAM_FIRST_TIMEOUT_MIN)
+        try:
+            await member.edit(timed_out_until=until,
+                              reason=f"سبام ({C.SPAM_FIRST_TIMEOUT_MIN} دقيقة)")
+        except Exception:
+            pass
+        try:
+            await message.channel.send(
+                f"🔇 {member.mention} اتكتم ساعة بسبب السبام (ينتهي {C.discord_ts(until, 'R')}) "
+                "| muted for spamming.", delete_after=15)
+        except Exception:
+            pass
+        await log_action(guild, "🔇 صائد السبام",
+                         f"{member.mention} تايم آوت ساعة (أول مخالفة)\n"
+                         f"⏳ ينتهي: {C.discord_ts_full(until)}", 0xE67E22)
+
+    # ── الهجوم الجماعي: 3 مهاجمين مختلفين في 15 ثانية → وضع طوارئ ──
+    win = [(t, u) for t, u in LOCKDOWN_ATTACKERS.get(gid, [])
+           if now - t <= C.MASS_SPAM_WINDOW]
+    LOCKDOWN_ATTACKERS[gid] = win
+    distinct = {u for _, u in win}
+    if len(distinct) >= C.MASS_SPAM_ATTACKERS:
+        # حظر المهاجمين
+        for _, u in win:
+            try:
+                await guild.ban(discord.Object(id=u), reason="هجوم سبام جماعي")
+            except Exception:
+                pass
+        win.clear()
+        await start_lockdown(guild, "attack",
+                             f"🚨 **هجوم سبام جماعي** | Coordinated spam raid\n"
+                             f"{C.MASS_SPAM_ATTACKERS} مهاجمين في {int(C.MASS_SPAM_WINDOW)} ثانية — "
+                             "اتحظروا والرومات اتقفلت.")
+    return True
+
+
+# ── الطبقة 3: صد موجات الدخول الوهمية (متوازن: مفيش بريء يتحظر) ──
+async def handle_join_raid(member: discord.Member) -> bool:
+    """يرجع True لو العضو ده اتحظر — عشان نتخطى الترحيب عليه."""
+    guild = member.guild
+    gid = guild.id
+    now = time.time()
+    buf = RAID_BUF.setdefault(gid, [])
+    buf.append((now, member.id))
+    buf[:] = [(t, m) for (t, m) in buf if now - t <= C.JOIN_RAID_WINDOW]
+
+    lockdown = get_cfg(gid).get("lockdown", {})
+    during = lockdown.get("active")
+
+    # أثناء الطوارئ: أي حساب أقل من 7 أيام يتحظر أول ما يدخل
+    age = (now - member.created_at.replace(tzinfo=timezone.utc).timestamp())
+    fresh = age < C.MIN_ACCOUNT_AGE_DAYS * 86400
+    if during and fresh:
+        try:
+            await guild.ban(member, reason="حساب جديد دخل أثناء وضع الطوارئ")
+        except Exception:
+            pass
+        return True
+
+    if len(buf) >= C.JOIN_RAID_COUNT:
+        # ✅ الحظر محصور في اللي دخلوا داخل نافذة الموجة فقط
+        # (النسخة القديمة كانت بتمسح آخر 50 عضو في السيرفر — ممكن تمس بريئين)
+        wave_ids = {m for (_, m) in buf}
+        buf.clear()
+        banned, timed = 0, 0
+        for m in list(guild.members):
+            if m.id not in wave_ids or m.bot or _is_exempt(guild, m):
+                continue
+            if C.VERIFIED_ROLE in [r.name for r in m.roles]:
+                continue                      # عدّى الكابتشا = إنسان مؤكد
+            acc_age = (now - m.created_at.replace(tzinfo=timezone.utc).timestamp())
+            if acc_age < C.MIN_ACCOUNT_AGE_DAYS * 86400:
+                try:
+                    await guild.ban(m, reason="موجة دخول وهمية — حساب جديد جدًا")
+                    banned += 1
+                    continue
+                except Exception:
+                    pass
+            if m.display_avatar.is_default():
+                # حساب قديم بدون صورة → تايم آوت مؤقت بدل الحظر
+                try:
+                    until = discord.utils.utcnow() + timedelta(minutes=30)
+                    await m.edit(timed_out_until=until,
+                                 reason="دخل أثناء موجة دخول مشبوهة — مراجعة")
+                    timed += 1
+                except Exception:
+                    pass
+        await start_lockdown(guild, "joinraid",
+                             f"🚪 **موجة دخول وهمية** | Join raid\n"
+                             f"{C.JOIN_RAID_COUNT} حسابات في {int(C.JOIN_RAID_WINDOW)} ثانية — "
+                             f"اتحظر {banned} حساب جديد واتكتم {timed} والبوابة اتقفلت.")
+        return member.id in wave_ids and age < C.MIN_ACCOUNT_AGE_DAYS * 86400
+    return False
+
+
+# ── الطبقة 4: صائد الروابط والاحتيال ──
+SCAM_RX = [re.compile(p, re.I) for p in C.SCAM_PATTERNS]
+INVITE_RX = [re.compile(p, re.I) for p in C.INVITE_PATTERNS]
+URL_RX = re.compile(r"https?://|www\.|\.gg/|\.com/|\.net/|\.ru/|\.xyz/", re.I)
+# دومينات مزيّفة معروفة تكفي وحدها من غير ما نشوف رابط كامل
+# (بدون steamcommunity.com الحقيقي عشان ما يحظرش روابط ستيم السليمة!)
+STRONG_SCAM_RX = [re.compile(p, re.I) for p in
+                  (r"dlscord", r"discorcl", r"dicsord", r"disc0rd",
+                   r"steamcommun(?!ity\.com\b)[a-z0-9\-]*\.(?:com|net|ru|xyz|org)",
+                   r"steamcomnunity", r"stearncommun")]
+
+
+async def handle_links(message: discord.Message, member: discord.Member) -> bool:
+    guild = message.guild
+    content = message.content or ""
+    if not content:
+        return False
+    # الاستثناء الأول: الإدارة العليا محدش يمس رسايلها ولا يتلمس أبدًا
+    if _is_exempt(guild, member) or staff_level(member) >= 3:
+        return False
+    # الاحتيال: رابط + كلمة احتيالية، أو دومين مزيّف معروف لوحده
+    is_scam = (URL_RX.search(content) is not None and
+               any(rx.search(content) for rx in SCAM_RX)) or \
+        any(rx.search(content) for rx in STRONG_SCAM_RX)
+    if is_scam:
+        try:
+            await message.delete(reason="رابط احتيالي")
+        except Exception:
+            pass
+        # الخاص الأول — لأن بعد الحظر مش بيوصل أبدًا
+        try:
+            await member.send(
+                "🚨 اتحظرت لإرسال رابط احتيالي (نيترو وهمي/نصب).\n"
+                "Banned for posting a scam/fake-nitro link.")
+        except Exception:
+            pass
+        try:
+            await guild.ban(member, reason="رابط احتيال/نيترو وهمي")
+        except Exception:
+            pass
+        await log_action(guild, "🚨 صائد الاحتيال",
+                         f"{member.mention} حظر — رابط احتيالي: `{content[:80]}`",
+                         0xE74C3C)
+        return True
+
+    is_invite = any(rx.search(content) for rx in INVITE_RX)
+    if is_invite:
+        try:
+            await message.delete(reason="رابط دعوة سيرفر")
+        except Exception:
+            pass
+        now = time.time()
+        last = get_cfg(guild.id).get("invite_marks", {}).get(str(member.id), 0)
+        repeat = (now - last) < C.INVITE_REPEAT_WINDOW
+        cfg_update(guild.id, lambda d: d.setdefault("invite_marks", {})
+                   .__setitem__(str(member.id), now))
+        # لو اتكررت خلال ساعة → Timeout 24 ساعة
+        if repeat:
+            until = discord.utils.utcnow() + timedelta(hours=C.INVITE_TIMEOUT_HOURS)
+            try:
+                await member.edit(timed_out_until=until,
+                                  reason="تكرار روابط دعوات خلال ساعة")
+            except Exception:
+                pass
+            await log_action(guild, "🔗 دعوات متكررة",
+                             f"{member.mention} تايم آوت {C.INVITE_TIMEOUT_HOURS} ساعة\n"
+                             f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                             0xE67E22)
+        else:
+            try:
+                await message.channel.send(
+                    f"⚠️ {member.mention} ممنوع نشر روابط الدعوات — أول تحذير.\n"
+                    "No invite links — first warning.", delete_after=8)
+            except Exception:
+                pass
+            await log_action(guild, "🔗 تحذير دعوة",
+                             f"{member.mention} أول تحذير — رابط دعوة", 0xE67E22)
+        return True
+    return False
+
+
+# ── الطبقة 5: الحماية ضد التخريب الداخلي (Anti-Nuke) ──
+DESTRUCTIVE = {
+    discord.AuditLogAction.channel_delete,
+    discord.AuditLogAction.role_delete,
+    discord.AuditLogAction.kick,
+    discord.AuditLogAction.ban,
+}
+
+
+async def handle_audit_entry(entry: discord.AuditLogEntry):
+    guild = entry.guild
+    if guild is None or entry.action not in DESTRUCTIVE:
+        return
+    actor = entry.user
+    if actor is None or actor.bot or _is_exempt(guild, actor):
+        return
+    if staff_level(actor if isinstance(actor, discord.Member)
+                   else guild.get_member(actor.id)) < 2:
+        return  # غير المشرفين ملوش دعوة — أفعالهم عادية
+    now = time.time()
+    gid = guild.id
+    lst = NUKE_AUDIT.setdefault(gid, {}).setdefault(actor.id, [])
+    lst.append(now)
+    lst[:] = [t for t in lst if now - t <= C.ANTINUKE_WINDOW]
+    if len(lst) < C.ANTINUKE_OPS:
+        return
+    lst.clear()
+    member = guild.get_member(actor.id)
+    if member is None:
+        return
+    # سحب كل الرتب فورًا + Timeout 7 أيام
+    try:
+        await member.edit(roles=[], reason="Anti-Nuke: عمليات تدمير متكررة")
+    except Exception:
+        for r in member.roles:
+            if not r.is_default() and not r.managed and r < guild.me.top_role:
+                try:
+                    await member.remove_roles(r, reason="Anti-Nuke")
+                except Exception:
+                    pass
+    until = discord.utils.utcnow() + timedelta(days=C.NUKE_TIMEOUT_DAYS)
+    try:
+        await member.edit(timed_out_until=until, reason="Anti-Nuke")
+    except Exception:
+        pass
+    # تنبيه أحمر في السجل + خاص صاحب السيرفر
+    await log_action(guild, "🔴 ANTI-NUKE",
+                     f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات تدمير في دقيقة — "
+                     f"اتسحبت كل رتبه واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام!\n"
+                     f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                     0xFF0000)
+    log_ch = await log_channel(guild, C.CH_PUNISH_LOG)
+    if log_ch:
+        e = discord.Embed(
+            title="🔴 تنبيه أحمر — ANTI-NUKE",
+            description=(f"**{member}** ({member.id})\n"
+                         f"الرتب المتبقية: @{member.top_role.name if member.top_role else '-'}\n"
+                         f"اتسحبت كل رتبه + تايم آوت {C.NUKE_TIMEOUT_DAYS} أيام "
+                         f"(ينتهي {C.discord_ts_full(until)})."),
+            color=0xFF0000, timestamp=discord.utils.utcnow())
+        try:
+            await log_ch.send(
+                content="@everyone", embed=e,
+                allowed_mentions=discord.AllowedMentions(everyone=True))
+        except Exception:
+            pass
+    owner = guild.owner or guild.get_member(guild.owner_id)
+    if owner:
+        try:
+            await owner.send(
+                f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
+                f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات حذف/طرد/حظر في دقيقة.\n"
+                "اتسحبت رتبه بالكامل واتتايم-آوت 7 أيام.")
+        except Exception:
+            pass
+
+
+# ── وضع الطوارئ (Auto-Lockdown) + المراقب الزمني ──
+
+
+async def start_lockdown(guild: discord.Guild, kind: str, desc: str):
+    cfg = get_cfg(guild.id)
+    if cfg.get("lockdown", {}).get("active"):
+        cfg["lockdown"]["last_activity"] = time.time()
+        save_cfg(guild.id, cfg)
+        return
+    # حفظ صلاحيات الرومات الحالية قبل القفل — لـ @everyone ورتبة الموثّق
+    # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
+    #  الكتابة عن الموثّقين — والحفظ pair كامل عشان الاسترجاع مضمون)
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    lock_roles = [guild.default_role] + ([vr] if vr else [])
+    saved = {}
+    locked = []
+    # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
+    public_names = {n for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
+    if C.GAME_SECTIONS_SEPARATE:
+        public_names |= {f"{e} {n}" for e, n in C.GAMES}
+    for cat in guild.categories:
+        if cat.name in public_names:
+            for ch in cat.channels:
+                try:
+                    if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
+                        continue
+                    if ch.name == C.CH_VERIFY:
+                        continue  # البوابة لها قفل مخصص تحت بدون حفظ مزدوج
+                    entry = {}
+                    new_ows = dict(ch.overwrites)
+                    is_text = isinstance(ch, discord.TextChannel)
+                    for role in lock_roles:
+                        key = "everyone" if role is guild.default_role else "verified"
+                        ow = ch.overwrites_for(role)
+                        allow, deny = ow.pair()
+                        entry[key] = {"allow": allow.value, "deny": deny.value}
+                        kw = ({"send_messages": False} if is_text
+                              else {"connect": False})
+                        new_ows[role] = ov(view_channel=ow.view_channel, **kw)
+                    saved[str(ch.id)] = entry
+                    await ch.edit(overwrites=new_ows, reason="وضع الطوارئ")
+                    locked.append(ch.id)
+                except Exception:
+                    pass
+    # إغلاق بوابة التفعيل مؤقتًا (الزائر + الموثّق)
+    verify_ch = discord.utils.get(guild.text_channels, name=C.CH_VERIFY)
+    if verify_ch:
+        try:
+            entry = {"gate": True}
+            new_ows = dict(verify_ch.overwrites)
+            for role in lock_roles:
+                key = "everyone" if role is guild.default_role else "verified"
+                ow = verify_ch.overwrites_for(role)
+                allow, deny = ow.pair()
+                entry[key] = {"allow": allow.value, "deny": deny.value}
+                new_ows[role] = ov(view_channel=False)
+            saved[str(verify_ch.id)] = entry
+            await verify_ch.edit(overwrites=new_ows,
+                                 reason="وضع الطوارئ — إغلاق البوابة")
+            locked.append(verify_ch.id)
+        except Exception:
+            pass
+
+    now = time.time()
+    cfg = get_cfg(guild.id)
+    cfg["lockdown"] = {
+        "active": True, "kind": kind,
+        "started": now, "last_activity": now,
+        "saved": saved, "locked": locked,
+    }
+    save_cfg(guild.id, cfg)
+
+    # إنذار عاجل للإدارة مع زر إنهاء الطوارئ
+    alert_ch = None
+    for nm in (C.CH_ADMIN, C.CH_PUNISH_LOG, C.CH_ANNOUNCE):
+        alert_ch = discord.utils.get(guild.text_channels, name=nm)
+        if alert_ch:
+            break
+    if alert_ch:
+        full_desc = (f"{desc}\n\n🕒 بدأ: {C.discord_ts_full(now)}\n"
+                     f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
+        e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
+        try:
+            await alert_ch.send(
+                content=f"<@&{get_role(guild, C.HEAD_ADMIN_ROLE).id}>"
+                        if get_role(guild, C.HEAD_ADMIN_ROLE) else "@everyone",
+                embed=e, view=LockdownEndView())
+        except Exception:
+            try:
+                await alert_ch.send(embed=e, view=LockdownEndView())
+            except Exception:
+                pass
+
+
+async def end_lockdown(guild: discord.Guild, by: str, manual: bool = True):
+    cfg = get_cfg(guild.id)
+    ld = cfg.get("lockdown", {})
+    if not ld.get("active"):
+        return False
+    # استرجاع الصلاحيات المحفوظة (الشكل الجديد: everyone+verified —
+    # والشكل القديم: allow/deny مباشرة من نسخ سابقة)
+    vr = get_role(guild, C.VERIFIED_ROLE)
+
+    def _restore(new_ows: dict, target, st: dict):
+        """رجّع الحالة الأصلية بالظبط:
+        كانت فيها صلاحيات → نستبدلها كما كانت.
+        كانت فاضية (الروم كانت بتورث من القسم) → نشيل الـ overwrite
+        اللي ضفناه في القفل — عشان القفل ما يفضلش ساري للأبد."""
+        if st.get("allow") or st.get("deny"):
+            new_ows[target] = discord.PermissionOverwrite.from_pair(
+                discord.Permissions(st["allow"]),
+                discord.Permissions(st["deny"]))
+        else:
+            new_ows.pop(target, None)
+
+    for ch_id in ld.get("locked", []):
+        ch = guild.get_channel(ch_id)
+        state = ld.get("saved", {}).get(str(ch_id), {})
+        if ch is None:
+            continue
+        try:
+            new_ows = dict(ch.overwrites)
+            if "allow" in state:      # الشكل القديم — everyone بس
+                _restore(new_ows, guild.default_role, state)
+            else:
+                if "everyone" in state:
+                    _restore(new_ows, guild.default_role, state["everyone"])
+                if "verified" in state and vr is not None:
+                    _restore(new_ows, vr, state["verified"])
+            await ch.edit(overwrites=new_ows,
+                          reason=f"فك الطوارئ بواسطة {by}")
+        except Exception:
+            pass
+    cfg["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
+                       "released": time.time()}
+    save_cfg(guild.id, cfg)
+    await log_action(guild, "🔓 فك الطوارئ",
+                     f"اتفك وضع الطوارئ {'يدويًا' if manual else 'تلقائيًا (هدوء 15 دقيقة)'} "
+                     f"— بواسطة {by}", 0x2ECC71, C.CH_SERVER_LOG)
+    return True
+
+
+class LockdownEndView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🔓 إنهاء وضع الطوارئ | End lockdown",
+                       style=discord.ButtonStyle.success, custom_id="lockdown_end")
+    async def end(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                           ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        ok = await end_lockdown(interaction.guild, str(interaction.user.mention))
+        await interaction.followup.send(
+            "🔓 انتهى وضع الطوارئ." if ok else "مفيش طوارئ شغّال دلوقتي.",
+            ephemeral=True)
+
+
+@tasks.loop(seconds=30)
+async def lockdown_watchdog():
+    """يفك الطوارئ أوتوماتيك بعد 15 دقيقة هدوء تام."""
+    now = time.time()
+    for guild in list(bot.guilds):
+        cfg = get_cfg(guild.id)
+        ld = cfg.get("lockdown", {})
+        if ld.get("active") and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS:
+            await end_lockdown(guild, "المراقب الزمني", manual=False)
+
+
+@lockdown_watchdog.before_loop
+async def _before_watchdog():
+    await bot.wait_until_ready()
+# ══════════════════════ محرك /setup — البناء الاحترافي ══════════════════════
+# ترتيب هرم الرتب + 8 أقسام رئيسية + 10 أقسام ألعاب + upsert_panel
+# + Topic/Slowmode لكل روم + /fixperms
+
+async def edit_role_positions(guild: discord.Guild, errors: list) -> int:
+    """يرتّب كل الرتب صح تحت رتبة البوت من فوق لتحت حسب ROLE_HIERARCHY."""
+    me_top = guild.me.top_role
+    wanted = []
+    for name in C.ROLE_HIERARCHY:
+        r = get_role(guild, name)
+        if r and r < me_top:
+            wanted.append(r)
+    # رتب الألعاب ثم الجنسيات
+    for name in C.GAME_ROLE_NAMES:
+        r = get_role(guild, name)
+        if r and r < me_top:
+            wanted.append(r)
+    for name in C.ALL_NATION_NAMES + [C.INTERNATIONAL_ROLE]:
+        r = get_role(guild, name)
+        if r and r < me_top:
+            wanted.append(r)
+    positions = {}
+    pos = max(1, me_top.position - 1)
+    for r in wanted:
+        positions[r] = pos
+        pos -= 1
+        if pos < 1:
+            break
+    moved = 0
+    try:
+        # نقسمها دفعات صغيرة عشان ما نعملش overwrite لرتب فوق البوت
+        result = await guild.edit_role_positions(positions=positions,
+                                                 reason="/auto hierarchy setup")
+        moved = len(result)
+    except Exception as e:
+        errors.append(f"ترتيب الرتب: {e}")
+    return moved
+
+
+async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
+                       mentionable=None):
+    r = get_role(guild, name)
+    if r is None:
+        try:
+            kw = {"name": name, "hoist": hoist}
+            if color is not None:
+                kw["colour"] = discord.Colour(color)
+            if perms is not None:
+                kw["permissions"] = perms
+            if mentionable is not None:
+                kw["mentionable"] = mentionable
+            r = await guild.create_role(**kw, reason="/setup")
+        except Exception as e:
+            if errors is not None:
+                errors.append(f"رتبة {name}: {e}")
+            return None
+    else:
+        # تحديث اللون/الخاصيات للرتب الأساسية
+        try:
+            if color is not None and r.colour.value != color:
+                await r.edit(colour=discord.Colour(color))
+            if perms is not None and r.permissions != perms:
+                await r.edit(permissions=perms)
+            if r.hoist != hoist:
+                await r.edit(hoist=hoist)
+            if mentionable is not None and r.mentionable != mentionable:
+                await r.edit(mentionable=mentionable)
+        except Exception:
+            pass
+    return r
+
+
+def staff_ows(guild):
+    ows = {}
+    for name in C.STAFF_LEVELS:
+        r = get_role(guild, name)
+        if r:
+            ows[r] = ov(view_channel=True, send_messages=True,
+                        read_message_history=True, connect=True, speak=True,
+                        manage_messages=True)
+    return ows
+
+
+def verified_ows(guild, send=True, connect=True):
+    ows = {guild.default_role: ov(view_channel=False)}
+    v = get_role(guild, C.VERIFIED_ROLE)
+    if v:
+        ows[v] = ov(view_channel=True, send_messages=send,
+                    read_message_history=True, connect=connect, speak=True)
+    return ows
+
+
+async def ensure_category(guild, name, overwrites, errors):
+    cat = discord.utils.get(guild.categories, name=name)
+    if cat is None:
+        try:
+            cat = await guild.create_category(name, overwrites=overwrites,
+                                              reason="/setup")
+        except Exception as e:
+            errors.append(f"تصنيف {name}: {e}")
+            return None
+    else:
+        try:
+            await cat.edit(overwrites=overwrites, reason="/setup fix")
+        except Exception:
+            pass
+    return cat
+
+
+async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
+                      overwrites=None):
+    if cat is None:
+        return None
+    ch = discord.utils.get(cat.text_channels, name=name)
+    if ch is None:
+        try:
+            ch = await cat.create_text_channel(name, reason="/setup")
+        except Exception as e:
+            errors.append(f"روم {name}: {e}")
+            return None
+    # تثبيت المواصفات والـ Slowmode
+    try:
+        spec_topic, spec_slow = C.CHANNEL_SPECS.get(name, (topic, slowmode))
+        final_topic = topic if topic is not None else spec_topic
+        final_slow = slowmode if slowmode is not None else spec_slow
+        edits = {}
+        if final_topic and ch.topic != final_topic:
+            edits["topic"] = final_topic
+        if final_slow is not None and ch.slowmode_delay != final_slow:
+            edits["slowmode_delay"] = final_slow
+        if overwrites is not None:
+            edits["overwrites"] = overwrites
+        if edits:
+            await ch.edit(**edits, reason="/setup specs")
+    except Exception:
+        pass
+    return ch
+
+
+async def ensure_voice(guild, cat, name, errors, overwrites=None):
+    if cat is None:
+        return None
+    ch = discord.utils.get(cat.voice_channels, name=name)
+    if ch is None:
+        try:
+            ch = await cat.create_voice_channel(name, reason="/setup")
+        except Exception as e:
+            errors.append(f"فويس {name}: {e}")
+            return None
+    if overwrites:
+        try:
+            await ch.edit(overwrites=overwrites, reason="/setup")
+        except Exception:
+            pass
+    return ch
+
+
+async def upsert_panel(guild, channel, key, sender):
+    """
+    تحديث بدون تكرار: لو اللوحة موجودة بيعدّلها في مكانها،
+    لو مش موجودة يبعت جديدة. أرقام اللوحات بتتخزن في guild_cfg.
+    """
+    if channel is None:
+        return
+    cfg = get_cfg(guild.id)
+    panels = cfg.setdefault("panels", {})
+    entry = panels.get(key)
+    if entry:
+        try:
+            msg = await channel.fetch_message(entry["msg"])
+            await sender(msg)
+            panels[key] = {"ch": channel.id, "msg": msg.id}
+            save_cfg(guild.id, cfg)
+            return
+        except Exception:
+            pass
+    msg = await sender(None)
+    if msg:
+        panels[key] = {"ch": channel.id, "msg": msg.id}
+        save_cfg(guild.id, cfg)
+
+
+async def _panel_sender(channel, embed, view, content=None, image_name=None):
+    """يرجع sender للوحة — مع صورة GIF مرفقة (تتحدّث مع اللوحة القديمة)."""
+    file = None
+    if image_name:
+        path = asset_path(image_name)
+        if path:
+            embed.set_image(url=f"attachment://{image_name}.gif")
+            file = discord.File(path, filename=f"{image_name}.gif")
+
+    async def sender(existing):
+        if existing is not None:
+            try:
+                if file is not None and not existing.attachments:
+                    # لوحة قديمة بدون صورة → نبدلها بنسخة مصوّرة
+                    try:
+                        await existing.delete(reason="تحديث اللوحة بصورة")
+                        existing = None
+                    except Exception:
+                        pass
+                else:
+                    kw = {"attachments": [file]} if (file is not None
+                                                     and existing.attachments) else {}
+                    await existing.edit(content=content, embed=embed,
+                                        view=view, **kw)
+                    return existing
+            except Exception:
+                return None
+        try:
+            return await channel.send(content=content, embed=embed,
+                                      view=view, file=file)
+        except Exception:
+            return None
+    return sender
+
+
+async def _pin_panel(channel, key: str):
+    """تثبيت اللوحة الأساسية فوق — لو مثبتة من قبل مفيش حاجة.
+    بتجيب رقم الرسالة من الـ panels المسجّلة في guild_cfg."""
+    if channel is None:
+        return
+    try:
+        p = get_cfg(channel.guild.id).get("panels", {}).get(key)
+        if p:
+            m = await channel.fetch_message(p["msg"])
+            if not m.pinned:
+                await m.pin(reason="تثبيت اللوحة الأساسية")
+    except Exception:
+        pass
+
+
+async def harden_guild(guild: discord.Guild, errors: list):
+    """🔒 تقوية أمنية شاملة: @everyone حد أدنى + صفر صلاحيات للرتب العادية + إعدادات السيرفر."""
+    # 1) صلاحيات @everyone = الحد الأدنى الآمن فقط
+    try:
+        perms = discord.Permissions(**{k: True for k in C.EVERYONE_SAFE_PERMS})
+        if guild.default_role.permissions != perms:
+            await guild.default_role.edit(permissions=perms,
+                                          reason="harden: @everyone safe perms")
+    except Exception as e:
+        errors.append(f"🔒 @everyone: {e}")
+    # 2) رتب الأعضاء: رتب المستويات تاخد سلّم صلاحياتها — والباقي صفر
+    #    (attach_files و use_external_emojis و change_nickname و
+    #     create_public_threads بقت مكافأة رتب المستويات مش للكل)
+    staff_names = set(C.STAFF_LEVELS)
+    for r in list(guild.roles):
+        if r.is_default() or r.managed or r.name in staff_names:
+            continue
+        keys = C.LEVEL_ROLE_PERMS.get(r.name)
+        if keys:
+            want = discord.Permissions(**{k: True for k in keys})
+        else:
+            want = discord.Permissions.none()
+        try:
+            if r.permissions.value != want.value:
+                await r.edit(permissions=want,
+                             reason="harden: level ladder / zero perms")
+        except Exception:
+            pass
+    # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى + 2FA للإدارة
+    try:
+        kwargs = {"reason": "harden: server safety"}
+        vmap = {"none": discord.VerificationLevel.none,
+                "low": discord.VerificationLevel.low,
+                "medium": discord.VerificationLevel.medium,
+                "high": discord.VerificationLevel.high,
+                "highest": discord.VerificationLevel.highest}
+        kwargs["verification_level"] = vmap.get(C.VERIFY_LEVEL,
+                                                discord.VerificationLevel.medium)
+        fmap = {"disabled": discord.ContentFilter.disabled,
+                "no_role": discord.ContentFilter.no_role,
+                "all_members": discord.ContentFilter.all_members}
+        kwargs["explicit_content_filter"] = fmap.get(C.CONTENT_FILTER,
+                                                     discord.ContentFilter.all_members)
+        if C.REQUIRE_2FA:
+            kwargs["mfa_level"] = discord.MFALevel.require_2fa
+        await guild.edit(**kwargs)
+    except Exception as e:
+        errors.append(f"🔒 server safety: {e}")
+
+
+async def run_setup(guild: discord.Guild, progress=None):
+    """يبني السيرفر بالكامل — يرجع (created_roles, errors)."""
+    errors = []
+    created = 0
+    me = guild.me
+    if not me.guild_permissions.administrator:
+        return 0, ["❌ محتاج صلاحية **Administrator** — أعد دعوة البوت بصلاحية كاملة."], {
+        "roles_created": 0, "categories": 0, "channels": 0,
+        "trap": "❌", "verify": "❌", "roles_panel": "❌"}
+
+    # ── 1) الرتب ──
+    for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
+        perms = discord.Permissions(**{k: True for k in keys})
+        before = get_role(guild, name)
+        r = await _ensure_role(guild, name, color, hoist, perms, errors)
+        if before is None and r:
+            created += 1
+    for name, color, hoist in C.SPECIAL_ROLE_DEFS:
+        before = get_role(guild, name)
+        r = await _ensure_role(guild, name, color, hoist, None, errors,
+                               mentionable=(name in C.MENTIONABLE_ROLES))
+        if before is None and r:
+            created += 1
+    for e, cn in C.ARAB_NATIONS + C.FOREIGN_NATIONS:
+        nm = C.nation_role_name(e, cn)
+        before = get_role(guild, nm)
+        r = await _ensure_role(guild, nm, None, False, None, errors)
+        if before is None and r:
+            created += 1
+    before = get_role(guild, C.INTERNATIONAL_ROLE)
+    if not await _ensure_role(guild, C.INTERNATIONAL_ROLE, None, False, None, errors):
+        pass
+    elif before is None:
+        created += 1
+    for e, gn in C.GAMES:
+        nm = C.game_role_name(e, gn)
+        before = get_role(guild, nm)
+        r = await _ensure_role(guild, nm, None, False, None, errors)
+        if before is None and r:
+            created += 1
+
+    # ── 2) ترتيب الهرم + التقوية الأمنية ──
+    await edit_role_positions(guild, errors)
+    await harden_guild(guild, errors)
+
+    # ── 3) التصنيفات الثمانية بترتيب السيرفر الجديد ──
+    # البوابة ← الأخبار والإنجازات ← الساحة العامة ← الصوت والروومات
+    # ← ساحة الألعاب ← الكلان والبثوث ← السوق والدعم ← غرفة العمليات
+    sows = staff_ows(guild)
+    cats = {}
+    cat_defs = {
+        # البوابة: القوانين والترحيب ظاهرين للزائر (قراءة بس) — التفعيل بعدهم
+        C.CAT_GATEWAY: {guild.default_role: ov(view_channel=True,
+                                               send_messages=False,
+                                               read_message_history=True),
+                        **sows},
+        C.CAT_NEWS: verified_ows(guild, send=False),
+        C.CAT_GENERAL: verified_ows(guild),
+        C.CAT_VOICE: verified_ows(guild, send=False),
+        C.CAT_GAMING: verified_ows(guild),
+        C.CAT_CLAN: verified_ows(guild, send=False),
+        C.CAT_SHOP: verified_ows(guild, send=False),
+        C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
+    }
+    for name, ows in cat_defs.items():
+        cats[name] = await ensure_category(guild, name, ows, errors)
+
+    # ترتيب التصنيفات من فوق لتحت بالظبط زي MAIN_CATEGORIES
+    try:
+        ordered = [cats[n] for n in C.MAIN_CATEGORIES if cats.get(n)]
+        for idx, cat in enumerate(ordered):
+            if cat.position != idx:
+                await cat.edit(position=idx, reason="/setup — ترتيب الأقسام")
+    except Exception:
+        pass
+
+    # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
+    # (المصيدة في آخر البوابة عشان مستخدمي الموبايل الجدد ما يقعوش فيها بالغلط)
+    gw = cats[C.CAT_GATEWAY]
+    rules_ch = await ensure_text(guild, gw, C.CH_RULES, errors)
+    v_role = get_role(guild, C.VERIFIED_ROLE)
+    verify_ows = {
+        guild.default_role: ov(view_channel=True, send_messages=False,
+                               read_message_history=True),
+        **sows,
+    }
+    if v_role:
+        verify_ows[v_role] = ov(view_channel=False)
+    verify_ch = await ensure_text(guild, gw, C.CH_VERIFY, errors,
+                                  overwrites=verify_ows)
+    welcome_ch = await ensure_text(guild, gw, C.CH_WELCOME, errors)
+    roles_ch = await ensure_text(guild, gw, C.CH_ROLES, errors,
+                                 overwrites={**verified_ows(guild, send=False),
+                                             **sows})
+    trap = await ensure_text(guild, gw, C.CH_TRAP, errors)
+    # ⚠️ حرج: المصيدة لازم يبقى الإرسال فيها مفتوح للجميع (علشان تمسك المخالفين)
+    if trap:
+        try:
+            await trap.edit(overwrites={
+                **staff_ows(guild),
+                guild.default_role: ov(view_channel=True, send_messages=True,
+                                       read_message_history=True)},
+                reason="trap channel must accept messages")
+        except Exception:
+            pass
+        try:   # المصيدة آخر روم في البوابة
+            gw_chs = gw.channels
+            if gw_chs and gw_chs[-1].id != trap.id:
+                await trap.edit(position=max(c.position for c in gw_chs) + 1,
+                                reason="/setup — trap at end of gateway")
+        except Exception:
+            pass
+        # كارت التحذير الثابت جوه المصيدة (بصورة warning.gif)
+        try:
+            await upsert_panel(guild, trap, "trap_warn",
+                               await _panel_sender(trap, C.trap_warning_embed(),
+                                                   None, image_name="warning"))
+        except Exception as e:
+            errors.append(f"تحذير المصيدة: {e}")
+        # التحذير مثبت فوق — مطابق للنص في topic الروم
+        await _pin_panel(trap, "trap_warn")
+
+    # ── 5) الأخبار والإنجازات ──
+    news = cats[C.CAT_NEWS]
+    await ensure_text(guild, news, C.CH_ANNOUNCE, errors,
+                      overwrites={**verified_ows(guild, send=False), **sows})
+    await ensure_text(guild, news, C.CH_LEVELUP, errors,
+                      overwrites={**verified_ows(guild, send=False), **sows})
+
+    # ── 6) الساحة العامة (بها روم كسر الجليد) ──
+    gen = cats[C.CAT_GENERAL]
+    await ensure_text(guild, gen, C.CH_CHAT, errors)
+    await ensure_text(guild, gen, C.CH_ENGLISH_CHAT, errors)
+    await ensure_text(guild, gen, C.CH_INTRO, errors)
+    await ensure_text(guild, gen, C.CH_MEDIA, errors)
+    await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
+
+    # ── 6.5) الكلان والبثوث (شات سري للكلان + بطولات وبثوث للقراءة) ──
+    clan_cat = cats[C.CAT_CLAN]
+    clan_ows = verified_ows(guild, send=False)
+    clan_role = get_role(guild, C.CLAN_ROLE)
+    if clan_role:
+        clan_ows[clan_role] = ov(view_channel=True, send_messages=True,
+                                 read_message_history=True, connect=True, speak=True)
+    await ensure_text(guild, clan_cat, C.CH_CLAN_CHAT, errors,
+                                  overwrites={**clan_ows, **sows})
+    await ensure_text(guild, clan_cat, C.CH_TOURNAMENTS, errors,
+                      overwrites={**verified_ows(guild, send=False), **sows})
+    await ensure_text(guild, clan_cat, C.CH_SERVER_STREAMS, errors,
+                      overwrites={**verified_ows(guild, send=False), **sows})
+
+    # ── 8) الصوت والروومات (فويس مؤقت سريع + روم ذكية كاملة — لكل واحدة وظيفة واضحة) ──
+    vcat = cats[C.CAT_VOICE]
+    v_ows = verified_ows(guild, send=False)
+    await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
+    afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors,
+                               {guild.default_role: ov(view_channel=True)})
+    await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
+    # ── 8.5) لوحة الروومات الذكية: شات + فويسين بالضغطة ──
+    smart_ch = await ensure_text(guild, vcat, C.CH_SMART_ROOM, errors)
+    try:
+        if smart_ch:
+            await upsert_panel(guild, smart_ch, "smart_room",
+                               await _panel_sender(smart_ch, sr_panel_embed(),
+                                                   SmartRoomCreateView()))
+    except Exception as e:
+        errors.append(f"لوحة الروومات الذكية: {e}")
+    # روم الإحصائيات — بيتحدّث لوحده (المهمة stats_task بتلاقيه بالـ ID)
+    # ⚠️ الاسم بيتغير كل تحديث ("الأعضاء: X ┇ متصلين: Y") — فلوبة بحث بالاسم
+    #    الأصلي هتعمل روم مكررة مع كل /setup — عشان كده بنبحث بالبادئة الأول
+    try:
+        stats_v = None
+        for v in vcat.voice_channels:
+            if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS:
+                stats_v = v
+                break
+        if stats_v is None:
+            stats_v = await guild.create_voice_channel(
+                C.CH_STATS, category=vcat,
+                overwrites={guild.default_role: ov(view_channel=True,
+                                                   connect=False)},
+                reason="/setup — stats channel")
+        else:
+            await stats_v.edit(
+                overwrites={guild.default_role: ov(view_channel=True,
+                                                   connect=False)},
+                reason="/setup — stats overwrites")
+        if stats_v:
+            cfg_update(guild.id, lambda d: d.__setitem__("stats_channel_id",
+                                                         stats_v.id))
+    except Exception:
+        pass
+    try:
+        if afk_v and guild.afk_channel != afk_v:
+            await guild.edit(afk_channel=afk_v, afk_timeout=900,
+                             reason="/setup — ربط AFK (15 دقيقة)")
+    except Exception as e:
+        errors.append(f"ربط AFK: {e}")
+
+    # ── 9) السوق والدعم (في تصنيف واحد) ──
+    shop_cat = cats[C.CAT_SHOP]
+    shop_ch = await ensure_text(guild, shop_cat, C.CH_SHOP, errors,
+                                overwrites={**verified_ows(guild, send=False), **sows})
+    tickets_ch = await ensure_text(guild, shop_cat, C.CH_TICKETS, errors,
+                                   overwrites={**verified_ows(guild, send=False), **sows})
+
+    # ── 10) غرفة العمليات ──
+    ops = cats[C.CAT_OPS]
+    await ensure_text(guild, ops, C.CH_ADMIN, errors)
+    await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors)
+    await ensure_text(guild, ops, C.CH_SERVER_LOG, errors)
+    await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, sows)
+
+    # ── 10.5) AutoMod أصلي — طبقة تحمي السيرفر حتى لو البوت وقع مؤقتًا ──
+    try:
+        existing_rules = {r.name for r in await guild.fetch_automod_rules()}
+        staff_ids = [r.id for r in guild.roles
+                     if r.name in C.STAFF_LEVELS]
+        if "🛡️・منشن فيضاني | Mention flood" not in existing_rules:
+            await guild.create_automod_rule(
+                name="🛡️・منشن فيضاني | Mention flood",
+                event_type=discord.AutoModRuleEventType.message_send,
+                trigger=discord.AutoModTrigger(
+                    type=discord.AutoModRuleTriggerType.mention_spam,
+                    mention_limit=C.SPAM_MENTION_COUNT),
+                actions=[discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.block_message)],
+                exempt_roles=staff_ids, enabled=True,
+                reason="/setup — AutoMod backstop")
+        if "🚫・بذاءة | Slurs backstop" not in existing_rules:
+            await guild.create_automod_rule(
+                name="🚫・بذاءة | Slurs backstop",
+                event_type=discord.AutoModRuleEventType.message_send,
+                trigger=discord.AutoModTrigger(
+                    type=discord.AutoModRuleTriggerType.keyword_preset,
+                    presets=discord.AutoModPresets(profanity=True, slurs=True)),
+                actions=[discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.block_message)],
+                enabled=True, reason="/setup — AutoMod backstop")
+    except Exception as ex:
+        errors.append(f"AutoMod: {ex}")
+
+    # ── 11) ساحة الألعاب: قسم موحد (افتراضي) أو أقسام منفصلة من config ──
+    if C.GAME_SECTIONS_SEPARATE:
+        for e, gn in C.GAMES:
+            nm = f"{e} {gn}"
+            grole = get_role(guild, C.game_role_name(e, gn))
+            g_ows = verified_ows(guild, send=False)
+            if grole:
+                g_ows[grole] = ov(view_channel=True, send_messages=True,
+                                  read_message_history=True, connect=True, speak=True)
+            gcat = await ensure_category(guild, nm, {**g_ows, **sows}, errors)
+            if gcat:
+                await ensure_text(guild, gcat, C.GCH_CHAT, errors)
+                await ensure_text(guild, gcat, C.GCH_LFG, errors)
+                await ensure_text(guild, gcat, C.GCH_CLIPS, errors)
+    else:
+        gcat = cats[C.CAT_GAMING]
+        await ensure_text(guild, gcat, C.GAM_CHAT, errors)
+        await ensure_text(guild, gcat, C.GAM_LFG, errors)
+        await ensure_text(guild, gcat, C.GAM_CLIPS, errors)
+
+    # ── 12) نشر/تحديث الألواح بدون تكرار ──
+    # لوحة الرتب أكتر من embed
+    try:
+        await upsert_panel(guild, verify_ch, "gate",
+                           await _panel_sender(verify_ch, C.gate_embed(),
+                                               GateView(), image_name="verify"))
+        await upsert_panel(guild, rules_ch, "rules",
+                           await _panel_sender(rules_ch, C.rules_embed(),
+                                               None, image_name="rules"))
+        # القوانين مثبتة فوق — أول حاجة العضو الجديد يشوفها
+        await _pin_panel(rules_ch, "rules")
+        # لوحة الرتب: 3 رسايل منفصلة — كل رسالة بقائمتها الخاصة
+        # (الجنسيات ← ألعاب ← ستريمرز + أزرار التنبيهات)
+        cfg = get_cfg(guild.id)
+        panels_ids = cfg.setdefault("panels", {})
+        roles_msgs = panels_ids.get("roles_multi")
+        ems = roles_panel_embeds()
+        views = [NationPanelView(guild), GamesPanelView(guild),
+                 StreamerPanelView(guild)]
+        roles_file = None
+        roles_path = asset_path("roles")
+        if roles_path:
+            ems[0].set_image(url="attachment://roles.gif")
+            roles_file = discord.File(roles_path, filename="roles.gif")
+        if roles_msgs:
+            try:
+                got = []
+                for i, (emb, vw) in enumerate(zip(ems, views)):
+                    if i < len(roles_msgs):
+                        mm = await roles_ch.fetch_message(roles_msgs[i])
+                        await mm.edit(
+                            embed=emb, view=vw,
+                            attachments=[roles_file] if (i == 0 and roles_file) else [])
+                        got.append(mm.id)
+                    else:
+                        mm = await roles_ch.send(
+                            embed=emb, view=vw,
+                            file=roles_file if (i == 0 and roles_file) else None)
+                        got.append(mm.id)
+                    if i == 0 and roles_file:
+                        roles_file = None
+                panels_ids["roles_multi"] = got
+                save_cfg(guild.id, cfg)
+            except Exception:
+                roles_msgs = None
+        if not roles_msgs:
+            got = []
+            for i, (emb, vw) in enumerate(zip(ems, views)):
+                m = await roles_ch.send(
+                    embed=emb, view=vw,
+                    file=roles_file if (i == 0 and roles_file) else None)
+                got.append(m.id)
+                if i == 0 and roles_file:
+                    roles_file = None  # المرفق مرة واحدة بس
+            panels_ids["roles_multi"] = got
+            save_cfg(guild.id, cfg)
+        await upsert_panel(guild, tickets_ch, "tickets",
+                           await _panel_sender(tickets_ch, ticket_panel_embed(),
+                                               TicketPanelView(),
+                                               image_name="tickets"))
+        await upsert_panel(guild, shop_ch, "shop",
+                           await _panel_sender(shop_ch, shop_panel_embed(),
+                                               ShopPanelView(),
+                                               image_name="shop"))
+    except Exception as e:
+        errors.append(f"الألواح: {e}")
+
+    # ── 13) كارت الترحيب — upsert: يتحدّث في مكانه بدل ما يتكرر مع كل /setup ──
+    try:
+        if welcome_ch:
+            w_embed = discord.Embed(
+                title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
+                description=C.welcome_text("@everyone"), color=0x2ECC71)
+            await upsert_panel(guild, welcome_ch, "welcome_card",
+                               await _panel_sender(welcome_ch, w_embed, None,
+                                                   image_name="welcome"))
+    except Exception:
+        pass
+
+    total_channels = len(guild.channels)
+    return created, errors, {
+        "roles_created": created,
+        "categories": len(guild.categories),
+        "channels": total_channels,
+        "trap": trap.mention if trap else "❌",
+        "verify": verify_ch.mention if verify_ch else "❌",
+        "roles_panel": roles_ch.mention if roles_ch else "❌",
+    }
+
+
+# ── /fixperms — إرجاع أي صلاحية اتلخبطت ──
+async def run_fixperms(guild: discord.Guild):
+    errors = []
+    sows = staff_ows(guild)
+    cat_defs = {
+        C.CAT_GATEWAY: {guild.default_role: ov(view_channel=True,
+                                               send_messages=False,
+                                               read_message_history=True),
+                        **sows},
+        C.CAT_NEWS: verified_ows(guild, send=False),
+        C.CAT_GENERAL: verified_ows(guild),
+        C.CAT_VOICE: verified_ows(guild, send=False),
+        C.CAT_GAMING: verified_ows(guild),
+        C.CAT_CLAN: verified_ows(guild, send=False),
+        C.CAT_SHOP: verified_ows(guild, send=False),
+        C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
+    }
+    fixed = 0
+    for name, ows in cat_defs.items():
+        cat = discord.utils.get(guild.categories, name=name)
+        if cat is None:
+            errors.append(f"تصنيف ناقص: {name} — شغّل /setup")
+            continue
+        try:
+            await cat.edit(overwrites=ows, reason="/fixperms")
+            fixed += 1
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+        # الرومات المتخصصة جوّه
+        for ch in cat.channels:
+            try:
+                spec_name = ch.name
+                if spec_name == C.CH_TRAP:
+                    await ch.edit(overwrites={**ows, guild.default_role:
+                                              ov(view_channel=True,
+                                                 send_messages=True,
+                                                 read_message_history=True)},
+                                  reason="/fixperms trap")
+                    fixed += 1
+                elif spec_name == C.CH_ADMIN or spec_name == C.CH_PUNISH_LOG \
+                        or spec_name == C.CH_SERVER_LOG:
+                    await ch.edit(overwrites={guild.default_role: ov(view_channel=False),
+                                              **sows}, reason="/fixperms ops")
+                    fixed += 1
+                elif spec_name == C.CH_CLAN_CHAT:
+                    clan_ows = verified_ows(guild, send=False)
+                    cr = get_role(guild, C.CLAN_ROLE)
+                    if cr:
+                        clan_ows[cr] = ov(view_channel=True, send_messages=True,
+                                          read_message_history=True)
+                    await ch.edit(overwrites={**clan_ows, **sows},
+                                  reason="/fixperms clan")
+                    fixed += 1
+                elif spec_name in C.READONLY_CHANNELS and isinstance(ch, discord.TextChannel):
+                    await ch.edit(overwrites={**verified_ows(guild, send=False),
+                                              **sows},
+                                  reason="/fixperms readonly")
+                    fixed += 1
+                elif spec_name == C.CH_VERIFY and isinstance(ch, discord.TextChannel):
+                    vr = get_role(guild, C.VERIFIED_ROLE)
+                    v_ows = {
+                        guild.default_role: ov(view_channel=True, send_messages=False,
+                                               read_message_history=True),
+                        **sows,
+                    }
+                    if vr:
+                        v_ows[vr] = ov(view_channel=False)
+                    await ch.edit(overwrites=v_ows, reason="/fixperms verify gate")
+                    fixed += 1
+                elif spec_name == C.CH_ROLES and isinstance(ch, discord.TextChannel):
+                    await ch.edit(overwrites={**verified_ows(guild, send=False),
+                                              **sows},
+                                  reason="/fixperms roles panel")
+                    fixed += 1
+                elif spec_name in C.CHANNEL_SPECS and isinstance(ch, discord.TextChannel):
+                    topic, slow = C.CHANNEL_SPECS[spec_name]
+                    edits = {}
+                    if topic and ch.topic != topic:
+                        edits["topic"] = topic
+                    if slow is not None and ch.slowmode_delay != slow:
+                        edits["slowmode_delay"] = slow
+                    # الرومات العامة: صلاحياتها لازم تجي من القسم مباشرة —
+                    # نشيل أي قفل غربي (بقايا طوارئ قديمة أو لعب يدوي)
+                    if spec_name in C.INHERIT_CHANNELS:
+                        vr = get_role(guild, C.VERIFIED_ROLE)
+                        stray = [k for k in ch.overwrites
+                                 if k in (guild.default_role, vr)]
+                        if stray:
+                            new_ows = dict(ch.overwrites)
+                            for k in stray:
+                                new_ows.pop(k, None)
+                            edits["overwrites"] = new_ows
+                    if edits:
+                        await ch.edit(**edits, reason="/fixperms specs")
+                        fixed += 1
+            except Exception as e:
+                errors.append(f"{ch.name}: {e}")
+    # التقوية الأمنية نفسها بتاعة /setup (رتب + @everyone + إعدادات السيرفر)
+    await harden_guild(guild, errors)
+    return fixed, errors
+# ══════════════════════ منظومة الستريمرز (Multi-Streamer Hub) ══════════════════════
+async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
+    """ينشئ رتبة متابعين + قسم مقفول بـ4 رومات (منهم Forum لو Community مفعّل)."""
+    member = guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except Exception:
+            return "❌ مقدرتش ألاقي العضو."
+    row = _db.execute("SELECT category_id FROM streamers WHERE guild_id=? AND user_id=?",
+                      (guild.id, user_id)).fetchone()
+    if row and row[0] and guild.get_channel(row[0]):
+        return f"⚠️ قسم {member.mention} موجود بالفعل: <#{row[0]}>"
+
+    sows = staff_ows(guild)
+    name = member.display_name[:20]
+
+    # رتبة المتابعين الخاصة
+    frole = get_role(guild, f"💖・محبي {name}｜Fans")
+    if frole is None:
+        try:
+            frole = await guild.create_role(
+                name=f"💖・محبي {name}｜Fans", colour=discord.Colour(0xE74C3C),
+                mentionable=True, reason=f"قسم ستريمر {member}")
+        except Exception as e:
+            return f"❌ مقدرتش أعمل رتبة المتابعين: {e}"
+    # تحديث عضوية صاحب القسم في رتبته لا يُنفَّذ — صاحب القسم يملك رتبة 📺 أعلى
+
+    # القسم المغلق
+    c_ows = {
+        guild.default_role: ov(view_channel=False),
+        frole: ov(view_channel=True, send_messages=True, read_message_history=True,
+                  connect=True, speak=True),
+        member: ov(view_channel=True, send_messages=True, read_message_history=True,
+                   connect=True, speak=True, manage_messages=True,
+                   manage_threads=True, manage_channels=True),
+        **sows,
+    }
+    cat = discord.utils.get(guild.categories, name=f"📺 {name}")
+    if cat is None:
+        try:
+            cat = await guild.create_category(f"📺 {name}", overwrites=c_ows,
+                                              reason=f"streamer hub {member}")
+        except Exception as e:
+            return f"❌ مقدرتش أعمل القسم: {e}"
+
+    # 1) البث المباشر — مقفول على المتابعين، الإرسال للستريمر فقط
+    live_ows = {**c_ows,
+                frole: ov(view_channel=True, send_messages=False,
+                          read_message_history=True),
+                member: ov(view_channel=True, send_messages=True,
+                           read_message_history=True, manage_messages=True)}
+    live = discord.utils.get(cat.text_channels, name=C.SCH_LIVE) or \
+        await cat.create_text_channel(C.SCH_LIVE, overwrites=live_ows,
+                                      reason="streamer hub")
+    # 2) فيديوهات يوتيوب — نفس المنطق
+    yt_ows = dict(live_ows)
+    yt = discord.utils.get(cat.text_channels, name=C.SCH_YT) or \
+        await cat.create_text_channel(C.SCH_YT, overwrites=yt_ows,
+                                      reason="streamer hub")
+    # 3) شات المتابعين — Slowmode 5 ثوانٍ
+    fans_ows = {**c_ows}
+    fans = discord.utils.get(cat.text_channels, name=C.SCH_FANS) or \
+        await cat.create_text_channel(C.SCH_FANS, overwrites=fans_ows,
+                                      slowmode_delay=5, reason="streamer hub")
+    # 4) منتدى الأفكار — Forum حقيقي لو Community مفعّل، وإلا شات منتدى
+    ideas = discord.utils.get(cat.text_channels, name=C.SCH_IDEAS)
+    if ideas is None:
+        is_community = "COMMUNITY" in [f for f in guild.features]
+        try:
+            if is_community:
+                ideas = await cat.create_forum(
+                    C.SCH_IDEAS, overwrites=c_ows,
+                    topic="💡 أفكاركم للمحتوى | Content ideas",
+                    reason="streamer hub forum")
+            else:
+                ideas = await cat.create_text_channel(
+                    C.SCH_IDEAS, overwrites=c_ows,
+                    topic="💡 منتدى الأفكار (وضع Community مطفأ — شات مؤقت) | Ideas",
+                    reason="streamer hub ideas")
+        except Exception:
+            try:
+                ideas = await cat.create_text_channel(C.SCH_IDEAS, overwrites=c_ows,
+                                                      reason="streamer hub ideas")
+            except Exception as e:
+                return f"❌ القسم اتعمل بس بمشاكل: {e}"
+
+    _db.execute(
+        "INSERT INTO streamers (guild_id, user_id, followers_role_id, category_id, "
+        "ch_live, ch_yt, ch_fans, ch_ideas, live_until) VALUES (?,?,?,?,?,?,?,?,0) "
+        "ON CONFLICT(guild_id, user_id) DO UPDATE SET followers_role_id=excluded.followers_role_id, "
+        "category_id=excluded.category_id, ch_live=excluded.ch_live, ch_yt=excluded.ch_yt, "
+        "ch_fans=excluded.ch_fans, ch_ideas=excluded.ch_ideas",
+        (guild.id, user_id, frole.id, cat.id, live.id, yt.id, fans.id, ideas.id))
+    _db.commit()
+
+    # تحديث قايمة اختيار الستريمرز في لوحة الرتب لحظيًا
+    await refresh_streamer_select(guild)
+    await log_action(guild, "📺 قسم ستريمر",
+                     f"اتنشأ قسم {member.mention}: <#{cat.id}> + رتبة {frole.mention}",
+                     0x2ECC71, C.CH_SERVER_LOG)
+    return (f"✅ تم إنشاء قسم الستريمر لـ {member.mention}\n"
+            f"📂 {cat.mention}\n"
+            f"👥 {frole.mention} • 🎬 {live.mention} • 💬 {fans.mention}")
+
+
+async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
+    row = _db.execute("SELECT followers_role_id, category_id FROM streamers "
+                      "WHERE guild_id=? AND user_id=?",
+                      (guild.id, user_id)).fetchone()
+    if not row:
+        return "❌ مفيش قسم مسجّل للعضو ده."
+    fr, cat_id = row
+    cat = guild.get_channel(cat_id) if cat_id else None
+    if cat:
+        for ch in list(getattr(cat, "channels", [])):
+            try:
+                await ch.delete(reason="streamer remove")
+            except Exception:
+                pass
+        try:
+            await cat.delete(reason="streamer remove")
+        except Exception:
+            pass
+    if fr:
+        r = guild.get_role(fr)
+        if r:
+            try:
+                await r.delete(reason="streamer remove")
+            except Exception:
+                pass
+    _db.execute("DELETE FROM streamers WHERE guild_id=? AND user_id=?",
+                (guild.id, user_id))
+    _db.commit()
+    await refresh_streamer_select(guild)
+    return "🗑️ اتشال قسم الستريمر بالكامل."
+
+
+async def refresh_streamer_select(guild: discord.Guild):
+    """يحدّث كل رسايل لوحة الرتب بـ view بتاعها (جنسيات/ألعاب/ستريمرز)
+    — خاصة قايمة الستريمرز عشان تفضل حية مع /streamer add|remove."""
+    cfg = get_cfg(guild.id)
+    ids = cfg.get("panels", {}).get("roles_multi")
+    if not ids:
+        return
+    ch = discord.utils.get(guild.text_channels, name=C.CH_ROLES)
+    if ch is None:
+        return
+    views = [NationPanelView(guild), GamesPanelView(guild),
+             StreamerPanelView(guild)]
+    for mid, vw in zip(ids, views):
+        try:
+            m = await ch.fetch_message(mid)
+            await m.edit(view=vw)
+        except Exception:
+            pass
+
+
+# ══════════════════════ الفويس المؤقت الذكي ══════════════════════
+async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceChannel):
+    guild = member.guild
+    # اسم الروم = اسم اللعبة اللي فاتحها (أو اسمه)
+    game_name = None
+    for r in member.roles:
+        if r.name in C.GAME_ROLE_NAMES:
+            game_name = r.name
+            break
+    ch_name = f"{game_name or member.display_name}"[:32]
+    vcat = discord.utils.get(guild.categories, name=C.CAT_VOICE) or channel.category
+    overwrites = {
+        **verified_ows(guild, send=False),
+        member: ov(view_channel=True, connect=True, speak=True, move_members=True,
+                   manage_channels=True),
+        **staff_ows(guild),
+    }
+    try:
+        vc = await guild.create_voice_channel(ch_name, category=vcat,
+                                              overwrites=overwrites,
+                                              user_limit=4,
+                                              reason=f"فويس مؤقت — {member.display_name}")
+    except Exception:
+        return
+    _db.execute("INSERT OR REPLACE INTO temp_voices (guild_id, channel_id, owner_id, "
+                "created_at) VALUES (?,?,?,?)",
+                (guild.id, vc.id, member.id, time.time()))
+    _db.commit()
+    try:
+        await member.move_to(vc, reason="فويس مؤقت")
+    except Exception:
+        pass
+    # لوحة تحكم في شات الفويس
+    try:
+        await vc.send(
+            f"🎛️ **{member.display_name}** — ده رومك الخاص!",
+            view=TempVoiceControlView(vc.id, member.id))
+    except Exception:
+        pass
+
+
+class TempVoiceNameModal(_SafeModal, title="✏️ تغيير اسم الروم"):
+    new_name = discord.ui.TextInput(label="الاسم الجديد", max_length=32)
+
+    def __init__(self, channel_id: int):
+        super().__init__()
+        self.channel_id = channel_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ch = interaction.guild.get_channel(self.channel_id)
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم مش موجود.",
+                                                           ephemeral=True)
+        await ch.edit(name=str(self.new_name.value), reason="rename by owner")
+        await interaction.response.send_message(f"✅ اتسمّي `{self.new_name.value}`",
+                                                ephemeral=True)
+
+
+class TempVoiceControlView(_SafeView):
+    """لوحة تحكم الفويس المؤقت — stateless: الروم = interaction.channel
+    والمالك يتقرا من جدول temp_voices (تشتغل بعد أي restart)."""
+    def __init__(self, channel_id: int = 0, owner_id: int = 0):
+        super().__init__(timeout=None)
+        self.channel_id = channel_id
+        self.owner_id = owner_id
+
+    def _owner_of(self, ch_id: int) -> int:
+        row = _db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                          (ch_id,)).fetchone()
+        return row[0] if row else 0
+
+    async def _resolve_channel(self, interaction) -> discord.VoiceChannel | None:
+        """بيجيب روم الفويس الصحيح — أو يرد برسالة خطأ ويرجّع None.
+        async + awaited send عشان يشتغل صح ومفيش رسايل واقفة."""
+        ch = interaction.channel
+        if self.channel_id:
+            ch = interaction.guild.get_channel(self.channel_id) or ch
+        if not isinstance(ch, discord.VoiceChannel):
+            try:
+                await interaction.response.send_message("❌ الروم مش موجود.",
+                                                        ephemeral=True)
+            except Exception:
+                pass
+            return None
+        return ch
+
+    def _owner_of_ch(self, ch_id: int) -> int:
+        return self._owner_of(ch_id)
+
+    def _is_manager(self, interaction, owner_id: int) -> bool:
+        """القفل/الاسم/العدد/النقل: لصاحب الروم أو الإدارة بس —
+        الباقيين جوه الروم ما يقدروش يلمسوا إعدادات روم حد تاني."""
+        return (interaction.user.id == owner_id or
+                staff_level(interaction.user) >= 3)
+
+    @discord.ui.button(label="🔒/فتح قفل | Lock", style=discord.ButtonStyle.secondary,
+                       custom_id="tv_lock")
+    async def lock(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = await self._resolve_channel(interaction)
+        if ch is None:
+            return
+        owner_id = self.owner_id or self._owner_of(ch.id)
+        if not self._is_manager(interaction, owner_id):
+            return await interaction.response.send_message(
+                "❌ القفل لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        vr = get_role(interaction.guild, C.VERIFIED_ROLE)
+        target_role = vr or interaction.guild.default_role
+        ow = ch.overwrites_for(target_role)
+        # لو connect مش False يبقى الروم مفتوح وهنقفله دلوقتي
+        will_lock = (ow.connect is not False)
+        new_ows = dict(ch.overwrites)
+        new_ows[interaction.guild.default_role] = ov(view_channel=False, connect=False)
+        if vr:
+            new_ows[vr] = ov(view_channel=True, connect=not will_lock, speak=True)
+        else:
+            new_ows[interaction.guild.default_role] = ov(view_channel=True,
+                                                         connect=not will_lock)
+        await ch.edit(overwrites=new_ows, reason="temp voice lock")
+        await interaction.response.send_message(
+            "🔒 اتقفل الروم — محدش جديد يقدر يدخل." if will_lock
+            else "🔓 اتفتح الروم للجميع.", ephemeral=True)
+
+    @discord.ui.button(label="✏️ تغيير الاسم | Rename", style=discord.ButtonStyle.primary,
+                       custom_id="tv_rename")
+    async def rename(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = await self._resolve_channel(interaction)
+        if ch is None:
+            return
+        owner_id = self.owner_id or self._owner_of(ch.id)
+        if not self._is_manager(interaction, owner_id):
+            return await interaction.response.send_message(
+                "❌ الاسم لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        await interaction.response.send_modal(TempVoiceNameModal(ch.id))
+
+    @discord.ui.button(label="👥 تحديد العدد | Limit", style=discord.ButtonStyle.secondary,
+                       custom_id="tv_limit")
+    async def limit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = await self._resolve_channel(interaction)
+        if ch is None:
+            return
+        owner_id = self.owner_id or self._owner_of(ch.id)
+        if not self._is_manager(interaction, owner_id):
+            return await interaction.response.send_message(
+                "❌ تحديد العدد لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        await interaction.response.send_message(
+            "اختار أقصى عدد:", ephemeral=True,
+            view=TempVoiceLimitView(ch.id))
+
+    @discord.ui.button(label="👑 استلام الملكية | Claim", style=discord.ButtonStyle.success,
+                       custom_id="tv_claim")
+    async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """متاح لأي حد جوه الروم — بس لو صاحب الروم الأصلي خرج."""
+        ch = await self._resolve_channel(interaction)
+        if ch is None:
+            return
+        member = interaction.user
+        if not isinstance(member, discord.Member) or not member.voice or \
+                member.voice.channel != ch:
+            return await interaction.response.send_message(
+                "❌ لازم تكون داخل الروم الأول.", ephemeral=True)
+        # الملكية بتنتقل لو الأصل مش موجود
+        row = _db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                          (ch.id,)).fetchone()
+        old_owner = interaction.guild.get_member(row[0]) if row else None
+        if old_owner and old_owner.voice and old_owner.voice.channel == ch:
+            return await interaction.response.send_message(
+                "❌ صاحب الروم لسه موجود جواه.", ephemeral=True)
+        _db.execute("UPDATE temp_voices SET owner_id=? WHERE channel_id=?",
+                    (member.id, ch.id))
+        _db.commit()
+        try:
+            await ch.edit(overwrites={**ch.overwrites,
+                                      member: ov(view_channel=True, connect=True,
+                                                speak=True, move_members=True,
+                                                manage_channels=True)},
+                          reason="claim ownership")
+        except Exception:
+            pass
+        await interaction.response.send_message(
+            f"👑 {member.mention} استلم ملكية الروم!", ephemeral=True)
+
+    @discord.ui.button(label="↔️ نقل عضو | Move", style=discord.ButtonStyle.secondary,
+                       custom_id="tv_move")
+    async def move_member(self, interaction: discord.Interaction,
+                          button: discord.ui.Button):
+        ch = await self._resolve_channel(interaction)
+        if ch is None:
+            return
+        owner_id = self.owner_id or self._owner_of(ch.id)
+        if not self._is_manager(interaction, owner_id):
+            return await interaction.response.send_message(
+                "❌ النقل لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        await interaction.response.send_message(
+            "↔️ اختار **العضو** الأول، وبعدين **الروم الوجهة**، وضغط انقل:",
+            ephemeral=True, view=TempVoiceMoveView(ch))
+
+
+class TempVoiceMoveView(_SafeView):
+    """↔️ نقل عضو من روم لروم — stateless بيشتغل من الـ selects."""
+
+    def __init__(self, ch: discord.VoiceChannel):
+        super().__init__(timeout=90)
+        self.ch = ch
+        self.member_id = 0
+        self.target_id = 0
+        members = [m for m in ch.members if not m.bot][:25]
+        m_opts = [discord.SelectOption(label=(m.display_name or m.name)[:100],
+                                          value=str(m.id), emoji="👤")
+                  for m in members] or [discord.SelectOption(label="مفيش حد في الروم",
+                                                               value="0", emoji="💤")]
+        ms = discord.ui.Select(placeholder="👤 اختار العضو اللي هينتقل",
+                               options=m_opts, custom_id="tvm_member", row=0)
+        ms.callback = self._pick_member
+        self._member_sel = ms
+        self.add_item(ms)
+        v_opts = [discord.SelectOption(label=v.name[:100], value=str(v.id),
+                                          emoji="🔊")
+                  for v in ch.guild.voice_channels if v.id != ch.id][:25] or \
+                 [discord.SelectOption(label="مفيش رومات تانية", value="0",
+                                       emoji="🚫")]
+        vs = discord.ui.Select(placeholder="🎯 اختار الروم الوجهة",
+                               options=v_opts, custom_id="tvm_target", row=1)
+        vs.callback = self._pick_target
+        self._target_sel = vs
+        self.add_item(vs)
+
+    async def _pick_member(self, interaction: discord.Interaction):
+        val = int((self._member_sel.values[0] if self._member_sel.values else "0") or 0)
+        if not val:
+            return await interaction.response.send_message("مفيش أعضاء في الروم دلوقتي.",
+                                                           ephemeral=True)
+        self.member_id = val
+        m = interaction.guild.get_member(val)
+        await interaction.response.send_message(
+            f"👤 اختارت: **{m.display_name if m else val}** — دلوقت اختار الوجهة.",
+            ephemeral=True)
+
+    async def _pick_target(self, interaction: discord.Interaction):
+        val = int((self._target_sel.values[0] if self._target_sel.values else "0") or 0)
+        if not val:
+            return await interaction.response.send_message("اختار روم صوتي صحيح.",
+                                                           ephemeral=True)
+        self.target_id = val
+        ch = interaction.guild.get_channel(val)
+        await interaction.response.send_message(
+            f"🎯 الوجهة: **{ch.name if ch else val}** — اضغط زر النقل.",
+            ephemeral=True)
+
+    @discord.ui.button(label="↔️ انقله دلوقتي", style=discord.ButtonStyle.primary,
+                       custom_id="tvm_go", row=2)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.member_id or not self.target_id:
+            return await interaction.response.send_message(
+                "اختار العضو الأول والوجهة الأول.", ephemeral=True)
+        member = interaction.guild.get_member(self.member_id)
+        target = interaction.guild.get_channel(self.target_id)
+        if member is None or not isinstance(target, discord.VoiceChannel):
+            return await interaction.response.send_message(
+                "❌ العضو أو الروم مش موجودين.", ephemeral=True)
+        if member.voice is None or member.voice.channel != self.ch:
+            return await interaction.response.send_message(
+                "❌ العضو مش في الروم الأصلي دلوقتي.", ephemeral=True)
+        try:
+            await member.move_to(target, reason=f"نقل بواسطة {interaction.user}")
+        except Exception as e:
+            return await interaction.response.send_message(f"❌ مقدرتش أنقله: {e}",
+                                                           ephemeral=True)
+        await interaction.response.send_message(
+            f"✅ {member.mention} اتنقل لـ {target.mention} بنجاح!", ephemeral=True)
+        self.stop()
+
+
+class TempVoiceLimitView(_SafeView):
+    def __init__(self, channel_id: int):
+        super().__init__(timeout=60)
+        self.channel_id = channel_id
+
+    @discord.ui.button(label="2", style=discord.ButtonStyle.secondary)
+    async def l2(self, i, b):
+        await self._set(i, 2)
+
+    @discord.ui.button(label="4", style=discord.ButtonStyle.secondary)
+    async def l4(self, i, b):
+        await self._set(i, 4)
+
+    @discord.ui.button(label="5", style=discord.ButtonStyle.secondary)
+    async def l5(self, i, b):
+        await self._set(i, 5)
+
+    @discord.ui.button(label="10", style=discord.ButtonStyle.secondary)
+    async def l10(self, i, b):
+        await self._set(i, 10)
+
+    async def _set(self, interaction, n):
+        ch = interaction.guild.get_channel(self.channel_id)
+        if ch is None:
+            return await interaction.response.send_message("❌ مش موجود.", ephemeral=True)
+        await ch.edit(user_limit=n, reason="temp voice limit")
+        await interaction.response.send_message(f"👥 العدد: {n}", ephemeral=True)
+        self.stop()
+
+
+@tasks.loop(seconds=20)
+async def temp_voice_cleanup():
+    """بيمسح الروم المؤقت أول ما يفضى."""
+    now = time.time()
+    rows = _db.execute("SELECT guild_id, channel_id, created_at FROM temp_voices").fetchall()
+    for gid, cid, created in rows:
+        if now - created < 10:      # تأخير أمان بعد الإنشاء
+            continue
+        guild = bot.get_guild(gid)
+        if guild is None:
+            continue
+        ch = guild.get_channel(cid)
+        if ch is None:
+            _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
+            _db.commit()
+            continue
+        humans = [m for m in ch.members if not m.bot]
+        if not humans:
+            try:
+                await ch.delete(reason="فويس مؤقت فاضي")
+            except Exception:
+                pass
+            _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
+            _db.commit()
+
+
+@temp_voice_cleanup.before_loop
+async def _before_tvc():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ الروومات الذكية للألعاب ══════════════════════
+# روم كاملة (شات + فويسين) تتولد بالضغطة باسم اللعبة وأيقونتها، مع:
+# كارت حي بيتحدث لوحده • إعلان تلقائي في LFG بتاعة اللعبة يجمع اللاعبين
+# • لوحة تحكم كاملة للمالك • استلام الملكية لو المالك مشي • ملخص للإدارة
+# • حذف تلقائي أول ما الفويس يفضى — صفر رومات مهجورة.
+
+SR_COOLDOWN = {}       # (guild_id, user_id) -> آخر إنشاء
+SR_CARD_DEBOUNCE = {}  # (guild_id, cat_id) -> آخر تحديث للكارت
+SR_PENDING = {}        # (guild_id, cat_id) -> تحديث مؤجل في الطريق
+SR_JOINED = set()      # الروومات اللي حد دخل فويسها قبل كده
+SR_OWNER_GONE = set()  # الروومات اللي المالك مشي ولسه فيها ناس
+
+
+def _sr_row(category_id: int):
+    row = _db.execute(
+        "SELECT guild_id, category_id, chat_id, voice_ids, owner_id, kind, "
+        "game, limit_n, locked, peak, card_id, created_at "
+        "FROM smart_rooms WHERE category_id=?", (category_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        voice_ids = json.loads(row[3])
+    except Exception:
+        voice_ids = []
+    if not isinstance(voice_ids, list):
+        voice_ids = []
+    return {"guild_id": row[0], "category_id": row[1], "chat_id": row[2],
+            "voice_ids": voice_ids, "owner_id": row[4], "kind": row[5],
+            "game": row[6], "limit_n": row[7], "locked": bool(row[8]),
+            "peak": row[9], "card_id": row[10], "created_at": row[11]}
+
+
+def _sr_by_chat(chat_id: int):
+    row = _db.execute("SELECT category_id FROM smart_rooms WHERE chat_id=?",
+                      (chat_id,)).fetchone()
+    return _sr_row(row[0]) if row else None
+
+
+def _sr_by_voice(voice_id: int):
+    for cat_id, vjson in _db.execute(
+            "SELECT category_id, voice_ids FROM smart_rooms").fetchall():
+        try:
+            if voice_id in json.loads(vjson):
+                return _sr_row(cat_id)
+        except Exception:
+            continue
+    return None
+
+
+def _sr_save(room: dict):
+    _db.execute(
+        "INSERT OR REPLACE INTO smart_rooms (guild_id, category_id, chat_id, "
+        "voice_ids, owner_id, kind, game, limit_n, locked, peak, card_id, "
+        "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (room["guild_id"], room["category_id"], room["chat_id"],
+         json.dumps(room["voice_ids"]), room["owner_id"], room["kind"],
+         room["game"], room["limit_n"], int(room["locked"]), room["peak"],
+         room["card_id"], room["created_at"]))
+    _db.commit()
+
+
+def _sr_delete(category_id: int):
+    _db.execute("DELETE FROM smart_rooms WHERE category_id=?", (category_id,))
+    _db.commit()
+
+
+def _sr_names(kind: str, game_tuple=None):
+    """(اسم التصنيف، اسم الشات، أساس اسم الفويس، عنوان الروم)."""
+    if kind == "game":
+        e, gn = game_tuple or ("🎮", "Other")
+        return (f"{e}│{gn} ⏳",
+                f"chat-{gn.lower().replace(' ', '-')}",
+                gn, f"{e} {gn}")
+    icon, ar, en = C.SMART_HANGOUT if kind == "hangout" else C.SMART_CINEMA
+    slug = "hangout" if kind == "hangout" else "cinema"
+    return (f"{icon}│{ar}｜{en} ⏳", f"{slug}-chat", ar,
+            f"{icon} {ar} | {en}")
+
+
+def _sr_title(room: dict) -> str:
+    return room["game"] or _sr_names(room["kind"])[3]
+
+
+def _sr_voices(room: dict) -> list:
+    guild = bot.get_guild(room["guild_id"])
+    if guild is None:
+        return []
+    out = []
+    for vid in room["voice_ids"]:
+        ch = guild.get_channel(vid)
+        if isinstance(ch, discord.VoiceChannel):
+            out.append(ch)
+    return out
+
+
+def _sr_in_voice(room: dict) -> list:
+    """الأعضاء البشر داخل فويسات الروم دلوقتي."""
+    seen, out = set(), []
+    for vc in _sr_voices(room):
+        for m in vc.members:
+            if not m.bot and m.id not in seen:
+                seen.add(m.id)
+                out.append(m)
+    return out
+
+
+def _sr_owner_overwrite() -> discord.PermissionOverwrite:
+    return ov(view_channel=True, send_messages=True, read_message_history=True,
+              connect=True, speak=True, stream=True, manage_channels=True,
+              manage_messages=True, move_members=True, mute_members=True)
+
+
+def _sr_color(room: dict) -> int:
+    return {"game": 0x3498DB, "hangout": 0x2ECC71}.get(room["kind"], 0xE67E22)
+
+
+def _sr_card_embed(room: dict) -> discord.Embed:
+    """الكارت الحي — بيتحدث لوحده مع كل دخول وخروج."""
+    voices = _sr_voices(room)
+    inside = _sr_in_voice(room)
+    cap = room["limit_n"] * max(1, len(voices))
+    live = f"{len(inside)}/{cap}" if cap else str(len(inside))
+    names = "، ".join(m.display_name for m in inside[:12]) or \
+        "لا أحد لسه | Nobody yet"
+    e = discord.Embed(title=f"⏳ روم «{_sr_title(room)}» | Smart Room",
+                      color=_sr_color(room), timestamp=discord.utils.utcnow())
+    e.description = (
+        "روم مؤقتة — **بتتحذف لوحدها** أول ما الفويس يفضى.\n"
+        "*Temporary room — auto-deletes the moment voice empties.*")
+    e.add_field(name="👑 المالك | Owner", value=f"<@{room['owner_id']}>")
+    e.add_field(name="👥 الحد لكل فويس | Limit",
+                value="بلا حدود | Unlimited" if not room["limit_n"]
+                else f"{room['limit_n']} أعضاء")
+    e.add_field(name="🟢 الفويس الآن | Live", value=live)
+    e.add_field(name="🔊 اللي جوه | In voice", value=names, inline=False)
+    e.add_field(name="🔥 الذروة | Peak", value=str(room["peak"]))
+    e.set_footer(text="🎛️ التحكم للمالك — 👑 استلم الملكية لو المالك مشي | "
+                      "Owner controls — claim it if the owner left")
+    return e
+
+
+def _sr_panel_embed(room: dict) -> discord.Embed:
+    inside = _sr_in_voice(room)
+    state = "🔒 مقفولة" if room["locked"] else "🔓 مفتوحة للجميع"
+    return discord.Embed(
+        title=f"🎛️ تحكم روم «{_sr_title(room)}» | Room controls",
+        description=(
+            f"👑 المالك: <@{room['owner_id']}>\n"
+            f"🟢 في الفويس دلوقتي: {len(inside)} — 🔥 الذروة: {room['peak']}\n"
+            f"👥 الحد لكل فويس: {room['limit_n'] or 'بلا حدود'}\n"
+            f"الحالة: {state}\n\n"
+            "⏳ الروم بتتحذف لوحدها لما الفويس يفضى — أو امسحها يدوي بـ 🗑️."),
+        color=_sr_color(room))
+
+
+def sr_panel_embed() -> discord.Embed:
+    """لوحة مصنع الروومات في روم الإنشاء."""
+    return discord.Embed(
+        title="🎮 مصنع الروومات الذكية | Smart Room Factory",
+        description=(
+            "**اضغط الزر واختار نوع الروم:**\n"
+            "• 🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
+            "بحد السكواد الصح + إعلان تلقائي في الـ LFG يجمع اللاعبين\n"
+            "• 💬 **هنج-أوت** — روم دردشة وصوت لأي تجمع\n"
+            "• 🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض\n"
+            "• 👑 أنت المالك: قفل • اسم • حد • طرد • تسليم • حذف\n"
+            "• ⏳ بتتحذف لوحدها أول ما الفويس يفضى — صفر رومات مهجورة\n"
+            "───────────────\n"
+            "**EN:** press the button → 🎮 Game / 💬 Hangout / 🎬 Cinema.\n"
+            "Game rooms get a squad-sized setup + auto LFG shoutout.\n"
+            "Rooms auto-delete when voice empties."),
+        color=0x9B59B6, timestamp=discord.utils.utcnow())
+
+
+async def create_smart_room(guild: discord.Guild, owner: discord.Member,
+                            kind: str, game_tuple=None):
+    """إنشاء روم ذكية كاملة — يرجع (room أو None، رسالة خطأ)."""
+    now = time.time()
+    # ── حواجز الذكاء ضد الفوضى ──
+    last = SR_COOLDOWN.get((guild.id, owner.id), 0)
+    if now - last < C.SMART_COOLDOWN:
+        return None, (f"استنى {C.SMART_COOLDOWN - int(now - last)} ثانية "
+                      "بين كل روم والتانية.")
+    n_own = _db.execute(
+        "SELECT COUNT(*) FROM smart_rooms WHERE guild_id=? AND owner_id=?",
+        (guild.id, owner.id)).fetchone()[0]
+    if n_own >= C.SMART_MAX_PER_OWNER:
+        return None, ("عندك روم ذكية شغالة أصلًا — افتحها بـ `/myroom` "
+                      "وامسحها بـ 🗑️ الأول.")
+    n_all = _db.execute("SELECT COUNT(*) FROM smart_rooms WHERE guild_id=?",
+                        (guild.id,)).fetchone()[0]
+    if n_all >= C.SMART_MAX_ACTIVE:
+        return None, (f"السيرفر مليان الروومات دلوقتي ({C.SMART_MAX_ACTIVE}) "
+                      "— استنى واحدة تفضى.")
+
+    cat_name, chat_name, voice_base, title = _sr_names(kind, game_tuple)
+    v_role = get_role(guild, C.VERIFIED_ROLE)
+    ows = {guild.default_role: ov(view_channel=False)}
+    if v_role:
+        ows[v_role] = ov(view_channel=True, send_messages=True,
+                         read_message_history=True, connect=True, speak=True,
+                         stream=True)
+    ows[owner] = _sr_owner_overwrite()
+    ows.update(staff_ows(guild))
+
+    # التصنيف بيقع بعد منطقة الصوت مباشرة
+    pos = None
+    vcat = discord.utils.get(guild.categories, name=C.CAT_VOICE)
+    if vcat:
+        pos = vcat.position + 1
+    try:
+        cat = await guild.create_category(cat_name, overwrites=ows,
+                                          reason=f"روم ذكية — {owner.display_name}")
+    except Exception as ex:
+        return None, f"مقدرتش أعمل تصنيف الروم: {ex}"
+    if pos is not None:
+        try:
+            await cat.edit(position=pos, reason="ترتيب الرومات الذكية")
+        except Exception:
+            pass
+
+    try:
+        chat = await cat.create_text_channel(
+            chat_name,
+            topic=(f"⏳ روم مؤقتة للـ {title} — بتتحذف لو الفويس فضى | "
+                   f"Temporary room for {title}"),
+            reason="روم ذكية")
+        limit = 0
+        if kind == "game" and game_tuple:
+            limit = C.SMART_GAME_SQUADS.get(game_tuple[1], 0)
+        v1 = await cat.create_voice_channel(
+            f"🔊・{voice_base} 1", user_limit=limit or None, reason="روم ذكية")
+        v2 = await cat.create_voice_channel(
+            f"🔊・{voice_base} 2", user_limit=limit or None, reason="روم ذكية")
+    except Exception as ex:
+        for ch in [c for c in (locals().get("chat"), locals().get("v1"),
+                               locals().get("v2")) if c]:
+            try:
+                await ch.delete(reason="تراجع إنشاء الروم")
+            except Exception:
+                pass
+        try:
+            await cat.delete(reason="تراجع إنشاء الروم")
+        except Exception:
+            pass
+        return None, f"مقدرتش أعمل رومات الروم: {ex}"
+
+    room = {"guild_id": guild.id, "category_id": cat.id, "chat_id": chat.id,
+            "voice_ids": [v1.id, v2.id], "owner_id": owner.id, "kind": kind,
+            "game": title, "limit_n": limit, "locked": False, "peak": 0,
+            "card_id": 0, "created_at": now}
+    _sr_save(room)
+
+    # كارت الروم الحي — stateless من قاعدة البيانات، بيشتغل بعد أي restart
+    try:
+        card = await chat.send(embed=_sr_card_embed(room), view=SmartCardView())
+        room["card_id"] = card.id
+        _sr_save(room)
+    except Exception:
+        pass
+    try:
+        await chat.send(
+            f"🎮 **روم «{title}» جاهزة!** | Room is live!\n"
+            f"👑 {owner.mention} أنت المالك — عدّل كل حاجة من زر "
+            f"**🎛️ التحكم** في الكارت فوق.\n"
+            f"⏳ أول ما الفويس يفضى الروم تتحذف لوحدها | "
+            f"Voice empty → room gone.")
+    except Exception:
+        pass
+    SR_COOLDOWN[(guild.id, owner.id)] = now
+
+    # 🧠 ذكاء المطابقة: إعلان تلقائي في روم LFG بتاعة اللعبة عشان اللاعبين يجوا
+    if kind == "game" and game_tuple:
+        await _sr_announce_lfg(guild, room, game_tuple, owner)
+    return room, ""
+
+
+async def _sr_announce_lfg(guild: discord.Guild, room: dict,
+                           game_tuple, owner: discord.Member):
+    e, gn = game_tuple
+    lfg = None
+    gcat = discord.utils.get(guild.categories, name=f"{e} {gn}")
+    if gcat is not None:
+        lfg = discord.utils.get(gcat.text_channels, name=C.GCH_LFG)
+    if lfg is None:
+        # الوضع الموحد الافتراضي (CAT_GAMING → GAM_LFG)
+        lfg = discord.utils.get(guild.text_channels, name=C.GAM_LFG)
+    if lfg is None:
+        return
+    role = get_role(guild, C.game_role_name(e, gn))
+    chat = guild.get_channel(room["chat_id"])
+    try:
+        await lfg.send(
+            content=(f"{role.mention} " if role else "") +
+                    f"🎮 سكواد **{gn}** جديد بيتكوّن دلوقتي!",
+            embed=discord.Embed(
+                title=f"🎮 روم {gn} فتحت أبوابها | {gn} room is open",
+                description=(
+                    f"👑 المالك: {owner.mention}\n"
+                    f"👥 الحد لكل فويس: {room['limit_n'] or 'بلا حدود'}\n"
+                    f"🕒 فتحت: {C.discord_ts_full(room['created_at'])}\n" +
+                    (f"⬅️ ادخل من {chat.mention}" if chat else "")),
+                color=0x3498DB, timestamp=discord.utils.utcnow()))
+    except Exception:
+        pass
+
+
+async def delete_smart_room(room: dict, reason: str = "الفويس فضى"):
+    """حذف الروم كلها + ملخص ذكي في سجل السيرفر."""
+    guild = bot.get_guild(room["guild_id"])
+    _sr_delete(room["category_id"])
+    SR_OWNER_GONE.discard(room["category_id"])
+    if guild is None:
+        return
+    cat = guild.get_channel(room["category_id"])
+    for vid in room["voice_ids"]:
+        ch = guild.get_channel(vid)
+        if ch:
+            try:
+                await ch.delete(reason=f"روم ذكية: {reason}")
+            except Exception:
+                pass
+    chat = guild.get_channel(room["chat_id"])
+    if chat:
+        try:
+            await chat.delete(reason=f"روم ذكية: {reason}")
+        except Exception:
+            pass
+    if cat:
+        try:
+            await cat.delete(reason=f"روم ذكية: {reason}")
+        except Exception:
+            pass
+    dur = max(1, int(time.time() - room["created_at"]))
+    await _send_server_log(
+        guild, "🗑️ روم ذكية اتقفلت | Smart room closed",
+        f"الروم: **{_sr_title(room)}**\n"
+        f"👑 المالك: <@{room['owner_id']}>\n"
+        f"⏱️ عاشت: {dur // 60} دقيقة و{dur % 60} ثانية\n"
+        f"🔥 الذروة: {room['peak']} عضو\n"
+        f"السبب: {reason}", 0x95A5A6)
+
+
+async def sr_update_card(room: dict, force: bool = False):
+    """تحديث الكارت الحي — مع debounce عشان موجة الانضمامات ما تضغطش الرسايل."""
+    key = (room["guild_id"], room["category_id"])
+    now = time.time()
+    if not force and now - SR_CARD_DEBOUNCE.get(key, 0) < 2:
+        if not SR_PENDING.get(key):
+            SR_PENDING[key] = True
+
+            async def _later():
+                await asyncio.sleep(3)
+                if SR_PENDING.get(key):
+                    SR_PENDING[key] = False
+                    fresh = _sr_row(room["category_id"])
+                    if fresh:
+                        await sr_update_card(fresh, force=True)
+
+            asyncio.create_task(_later())
+        return
+    SR_CARD_DEBOUNCE[key] = now
+    guild = bot.get_guild(room["guild_id"])
+    if guild is None or not room["card_id"]:
+        return
+    chat = guild.get_channel(room["chat_id"])
+    if not isinstance(chat, discord.TextChannel):
+        return
+    try:
+        msg = await chat.fetch_message(room["card_id"])
+    except Exception:
+        return
+    try:
+        await msg.edit(embed=_sr_card_embed(room))
+    except Exception:
+        pass
+
+
+async def _sr_transfer(guild: discord.Guild, room: dict,
+                       new_owner: discord.Member):
+    """نقل الملكية: صلاحيات + قاعدة بيانات + كارت + إعلان."""
+    cat = guild.get_channel(room["category_id"])
+    old_id = room["owner_id"]
+    if isinstance(cat, discord.CategoryChannel):
+        try:
+            ows = {k: v for k, v in cat.overwrites.items()
+                   if not (isinstance(k, discord.Member) and k.id == old_id)}
+            ows[new_owner] = _sr_owner_overwrite()
+            await cat.edit(overwrites=ows, reason="نقل ملكية الروم")
+        except Exception:
+            pass
+    room["owner_id"] = new_owner.id
+    _sr_save(room)
+    SR_OWNER_GONE.discard(room["category_id"])
+    await sr_update_card(room, force=True)
+    chat = guild.get_channel(room["chat_id"])
+    if chat:
+        try:
+            await chat.send(f"👑 {new_owner.mention} بقى **مالك الروم** | "
+                            f"new room owner!")
+        except Exception:
+            pass
+
+def _sr_wizard_embed() -> discord.Embed:
+    return discord.Embed(
+        title="🧞 مصنع الروومات | Room Wizard",
+        description=(
+            "اختار **نوع الروم** من القائمة تحت:\n"
+            "• 🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
+            "بحد السكواد الصح + إعلان تلقائي يجمع اللاعبين\n"
+            "• 💬 **هنج-أوت** — روم دردشة وصوت لأي تجمع\n"
+            "• 🎬 **سينما** — مشاهدة جماعية مع بعض\n"
+            "⏳ بعد الإنشاء الروم بتتحذف لوحدها لما الفويس يفضى.\n"
+            "───────────────\n"
+            "**EN:** pick a type — game rooms get a full squad setup "
+            "with an auto LFG shoutout. Rooms auto-delete when empty."),
+        color=0x9B59B6)
+
+
+def _sr_game_embed() -> discord.Embed:
+    return discord.Embed(
+        title="🎮 هتلعب إيه؟ | Pick your game",
+        description=(
+            "الروم بتتعمل باسم اللعبة وأيقونتها، وحد السكواد الصح "
+            "للعبة بيتحدد تلقائيًا.\n"
+            "لعبة مش موجودة؟ اختار **🎲 Other**.\n"
+            "*The room takes the game's name & icon with the right "
+            "squad size — pick 🎲 Other for anything else.*"),
+        color=0x9B59B6)
+
+
+class SmartRoomCreateView(_SafeView):
+    """اللوحة الثابتة في روم «اعمل رومك» — زر واحد يفتح المعالج."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎮 إنشاء روم | Create Room",
+                       style=discord.ButtonStyle.success, custom_id="sr_new")
+    async def open_wizard(self, interaction: discord.Interaction,
+                          button: discord.ui.Button):
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            return await interaction.response.send_message(
+                "للسيرفرات فقط.", ephemeral=True)
+        v_role = get_role(interaction.guild, C.VERIFIED_ROLE)
+        if v_role is None:
+            return await interaction.response.send_message(
+                "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
+        if v_role not in member.roles:
+            return await interaction.response.send_message(
+                "⚠️ فعّل عضويتك الأول من روم التفعيل.", ephemeral=True)
+        n_own = _db.execute(
+            "SELECT COUNT(*) FROM smart_rooms WHERE guild_id=? AND owner_id=?",
+            (interaction.guild_id, member.id)).fetchone()[0]
+        if n_own >= C.SMART_MAX_PER_OWNER:
+            return await interaction.response.send_message(
+                "🎮 عندك روم شغالة أصلًا — استخدمها أو افتحها بـ `/myroom` "
+                "وامسحها الأول.", ephemeral=True)
+        await interaction.response.send_message(embed=_sr_wizard_embed(),
+                                                view=SmartWizardView(),
+                                                ephemeral=True)
+
+
+class SmartWizardView(_SafeView):
+    """معالج الإنشاء: نوع → (لعبة) → إنشاء فوري + لوحة تحكم."""
+    def __init__(self):
+        super().__init__(timeout=180)
+        self._add_type_select()
+
+    def _add_type_select(self):
+        sel = discord.ui.Select(
+            placeholder="١) نوع الروم؟ | Room type",
+            options=[
+                discord.SelectOption(label="🎮 روم لعب | Game Room",
+                                     value="game",
+                                     description="شات + فويسين باسم لعبتك + إعلان LFG"),
+                discord.SelectOption(label="💬 هنج-أوت | Hangout",
+                                     value="hangout",
+                                     description="روم دردشة وصوت عامة"),
+                discord.SelectOption(label="🎬 سينما | Cinema",
+                                     value="cinema",
+                                     description="مشاهدة جماعية مع بعض"),
+            ], custom_id="srw_type")
+        sel.callback = self._pick_type
+        self.add_item(sel)
+
+    def _add_game_select(self):
+        opts = []
+        for e, gn in C.GAMES:
+            cap = C.SMART_GAME_SQUADS.get(gn, 0)
+            opts.append(discord.SelectOption(
+                label=f"{e} {gn}", value=f"{e}|{gn}",
+                description=(f"حد السكواد: {cap}" if cap else "بلا حدود")))
+        opts.append(discord.SelectOption(
+            label="🎲 لعبة تانية | Other", value="other|Other",
+            description="روم عامة لأي لعبة مش في القايمة"))
+        sel = discord.ui.Select(placeholder="٢) هتلعب إيه؟ | Pick your game",
+                                options=opts, custom_id="srw_game")
+        sel.callback = self._pick_game
+        self.add_item(sel)
+
+    def _clear_selects(self):
+        for item in list(self.children):
+            if isinstance(item, discord.ui.Select):
+                self.remove_item(item)
+
+    async def _pick_type(self, interaction: discord.Interaction):
+        kind = (interaction.data or {}).get("values", ["game"])[0]
+        if kind == "game":
+            self._clear_selects()
+            self._add_game_select()
+            await interaction.response.edit_message(embed=_sr_game_embed(),
+                                                    view=self)
+        else:
+            await self._finish(interaction, kind, None)
+
+    async def _pick_game(self, interaction: discord.Interaction):
+        raw = (interaction.data or {}).get("values", ["other|Other"])[0]
+        e, gn = raw.split("|", 1)
+        await self._finish(interaction, "game", (e, gn))
+
+    async def _finish(self, interaction: discord.Interaction,
+                      kind: str, game_tuple):
+        await interaction.response.edit_message(
+            embed=discord.Embed(title="⏳ بيجهز الروم… | Building your room…",
+                                color=0x9B59B6),
+            view=None)
+        room, err = await create_smart_room(interaction.guild,
+                                            interaction.user, kind,
+                                            game_tuple)
+        if room is None:
+            await interaction.followup.send(f"❌ {err}", ephemeral=True)
+            self.stop()
+            return
+        guild = interaction.guild
+        parts = []
+        chat = guild.get_channel(room["chat_id"])
+        if chat:
+            parts.append(f"💬 {chat.mention}")
+        for vid in room["voice_ids"]:
+            vc = guild.get_channel(vid)
+            if vc:
+                parts.append(f"🔊 {vc.name}")
+        limit_txt = "بلا حدود" if not room["limit_n"] \
+            else f"{room['limit_n']} لكل فويس"
+        e = discord.Embed(
+            title=f"✅ اتعملت روم «{_sr_title(room)}» | Room created",
+            description=(
+                "\n".join(parts) +
+                f"\n👥 الحد: {limit_txt}\n\n"
+                "🎛️ **لوحة التحكم تحت** — قفل • اسم • حد • طرد • تسليم • حذف\n"
+                "⏳ أول ما الفويس يفضى الروم تتحذف لوحدها."),
+            color=_sr_color(room))
+        await interaction.followup.send(
+            embed=e, view=SmartOwnerPanelView(room["category_id"]),
+            ephemeral=True)
+        self.stop()
+
+
+class SmartCardView(_SafeView):
+    """كارت الروم الحي — stateless: الروم بتتقرا من قاعدة البيانات
+    حسب روم الشات اللي الزر فيها، فبيشتغل بعد أي restart."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎛️ التحكم | Controls", custom_id="sr_ctl",
+                       style=discord.ButtonStyle.primary)
+    async def controls(self, interaction: discord.Interaction,
+                       button: discord.ui.Button):
+        room = _sr_by_chat(interaction.channel_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم دي اتقفلت.", ephemeral=True)
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ لوحة التحكم لصاحب الروم بس | Owner only.", ephemeral=True)
+        await interaction.response.send_message(
+            embed=_sr_panel_embed(room),
+            view=SmartOwnerPanelView(room["category_id"]), ephemeral=True)
+
+    @discord.ui.button(label="👑 استلام الملكية | Claim", custom_id="sr_claim",
+                       style=discord.ButtonStyle.success)
+    async def claim(self, interaction: discord.Interaction,
+                    button: discord.ui.Button):
+        room = _sr_by_chat(interaction.channel_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم دي اتقفلت.", ephemeral=True)
+        member = interaction.user
+        if not isinstance(member, discord.Member) or not member.voice or \
+                member.voice.channel.id not in room["voice_ids"]:
+            return await interaction.response.send_message(
+                "❌ لازم تكون جوه فويس الروم الأول.", ephemeral=True)
+        if member.id == room["owner_id"]:
+            return await interaction.response.send_message(
+                "👑 أنت المالك أصلًا!", ephemeral=True)
+        old = interaction.guild.get_member(room["owner_id"])
+        if old and old.voice and old.voice.channel.id in room["voice_ids"]:
+            return await interaction.response.send_message(
+                "❌ المالك لسه موجود في الفويس.", ephemeral=True)
+        await _sr_transfer(interaction.guild, room, member)
+        await interaction.response.send_message(
+            f"👑 {member.mention} استلم ملكية الروم — مبروك!",
+            ephemeral=True)
+
+
+class SmartOwnerPanelView(_SafeView):
+    """لوحة المالك — ephemeral بسياق الروم (cat_id)، بتشتغل من أي مكان."""
+    def __init__(self, cat_id: int):
+        super().__init__(timeout=600)
+        self.cat_id = cat_id
+
+    async def _room(self, interaction: discord.Interaction):
+        room = _sr_row(self.cat_id)
+        if room is None:
+            await interaction.response.send_message(
+                "❌ الروم اتقفلت.", ephemeral=True)
+            return None
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            await interaction.response.send_message(
+                "❌ لصاحب الروم فقط.", ephemeral=True)
+            return None
+        return room
+
+    @discord.ui.button(label="🔒 قفل/فتح | Lock", custom_id="sro_lock", row=0,
+                       style=discord.ButtonStyle.secondary)
+    async def lock(self, interaction: discord.Interaction,
+                   button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        guild = interaction.guild
+        v_role = get_role(guild, C.VERIFIED_ROLE)
+        new_locked = not room["locked"]
+        for vc in _sr_voices(room):
+            try:
+                if new_locked and v_role:
+                    await vc.set_permissions(v_role, connect=False,
+                                             reason="قفل روم ذكية")
+                elif v_role:
+                    await vc.set_permissions(v_role, overwrite=None,
+                                             reason="فتح روم ذكية")
+            except Exception:
+                pass
+        room["locked"] = new_locked
+        _sr_save(room)
+        await interaction.response.send_message(
+            "🔒 اتقفل الروم — محدش جديد يقدر يدخل." if new_locked
+            else "🔓 اتفتحت الروم للجميع.", ephemeral=True)
+
+    @discord.ui.button(label="👥 الحد | Limit", custom_id="sro_limit", row=0,
+                       style=discord.ButtonStyle.secondary)
+    async def limit(self, interaction: discord.Interaction,
+                    button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        await interaction.response.send_message(
+            "👥 اختار الحد الجديد لكل فويس:", ephemeral=True,
+            view=SmartLimitSelectView(room["category_id"]))
+
+    @discord.ui.button(label="✏️ اسم | Rename", custom_id="sro_rename", row=0,
+                       style=discord.ButtonStyle.primary)
+    async def rename(self, interaction: discord.Interaction,
+                     button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        await interaction.response.send_modal(
+            SmartRenameModal(room["category_id"]))
+
+    @discord.ui.button(label="🚫 طرد | Kick", custom_id="sro_kick", row=0,
+                       style=discord.ButtonStyle.secondary)
+    async def kick(self, interaction: discord.Interaction,
+                   button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        await interaction.response.send_message(
+            "🚫 اختار العضو اللي هيتطرد من الروم:", ephemeral=True,
+            view=SmartKickSelectView(room["category_id"]))
+
+    @discord.ui.button(label="👑 تسليم | Transfer", custom_id="sro_transfer",
+                       style=discord.ButtonStyle.success, row=1)
+    async def transfer(self, interaction: discord.Interaction,
+                       button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        await interaction.response.send_message(
+            "👑 اختار العضو اللي هيبقى المالك:", ephemeral=True,
+            view=SmartTransferSelectView(room["category_id"]))
+
+    @discord.ui.button(label="🗑️ حذف | Delete", custom_id="sro_delete",
+                       style=discord.ButtonStyle.danger, row=1)
+    async def delete(self, interaction: discord.Interaction,
+                     button: discord.ui.Button):
+        room = await self._room(interaction)
+        if room is None:
+            return
+        await interaction.response.defer(ephemeral=True)
+        await delete_smart_room(
+            room, reason=f"حذف يدوي بواسطة {interaction.user.display_name}")
+        await interaction.followup.send(
+            "🗑️ اتمسحت الروم وكل روماتها.", ephemeral=True)
+        self.stop()
+
+
+class SmartLimitSelectView(_SafeView):
+    def __init__(self, cat_id: int):
+        super().__init__(timeout=60)
+        self.cat_id = cat_id
+        opts = [discord.SelectOption(label=str(n), value=str(n), emoji="👥")
+                for n in (2, 3, 4, 5, 6, 8, 10)]
+        opts.append(discord.SelectOption(label="بلا حدود | Unlimited",
+                                         value="0", emoji="♾️"))
+        sel = discord.ui.Select(placeholder="الحد الجديد", options=opts,
+                                custom_id="srl_limit")
+        sel.callback = self._pick
+        self.add_item(sel)
+
+    async def _pick(self, interaction: discord.Interaction):
+        room = _sr_row(self.cat_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم اتقفلت.", ephemeral=True)
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        n = int((interaction.data or {}).get("values", ["0"])[0])
+        for vc in _sr_voices(room):
+            try:
+                await vc.edit(user_limit=n or None, reason="حد روم ذكية")
+            except Exception:
+                pass
+        room["limit_n"] = n
+        _sr_save(room)
+        await interaction.response.send_message(
+            f"👥 الحد بقى {n or 'بلا حدود'} لكل فويس.", ephemeral=True)
+        self.stop()
+
+
+class SmartKickSelectView(_SafeView):
+    def __init__(self, cat_id: int):
+        super().__init__(timeout=60)
+        self.cat_id = cat_id
+        usel = discord.ui.UserSelect(placeholder="🚫 العضو المطرود",
+                                     custom_id="srk_user")
+        usel.callback = self._pick
+        self.add_item(usel)
+
+    async def _pick(self, interaction: discord.Interaction):
+        room = _sr_row(self.cat_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم اتقفلت.", ephemeral=True)
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        uid = int((interaction.data or {}).get("values", ["0"])[0])
+        if uid == room["owner_id"]:
+            return await interaction.response.send_message(
+                "❌ ده المالك نفسه!", ephemeral=True)
+        member = interaction.guild.get_member(uid)
+        if member is None:
+            return await interaction.response.send_message(
+                "❌ مش موجود في السيرفر.", ephemeral=True)
+        if _is_exempt(interaction.guild, member) or staff_level(member) >= 2:
+            return await interaction.response.send_message(
+                "❌ ممنوع طرد أحد أعضاء الإدارة.", ephemeral=True)
+        cat = interaction.guild.get_channel(room["category_id"])
+        try:
+            # فصل الصوت فقط لو العضو فعلًا جوه فويس الروم دي (منع فصل أي حد في روم تانية)
+            if member.voice and member.voice.channel and \
+                    member.voice.channel.id in room["voice_ids"]:
+                await member.move_to(None, reason="طرد من روم ذكية")
+        except Exception:
+            pass
+        try:
+            if isinstance(cat, discord.CategoryChannel):
+                await cat.set_permissions(member, view_channel=False,
+                                          reason="طرد من روم ذكية")
+        except Exception:
+            pass
+        await interaction.response.send_message(
+            f"🚫 {member.display_name} اتطرد من الروم.", ephemeral=True)
+        self.stop()
+
+
+class SmartTransferSelectView(_SafeView):
+    def __init__(self, cat_id: int):
+        super().__init__(timeout=60)
+        self.cat_id = cat_id
+        usel = discord.ui.UserSelect(placeholder="👑 المالك الجديد",
+                                     custom_id="srt_user")
+        usel.callback = self._pick
+        self.add_item(usel)
+
+    async def _pick(self, interaction: discord.Interaction):
+        room = _sr_row(self.cat_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم اتقفلت.", ephemeral=True)
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        uid = int((interaction.data or {}).get("values", ["0"])[0])
+        member = interaction.guild.get_member(uid)
+        if member is None or member.bot:
+            return await interaction.response.send_message(
+                "❌ اختار عضو حقيقي.", ephemeral=True)
+        if uid == room["owner_id"]:
+            return await interaction.response.send_message(
+                "👑 ده المالك أصلًا.", ephemeral=True)
+        await _sr_transfer(interaction.guild, room, member)
+        await interaction.response.send_message(
+            f"👑 الملكية اتسلمت لـ {member.display_name}.", ephemeral=True)
+        self.stop()
+
+
+class SmartRenameModal(_SafeModal, title="✏️ اسم الروم الجديد"):
+    new_name = discord.ui.TextInput(label="الاسم (للتصنيف والفويسين)",
+                                    max_length=30)
+
+    def __init__(self, cat_id: int):
+        super().__init__()
+        self.cat_id = cat_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        room = _sr_row(self.cat_id)
+        if room is None:
+            return await interaction.response.send_message(
+                "❌ الروم اتقفلت.", ephemeral=True)
+        if interaction.user.id != room["owner_id"] and \
+                staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+        value = str(self.new_name.value).strip()
+        if not value:
+            return await interaction.response.send_message(
+                "❌ الاسم فاضي.", ephemeral=True)
+        guild = interaction.guild
+        cat = guild.get_channel(room["category_id"])
+        if isinstance(cat, discord.CategoryChannel):
+            try:
+                prefix = cat.name.split("│", 1)[0] if "│" in cat.name else "⏳"
+                await cat.edit(name=f"{prefix}│{value} ⏳",
+                               reason="تسمية روم ذكية")
+            except Exception:
+                pass
+        for i, vid in enumerate(room["voice_ids"], start=1):
+            vc = guild.get_channel(vid)
+            if vc:
+                try:
+                    await vc.edit(name=f"🔊・{value} {i}",
+                                  reason="تسمية روم ذكية")
+                except Exception:
+                    pass
+        room["game"] = value
+        _sr_save(room)
+        await sr_update_card(room, force=True)
+        await interaction.response.send_message(
+            f"✅ الروم اتسمّت «{value}».", ephemeral=True)
+
+
+async def smart_owner_left_guild(member: discord.Member):
+    """صاحب روم ساب السيرفر — تحديث الكارت + فتح باب الاستلام."""
+    rows = _db.execute(
+        "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=?",
+        (member.guild.id, member.id)).fetchall()
+    for (cat_id,) in rows:
+        room = _sr_row(cat_id)
+        if room is None:
+            continue
+        await sr_update_card(room, force=True)
+        if _sr_in_voice(room):
+            cid = room["category_id"]
+            if cid not in SR_OWNER_GONE:
+                SR_OWNER_GONE.add(cid)
+                chat = member.guild.get_channel(room["chat_id"])
+                if chat:
+                    try:
+                        await chat.send(
+                            "👑 **صاحب الروم ساب السيرفر!**\n"
+                            "اللي عايز ياخدها يدوس زر **👑 استلام الملكية** "
+                            "في كارت الروم فوق.\n"
+                            "*Owner left — press **Claim** on the room card.*")
+                    except Exception:
+                        pass
+
+
+async def smart_voice_track(member: discord.Member, before, after):
+    """🧠 التتبع الذكي: كارت حي + ذروة + إشعار استلام + حذف فوري عند الفراغ."""
+    guild = member.guild
+    if guild is None:
+        return
+    left_room = _sr_by_voice(before.channel.id) if before.channel else None
+    right_room = _sr_by_voice(after.channel.id) if after.channel else None
+    same = (left_room is not None and right_room is not None and
+            left_room["category_id"] == right_room["category_id"])
+    # انضمام داخل الروم
+    if right_room:
+        SR_JOINED.add(right_room["category_id"])
+        humans = _sr_in_voice(right_room)
+        if len(humans) > right_room["peak"]:
+            right_room["peak"] = len(humans)
+            _sr_save(right_room)
+        if right_room["owner_id"] == member.id:
+            SR_OWNER_GONE.discard(right_room["category_id"])
+        await sr_update_card(right_room)
+    # خروج من الروم (مش انتقال بين فويسين ليها)
+    if left_room and not same:
+        await sr_update_card(left_room)
+        if left_room["owner_id"] == member.id and _sr_in_voice(left_room):
+            cid = left_room["category_id"]
+            if cid not in SR_OWNER_GONE:
+                SR_OWNER_GONE.add(cid)
+                chat = guild.get_channel(left_room["chat_id"])
+                if chat:
+                    try:
+                        await chat.send(
+                            "👑 **المالك مشي والروم لسه فيها ناس!**\n"
+                            "اللي عايز الملكية يدوس زر **👑 استلام الملكية** "
+                            "في كارت الروم فوق.\n"
+                            "*Owner left — press **Claim** on the room card.*")
+                    except Exception:
+                        pass
+        # الحذف الفوري عند الفراغ — بجدولة قصيرة بدل انتظار الدورة
+        if not _sr_in_voice(left_room):
+            asyncio.create_task(_sr_sweep_empty(left_room["category_id"]))
+
+
+async def _sr_sweep_empty(cat_id: int):
+    await asyncio.sleep(max(1, C.SMART_EMPTY_GRACE))
+    room = _sr_row(cat_id)
+    if room is None or _sr_in_voice(room):
+        return
+    await delete_smart_room(room, reason="الفويس فضى — حذف تلقائي")
+
+
+@tasks.loop(seconds=15)
+async def smart_room_cleanup():
+    """⏳ شبكة الأمان الدورية: روم فاضية = حذف فوري."""
+    now = time.time()
+    rows = _db.execute("SELECT category_id FROM smart_rooms").fetchall()
+    for (cat_id,) in rows:
+        room = _sr_row(cat_id)
+        if room is None:
+            continue
+        if _sr_in_voice(room):
+            continue
+        age = now - room["created_at"]
+        if room["category_id"] in SR_JOINED:
+            # كانت شغالة — بتموت أول ما تفضى (بعد مهلة الأمان القصيرة)
+            if age >= C.SMART_EMPTY_GRACE:
+                await delete_smart_room(room,
+                                        reason="الفويس فضى — حذف تلقائي")
+        elif age >= C.SMART_MIN_LIFE:
+            # محدش دخلها خالص — بتتحذف عشان مفيش رومات مهجورة
+            await delete_smart_room(room,
+                                    reason="محدش دخلها — حذف تلقائي")
+
+
+@smart_room_cleanup.before_loop
+async def _before_smart_cleanup():
+    await bot.wait_until_ready()
+
+
+async def smart_reconcile(guild: discord.Guild):
+    """إصلاح ذاتي بعد أي restart: تنظيف اليتيمة + حذف الفاضي + تحديث الكارت."""
+    rows = _db.execute("SELECT category_id FROM smart_rooms WHERE guild_id=?",
+                       (guild.id,)).fetchall()
+    for (cat_id,) in rows:
+        room = _sr_row(cat_id)
+        if room is None:
+            continue
+        voices = _sr_voices(room)
+        chat = guild.get_channel(room["chat_id"])
+        cat = guild.get_channel(room["category_id"])
+        if cat is None or not voices or \
+                not isinstance(chat, discord.TextChannel):
+            for ch in voices:
+                try:
+                    await ch.delete(reason="تنظيف روم ذكية يتيمة")
+                except Exception:
+                    pass
+            if isinstance(chat, discord.TextChannel):
+                try:
+                    await chat.delete(reason="تنظيف روم ذكية يتيمة")
+                except Exception:
+                    pass
+            if isinstance(cat, discord.CategoryChannel):
+                try:
+                    await cat.delete(reason="تنظيف روم ذكية يتيمة")
+                except Exception:
+                    pass
+            _sr_delete(cat_id)
+            continue
+        if not _sr_in_voice(room):
+            await delete_smart_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
+        else:
+            await sr_update_card(room, force=True)
+
+
+# ══════════════════════ التذاكر ══════════════════════
+async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
+    guild = interaction.guild
+    member = interaction.user
+    if guild is None or not isinstance(member, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
+    if cat is None and hasattr(C, "CAT_TICKETS"):
+        cat = discord.utils.get(guild.categories, name=getattr(C, "CAT_TICKETS"))
+    if cat is None:
+        return await interaction.response.send_message(
+            "⚠️ متجهزش — شغّل `/setup`", ephemeral=True)
+    # تذكرة مفتوحة بالفعل؟
+    for ch in cat.text_channels:
+        if ch.topic and ch.topic.startswith("ticket|") and \
+                ch.topic.split("|")[1] == str(member.id):
+            return await interaction.response.send_message(
+                f"📍 عندك تذكرة مفتوحة بالفعل: {ch.mention}", ephemeral=True)
+    overwrites = {
+        guild.default_role: ov(view_channel=False),
+        guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
+        member: ov(view_channel=True, send_messages=True, read_message_history=True),
+        **staff_ows(guild),
+    }
+    prefix = {"support": "دعم", "streamer": "ستريمر", "princess": "أميرات",
+              "appeal": "استئناف"}[kind_key]
+    try:
+        ch = await cat.create_text_channel(
+            f"{prefix}-{member.display_name}"[:100],
+            overwrites=overwrites,
+            topic=f"ticket|{member.id}|{kind_key}",
+            reason=f"تذكرة {kind_key}")
+    except Exception as e:
+        return await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+    intro_map = {
+        "support": "اكتب مشكلتك بالتفصيل — فريق الدعم معاك قريبًا.\nDescribe your issue — support will reply soon.",
+        "streamer": "اضغط زر القبول بعد مراجعة طلبك — وسيتم إنشاء قسمك تلقائيًا.\nStaff: press Approve to auto-create your hub.",
+        "princess": "ابعتي رسالة قصيرة عن نفسك — والفريق هيراجع طلبك.\nSay a bit about yourself — staff will review.",
+        "appeal": "فريق الإدارة هيراجع حالك بإنصاف — اكتب بصراحة والقرار هيوصلك هنا.\nStaff will review your case fairly — write honestly, the decision comes here.",
+    }
+    e = discord.Embed(title=f"{kind_label} | Ticket",
+                      description=f"{member.mention}\n\n{intro_map.get(kind_key, '')}"
+                                  + (f"\n\n📋 **طلبك:**\n{intro}" if intro else ""),
+                      color=0x95A5A6, timestamp=discord.utils.utcnow())
+    e.set_footer(text=f"ticket:{kind_key} • اضغط 🔒 للإغلاق + حفظ transcript")
+    view = StreamerTicketCloseView() if kind_key == "streamer" else TicketCloseView()
+    await ch.send(embed=e, view=view)
+    await interaction.response.send_message(f"✅ تذكرتك جاهزة: {ch.mention}",
+                                            ephemeral=True)
+# ══════════════════════ الخبرة (شات + فويس) ══════════════════════
+XP_COOLDOWN = {}   # (guild, user) -> ts
+VOICE_XP = {}      # (guild, user) -> ts
+CHAT_XP_COOLDOWN = C.CHAT_XP_COOLDOWN
+
+
+def db_add_xp(guild_id, user_id, amount) -> tuple:
+    """يضيف خبرة (إجمالي + شهرية) ويرجع (xp_القديم, xp_الجديد)."""
+    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                      (guild_id, user_id)).fetchone()
+    old = row[0] if row else 0
+    new = old + amount
+    _db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?) "
+                "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp=excluded.xp",
+                (guild_id, user_id, new))
+    month = C.now_cairo().strftime("%Y-%m")
+    _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
+                "ON CONFLICT(guild_id, user_id, month) "
+                "DO UPDATE SET xp = xp_month.xp + excluded.xp",
+                (guild_id, user_id, month, amount))
+    _db.commit()
+    return old, new
+
+
+async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]:
+    """الرتب التلقائية التراكمية: Active 5+ / Brother 15+ / Legend 30+."""
+    granted = []
+    for min_lvl, role_name in reversed(C.LEVEL_ROLE_RULES):
+        if new_level >= min_lvl:
+            r = get_role(member.guild, role_name)
+            if r and r not in member.roles:
+                try:
+                    await member.add_roles(r, reason=f"مستوى {new_level}")
+                    granted.append(role_name)
+                except Exception:
+                    pass
+    return granted
+
+
+def _levelup_target(guild, fallback):
+    """روم الترقيات لو موجود — وإلا الروم الحالي."""
+    ch = discord.utils.get(getattr(guild, "text_channels", []) or [],
+                           name=C.CH_LEVELUP)
+    return ch if isinstance(ch, discord.TextChannel) else fallback
+
+
+async def give_chat_xp(message: discord.Message, member: discord.Member):
+    now = time.time()
+    key = (message.guild.id, member.id)
+    last = XP_COOLDOWN.get(key, 0)
+    if now - last < CHAT_XP_COOLDOWN:
+        return
+    XP_COOLDOWN[key] = now
+    amount = random.randint(C.XP_MIN, C.XP_MAX)
+    old, new = db_add_xp(message.guild.id, member.id, amount)
+    old_lvl, new_lvl = level_of(old), level_of(new)
+    if new_lvl > old_lvl:
+        target = _levelup_target(message.guild, message.channel)
+        try:
+            await target.send(
+                f"🎉 **{member.mention} وصل للمستوى {new_lvl}!**\n"
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"شوية كمان والمستوى **{new_lvl + 1}** في انتظارك — كمّل ⚡")
+        except Exception:
+            pass
+        granted = await grant_level_roles(member, new_lvl)
+        if granted:
+            try:
+                await target.send(f"🎁 واخد رتبة **{granted[0]}**!", delete_after=15)
+            except Exception:
+                pass
+
+
+@tasks.loop(seconds=C.VOICE_XP_INTERVAL)
+async def voice_xp_task():
+    """نقاط الفويس: شخصين فأكثر + بدون Deaf + بدون AFK → خبرة كل دقيقة."""
+    now = time.time()
+    for guild in list(bot.guilds):
+        for vc in guild.voice_channels:
+            if vc.name in (C.CH_AFK, C.CH_TEMP_VOICE) or vc == guild.afk_channel:
+                continue
+            eligible = []
+            for m in vc.members:
+                if m.bot:
+                    continue
+                st = m.voice
+                if st is None or st.deaf or st.self_deaf or st.afk:
+                    continue
+                eligible.append(m)
+            if len(eligible) < 2:
+                continue
+            for m in eligible:
+                key = (guild.id, m.id)
+                if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
+                    continue
+                VOICE_XP[key] = now
+                amount = random.randint(C.XP_MIN, C.XP_MAX)
+                old, new = db_add_xp(guild.id, m.id, amount)
+                if level_of(new) > level_of(old):
+                    await grant_level_roles(m, level_of(new))
+
+
+@voice_xp_task.before_loop
+async def _before_vxp():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ أنظمة التنشيط ══════════════════════
+# كسر الجليد • مكافأة يومية • LFG تفاعلي • بطولات مصغرة
+# تقييم البائعين • بلاغ سري • تصويت يومي — كلها بدون أي شبه قمار
+
+
+# ── 1) روم كسر الجليد: مكافأة XP مرة واحدة لأول تعريف حقيقي ──
+async def handle_intro_xp(message: discord.Message, member: discord.Member):
+    """أول رسالة تعريف حقيقية في روم التعارف = +XP مرة واحدة بس."""
+    if message.channel.name != C.CH_INTRO:
+        return
+    content = (message.content or "").strip()
+    if len(content) < 10:          # تعريف حقيقي مش "hi" أو كلمة واحدة
+        return
+    row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
+                      (message.guild.id, member.id)).fetchone()
+    if row:
+        return
+    _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id, created_at) "
+                "VALUES (?,?,?)", (message.guild.id, member.id, time.time()))
+    _db.commit()
+    old, new = db_add_xp(message.guild.id, member.id, C.INTRO_XP_BONUS)
+    try:
+        await message.reply(
+            f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت\n"
+            "───────────────\n"
+            f"Your first intro = **+{C.INTRO_XP_BONUS} XP** bonus!")
+    except Exception:
+        pass
+    await grant_level_roles(member, level_of(new))
+
+
+# ── 2) /daily — مكافأة يومية متصاعدة بالاستمرار ──
+@bot.tree.command(name="daily",
+                  description="مكافأة يومية متصاعدة — كل يوم تشيك والخبرة بتكبر")
+async def daily_cmd(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    now = C.now_cairo()
+    today = now.strftime("%Y-%m-%d")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    next_mid = datetime.combine(now.date() + timedelta(days=1),
+                                datetime.min.time(),
+                                tzinfo=C.BOT_TZ)
+    row = _db.execute("SELECT last_claim, streak, total FROM daily_streak "
+                      "WHERE guild_id=? AND user_id=?",
+                      (interaction.guild.id, interaction.user.id)).fetchone()
+    if row and row[0] == today:
+        e = discord.Embed(
+            title="🎁 المكافأة اليومية — استلمتها النهارده!",
+            description=(f"🔥 ستريكك الحالي: **{row[1]} يوم متواصل**\n"
+                         f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
+                         "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
+            color=0xF1C40F)
+        return await interaction.response.send_message(embed=e, ephemeral=True)
+    streak = (row[1] + 1) if (row and row[0] == yesterday) else 1
+    xp = min(C.DAILY_BASE_XP + (streak - 1) * C.DAILY_STEP_XP, C.DAILY_MAX_XP)
+    old, new = db_add_xp(interaction.guild.id, interaction.user.id, xp)
+    _db.execute(
+        "INSERT INTO daily_streak (guild_id, user_id, last_claim, streak, total) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+        "last_claim=excluded.last_claim, streak=excluded.streak, total=excluded.total",
+        (interaction.guild.id, interaction.user.id, today, streak,
+         (row[2] if row else 0) + xp))
+    _db.commit()
+    await grant_level_roles(interaction.user, level_of(new))
+    keep = f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"
+    e = discord.Embed(
+        title=f"🎁 المكافأة اليومية — يوم {streak} متواصل!",
+        description=(
+            f"✅ واخد **+{xp} XP**\n"
+            f"📈 كل يوم تشيك فيه = +{C.DAILY_STEP_XP} زيادة "
+            f"(بحد أقصى {C.DAILY_MAX_XP})\n"
+            f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
+            f"{keep}\n"
+            "───────────────\n"
+            f"Daily streak: day **{streak}** — come back tomorrow!"),
+        color=0x2ECC71)
+    e.set_thumbnail(url=interaction.user.display_avatar.url)
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+# ── 3) /lfg — بطاقة لعب تفاعلية ──
+class LfgJoinView(_SafeView):
+    """زر الانضمام على بطاقات LFG — stateless: صاحب الطلب من footer الكارت."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🤝 انضم | Join", style=discord.ButtonStyle.success,
+                       custom_id="lfg_join")
+    async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
+        owner_id = 0
+        try:
+            for e in interaction.message.embeds:
+                ft = (e.footer.text or "") if e.footer else ""
+                if ft.startswith("lfg:"):
+                    owner_id = int(ft.split(":")[1])
+        except Exception:
+            pass
+        if not owner_id:
+            return await interaction.response.send_message(
+                "❌ الكارت قديم — اطلب صاحب الطلب يعمل `/lfg` جديد.", ephemeral=True)
+        if interaction.user.id == owner_id:
+            return await interaction.response.send_message(
+                "😂 ده طلبك انت!", ephemeral=True)
+        try:
+            await interaction.user.send(
+                f"🤝 ضغطت انضم في بطاقة LFG — كلّم صاحب الطلب مباشرة: <@{owner_id}>")
+        except Exception:
+            pass
+        owner = interaction.guild.get_member(owner_id) if interaction.guild else None
+        if owner:
+            try:
+                await owner.send(
+                    f"🎮 {interaction.user.mention} عايز ينضم لطلبك في LFG!\n"
+                    f"كلّموه وابدأوا — وعايزين سكواد كامل؟ اعملوا روم ذكية من "
+                    f"`{C.CH_SMART_ROOM}`.")
+            except Exception:
+                pass
+        await interaction.response.send_message(
+            f"✅ اتوصل الإشعار لصاحب الطلب <@{owner_id}> — كلمه وابدأوا!",
+            ephemeral=True)
+
+
+class LfgBuildView(_SafeView):
+    """بانى بطاقة LFG: لعبة + رانك + عدد — ephemeral لصاحب الطلب."""
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.game = None
+        self.rank = None
+        self.size = None
+
+    @discord.ui.select(placeholder="🎮 اختار اللعبة", custom_id="lfg_game", row=0,
+                       options=[discord.SelectOption(label=n, emoji=e, value=n)
+                                for e, n in C.GAMES])
+    async def pick_game(self, interaction: discord.Interaction,
+                        select: discord.ui.Select):
+        self.game = select.values[0]
+        await interaction.response.defer()
+
+    @discord.ui.select(placeholder="📊 الرانك المطلوب", custom_id="lfg_rank", row=1,
+                       options=[discord.SelectOption(label=nm, emoji=e, value=nm)
+                                for e, nm in C.LFG_RANKS])
+    async def pick_rank(self, interaction: discord.Interaction,
+                        select: discord.ui.Select):
+        self.rank = select.values[0]
+        await interaction.response.defer()
+
+    @discord.ui.select(placeholder="👥 العدد المطلوب", custom_id="lfg_size", row=2,
+                       options=[discord.SelectOption(label=str(n), value=str(n),
+                                                     emoji="👥")
+                                for n in (2, 3, 4, 5, 8, 10)])
+    async def pick_size(self, interaction: discord.Interaction,
+                        select: discord.ui.Select):
+        self.size = select.values[0]
+        await interaction.response.defer()
+
+    @discord.ui.button(label="🚀 نشر البطاقة في ساحة الألعاب | Publish",
+                       style=discord.ButtonStyle.primary, custom_id="lfg_publish",
+                       row=3)
+    async def publish(self, interaction: discord.Interaction,
+                      button: discord.ui.Button):
+        if not (self.game and self.rank and self.size):
+            return await interaction.response.send_message(
+                "اختار اللعبة والرانك والعدد الأول.", ephemeral=True)
+        ch = discord.utils.get(interaction.guild.text_channels,
+                               name=C.GAM_LFG) or interaction.channel
+        e = discord.Embed(title="🤝 محتاج فريق | Looking for group",
+                          color=0x3498DB, timestamp=discord.utils.utcnow())
+        e.add_field(name="🎮 اللعبة", value=self.game, inline=True)
+        e.add_field(name="📊 الرانك", value=self.rank, inline=True)
+        e.add_field(name="👥 العدد المطلوب", value=str(self.size), inline=True)
+        e.add_field(name="🙋 صاحب الطلب", value=interaction.user.mention, inline=True)
+        e.set_footer(text=f"lfg:{interaction.user.id}")
+        try:
+            await ch.send(embed=e, view=LfgJoinView())
+        except Exception as err:
+            return await interaction.response.send_message(
+                f"❌ مقدرتش أنشر: {err}", ephemeral=True)
+        await interaction.response.send_message(
+            f"✅ نشرت طلبك في {ch.mention} — اللي مهتم هيدوس انضم.",
+            ephemeral=True)
+        self.stop()
+
+
+@bot.tree.command(name="lfg",
+                  description="دور فريقك — بطاقة تفاعلية يجيها ناس ينضموا")
+async def lfg_cmd(interaction: discord.Interaction):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.send_message(
+        "🛠️ جهّز طلبك: اختار اللعبة والرانك والعدد واضغط نشر:",
+        ephemeral=True, view=LfgBuildView())
+
+
+# ── 4) /tournament — بطولات مصغرة بأزرار تسجيل ──
+def _tournament_embed(guild: discord.Guild, t_row, mains, backups):
+    """كارت البطولة — t_row من جدول tournaments، mains/backups = أعضاء."""
+    title, game, size, starts_at = t_row[1], t_row[2], t_row[3], t_row[4]
+    e = discord.Embed(title=f"🏆 {title}",
+                      color=0xE67E22, timestamp=discord.utils.utcnow())
+    e.description = (
+        "سجّل نفسك بأزرار التسجيل تحت — الأساسي الأول والاحتياطي يدخل لو مكان فتح.\n"
+        "اضغط الزر تاني = إلغاء التسجيل.\n"
+        "───────────────\n"
+        "Sign up with the buttons — press again to cancel.")
+    if game:
+        e.add_field(name="🎮 اللعبة", value=game, inline=True)
+    e.add_field(name="👥 المقاعد", value=f"{len(mains)}/{size}", inline=True)
+    if starts_at:
+        e.add_field(name="🕒 البدء (بتوقيت بلدك)",
+                    value=C.discord_ts_full(starts_at), inline=True)
+    if mains:
+        e.add_field(name="✅ الأساسيون",
+                    value=", ".join(m.mention for m in mains[:20]) or "-", inline=False)
+    if backups:
+        e.add_field(name="🪑 الاحتياطي",
+                    value=", ".join(m.mention for m in backups[:20]), inline=False)
+    e.set_footer(text="ممنوع النصب في البطولات — اللعب النظيف أولاً | Fair play only")
+    return e
+
+
+class TournamentSignupView(_SafeView):
+    """أزرار تسجيل البطولة — stateless: البطولة تتقرا من message_id."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ تسجيل أساسي | Main", style=discord.ButtonStyle.success,
+                       custom_id="tour_main")
+    async def main(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._signup(interaction, 0)
+
+    @discord.ui.button(label="🪑 احتياطي | Backup", style=discord.ButtonStyle.secondary,
+                       custom_id="tour_backup")
+    async def backup(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._signup(interaction, 1)
+
+    async def _signup(self, interaction: discord.Interaction, is_backup: int):
+        row = _db.execute(
+            "SELECT id, title, game, size, starts_at, status FROM tournaments "
+            "WHERE message_id=?", (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message(
+                "❌ البطولة دي مش متسجلة — اكتب `/tournament` تاني.", ephemeral=True)
+        tid, title, game, size, starts_at, status = row
+        if status != "open":
+            return await interaction.response.send_message(
+                "🔒 التسجيل مقفول للبطولة دي.", ephemeral=True)
+        existing = _db.execute(
+            "SELECT backup FROM tournament_entries WHERE tid=? AND user_id=?",
+            (tid, interaction.user.id)).fetchone()
+        if existing:
+            _db.execute("DELETE FROM tournament_entries WHERE tid=? AND user_id=?",
+                        (tid, interaction.user.id))
+            _db.commit()
+            await self._refresh_card(interaction, tid)
+            return await interaction.response.send_message(
+                "➖ اتشيل تسجيلك من البطولة.", ephemeral=True)
+        mains_n = _db.execute(
+            "SELECT COUNT(*) FROM tournament_entries WHERE tid=? AND backup=0",
+            (tid,)).fetchone()[0]
+        if is_backup == 0 and mains_n >= size:
+            return await interaction.response.send_message(
+                f"✋ المقاعد الأساسية مليانة ({mains_n}/{size}) — سجل احتياطي 🪑 "
+                "لو حصل فكان هنبّهك.", ephemeral=True)
+        _db.execute("INSERT INTO tournament_entries (tid, user_id, backup) "
+                    "VALUES (?,?,?)", (tid, interaction.user.id, is_backup))
+        _db.commit()
+        await self._refresh_card(interaction, tid)
+        if is_backup:
+            msg = f"🪑 اتسجلت **احتياطي** في **{title}** — لو مكان فتح هننبهوك."
+        else:
+            msg = (f"✅ اتسجلت **أساسي — مقعد {mains_n + 1}/{size}** "
+                   f"في **{title}**!")
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    async def _refresh_card(self, interaction: discord.Interaction, tid: int):
+        t_row = _db.execute(
+            "SELECT id, title, game, size, starts_at FROM tournaments WHERE id=?",
+            (tid,)).fetchone()
+        if not t_row:
+            return
+        entries = _db.execute(
+            "SELECT user_id, backup FROM tournament_entries WHERE tid=?",
+            (tid,)).fetchall()
+        mains = [interaction.guild.get_member(uid) for uid, bk in entries if not bk]
+        backups = [interaction.guild.get_member(uid) for uid, bk in entries if bk]
+        mains = [m for m in mains if m]
+        backups = [m for m in backups if m]
+        try:
+            e = _tournament_embed(interaction.guild, t_row, mains, backups)
+            await interaction.message.edit(embed=e)
+        except Exception:
+            pass
+
+
+@bot.tree.command(name="tournament",
+                  description="بطولة مصغرة بأزرار تسجيل أساسي واحتياطي")
+@need_level(3)
+@app_commands.describe(title="اسم البطولة", game="اللعبة (اختياري)",
+                       size="عدد مقاعد الأساسيين (2-64)",
+                       hours_after="البدء بعد كام ساعة (اختياري — بيعمل إيفنت ديسكورد)")
+async def tournament_cmd(interaction: discord.Interaction, title: str,
+                         game: str = "", size: int = 8, hours_after: float = 0.0):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    guild = interaction.guild
+    size = max(2, min(int(size), 64))
+    ch = discord.utils.get(guild.text_channels, name=C.CH_TOURNAMENTS) \
+        or interaction.channel
+    starts_at = time.time() + hours_after * 3600 if hours_after > 0 else 0
+    cur = _db.execute(
+        "INSERT INTO tournaments (guild_id, channel_id, title, game, size, starts_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (guild.id, ch.id, title, game, size, starts_at))
+    tid = cur.lastrowid
+    _db.commit()
+    t_row = _db.execute(
+        "SELECT id, title, game, size, starts_at FROM tournaments WHERE id=?",
+        (tid,)).fetchone()
+    e = _tournament_embed(guild, t_row, [], [])
+    event_note = ""
+    if hours_after > 0:
+        try:
+            vt = (C.now_cairo() + timedelta(hours=hours_after)).astimezone(timezone.utc)
+            evt = await guild.create_scheduled_event(
+                name=f"🏆 {title}"[:100], start_time=vt,
+                end_time=vt + timedelta(hours=2),
+                entity_type=discord.EntityType.external,
+                privacy_level=discord.PrivacyLevel.guild_only,
+                location=ch.jump_url,
+                reason="tournament")
+            event_note = (f"\n📅 [إيفنت ديسكورد اتعمل]({evt.url}) — "
+                          f"يبدأ {C.discord_ts_full(vt)}")
+        except Exception as ex:
+            event_note = f"\n⚠️ الإيفنت متعملش: {ex}"
+    if event_note:
+        e.description += event_note
+    m = await ch.send(embed=e, view=TournamentSignupView())
+    _db.execute("UPDATE tournaments SET message_id=?, channel_id=? WHERE id=?",
+                (m.id, ch.id, tid))
+    _db.commit()
+    await interaction.response.send_message(
+        f"✅ بطولة **{title}** اتعلقت في {ch.mention} — الأعضاء يسجلوا بالأزرار.",
+        ephemeral=True)
+
+
+# ── 5) تقييم البائعين بالنجوم (Vouch) ──
+class VouchStarsView(_SafeView):
+    """اختيار عدد النجوم لتقييم البائع — ephemeral قصير."""
+    def __init__(self, service_id: int, seller_id: int):
+        super().__init__(timeout=120)
+        self.service_id = service_id
+        self.seller_id = seller_id
+
+    @discord.ui.select(placeholder="⭐ اختار تقييمك للبائع", custom_id="vouch_stars",
+                       options=[discord.SelectOption(label=f"{n} نجوم", value=str(n),
+                                                     emoji="⭐", description="★" * n)
+                                for n in range(1, 6)])
+    async def pick(self, interaction: discord.Interaction,
+                   select: discord.ui.Select):
+        stars = int(select.values[0])
+        _db.execute(
+            "INSERT INTO vouches (guild_id, service_id, seller_id, buyer_id, stars, "
+            "created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(guild_id, service_id, "
+            "buyer_id) DO UPDATE SET stars=excluded.stars, "
+            "created_at=excluded.created_at",
+            (interaction.guild_id, self.service_id, self.seller_id,
+             interaction.user.id, stars, time.time()))
+        _db.commit()
+        await _update_vouch_footer(interaction.guild, self.service_id)
+        await interaction.response.send_message(
+            f"⭐ سجلت تقييمك {stars}/5 — شكراً لحفظ أمان السوق!",
+            ephemeral=True)
+        self.stop()
+
+
+async def _update_vouch_footer(guild: discord.Guild, service_id: int):
+    """يحدّث كارت الخدمة بمتوسط التقييم — بدون فشل صامت في الظهور."""
+    r = _db.execute("SELECT channel_id, message_id FROM services WHERE id=?",
+                    (service_id,)).fetchone()
+    if not r:
+        return
+    avg_row = _db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                          "WHERE guild_id=? AND service_id=?",
+                          (guild.id, service_id)).fetchone()
+    avg = avg_row[0] if avg_row and avg_row[0] else 0.0
+    n = avg_row[1] if avg_row else 0
+    ch = guild.get_channel(r[0])
+    if ch is None:
+        return
+    try:
+        m = await ch.fetch_message(r[1])
+        e = m.embeds[0] if m.embeds else None
+        if e:
+            stars_txt = f"⭐ {avg:.1f}/5 من {n} تقييم • " if n else "لسه مفيش تقييمات • "
+            e.set_footer(text=stars_txt + "الدفع خارج ديسكورد — خد بالك من النصب")
+            await m.edit(embed=e)
+    except Exception:
+        pass
+
+
+# ── 6) قائمة الإبلاغ السري (Context Menu) ──
+class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة | Report"):
+    reason = discord.ui.TextInput(label="إيه اللي حصل؟ | What happened?",
+                                  style=discord.TextStyle.paragraph, max_length=500)
+
+    def __init__(self, target: discord.Message):
+        super().__init__()
+        self.target = target
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message(
+                "للسيرفرات فقط.", ephemeral=True)
+        ch = await log_channel(guild, C.CH_PUNISH_LOG)
+        if ch is not None:
+            e = discord.Embed(
+                title="🚨 بلاغ سري — رسالة",
+                description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
+                             f"**الروم:** {self.target.channel.mention}\n"
+                             f"**النص:** `{(self.target.content or '<بدون نص>')[:300]}`\n"
+                             f"**سبب البلاغ:** {self.reason.value}\n"
+                             f"[اقفز على الرسالة]({self.target.jump_url})"),
+                color=0xE74C3C, timestamp=discord.utils.utcnow())
+            e.set_footer(text=f"بلاغ من: {interaction.user} | id:{interaction.user.id}")
+            try:
+                await ch.send(embed=e)
+            except Exception:
+                pass
+        await interaction.response.send_message(
+            "🚨 وصل البلاغ للإدارة — هيتعامل معاه بسرية. شكراً لحفظ أمان البيت!",
+            ephemeral=True)
+
+
+@bot.tree.context_menu(name="🚨 إبلاغ الإدارة | Report")
+async def report_message(interaction: discord.Interaction, message: discord.Message):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if message.author.bot:
+        return await interaction.response.send_message(
+            "الرسايل التلقائية بتاعة البوت مش محتاجة بلاغ.", ephemeral=True)
+    await interaction.response.send_modal(ReportModal(message))
+
+
+# ── 7) التصويت اليومي (بول ديسكورد الأصلي بتوقيت مصر — بدون أي شبه قمار) ──
+@tasks.loop(minutes=15)
+async def daily_poll_task():
+    """بيبعت تصويت اليوم مرة واحدة — في الساعة المحددة بتوقيت مصر (Africa/Cairo)."""
+    now = C.now_cairo()
+    if now.hour != C.DAILY_POLL_HOUR:
+        return
+    if not hasattr(discord, "Poll"):
+        return
+    today = now.strftime("%Y-%m-%d")
+    for guild in bot.guilds:
+        try:
+            cfg = get_cfg(guild.id)
+            if cfg.get("last_poll") == today:
+                continue
+            ch = discord.utils.get(guild.text_channels, name=C.CH_CHAT)
+            if ch is None:
+                continue
+            q, answers = C.DAILY_POLLS[
+                int(now.strftime("%Y%m%d")) % len(C.DAILY_POLLS)]
+            poll = discord.Poll(question=q[:300], duration=timedelta(hours=24))
+            for text, emoji in answers[:10]:
+                poll.add_answer(text=text, emoji=emoji)
+            await ch.send(poll=poll)
+            cfg_update(guild.id, lambda d: d.__setitem__("last_poll", today))
+        except Exception as ex:
+            print(f"[daily-poll] {ex}")
+
+
+@daily_poll_task.before_loop
+async def _before_poll():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ أحداث البوت ══════════════════════
+async def _send_server_log(guild, title, desc, color):
+    ch = await log_channel(guild, C.CH_SERVER_LOG)
+    if ch is None:
+        return
+    try:
+        e = discord.Embed(title=title, description=desc, color=color,
+                          timestamp=discord.utils.utcnow())
+        await ch.send(embed=e)
+    except Exception:
+        pass
+
+
+def _attach_image(e: discord.Embed, name: str):
+    p = asset_path(name)
+    if p:
+        e.set_image(url=f"attachment://{name}.gif")
+        return p
+    return None
+
+
+# ══════════════════════ كارت الخبرة (صورة) ══════════════════════
+def _rank_font(size: int, bold: bool = False):
+    """خط Tajawal العربي — مع رجوع آمن لخط آخر."""
+    path = os.path.join(C.ASSETS_DIR, "fonts",
+                        "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf")
+    try:
+        from PIL import ImageFont
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold
+                                      else "DejaVuSans.ttf", size)
+    except Exception:
+        from PIL import ImageFont
+        return ImageFont.load_default()
+
+
+async def make_rank_card(member: discord.Member, xp: int, level: int,
+                         rank_num: int, need: int, prev: int):
+    """كارت خبرة صورة — عربي/إنجليزي بخط Tajawal + أفاتار مقصوص دائريًا."""
+    from PIL import Image, ImageDraw
+    W, H = 800, 260
+    img = Image.new("RGB", (W, H), (16, 16, 32))
+    d = ImageDraw.Draw(img)
+    # خلفية متدرجة (كحلي → بنفسجي غامق)
+    for y in range(H):
+        t = y / H
+        d.line([(0, y), (W, y)],
+               fill=(int(16 + 26 * t), int(16 + 10 * t), int(32 + 66 * t)))
+    # نجوم زخرفية خفيفة
+    for sx, sy in ((620, 40), (700, 90), (750, 45), (660, 130)):
+        d.ellipse([sx, sy, sx + 4, sy + 4], fill=(241, 196, 15, 90))
+    # إطار ذهبي
+    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24,
+                        outline=(241, 196, 15), width=3)
+    # الأفاتار بحلقة ذهبية
+    try:
+        av_bytes = await member.display_avatar.with_size(256).read()
+        av = Image.open(io.BytesIO(av_bytes)).convert("RGB").resize((150, 150))
+        mask = Image.new("L", (150, 150), 0)
+        ImageDraw.Draw(mask).ellipse([0, 0, 149, 149], fill=255)
+        img.paste(av, (36, 55), mask)
+    except Exception:
+        d.ellipse([36, 55, 186, 205], fill=(52, 52, 84))
+    d.ellipse([30, 49, 192, 211], outline=(241, 196, 15), width=5)
+    # النصوص
+    f_name = _rank_font(40, True)
+    f_sub = _rank_font(26, True)
+    f_small = _rank_font(21)
+    d.text((222, 42), member.display_name[:26], font=f_name,
+           fill=(255, 255, 255))
+    d.text((222, 100), f"المستوى {level} | Level {level}", font=f_sub,
+           fill=(241, 196, 15))
+    d.text((222, 140), f"الترتيب #{rank_num} | Rank #{rank_num}", font=f_sub,
+           fill=(120, 200, 255))
+    # شريط الخبرة
+    progress = max(0.0, min(1.0, (xp - prev) / max(need - prev, 1)))
+    bx0, by0, bx1, by1 = 222, 188, 762, 218
+    d.rounded_rectangle([bx0, by0, bx1, by1], radius=15, fill=(38, 38, 62))
+    fillw = int((bx1 - bx0 - 8) * progress)
+    if fillw > 14:
+        d.rounded_rectangle([bx0 + 4, by0 + 4, bx0 + 4 + fillw, by1 - 4],
+                            radius=11, fill=(46, 204, 113))
+    d.text((222, 226), f"XP {xp:,} / {need:,}", font=f_small,
+           fill=(205, 205, 220))
+    d.text((770, 226), C.SERVER_NAME_PLAIN, font=f_small, fill=(130, 130, 165),
+           anchor="rm")
+    return img
+
+
+# ══════════════════════ الأوامر السلاش ══════════════════════
+# (تُسجَّل في setup_hook)
+
+@bot.tree.command(name="setup", description="بناء السيرفر بالكامل: الرتب والرومات والألواح")
+@need_level(4)
+async def setup_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    created, errors, info = await run_setup(interaction.guild)
+    msg = ("✅ **تم بناء السيرفر بالكامل! | Server built successfully**\n"
+           "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+           f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
+           f"| 💬 رومات: **{info['channels']}**\n"
+           f"🚪 المصيدة: {info['trap']} | ✅ التفعيل: {info['verify']} "
+           f"| 🎭 لوحة الرتب: {info['roles_panel']}\n"
+           "🛡️ الهرم اتحط تلقائيًا تحت رتبة البوت — وكل الإعدادات متسجّلة.")
+    if errors:
+        msg += "\n⚠️ أخطاء: " + " | ".join(errors[:5])
+    # لو البناء جه بعد /wipe: نبعت التقرير في روم ظاهر ونمسح روم الإبقاء
+    leftovers = [ch for ch in interaction.guild.text_channels
+                 if ch.name == C.SETUP_CHANNEL]
+    should_clean = bool(leftovers) and info.get("channels", 0) > 0
+    posted = False
+    if should_clean:
+        target = (discord.utils.get(interaction.guild.text_channels,
+                                    name=C.CH_WELCOME)
+                  or discord.utils.get(interaction.guild.text_channels,
+                                       name=C.CH_CHAT)
+                  or next((c for c in interaction.guild.text_channels
+                           if c.name != C.SETUP_CHANNEL), None))
+        if target is not None:
+            try:
+                await target.send(
+                    f"{interaction.user.mention} {msg}\n"
+                    f"➡️ أول خطوة: `{C.CH_VERIFY}` للتفعيل، وبعدين `{C.CH_ROLES}`.")
+                posted = True
+            except Exception:
+                posted = False
+    if should_clean and posted:
+        await interaction.followup.send(
+            f"✅ التقرير اتبعت في {target.mention} — واتمسح روم الإبقاء.")
+    else:
+        await interaction.followup.send(msg)
+    if should_clean and posted:
+        for ch in leftovers:
+            try:
+                await ch.delete(reason="setup: cleanup wipe channel")
+            except Exception:
+                pass
+
+
+@bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
+@need_level(4)
+async def fixperms_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    fixed, errors = await run_fixperms(interaction.guild)
+    msg = f"🔧 اتصلّحت **{fixed}** صلاحية/مواصفة."
+    if errors:
+        msg += "\n⚠️: " + " | ".join(errors[:5])
+    await interaction.followup.send(msg)
+
+
+@bot.tree.command(name="raidmode", description="وضع الطوارئ يدويًا (قفل/فتح الرومات)")
+@app_commands.describe(mode="اختار الحالة")
+@app_commands.choices(mode=[
+    app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
+    app_commands.Choice(name="🔓 إنهاء الطوارئ | Release", value="off"),
+])
+@need_level(4)
+async def raidmode_cmd(interaction: discord.Interaction,
+                       mode: app_commands.Choice[str]):
+    await interaction.response.defer(ephemeral=True)
+    if mode.value == "on":
+        await start_lockdown(interaction.guild, "manual",
+                             f"🚨 **طوارئ يدوي** | Manual lockdown بواسطة "
+                             f"{interaction.user.mention}")
+        await interaction.followup.send("🚨 تم تفعيل وضع الطوارئ.", ephemeral=True)
+    else:
+        ok = await end_lockdown(interaction.guild, str(interaction.user.mention))
+        await interaction.followup.send(
+            "🔓 تم فك الطوارئ." if ok else "مفيش طوارئ شغّال.", ephemeral=True)
+
+
+@bot.tree.command(name="announce", description="إرسال إعلان رسمي + إيفنت ديسكورد اختياري")
+@app_commands.describe(
+    text="نص الإعلان",
+    event_time="وقت الإيفنت بصيغة 2026-12-05 21:00 (بتوقيت مصر — يظهر لكل عضو بتوقيت بلده)")
+@need_level(3)
+async def announce_cmd(interaction: discord.Interaction, text: str,
+                       event_time: str = None):
+    guild = interaction.guild
+    ch = discord.utils.get(guild.text_channels, name=C.CH_ANNOUNCE) \
+        or interaction.channel
+    # تحليل وقت الإيفنت بتوقيت مصر (Africa/Cairo) وإظهاره ديناميكيًا لكل عضو بتوقيت بلده
+    vt = None
+    evt_note = ""
+    if event_time:
+        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+            try:
+                vt = datetime.strptime(event_time.strip(), fmt).replace(tzinfo=C.BOT_TZ)
+                break
+            except ValueError:
+                continue
+        if vt is None:
+            evt_note = ("\n⚠️ صيغة الوقت غلط — استخدم "
+                        "`2026-12-05 21:00` بتوقيت مصر (Africa/Cairo).")
+        elif vt.timestamp() < time.time() - 60:
+            evt_note = "\n⚠️ الوقت ده فات — الإيفنت متعملش."
+            vt = None
+    e = discord.Embed(title="📢 إعلان رسمي | Official Announcement",
+                      description=(f"╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n{text}"),
+                      color=0xF1C40F, timestamp=discord.utils.utcnow())
+    if vt is not None:
+        e.add_field(name="🕒 الموعد (بتوقيت بلدك) | Time (Your Local Time)",
+                    value=C.discord_ts_full(vt), inline=False)
+    e.set_author(name=f"من {interaction.user.display_name}",
+                 icon_url=interaction.user.display_avatar.url)
+    e.set_footer(text="إعلان رسمي — تابع رتبة @الأخبار عشان ما يفوتكش | Follow announcements")
+    ping = get_role(guild, C.NEWS_ROLE)
+    await ch.send(content=ping.mention if ping else None, embed=e)
+    if vt is not None:
+        try:
+            vt_utc = vt.astimezone(timezone.utc)
+            voice = discord.utils.get(guild.voice_channels,
+                                      name=C.CH_VOICE_MAIN)
+            kw = {"name": f"📢 {text[:80]}", "start_time": vt_utc,
+                  "privacy_level": discord.PrivacyLevel.guild_only,
+                  "reason": "announce event"}
+            if voice is not None:
+                kw["channel"] = voice
+                kw["entity_type"] = discord.EntityType.voice
+            else:
+                kw["entity_type"] = discord.EntityType.external
+                kw["location"] = "Discord Server"
+                kw["end_time"] = vt_utc + timedelta(hours=2)  # إجباري للإيفنت الخارجي
+            evt = await guild.create_scheduled_event(**kw)
+            evt_note = (f"\n📅 اتعمل إيفنت: **{evt.name}** "
+                        f"{C.discord_ts_full(vt)}")
+        except Exception as ex:
+            evt_note = f"\n⚠️ الإيفنت متعملش: {ex}"
+    await interaction.response.send_message(
+        f"✅ اتنشر في {ch.mention}{evt_note}", ephemeral=True)
+
+
+@bot.tree.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
+@need_level(5)
+async def wipe_cmd(interaction: discord.Interaction):
+    v = WipeConfirmView(interaction.user.id)
+    v.parent = interaction   # عشان نقدر نعدّل رسالة التأكيد بعدها (صالحة 15 دقيقة)
+    await interaction.response.send_message(
+        "⚠️ **متأكد؟** ده هيمسح كل حاجة ولا يمكن التراجع.",
+        view=v, ephemeral=True)
+
+
+class WipeConfirmView(_SafeView):
+    def __init__(self, requester_id: int):
+        super().__init__(timeout=120)
+        self.requester_id = requester_id
+        self.parent = None       # interaction بتاعة /wipe — بيتيح تعديل الرسالة 15 دقيقة
+        self._started = False    # ضد الضغط المتكرر أثناء المسح
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message("❌ مش ليك.", ephemeral=True)
+            return False
+        return await super().interaction_check(interaction)
+
+    async def on_timeout(self):
+        """لو مفيش تأكيد في دقيقتين — نقفل الأزرار ونقول يكتب /wipe تاني."""
+        for c in self.children:
+            c.disabled = True
+        try:
+            if self.parent is not None:
+                await self.parent.edit_original_response(
+                    content="⏳ انتهت مدة التأكيد — اكتب `/wipe` تاني لو لسه عايز تمسح.",
+                    view=self)
+        except Exception:
+            pass
+
+    @discord.ui.button(label="✅ أيوه امسح كله", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, button):
+        # الضغطة المتأخرة ما نردش عليها (هتفشل 404) — الزر لسه شغال فالضغطة الجاية تمام
+        if _stale_click(interaction):
+            return
+        if self._started:                # ممنوع مسحين في نفس الوقت
+            try:
+                await interaction.response.send_message(
+                    "⏳ المسح شغّال بالفعل — استنى شوية.", ephemeral=True)
+            except Exception:
+                pass
+            return
+        self._started = True
+        try:
+            await interaction.response.defer(ephemeral=True)
+        except discord.NotFound:         # أمان إضافي لو التوكن انتهى في اللحظة الأخيرة
+            self._started = False
+            print("⚠️ توكن تأكيد المسح انتهى قبل الرد — اضغط الزر تاني.")
+            return
+        guild = interaction.guild
+        if guild is None:
+            self._started = False
+            return await interaction.followup.send("❌ للسيرفرات فقط.")
+        deleted, skipped = 0, 0
+
+        # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
+        kept = (interaction.channel
+                if isinstance(interaction.channel, discord.TextChannel) else None)
+        if kept is None:
+            kept = discord.utils.get(guild.text_channels, name=C.SETUP_CHANNEL)
+        if kept is None:
+            try:
+                kept = await guild.create_text_channel(C.SETUP_CHANNEL,
+                                                       reason="wipe: setup channel")
+            except Exception:
+                kept = None
+        if kept is None:
+            return await interaction.followup.send(
+                "❌ مقدرتش أسيب روم للإبقاء — اتأكد البوت عنده صلاحية إنشاء رومات "
+                "وجرّب تاني. **(ممسحتش حاجة)**")
+        try:
+            await kept.edit(
+                name=C.SETUP_CHANNEL, category=None, slowmode_delay=0,
+                overwrites={guild.default_role: ov(view_channel=True,
+                                                   send_messages=True,
+                                                   read_message_history=True)},
+                reason="wipe: keep one channel")
+            deleted += 1
+        except Exception:
+            skipped += 1
+        kept_id = kept.id
+        try:
+            await kept.send(
+                f"🧨 **السيرفر اتمسح بالكامل.**\n"
+                f"{interaction.user.mention} اكتب `/setup` هنا وأنا أبنيه من جديد "
+                f"من الصفر: رتب + رومات + ألواح + حماية.\n"
+                "───────────────\n"
+                "Everything is wiped — type **/setup** here to rebuild from scratch.")
+        except Exception:
+            pass
+
+        # ── 2) مسح كل الرومات بكل الأنواع ما عدا روم الإبقاء ──
+        for ch in list(guild.channels):
+            if ch.id == kept_id:
+                continue
+            try:
+                await ch.delete(reason="wipe")
+                deleted += 1
+            except Exception:
+                skipped += 1
+        # الثريدز النشطة كمان (القديمة بتموت مع روماتها — دي اللي فاضلة)
+        for th in list(getattr(guild, "threads", [])):
+            try:
+                await th.delete(reason="wipe")
+                deleted += 1
+            except Exception:
+                pass
+
+        # ── 3) الفعاليات وقواعد الفلتر التلقائي القديمة ──
+        try:
+            for ev in await guild.fetch_scheduled_events():
+                try:
+                    await ev.delete(reason="wipe")
+                    deleted += 1
+                except Exception:
+                    skipped += 1
+        except Exception:
+            pass
+        try:
+            for rule in await guild.fetch_automod_rules():
+                try:
+                    await rule.delete(reason="wipe")
+                    deleted += 1
+                except Exception:
+                    skipped += 1
+        except Exception:
+            pass
+
+        # ── 4) الرتب: نحافظ على رتبتك ورتبة المالك ورتب البوت فقط ──
+        keep_ids = set()
+        for member in (interaction.user, guild.get_member(guild.owner_id), guild.me):
+            try:
+                if member:
+                    keep_ids |= {r.id for r in member.roles}
+            except Exception:
+                pass
+        me_top = guild.me.top_role
+        for role in list(guild.roles):
+            if role.is_default() or role.managed:
+                continue                      # @everyone ورتب البوت/التكامل — ثابتة
+            if role >= me_top or role.id in keep_ids:
+                skipped += 1                  # فوق البوت أو رتب الإبقاء
+                continue
+            try:
+                await role.delete(reason="wipe")
+                deleted += 1
+            except Exception:
+                skipped += 1
+
+        # ── 5) تفريغ كل جداول السيرفر (18 جدول) ──
+        # tournament_entries مرتبط بـ tid مش guild_id — نحذفه قبل tournaments
+        try:
+            _db.execute(
+                "DELETE FROM tournament_entries WHERE tid IN "
+                "(SELECT id FROM tournaments WHERE guild_id=?)",
+                (guild.id,))
+        except Exception:
+            pass
+        for table in ("guild_cfg", "warnings", "xp", "xp_month", "services",
+                      "streamers", "suggestions", "temp_voices",
+                      "smart_rooms", "invite_cache", "invite_stats",
+                      "intro_done", "daily_streak", "vouches",
+                      "tournaments", "profanity_strikes", "shop_deals"):
+            try:
+                _db.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild.id,))
+            except Exception:
+                pass
+        _db.commit()
+
+        # ── 6) الرد ──
+        try:
+            await interaction.followup.send(
+                f"🧨 اتمسح **{deleted}** عنصر — فاضل روم واحد بس: "
+                f"{kept.mention}\n"
+                f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
+                f"🛡️ اتحافظ على **{skipped}** (رتبتك + رتبة المالك + رتب البوت "
+                f"+ أي حاجة فوق صلاحيات البوت).")
+        except Exception:
+            pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
+        try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا
+            if self.parent is not None:
+                await self.parent.edit_original_response(
+                    content="🧨 تم المسح — التفاصيل في الرد الظاهر.", view=None)
+        except Exception:
+            pass
+
+    @discord.ui.button(label="❌ لأ استنى", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, button):
+        if _stale_click(interaction):
+            try:
+                if self.parent is not None:
+                    await self.parent.edit_original_response(
+                        content="تم الإلغاء.", view=None)
+            except Exception:
+                pass
+            return
+        await interaction.response.edit_message(content="تم الإلغاء.", view=None)
+        self.stop()
+
+
+# ── الإشراف ──
+@bot.tree.command(name="warn", description="إنذار لعضو")
+@app_commands.describe(member="العضو", reason="السبب")
+@need_level(2)
+async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
+                   reason: str = "بدون سبب"):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message(
+            "❌ مقدرش تعاقب عضو بنفس مستواك أو أعلى.", ephemeral=True)
+    _db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                "VALUES (?,?,?,?,?)",
+                (interaction.guild_id, member.id, reason,
+                 interaction.user.id, time.time()))
+    _db.commit()
+    n = _db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, member.id)).fetchone()[0]
+    try:
+        await member.send(f"⚠️ إنذار في **{interaction.guild.name}**: {reason}\n"
+                          f"Warning in {interaction.guild.name}: {reason}")
+    except Exception:
+        pass
+    await interaction.response.send_message(
+        f"⚠️ {member.mention} إنذار رقم **{n}** — {reason}")
+    await log_action(interaction.guild, "⚠️ إنذار",
+                     f"{member.mention} من {interaction.user.mention} — {reason}",
+                     0xE67E22)
+
+
+@bot.tree.command(name="warnings", description="عرض إنذارات عضو")
+@app_commands.describe(member="العضو")
+@need_level(2)
+async def warnings_cmd(interaction: discord.Interaction, member: discord.Member):
+    rows = _db.execute("SELECT id, reason, by_id FROM warnings WHERE guild_id=? "
+                       "AND user_id=? ORDER BY id DESC LIMIT 15",
+                       (interaction.guild_id, member.id)).fetchall()
+    if not rows:
+        return await interaction.response.send_message(
+            f"🕊️ {member.mention} نظيف.", ephemeral=True)
+    lines = [f"`#{i}` {r} — بواسطة <@{b}>" for i, r, b in rows]
+    e = discord.Embed(title=f"⚠️ إنذارات {member.display_name} ({len(rows)})",
+                      description="\n".join(lines), color=0xE67E22)
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+@bot.tree.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")
+@app_commands.describe(member="العضو", warn_id="رقم الإنذار (اتركه فارغًا لحذف الكل)")
+@need_level(3)
+async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
+                        warn_id: int = 0):
+    if warn_id:
+        cur = _db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
+                          (interaction.guild_id, member.id, warn_id))
+    else:
+        cur = _db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
+                          (interaction.guild_id, member.id))
+        _db.execute("DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, member.id))
+    _db.commit()
+    await interaction.response.send_message(
+        f"🧹 اتمسح {cur.rowcount} إنذار من {member.mention}.")
+    await log_action(interaction.guild, "🧹 مسح إنذارات",
+                     f"{member.mention} من {interaction.user.mention} — {cur.rowcount}",
+                     0x2ECC71)
+
+
+@bot.tree.command(name="mute", description="كتم عضو مؤقت")
+@app_commands.describe(member="العضو", minutes="بالدقايق (1-40320)", reason="السبب")
+@need_level(2)
+async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
+                   minutes: app_commands.Range[int, 1, 40320] = 10,
+                   reason: str = "بدون سبب"):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+    until = discord.utils.utcnow() + timedelta(minutes=minutes)
+    try:
+        await member.edit(timed_out_until=until,
+                          reason=f"كتم من {interaction.user}: {reason}")
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ البوت مش قادر يكتم العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+    await interaction.response.send_message(
+        f"🔇 {member.mention} مكتوم **{minutes}** دقيقة "
+        f"(ينتهي {C.discord_ts_full(until)}) — {reason}")
+    await log_action(interaction.guild, "🔇 كتم",
+                     f"{member.mention} {minutes}د من {interaction.user.mention} — {reason}\n"
+                     f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                     0xE67E22)
+
+
+@bot.tree.command(name="unmute", description="فك الكتم")
+@app_commands.describe(member="العضو")
+@need_level(2)
+async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
+    try:
+        await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}")
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ البوت مش قادر يفك الكتم عن العضو ده.", ephemeral=True)
+    await interaction.response.send_message(f"🔊 اترفع الكتم عن {member.mention}.")
+    await log_action(interaction.guild, "🔊 فك كتم",
+                     f"{member.mention} من {interaction.user.mention}", 0x2ECC71)
+
+
+@bot.tree.command(name="kick", description="طرد عضو")
+@app_commands.describe(member="العضو", reason="السبب")
+@need_level(3)
+async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
+                   reason: str = "بدون سبب"):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+    try:
+        await member.send(f"👢 اتطردت من **{interaction.guild.name}** — {reason}")
+    except Exception:
+        pass
+    try:
+        await member.kick(reason=f"{interaction.user}: {reason}")
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ البوت مش قادر يطرد العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+    await interaction.response.send_message(f"👢 {member.name} اتطرد.")
+    await log_action(interaction.guild, "👢 طرد",
+                     f"{member.mention} من {interaction.user.mention} — {reason}",
+                     0xE74C3C)
+
+
+@bot.tree.command(name="ban", description="حظر نهائي")
+@app_commands.describe(member="العضو", reason="السبب")
+@need_level(4)
+async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
+                  reason: str = "بدون سبب"):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+    try:
+        await member.send(f"🔨 اتحظرت من **{interaction.guild.name}** — {reason}")
+    except Exception:
+        pass
+    try:
+        await member.ban(reason=f"{interaction.user}: {reason}")
+    except discord.Forbidden:
+        return await interaction.response.send_message(
+            "❌ البوت مش قادر يحظر العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+    await interaction.response.send_message(f"🔨 {member.name} اتحظر.")
+    await log_action(interaction.guild, "🔨 حظر",
+                     f"{member.mention} من {interaction.user.mention} — {reason}",
+                     0xE74C3C)
+
+
+@bot.tree.command(name="clear", description="مسح رسايل")
+@app_commands.describe(count="العدد (1-100)")
+@need_level(2)
+async def clear_cmd(interaction: discord.Interaction,
+                    count: app_commands.Range[int, 1, 100] = 10):
+    await interaction.response.defer(ephemeral=True)
+    if not isinstance(interaction.channel, discord.TextChannel):
+        return await interaction.followup.send("❌ في روم نصي.")
+    deleted = await interaction.channel.purge(limit=count)
+    await interaction.followup.send(f"🧹 اتمسحت {len(deleted)} رسالة.")
+
+
+@bot.tree.command(name="lock", description="قفل الروم الحالي")
+@need_level(2)
+async def lock_cmd(interaction: discord.Interaction):
+    ch = interaction.channel
+    if not isinstance(ch, discord.TextChannel):
+        return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+    # قفل @everyone ورتبة Verified معًا لأن صلاحية الرتبة تغلب @everyone في ديسكورد
+    await ch.set_permissions(interaction.guild.default_role, send_messages=False,
+                             reason=f"lock by {interaction.user}")
+    vr = get_role(interaction.guild, C.VERIFIED_ROLE)
+    if vr:
+        await ch.set_permissions(vr, send_messages=False,
+                                 reason=f"lock by {interaction.user}")
+    await interaction.response.send_message(f"🔒 اتقفل {ch.mention}.")
+    await log_action(interaction.guild, "🔒 قفل روم",
+                     f"{ch.mention} من {interaction.user.mention}", 0xE67E22)
+
+
+@bot.tree.command(name="unlock", description="فتح الروم الحالي")
+@need_level(2)
+async def unlock_cmd(interaction: discord.Interaction):
+    ch = interaction.channel
+    if not isinstance(ch, discord.TextChannel):
+        return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+    await ch.set_permissions(interaction.guild.default_role, send_messages=None,
+                             reason=f"unlock by {interaction.user}")
+    vr = get_role(interaction.guild, C.VERIFIED_ROLE)
+    if vr:
+        if ch.name in C.INHERIT_CHANNELS:
+            await ch.set_permissions(vr, overwrite=None,
+                                     reason=f"unlock by {interaction.user}")
+        else:
+            await ch.set_permissions(vr, send_messages=None,
+                                     reason=f"unlock by {interaction.user}")
+    await interaction.response.send_message(f"🔓 اتفتح {ch.mention}.")
+    await log_action(interaction.guild, "🔓 فتح روم",
+                     f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)
+
+
+@bot.tree.command(name="slowmode", description="تحديد السلو مود")
+@app_commands.describe(seconds="الثواني (0-21600)")
+@need_level(2)
+async def slowmode_cmd(interaction: discord.Interaction,
+                       seconds: app_commands.Range[int, 0, 21600] = 0):
+    ch = interaction.channel
+    if not isinstance(ch, discord.TextChannel):
+        return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+    await ch.edit(slowmode_delay=seconds, reason=f"slowmode by {interaction.user}")
+    await interaction.response.send_message(
+        f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية.")
+
+
+# ── الرتب ──
+GRANTABLE = [C.CLAN_ROLE, C.VIP_ROLE, C.STREAMER_ROLE, C.PRINCESS_ROLE,
+             C.ENGLISH_ROLE, C.INTERNATIONAL_ROLE]
+
+
+@bot.tree.command(name="giverank", description="منح رتبة مميزة")
+@app_commands.describe(member="العضو", rank="الرتبة")
+@app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
+@need_level(3)
+async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
+                       rank: app_commands.Choice[str]):
+    r = get_role(interaction.guild, rank.value)
+    if r is None:
+        return await interaction.response.send_message("⚠️ الرتبة مش موجودة — `/setup`.",
+                                                       ephemeral=True)
+    actor = interaction.user
+    top = actor.top_role if isinstance(actor, discord.Member) else None
+    if top is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if r.position >= top.position:
+        return await interaction.response.send_message(
+            "❌ ثغرة هرمية محظورة: ممنوع منح رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
+    if member.id == actor.id:
+        return await interaction.response.send_message("❌ ممنوع تنفيذ الأمر على نفسك.",
+                                                       ephemeral=True)
+    if member.top_role.position >= top.position:
+        return await interaction.response.send_message(
+            "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
+    await member.add_roles(r, reason=f"منح من {interaction.user}")
+    await interaction.response.send_message(f"✅ {member.mention} + **{rank.value}**")
+    await log_action(interaction.guild, "🎖️ منح رتبة",
+                     f"{rank.value} → {member.mention} من {interaction.user.mention}",
+                     0x2ECC71)
+
+
+@bot.tree.command(name="takerank", description="سحب رتبة مميزة")
+@app_commands.describe(member="العضو", rank="الرتبة")
+@app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
+@need_level(3)
+async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
+                       rank: app_commands.Choice[str]):
+    r = get_role(interaction.guild, rank.value)
+    if r is None or r not in member.roles:
+        return await interaction.response.send_message("❌ مش معاه الرتبة دي.",
+                                                       ephemeral=True)
+    actor = interaction.user
+    top = actor.top_role if isinstance(actor, discord.Member) else None
+    if top is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if r.position >= top.position:
+        return await interaction.response.send_message(
+            "❌ ثغرة هرمية محظورة: ممنوع سحب رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
+    if member.id == actor.id:
+        return await interaction.response.send_message("❌ ممنوع تنفيذ الأمر على نفسك.",
+                                                       ephemeral=True)
+    if member.top_role.position >= top.position:
+        return await interaction.response.send_message(
+            "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
+    await member.remove_roles(r, reason=f"سحب من {interaction.user}")
+    await interaction.response.send_message(f"✅ اتسحبت **{rank.value}**.")
+    await log_action(interaction.guild, "🎖️ سحب رتبة",
+                     f"{rank.value} ← {member.mention} من {interaction.user.mention}",
+                     0xE67E22)
+
+
+# ── الستريمرز ──
+streamer_cmd = app_commands.Group(
+    name="streamer", description="إدارة الستريمرز وأقسامهم")
+
+
+@streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات)")
+@app_commands.describe(member="الستريمر")
+@need_level(3)
+async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
+    await interaction.response.defer(ephemeral=True)
+    result = await create_streamer_hub(interaction.guild, member.id)
+    await interaction.followup.send(result)
+
+
+@streamer_cmd.command(name="remove", description="حذف قسم ستريمر بالكامل")
+@app_commands.describe(member="الستريمر")
+@need_level(3)
+async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
+    await interaction.response.defer(ephemeral=True)
+    result = await remove_streamer_hub(interaction.guild, member.id)
+    await interaction.followup.send(result)
+
+
+@streamer_cmd.command(name="list", description="قائمة الستريمرز")
+async def streamer_list_cmd(interaction: discord.Interaction):
+    rows = _db.execute("SELECT user_id, category_id FROM streamers WHERE guild_id=?",
+                       (interaction.guild_id,)).fetchall()
+    if not rows:
+        return await interaction.response.send_message("مفيش ستريمرز لسه.", ephemeral=True)
+    lines = [f"• <@{u}> — <#{c}>" for u, c in rows]
+    e = discord.Embed(title="📺 الستريمرز | Streamers",
+                      description="\n".join(lines[:25]), color=0x9B59B6)
+    await interaction.response.send_message(embed=e)
+
+
+@streamer_cmd.command(name="connect",
+                      description="ربط منصاتك للكشف التلقائي (مجّاني بدون مفاتيح)")
+@app_commands.describe(youtube="رابط/اسم قناة يوتيوب",
+                       twitch="رابط/اسم قناة تويتش",
+                       kick="رابط/اسم قناة Kick",
+                       tiktok="رابط/اسم حساب تيك توك",
+                       facebook="رابط/اسم صفحة فيسبوك")
+async def streamer_connect_cmd(interaction: discord.Interaction,
+                               youtube: str = None, twitch: str = None,
+                               kick: str = None, tiktok: str = None,
+                               facebook: str = None):
+    raw = {"youtube": youtube, "twitch": twitch, "kick": kick,
+           "tiktok": tiktok, "facebook": facebook}
+    found = {}
+    for plat, val in raw.items():
+        if val:
+            k = _bare_platform(plat, val)
+            if k:
+                found[plat] = k
+    if not found:
+        return await interaction.response.send_message(
+            "❌ اديني رابط واحد على الأقل — مثال: `twitch.tv/اسمك`",
+            ephemeral=True)
+    row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                      (interaction.guild_id, interaction.user.id)).fetchone()
+    merged = json.loads(row[0] or "{}") if row else {}
+    merged.update(found)
+    _db.execute(
+        "INSERT INTO streamers (guild_id, user_id, platforms) VALUES (?,?,?) "
+        "ON CONFLICT(guild_id, user_id) DO UPDATE SET platforms=excluded.platforms",
+        (interaction.guild_id, interaction.user.id,
+         json.dumps(merged, ensure_ascii=False)))
+    _db.commit()
+    lines = []
+    for p, k in merged.items():
+        em, nm = C.PLATFORM_META.get(p, ("•", p))
+        lines.append(f"{em} **{nm}** — `{k}`")
+    e = discord.Embed(
+        title="📡 منصاتك اتربطت | Platforms connected",
+        description=("╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" +
+                     "\n".join(lines) +
+                     "\n\n✅ **الكشف التلقائي شغّال:** أول ما تفتح بث — "
+                     "البوت يعلن في رومك وينبّه رتبة المحبيين تلقائيًا.\n"
+                     "*Auto-detect is on — going live announces itself.*"),
+        color=0x2ECC71, timestamp=discord.utils.utcnow())
+    e.set_footer(text="مجّاني بالكامل — بدون أي مفاتيح API | Completely free")
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+@streamer_cmd.command(name="status",
+                      description="لوحتك الخاصة: منصاتك وحالة بثك (لا يراها أحد غيرك)")
+async def streamer_status_cmd(interaction: discord.Interaction):
+    row = _db.execute(
+        "SELECT platforms, is_live, auto_live, live_until, last_video_id, "
+        "category_id, ch_live, ch_yt, followers_role_id "
+        "FROM streamers WHERE guild_id=? AND user_id=?",
+        (interaction.guild_id, interaction.user.id)).fetchone()
+    if not row:
+        return await interaction.response.send_message(
+            "❌ معندكش قسم ستريمر — قدّم من 🎫 تذاكر الدعم أولًا.",
+            ephemeral=True)
+    (plats_s, is_live, auto_live, live_until, last_vid,
+     cat_id, ch_live, ch_yt, fr_id) = row
+    plats = json.loads(plats_s or "{}")
+    e = discord.Embed(
+        title="📺 لوحتك الخاصة | Your Stream Dashboard",
+        color=0x9B59B6, timestamp=discord.utils.utcnow())
+    e.set_author(name=interaction.user.display_name,
+                 icon_url=interaction.user.display_avatar.url)
+    # المنصات
+    if plats:
+        lines = []
+        for p, k in plats.items():
+            em, nm = C.PLATFORM_META.get(p, ("•", p))
+            lines.append(f"{em} **{nm}** — `{k}`")
+        e.add_field(name="📡 منصاتك المرتبطة",
+                    value="\n".join(lines), inline=False)
+    else:
+        e.add_field(name="📡 منصاتك المرتبطة",
+                    value="لسه مفيش — استخدم `/streamer connect`", inline=False)
+    # الحالة
+    if is_live:
+        kind = "كشف تلقائي" if auto_live else "إعلان يدوي"
+        state = f"🔴 **مباشر الآن** ({kind})"
+        if live_until:
+            state += f"\n⏳ الحالة بتتصفى تلقائيًا <t:{int(live_until)}:R>"
+    else:
+        state = "🟢 مش لايف حاليًا — أول ما تفتح هننبشك تلقائيًا."
+    e.add_field(name="❤️ حالة البث", value=state, inline=False)
+    # آخر فيديو
+    if last_vid and "youtube" in plats:
+        e.add_field(name="🎬 آخر فيديو/بث اتعلن",
+                    value=f"[شاهد](https://www.youtube.com/watch?v={last_vid})",
+                    inline=True)
+    # الأقسام
+    rooms = []
+    if cat_id and interaction.guild.get_channel(cat_id):
+        rooms.append(f"📂 قسمك: <#{cat_id}>")
+    if ch_live and interaction.guild.get_channel(ch_live):
+        rooms.append(f"🔴 روم البث: <#{ch_live}>")
+    if ch_yt and interaction.guild.get_channel(ch_yt):
+        rooms.append(f"🎬 روم اليوتيوب: <#{ch_yt}>")
+    if fr_id and interaction.guild.get_role(fr_id):
+        rooms.append(f"💖 رتبة المتابعين: <@&{fr_id}>")
+    if rooms:
+        e.add_field(name="🏠 أقسامك", value="\n".join(rooms), inline=False)
+    e.set_footer(text="🔒 البيانات دي خاصة بيك — محدش يشوفها غيرك | "
+                      "Your private dashboard")
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+bot.tree.add_command(streamer_cmd)
+
+
+@bot.tree.command(name="live", description="إعلان بث مباشر (كل 4 ساعات)")
+@need_level(1)
+async def live_cmd(interaction: discord.Interaction):
+    member = interaction.user
+    row = _db.execute("SELECT ch_live, followers_role_id, live_until "
+                      "FROM streamers WHERE guild_id=? AND user_id=?",
+                      (interaction.guild_id, member.id)).fetchone()
+    if not row:
+        return await interaction.response.send_message(
+            "❌ معندكش قسم ستريمر — قدّم في 🎫 الدعم الأول.", ephemeral=True)
+    ch_live, fr_role, live_until = row
+    now = time.time()
+    if now < live_until:
+        return await interaction.response.send_message(
+            f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
+            ephemeral=True)
+    ch = interaction.guild.get_channel(ch_live) if ch_live else None
+    if ch is None:
+        return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
+    fr = interaction.guild.get_role(fr_role) if fr_role else None
+    e = discord.Embed(
+        title="🔴 مباشر الآن | LIVE NOW",
+        description=(f"🎬 **{member.display_name}** دخل لايف!\n"
+                     f"{fr.mention if fr else ''}\n"
+                     "يلّي بين — يلا نشوف اللعب | Come hang out!"),
+        color=0xFF0000, timestamp=discord.utils.utcnow())
+    e.set_thumbnail(url=member.display_avatar.url)
+    await ch.send(content=fr.mention if fr else None, embed=e)
+    _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
+                "WHERE guild_id=? AND user_id=?",
+                (now + C.LIVE_COOLDOWN_SECONDS, interaction.guild_id, member.id))
+    _db.commit()
+    await interaction.response.send_message(f"🚀 اتنشر الإعلان في {ch.mention}!",
+                                            ephemeral=True)
+
+
+# ── المستويات ──
+@bot.tree.command(name="profile", description="كارت خبرتك: المستوى والترتيب")
+async def profile_cmd(interaction: discord.Interaction):
+    uid, gid = interaction.user.id, interaction.guild_id
+    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                      (gid, uid)).fetchone()
+    xp = row[0] if row else 0
+    lvl = level_of(xp)
+    need, prev = next_level_xp(lvl), 50 * lvl * lvl
+    rank_num = _db.execute("SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?",
+                           (gid, xp)).fetchone()[0] + 1
+    warns = _db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
+                        (gid, uid)).fetchone()[0]
+    e = discord.Embed(title=f"📈 بروفايل {interaction.user.display_name}",
+                      color=0x2ECC71, timestamp=discord.utils.utcnow())
+    e.set_thumbnail(url=interaction.user.display_avatar.url)
+    e.add_field(name="🌟 المستوى | Level", value=f"**{lvl}**", inline=True)
+    e.add_field(name="✨ الخبرة | XP", value=f"**{xp:,}**", inline=True)
+    e.add_field(name="🏁 الترتيب | Rank", value=f"**#{rank_num}**", inline=True)
+    e.add_field(name="➡️ المتبقي للمستوى التالي",
+                value=f"**{max(need - xp, 0):,}** XP", inline=True)
+    e.add_field(name="⚠️ الإنذارات | Warnings", value=str(warns), inline=True)
+    e.set_footer(text="كمّل تتكلم وتلعب مع أصحابك — الترقية جاية | Keep chatting & playing")
+    try:
+        card = await make_rank_card(interaction.user, xp, lvl, rank_num,
+                                    need, prev)
+        buf = io.BytesIO()
+        card.save(buf, format="PNG")
+        buf.seek(0)
+        file = discord.File(buf, filename="rank.png")
+        e.set_image(url="attachment://rank.png")
+        await interaction.response.send_message(embed=e, file=file)
+    except Exception:
+        await interaction.response.send_message(embed=e)
+
+
+@bot.tree.command(name="leaderboard", description="أعلى 10 أعضاء خبرة")
+@app_commands.describe(period="فترة الترتيب")
+@app_commands.choices(period=[
+    app_commands.Choice(name="كل الأوقات | All time", value="all"),
+    app_commands.Choice(name="الشهر ده | This month", value="month")])
+async def leaderboard_cmd(interaction: discord.Interaction,
+                          period: app_commands.Choice[str] = None):
+    p = period.value if period else "all"
+    if p == "month":
+        rows = _db.execute(
+            "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? "
+            "ORDER BY xp DESC LIMIT 10",
+            (interaction.guild_id, C.now_cairo().strftime("%Y-%m"))).fetchall()
+        title = "🗓️ أوائل الشهر | Monthly Top"
+    else:
+        rows = _db.execute("SELECT user_id, xp FROM xp WHERE guild_id=? "
+                           "ORDER BY xp DESC LIMIT 10",
+                           (interaction.guild_id,)).fetchall()
+        title = "🏆 لوحة الشرف | Leaderboard"
+    if not rows:
+        return await interaction.response.send_message(
+            "لسه مفيش خبرة — اتكلموا في الشات!", ephemeral=True)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [f"{medals[i] if i < 3 else f'**{i+1}.**'} <@{u}> — "
+             f"المستوى **{level_of(x)}** • `{x:,}` خبرة"
+             for i, (u, x) in enumerate(rows)]
+    e = discord.Embed(
+        title=title,
+        description=("╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" +
+                     "\n".join(lines)),
+        color=0xF1C40F, timestamp=discord.utils.utcnow())
+    e.set_footer(text="اتكلم في الشات واجمع خبرة — الشرف للنشطين | "
+                      "Chat to climb the ranks")
+    await interaction.response.send_message(embed=e)
+
+
+# ══════════════════════ كشف البث التلقائي (مجّاني) ══════════════════════
+_HTTP_UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/124.0 Safari/537.36")}
+_TLS = ssl.create_default_context()
+STREAM_DUE = {}        # (gid, uid, platform) -> موعد الفحص الجاي
+STREAM_FAILS = {}      # (gid, uid, platform) -> عدد الفشل المتتالي
+_LIVE_IN_FLIGHT = set()  # منع الإعلان المزدوج لنفس الستريمر
+_TWT_WEB_CID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # client-id العام بتاع موقع تويتش (مش سر)
+
+
+async def _fetch_text(url, headers=None, data=None, timeout=12):
+    def _go():
+        req = urllib.request.Request(url, data=data,
+                                     headers={**_HTTP_UA, **(headers or {})})
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=_TLS) as r:
+            return r.read().decode("utf-8", "ignore")
+    return await asyncio.to_thread(_go)
+
+
+def parse_platforms(text: str) -> dict:
+    """يستخرج روابط المنصات من أي نص → {"youtube": "@x", "twitch": "y", ...}"""
+    out = {}
+    if not text:
+        return out
+    m = re.search(r"youtube\.com/(channel/(UC[\w\-]{15,})|(@[\w.\-]+)|c/([\w.\-]+))", text, re.I)
+    if m:
+        out["youtube"] = m.group(2) or m.group(3) or m.group(4)
+    else:
+        m = re.search(r"\b(UC[\w\-]{20,})\b", text)
+        if m:
+            out["youtube"] = m.group(1)
+    m = re.search(r"twitch\.tv/([\w\-]+)", text, re.I)
+    if m and m.group(1).lower() not in ("tv", "videos", "directory", "settings"):
+        out["twitch"] = m.group(1).lower()
+    m = re.search(r"kick\.com/([\w\-]+)", text, re.I)
+    if m and m.group(1).lower() not in ("categories", "category", "api", "login"):
+        out["kick"] = m.group(1).lower()
+    m = re.search(r"tiktok\.com/@([\w.]+)", text, re.I)
+    if m:
+        out["tiktok"] = "@" + m.group(1)
+    m = re.search(r"(?:facebook\.com|fb\.com)/([\w.]+)", text, re.I)
+    if m and m.group(1).lower() not in ("watch", "video", "people", "pages", "gaming", "login"):
+        out["facebook"] = m.group(1)
+    return out
+
+
+def _bare_platform(plat: str, val: str):
+    """قيمة باراماير خام (اسم من غير رابط) → مفتاح موحّد."""
+    v = (val or "").strip().rstrip("/")
+    if not v:
+        return None
+    if "/" in v or "." in v:
+        return parse_platforms(v).get(plat)
+    if plat == "youtube":
+        return v if v.startswith("UC") else "@" + v.lstrip("@")
+    if plat == "tiktok":
+        return "@" + v.lstrip("@")
+    if plat in ("twitch", "kick", "facebook"):
+        return v.lower().lstrip("@")
+    return None
+
+
+_YT_ID_CACHE = {}
+
+
+async def _yt_channel_id(key: str):
+    """@handle أو UC-id → channel_id للاستعلام من RSS."""
+    if key.startswith("UC") and len(key) > 20:
+        return key
+    if key in _YT_ID_CACHE:
+        return _YT_ID_CACHE[key]
+    handle = key if key.startswith("@") else "@" + key
+    try:
+        html = await _fetch_text(f"https://www.youtube.com/{handle}")
+        m = re.search(r'"channelId":"(UC[\w\-]+)"', html)
+        if m:
+            _YT_ID_CACHE[key] = m.group(1)
+            return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def _yt_feed_parse(xml: str) -> list:
+    entries = []
+    for block in re.findall(r"<entry>(.*?)</entry>", xml, re.S):
+        vid = re.search(r"<yt:videoId>([^<]+)</yt:videoId>", block)
+        title = re.search(r"<title>([^<]*)</title>", block)
+        entries.append({
+            "video_id": vid.group(1) if vid else None,
+            "title": (title.group(1) if title else "بث/فيديو جديد")[:200],
+        })
+    return entries
+
+
+def _yt_watch_live(html: str) -> bool:
+    return '"isLiveBroadcast":true' in html or '"isLive":true' in html
+
+
+async def _youtube_probe(key: str):
+    """يوتيوب: RSS (أحدث دخول) + فحص صفحة الواتش = فيديو عادي أو لايف شغّال."""
+    cid = await _yt_channel_id(key)
+    if not cid:
+        return None
+    xml = await _fetch_text(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}")
+    entries = _yt_feed_parse(xml)
+    if not entries:
+        return {"live": False}
+    top = entries[0]
+    probe = {"live": False, "video_id": top["video_id"], "title": top["title"],
+             "url": f"https://www.youtube.com/watch?v={top['video_id']}"}
+    if top["video_id"]:
+        whtml = await _fetch_text(probe["url"])
+        probe["live"] = _yt_watch_live(whtml)
+    return probe
+
+
+def _twitch_parse(j, login: str):
+    """تحليل رد GQL — نقي وقابل للاختبار."""
+    user = ((j[0].get("data") or {}).get("user")) if isinstance(j, list) and j else None
+    if user is None:
+        raise ValueError(f"twitch: {login} مش موجود")
+    s = user.get("stream")
+    if not s:
+        return {"live": False}
+    return {"live": True, "title": (s.get("title") or "")[:200],
+            "viewers": s.get("viewersCount"),
+            "url": f"https://www.twitch.tv/{login}"}
+
+
+async def _twitch_probe(login: str):
+    """تويتش: GQL بتاع موقعهم العام — من غير أي تسجيل أو مفتاح."""
+    q = ('{ user(login: "%s") { login stream { title createdAt viewersCount } } }'
+         % login)
+    body = json.dumps([{"query": q}]).encode()
+    txt = await _fetch_text(
+        "https://gql.twitch.tv/gql", data=body,
+        headers={"Client-ID": _TWT_WEB_CID,
+                 "Content-Type": "application/json"})
+    return _twitch_parse(json.loads(txt), login)
+
+
+def _kick_parse(j, slug: str):
+    """تحليل رد Kick API — نقي وقابل للاختبار."""
+    ls = j.get("livestream")
+    if not ls or not ls.get("is_live"):
+        return {"live": False}
+    return {"live": True, "title": (ls.get("title") or "")[:200],
+            "viewers": ls.get("viewer_count"),
+            "url": f"https://kick.com/{slug}"}
+
+
+async def _kick_probe(slug: str):
+    """كيك: API العام بتاعهم (channels/{slug})."""
+    txt = await _fetch_text(f"https://kick.com/api/v2/channels/{slug}")
+    return _kick_parse(json.loads(txt), slug)
+
+
+async def _tiktok_probe(handle: str):
+    """تيك توك: فحص الصفحة — لو الحماية مانعتنا نرجع None (مش متأكد)."""
+    txt = await _fetch_text(f"https://www.tiktok.com/{handle}")
+    return _tiktok_scan(txt, handle)
+
+
+def _tiktok_scan(txt: str, handle: str):
+    """فحص HTML تيك توك — نقي وقابل للاختبار."""
+    if len(txt) < 50000 or "captcha" in txt[:8000].lower():
+        return None
+    if re.search(r'"isLiveRoom"\s*:\s*(1|true)', txt) or '"isLive":true' in txt:
+        return {"live": True, "title": f"بث تيك توك {handle}",
+                "url": f"https://www.tiktok.com/{handle}"}
+    return {"live": False}
+
+
+async def _fb_probe(page: str):
+    """فيسبوك: أفضل مجهود — الجدار الغامق يرجّع None (مش متأكد)."""
+    for url in (f"https://m.facebook.com/{page}",
+                f"https://www.facebook.com/{page}"):
+        try:
+            txt = await _fetch_text(url, timeout=10)
+        except Exception:
+            continue
+        low = txt[:4000].lower()
+        if "login" in low and "password" in low:
+            return None
+        if re.search(r'"is_live"\s*:\s*true|isLiveVideo|live_video_id', txt):
+            return {"live": True, "title": f"بث فيسبوك {page}",
+                    "url": f"https://www.facebook.com/{page}"}
+        if len(txt) > 20000:
+            return {"live": False}
+    return None
+
+
+async def _probe_platform(plat: str, key: str):
+    if plat == "youtube":
+        return await _youtube_probe(key)
+    if plat == "twitch":
+        return await _twitch_probe(key)
+    if plat == "kick":
+        return await _kick_probe(key)
+    if plat == "tiktok":
+        return await _tiktok_probe(key)
+    if plat == "facebook":
+        return await _fb_probe(key)
+    return None
+
+
+def _stream_decide(was_live: bool, last_video_id, probe: dict) -> list:
+    """منطق حواف نقي: اعلان مره واحدة فقط لكل تغيّر."""
+    acts = []
+    vid = probe.get("video_id")
+    if probe.get("live"):
+        if not was_live:
+            acts.append("live_on")
+    else:
+        if was_live:
+            acts.append("live_off")
+        if vid and vid != last_video_id:
+            acts.append("video")
+    return acts
+
+
+async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
+    ch = guild.get_channel(ch_live) if ch_live else None
+    if not isinstance(ch, discord.TextChannel):
+        return False
+    member = guild.get_member(uid)
+    emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
+    e = discord.Embed(title=f"{emoji} مباشر الآن | LIVE NOW — {name}",
+                      color=0xE74C3C, timestamp=discord.utils.utcnow())
+    e.description = (
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+        f"🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**")
+    viewers = probe.get("viewers")
+    if isinstance(viewers, int) and viewers > 0:
+        e.description += f"\n👥 المشاهدون: **{viewers:,}**"
+    if probe.get("url"):
+        e.description += f"\n▶️ اتفرج دلوقتي: [افتح البث]({probe['url']})"
+    if member:
+        e.set_author(name=member.display_name,
+                     icon_url=member.display_avatar.url)
+    if plat == "youtube" and probe.get("video_id"):
+        e.set_thumbnail(
+            url=f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg")
+    e.set_footer(text="كشف تلقائي مجاني — رتبة المحبيين اتنبهت | Auto-detected")
+    fr = guild.get_role(fr_id) if fr_id else None
+    # إشعار عام في روم بثوث السيرفر مع زر متابعة مباشر (قبل الرد النهائي)
+    try:
+        pub = discord.utils.get(guild.text_channels, name=C.CH_SERVER_STREAMS)
+        if pub is not None and pub.id != ch.id and probe.get("url"):
+            pe = discord.Embed(
+                title=(f"🔴 {(member.display_name if member else 'ستريمر من السيرفر')} "
+                       "شغّال لايف دلوقتي!"),
+                description=("▶️ البث شغال — ادخله من الزر تحت.\n"
+                             "متابعين الستريمر اتنبهت من روم بثوث السيرفر."),
+                color=0xE74C3C, timestamp=discord.utils.utcnow())
+            if member:
+                pe.set_thumbnail(url=member.display_avatar.url)
+            btns = discord.ui.View(timeout=None)
+            btns.add_item(discord.ui.Button(label="▶️ شاهد البث | Watch now",
+                                            url=probe["url"]))
+            await pub.send(embed=pe, view=btns)
+    except Exception:
+        pass
+    try:
+        await ch.send(content=fr.mention if fr else None, embed=e,
+                      allowed_mentions=discord.AllowedMentions(
+                          roles=True, users=False))
+        return True
+    except Exception:
+        return False
+
+
+async def _post_off(guild, uid, ch_live, plat, last_video_id):
+    ch = guild.get_channel(ch_live) if ch_live else None
+    if not isinstance(ch, discord.TextChannel):
+        return
+    member = guild.get_member(uid)
+    emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
+    e = discord.Embed(title=f"{emoji} انتهى البث | Stream ended — {name}",
+                      color=0x95A5A6, timestamp=discord.utils.utcnow())
+    desc = "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\nلو فاتك — شوف الفيديو هنا 👇"
+    if last_video_id and plat == "youtube":
+        desc += f"\n📼 [مشاهدة الـ VOD](https://www.youtube.com/watch?v={last_video_id})"
+    e.description = desc
+    if member:
+        e.set_author(name=member.display_name,
+                     icon_url=member.display_avatar.url)
+    e.set_footer(text="كشف تلقائي | Auto-detected")
+    try:
+        await ch.send(embed=e)
+    except Exception:
+        pass
+
+
+async def _post_video(guild, uid, ch_yt, plat, probe) -> bool:
+    ch = guild.get_channel(ch_yt) if ch_yt else None
+    if not isinstance(ch, discord.TextChannel):
+        return False
+    member = guild.get_member(uid)
+    emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
+    vid = probe.get("video_id")
+    e = discord.Embed(title=f"{emoji} فيديو جديد | New Video — {name}",
+                      color=0xFF0000, timestamp=discord.utils.utcnow())
+    e.description = (
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+        f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
+        f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})")
+    if member:
+        e.set_author(name=member.display_name,
+                     icon_url=member.display_avatar.url)
+    if vid:
+        e.set_thumbnail(
+            url=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+    e.set_footer(text="وصل أول بأول — من الرابط الرسمي | Posted automatically")
+    try:
+        await ch.send(embed=e)
+        return True
+    except Exception:
+        return False
+
+
+@tasks.loop(seconds=C.STREAM_TICK)
+async def stream_watch_task():
+    """بيفحص كل ستريمر كل منصة على حدة — كشف مجاني بدون مفاتيح API."""
+    rows = _db.execute(
+        "SELECT guild_id, user_id, ch_live, ch_yt, followers_role_id, "
+        "platforms, is_live, auto_live, live_platform, live_until, last_video_id "
+        "FROM streamers WHERE category_id IS NOT NULL "
+        "AND platforms IS NOT NULL AND platforms != '{}'").fetchall()
+    now = time.time()
+    for (gid, uid, ch_live, ch_yt, fr_id, plats_s, is_live, auto_live,
+         live_plat, live_until, last_vid) in rows:
+        try:
+            plats = json.loads(plats_s or "{}")
+        except Exception:
+            continue
+        guild = bot.get_guild(gid)
+        if guild is None or not plats:
+            continue
+        # صمام أمان: إعلان قديم اتشال لوحده بعد انتهاء مهلته
+        if is_live and live_until and now > live_until:
+            _db.execute("UPDATE streamers SET is_live=0, auto_live=0 "
+                        "WHERE guild_id=? AND user_id=?", (gid, uid))
+            _db.commit()
+            is_live, auto_live = 0, 0
+        for plat, key in plats.items():
+            if not key:
+                continue
+            every = C.POLL_EVERY.get(plat, 120)
+            dkey = (gid, uid, plat)
+            if now < STREAM_DUE.get(dkey, 0):
+                continue
+            fails = STREAM_FAILS.get(dkey, 0)
+            if fails >= C.STREAM_FAIL_LIMIT:
+                STREAM_DUE[dkey] = now + C.STREAM_FAIL_COOLDOWN
+                continue
+            try:
+                probe = await _probe_platform(plat, key)
+                if probe is None:
+                    raise ValueError("مش متأكد — الجدار الحماية مانع")
+                STREAM_FAILS[dkey] = 0
+            except Exception as ex:
+                STREAM_FAILS[dkey] = fails + 1
+                STREAM_DUE[dkey] = now + every * 2
+                if STREAM_FAILS[dkey] == C.STREAM_FAIL_LIMIT:
+                    print(f"⚠️ stream-watch {plat}:{key} — {ex} "
+                          f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)")
+                continue
+            STREAM_DUE[dkey] = now + every
+            actions = _stream_decide(bool(is_live), last_vid, probe)
+            if not actions or (gid, uid) in _LIVE_IN_FLIGHT:
+                continue
+            _LIVE_IN_FLIGHT.add((gid, uid))
+            try:
+                for act in actions:
+                    if act == "live_on":
+                        ok = await _post_live(guild, uid, ch_live, fr_id,
+                                              plat, probe)
+                        if ok:
+                            _db.execute(
+                                "UPDATE streamers SET is_live=1, auto_live=1, "
+                                "live_platform=?, live_until=?, "
+                                "last_video_id=COALESCE(?, last_video_id) "
+                                "WHERE guild_id=? AND user_id=?",
+                                (plat, now + 12 * 3600,
+                                 probe.get("video_id"), gid, uid))
+                            _db.commit()
+                            is_live, auto_live, live_plat = 1, 1, plat
+                    elif act == "live_off":
+                        if auto_live and (live_plat is None
+                                          or live_plat == plat):
+                            await _post_off(guild, uid, ch_live, plat, last_vid)
+                            _db.execute(
+                                "UPDATE streamers SET is_live=0, auto_live=0, "
+                                "live_platform=NULL WHERE guild_id=? AND user_id=?",
+                                (gid, uid))
+                            _db.commit()
+                            is_live, auto_live = 0, 0
+                    elif act == "video":
+                        ok = await _post_video(guild, uid, ch_yt, plat, probe)
+                        if ok:
+                            _db.execute(
+                                "UPDATE streamers SET last_video_id=? "
+                                "WHERE guild_id=? AND user_id=?",
+                                (probe.get("video_id"), gid, uid))
+                            _db.commit()
+                            last_vid = probe.get("video_id")
+            finally:
+                _LIVE_IN_FLIGHT.discard((gid, uid))
+
+
+@stream_watch_task.before_loop
+async def _before_stream_watch():
+    await bot.wait_until_ready()
+
+
+@bot.tree.command(name="backup", description="نسخة احتياطية يدوية من قاعدة البيانات")
+@need_level(4)
+async def backup_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    try:
+        os.makedirs(C.BACKUP_DIR, exist_ok=True)
+        stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
+        dest = os.path.join(C.BACKUP_DIR, f"manual_{stamp}.db")
+        with sqlite3.connect(dest) as out:
+            _db.backup(out)
+        size = os.path.getsize(dest)
+        await interaction.followup.send(
+            f"✅ نسخة احتياطية جاهزة: `{dest}`\n💾 الحجم: {size:,} بايت\n"
+            f"🕒 {C.discord_ts_full(time.time())}",
+            ephemeral=True)
+    except Exception as ex:
+        await interaction.followup.send(f"❌ {ex}", ephemeral=True)
+
+
+# ══════════════════════ الدعوات ══════════════════════
+@bot.tree.command(name="invites", description="🔗 عدد دعواتك وترتيب الدعاة")
+async def invites_cmd(interaction: discord.Interaction):
+    gid = interaction.guild_id
+    mine = _db.execute("SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                       (gid, interaction.user.id)).fetchone()
+    top = _db.execute("SELECT user_id, uses FROM invite_stats WHERE guild_id=? "
+                      "ORDER BY uses DESC LIMIT 5", (gid,)).fetchall()
+    e = discord.Embed(title="🔗 الدعوات | Invites", color=0x2ECC71)
+    e.add_field(name="Invite • دعواتك", value=str(mine[0] if mine else 0))
+    if top:
+        lines = [f"{i + 1}. <@{u}> — **{n}** عضو" for i, (u, n) in enumerate(top)]
+        e.add_field(name="🏆 أكتر الدعاة | Top inviters",
+                    value="\n".join(lines), inline=False)
+    else:
+        e.add_field(name="🏆 أكتر الدعاة | Top inviters",
+                    value="لسه مفيش بيانات — ادعُ صحابك!", inline=False)
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+@bot.tree.command(name="myroom", description="🎛️ لوحة تحكم رومك الذكية | Your smart room controls")
+async def myroom_cmd(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    row = _db.execute(
+        "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=?",
+        (interaction.guild_id, interaction.user.id)).fetchone()
+    if row is None and interaction.user.voice and interaction.user.voice.channel:
+        room_by_voice = _sr_by_voice(interaction.user.voice.channel.id)
+        if room_by_voice and room_by_voice["owner_id"] == interaction.user.id:
+            row = (room_by_voice["category_id"],)
+    if row is None:
+        return await interaction.response.send_message(
+            f"❌ معندكش روم ذكية — اعمل واحدة من `{C.CH_SMART_ROOM}`.",
+            ephemeral=True)
+    room = _sr_row(row[0])
+    if room is None:
+        return await interaction.response.send_message("❌ الروم اتقفلت.",
+                                                       ephemeral=True)
+    await interaction.response.send_message(
+        embed=_sr_panel_embed(room),
+        view=SmartOwnerPanelView(room["category_id"]), ephemeral=True)
+
+
+@bot.tree.command(name="help", description="دليل الأوامر — بيعرض اللي حسب رتبتك")
+async def help_cmd(interaction: discord.Interaction):
+    lvl = staff_level(interaction.user) if isinstance(interaction.user, discord.Member) else 1
+    e = discord.Embed(title=f"📖 دليل بوت {C.SERVER_NAME} | Command Guide",
+                      color=0x3498DB)
+    e.description = (
+        f"**رتبتك الحالية:** `{lvl}` — الأوامر المتاحة ليك من المستوى ده فما فوق.\n"
+        "*Your current rank unlocks commands at this level and above.*\n"
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈")
+    for min_lvl, title, items in C.HELP_SECTIONS:
+        if lvl >= min_lvl:
+            body = "\n".join(f"`{c}` — {d}" for c, d in items)
+            e.add_field(name=title, value=body, inline=False)
+    e.set_footer(text="الأوامر الجديدة بتفتح مع الترقية في الرتب | "
+                      "Higher rank = more commands")
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+# ══════════════════════ فلاتر الرسايل + التحويلات ══════════════════════
+MEDIA_RX = re.compile(r"https?://|www\.", re.I)
+
+
+async def handle_suggestions(message: discord.Message) -> bool:
+    """أي رسالة في الاقتراحات → كارت تصويت + ثريد نقاش تلقائي."""
+    if message.channel.name != C.SUGGESTIONS_CHANNEL:
+        return False
+    if not message.content or message.author.bot:
+        return True  # متجاهَلة
+    card = suggest_card_embed(message)
+    try:
+        await message.delete(reason="تحويل لكارت تصويت")
+    except Exception:
+        pass
+    try:
+        sent = await message.channel.send(embed=card, view=SuggestionView())
+    except Exception:
+        return True
+    _db.execute("INSERT OR REPLACE INTO suggestions (guild_id, message_id, author_id) "
+                "VALUES (?,?,?)", (message.guild.id, sent.id, message.author.id))
+    _db.commit()
+    # فتح ثريد نقاش أوتوماتيك
+    try:
+        th = await sent.create_thread(
+            name=f"نقاش: {message.content[:40]}", auto_archive_duration=1440)
+        await th.send(f"💬 اتناقشوا في الاقتراح ده — صاحبه {message.author.mention} "
+                      "| Discuss the suggestion here!")
+    except Exception:
+        pass
+    return True
+
+
+async def handle_gentle_filters(message: discord.Message) -> bool:
+    """حروف كبيرة زائدة أو إيموجي سبام → مسح فقط بدون كتم (إدارة مستثناة)."""
+    content = message.content or ""
+    if not content or message.author.bot:
+        return False
+    if staff_level(message.author) >= 2:
+        return False
+    # إيموجي سبام: أكتر من الحد
+    emoji_count = len(re.findall(
+        r"<a?:\w+:\d+>|[\U0001F000-\U001FAFF\u2600-\u27BF\uFE0F\u2B50]",
+        content))
+    if emoji_count > C.EMOJI_MAX:
+        try:
+            await message.delete(reason="إيموجي سبام")
+        except Exception:
+            pass
+        return True
+    # حروف كبيرة زائدة (إنجليزي بس — العربي مالوش حالة كبيرة)
+    ascii_letters = [c for c in content if c.isalpha() and c.isascii()]
+    if len(ascii_letters) >= C.CAPS_MIN_LEN:
+        caps = sum(1 for c in ascii_letters if c.isupper())
+        if caps / len(ascii_letters) > C.CAPS_MAX_RATIO:
+            try:
+                await message.delete(reason="حروف كبيرة زائدة")
+            except Exception:
+                pass
+            return True
+    return False
+
+
+async def handle_media_filter(message: discord.Message) -> bool:
+    """يمسح أي كلام نصي فاضي بدون صور/فيديو/لينك في ميديا ولقطات."""
+    if message.channel.name not in C.MEDIA_ONLY_CHANNELS:
+        return False
+    if message.author.bot or staff_level(message.author) >= 2:
+        return False
+    has_media = bool(message.attachments) or bool(message.embeds)
+    has_link = bool(MEDIA_RX.search(message.content or ""))
+    if has_media or has_link:
+        return False
+    try:
+        await message.delete(reason="فلتر الميديا — نص فاضي")
+    except Exception:
+        pass
+    return True
+# ══════════════════════ روم الإحصائيات الحيّ ══════════════════════
+@tasks.loop(seconds=C.STATS_INTERVAL)
+async def stats_task():
+    """بيحدّث روم الإحصائيات (أعضاء + متصلين) — بيتلاقيها بالـ ID المسجّل
+    فمش بيتأثر إن اسم الروم بيتغير مع كل تحديث."""
+    for guild in bot.guilds:
+        try:
+            ch = None
+            cid = get_cfg(guild.id).get("stats_channel_id")
+            if cid:
+                ch = guild.get_channel(cid)
+            if ch is None:
+                # بحث احتياطي بالبادئة (الاسم بيتغير مع التحديثات)
+                ch = next((v for v in guild.voice_channels
+                           if v.name.startswith("👥・الأعضاء")), None)
+                if ch is not None:
+                    cfg_update(guild.id,
+                               lambda d: d.__setitem__("stats_channel_id", ch.id))
+            if ch is None:
+                continue
+            online = sum(1 for m in guild.members
+                         if not m.bot and str(m.status) != "offline")
+            name = f"👥・الأعضاء: {guild.member_count} ┇ متصلين: {online}"
+            if ch.name != name:
+                await ch.edit(name=name, reason="stats: members + online")
+        except Exception:
+            pass
+
+
+@stats_task.before_loop
+async def _before_stats():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ السلو مود التلقائي ══════════════════════
+AUTO_SLOW_BUF = {}   # channel_id -> [timestamps]
+
+
+def _track_auto_slow(message: discord.Message):
+    """يسجّل وقت كل رسالة في الرومات المراقبة (بيتستدعى من on_message)."""
+    if message.channel.name not in C.AUTO_SLOW_NAMES:
+        return
+    now = time.time()
+    lst = AUTO_SLOW_BUF.setdefault(message.channel.id, [])
+    lst.append(now)
+    if len(lst) > 150:
+        del lst[:-150]
+
+
+@tasks.loop(seconds=C.AUTO_SLOW_INTERVAL)
+async def auto_slow_task():
+    """يضبط السلو مود حسب ضغط الشات — ويرجّعه صفر أول ما يهدى."""
+    now = time.time()
+    slow_names = set(C.AUTO_SLOW_NAMES)
+    for guild in bot.guilds:
+        for ch in guild.text_channels:
+            if ch.name not in slow_names:
+                continue
+            lst = AUTO_SLOW_BUF.get(ch.id)
+            target = 0
+            if lst:
+                lst[:] = [t for t in lst if now - t <= 60]
+                count = len(lst)
+                for threshold, secs in C.AUTO_SLOW_RULES:  # تنازلي
+                    if count >= threshold:
+                        target = secs
+                        break
+            try:
+                if ch.slowmode_delay != target:
+                    await ch.edit(slowmode_delay=target,
+                                  reason=f"auto slowmode → {target}s")
+            except Exception:
+                pass
+
+
+@auto_slow_task.before_loop
+async def _before_auto_slow():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ تتبع الدعوات ══════════════════════
+async def _refresh_invites(guild: discord.Guild):
+    """يخزّن حالة كل الروابط (لحساب الدعوات عند الدخول)."""
+    try:
+        invites = await guild.invites()
+    except Exception:
+        return
+    for inv in invites:
+        _db.execute("INSERT OR REPLACE INTO invite_cache "
+                    "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                    (guild.id, inv.code, inv.uses,
+                     inv.inviter.id if inv.inviter else 0))
+    _db.commit()
+
+
+async def _track_invite(member: discord.Member):
+    """بيحدد أي رابط دعوة اتستخدم في دخول العضو ويزوّد عدّاد الداعي."""
+    guild = member.guild
+    try:
+        fresh = await guild.invites()
+    except Exception:
+        return
+    cached = {c: u for c, u in _db.execute(
+        "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,))}
+    best = None
+    for inv in fresh:
+        if inv.inviter is None:
+            continue
+        old = cached.get(inv.code)
+        if old is not None and inv.uses > old:
+            best = inv
+            break
+        if old is None and inv.created_at and inv.uses > 0 and \
+                (time.time() - inv.created_at.timestamp()) < 3600:
+            best = inv   # رابط جديد اتعمل وخوش منه حد خلال ساعة
+            break
+    for inv in fresh:
+        _db.execute("INSERT OR REPLACE INTO invite_cache "
+                    "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                    (guild.id, inv.code, inv.uses,
+                     inv.inviter.id if inv.inviter else 0))
+    _db.commit()
+    if best is not None and best.inviter:
+        _db.execute("INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
+                    "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
+                    (guild.id, best.inviter.id))
+        _db.commit()
+
+
+# ══════════════════════ النسخ الاحتياطي اليومي ══════════════════════
+@tasks.loop(hours=24)
+async def daily_backup():
+    """نسخة احتياطية من قاعدة البيانات كل يوم + الاحتفاظ بآخر 7 نسخ."""
+    try:
+        os.makedirs(C.BACKUP_DIR, exist_ok=True)
+        stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
+        dest = os.path.join(C.BACKUP_DIR, f"clan_brothers_{stamp}.db")
+        with sqlite3.connect(dest) as out:
+            _db.backup(out)
+        files = sorted(f for f in os.listdir(C.BACKUP_DIR) if f.endswith(".db"))
+        for f in files[:-C.BACKUP_KEEP]:
+            try:
+                os.remove(os.path.join(C.BACKUP_DIR, f))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+@daily_backup.before_loop
+async def _before_backup():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ أحداث الرسايل (كل الطبقات) ══════════════════════
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author is None or message.author.bot or message.guild is None:
+        return
+    await bot.process_commands(message)
+    member = message.author if isinstance(message.author, discord.Member) else None
+    if member is None:
+        return
+
+    # 1) المصيدة الأمنية
+    if await handle_trap(message, member):
+        return
+    # عدّاد ضغط الشات (للسلو مود التلقائي)
+    _track_auto_slow(message)
+    # 2) فلتر الشتائم — حذف + كتم دقيقتين
+    if await handle_profanity(message, member):
+        return
+    # 3) فلاتر لطيفة — إيموجي سبام أو حروف كبيرة (مسح فقط)
+    if await handle_gentle_filters(message):
+        return
+    # 4) صيد الروابط الاحتيالية والدعوات
+    if await handle_links(message, member):
+        return
+    # 5) صائد السبام + الكتلة الجماعية
+    if await handle_spam(message, member):
+        return
+    # 6) فلتر الميديا
+    if await handle_media_filter(message):
+        return
+    # 7) الاقتراحات → كارت تصويت
+    if await handle_suggestions(message):
+        return
+    # 8) روم كسر الجليد — مكافأة أول تعريف (مرة واحدة)
+    await handle_intro_xp(message, member)
+    # 9) خبرة الشات
+    await give_chat_xp(message, member)
+
+
+@bot.event
+async def on_member_join(member: discord.Member):
+    # صد موجات الدخول + حسابات الطوارئ — لو اتحظر نكملش عليه
+    if await handle_join_raid(member):
+        return
+    # تحديد رابط الدعوة اللي جاب العضو
+    await _track_invite(member)
+    # الترحيب
+    ch = discord.utils.get(member.guild.text_channels, name=C.CH_WELCOME)
+    if ch:
+        e = discord.Embed(
+            title="🎉 عضو جديد في البيت | New Member",
+            description=(f"{C.welcome_text(member.mention)}\n"
+                         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                         "📖 اقرأ القوانين أول حاجة — وادخل شات الترحيب 👋\n"
+                         "*Read the rules first — then say hi in the chat.*"),
+            color=0x2ECC71, timestamp=discord.utils.utcnow())
+        e.set_thumbnail(url=member.display_avatar.url)
+        e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Clan of Brothers — your home")
+        img = _attach_image(e, "welcome")
+        try:
+            if img:
+                await ch.send(embed=e, file=discord.File(img, "welcome.gif"))
+            else:
+                await ch.send(embed=e)
+        except Exception:
+            pass
+    await _send_server_log(member.guild, "📥 دخول عضو | Join",
+                           f"{member.mention} ({member.name})\n"
+                           f"العمر: {C.discord_ts(member.created_at, 'D')} "
+                           f"({C.discord_ts(member.created_at, 'R')})",
+                           0x2ECC71)
+
+
+@bot.event
+async def on_member_remove(member: discord.Member):
+    await _send_server_log(member.guild, "📤 خروج عضو | Leave",
+                           f"{member.mention} ساب السيرفر | left\n"
+                           "🚪 الباب مفتوح لو رجعت — نورتنا أول ما ترجع.",
+                           0x95A5A6)
+    # الروومات الذكية: لو صاحب روم ساب السيرفر — تحديث + فتح باب الاستلام
+    try:
+        await smart_owner_left_guild(member)
+    except Exception:
+        pass
+
+_last_presence_announce = {}  # (gid, uid) -> ts — منع التكرار
+
+
+@bot.event
+async def on_presence_update(before: discord.Member, after: discord.Member):
+    """كشف فوري: أول ما حد يفتح لايف وحالته ظاهرة في ديسكورد → إعلان فوري."""
+    if after.bot or after.guild is None:
+        return
+    act = next((a for a in after.activities
+                if a.type == discord.ActivityType.streaming), None)
+    if act is None:
+        return
+    row = _db.execute(
+        "SELECT ch_live, followers_role_id, is_live, platforms "
+        "FROM streamers WHERE guild_id=? AND user_id=?",
+        (after.guild.id, after.id)).fetchone()
+    if not row or not row[0]:  # من غير قسم = متجاهَل
+        return
+    ch_live, fr_id, is_live, _plats = row
+    if is_live:
+        return  # متعلن بالفعل
+    key = (after.guild.id, after.id)
+    last = _last_presence_announce.get(key, 0)
+    if time.time() - last < 300 or key in _LIVE_IN_FLIGHT:
+        return
+    _last_presence_announce[key] = time.time()
+    url = getattr(act, "url", None) or ""
+    plat = ("twitch" if "twitch.tv" in url else
+            "youtube" if ("youtu.be" in url or "youtube.com" in url) else
+            "discord")
+    _LIVE_IN_FLIGHT.add(key)
+    try:
+        probe = {"live": True, "title": (act.name or "بث مباشر")[:200],
+                 "url": url or None}
+        ok = await _post_live(after.guild, after.id, ch_live, fr_id,
+                              plat, probe)
+        if ok:
+            if plat == "discord":
+                # Go Live داخل ديسكورد — إعلان بدون كشف تلقائي للإنهاء
+                _db.execute(
+                    "UPDATE streamers SET is_live=1, auto_live=0, "
+                    "live_platform=NULL, live_until=? "
+                    "WHERE guild_id=? AND user_id=?",
+                    (time.time() + 2 * 3600, after.guild.id, after.id))
+            else:
+                _db.execute(
+                    "UPDATE streamers SET is_live=1, auto_live=1, "
+                    "live_platform=?, live_until=? "
+                    "WHERE guild_id=? AND user_id=?",
+                    (plat, time.time() + 12 * 3600, after.guild.id, after.id))
+            _db.commit()
+    finally:
+        _LIVE_IN_FLIGHT.discard(key)
+
+
+@bot.event
+async def on_message_edit(before: discord.Message, after: discord.Message):
+    author = getattr(after, "author", None) or getattr(before, "author", None)
+    if author is None or author.bot or after.guild is None \
+            or before.content == after.content:
+        return
+    if after.channel.name == C.CH_TRAP:
+        return
+    # سد ثغرة تجاوز الفلاتر بالتعديل: فحص الشتائم والروابط على النص المعدّل
+    member = author if isinstance(author, discord.Member) else after.guild.get_member(author.id)
+    if member is not None:
+        if await handle_profanity(after, member):
+            return
+        if await handle_links(after, member):
+            return
+    await _send_server_log(
+        after.guild, "✏️ تعديل رسالة | Edit",
+        f"**{author}** في {after.channel.mention}\n"
+        f"**قديم:** `{before.content[:200]}`\n**جديد:** `{after.content[:200]}`",
+        0xE67E22)
+
+
+@bot.event
+async def on_message_delete(message: discord.Message):
+    author = getattr(message, "author", None)
+    if author is None or author.bot or message.guild is None:
+        return
+    if message.channel.name == C.CH_TRAP:
+        return  # مسح المصيدة متوقع — مش بيتسجل
+    att = f"\n📎 {message.attachments[0].filename}" if message.attachments else ""
+    await _send_server_log(
+        message.guild, "🗑️ حذف رسالة | Delete",
+        f"**{author}** في {message.channel.mention}\n"
+        f"`{(message.content or '<بدون نص>')[:200]}`{att}", 0xE74C3C)
+
+
+@bot.event
+async def on_audit_log_entry_create(entry: discord.AuditLogEntry):
+    """طبقة Anti-Nuke الخمسة."""
+    await handle_audit_entry(entry)
+
+
+@bot.event
+async def on_voice_state_update(member: discord.Member, before,
+                                 after: discord.VoiceState):
+    # إنشاء الفويس المؤقت السريع (ادخل الروم → اتولد لك فويس)
+    if after.channel and before.channel != after.channel:
+        if after.channel.name == C.CH_TEMP_VOICE:
+            await handle_temp_voice_join(member, after.channel)
+    # الروومات الذكية: كارت حي + ذروة + إشعار استلام + حذف تلقائي عند الفراغ
+    try:
+        await smart_voice_track(member, before, after)
+    except Exception as ex:
+        print(f"[smart-room] {ex}")
+    # نقاط الفويس بتتحسب في المهمة الدورية (voice_xp_task)
+
+
+@bot.event
+async def on_app_command_error(interaction: discord.Interaction, error):
+    if isinstance(error, app_commands.CheckFailure):
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "❌ صلاحيتك مش كفاية للأمر ده.", ephemeral=True)
+        except Exception:
+            pass
+        return
+    print(f"[cmd-error] {error}")
+    try:
+        msg = "❌ حصل خطأ غير متوقع — جرّب تاني."
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except Exception:
+        pass
+
+
+@bot.event
+async def on_ready():
+    print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}")
+    n_tables = len(list(_db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")))
+    print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
+    print(f"🕒 التوقيت: {C.TIMEZONE} (توقيت مصر — مع توقيت ديسكورد الديناميكي لكل عضو)")
+    print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
+    print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
+    print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
+          "أوائل الشهر + نسخ احتياطي يومي")
+    for g in bot.guilds:
+        await _refresh_invites(g)
+        # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
+        await refresh_streamer_select(g)
+        # الروومات الذكية: تنظيف اليتيمة + حذف الفاضي + تحديث الكارت بعد restart
+        await smart_reconcile(g)
+    await bot.change_presence(
+        activity=discord.Activity(type=discord.ActivityType.watching,
+                                  name=f"/help — {C.SERVER_NAME}"))
+
+
+if __name__ == "__main__":
+    if not C.TOKEN:
+        print("⚠️ حط التوكن في config.py (TOKEN) أو في متغير البيئة DISCORD_TOKEN")
+        print("   discord.com/developers/applications → Bot → Reset Token")
+    else:
+        bot.run(C.TOKEN)

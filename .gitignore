@@ -1,0 +1,14 @@
+# سرّيات — لا تُرفع للجيت أبدًا
+.env
+*.env
+clan_brothers.db
+clan_brothers.db-wal
+clan_brothers.db-shm
+data/
+backups/
+
+# ملفات نظام/تشغيل
+__pycache__/
+*.pyc
+*.log
+_rank_test.png

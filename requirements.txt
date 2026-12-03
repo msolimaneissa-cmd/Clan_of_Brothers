@@ -1,0 +1,4 @@
+# من النسخة الأصلية — discord.py هو الأساسي
+discord.py>=2.7.1
+Pillow>=10.0
+tzdata>=2024.1
