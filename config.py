@@ -85,29 +85,50 @@ def discord_ts_full(dt_or_ts) -> str:
     """يعرض الوقت الكامل بتوقيت بلد العضو + العدّاد النسبي (<t:UNIX:F> (<t:UNIX:R>))."""
     return f"{discord_ts(dt_or_ts, 'F')} ({discord_ts(dt_or_ts, 'R')})"
 
-# ══════════════════════ الرتب ══════════════════════
-# ── الأسماء: emoji + عربي ｜ إنجليزي مضلّع سميك بأول حرف كبير زي الواقع ──
-FOUNDER_ROLE = "👑・المؤسس｜𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
-CO_FOUNDER_ROLE = "⚜️・شريك التأسيس｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
-HEAD_ADMIN_ROLE = "🛡️・رئيس الإدارة｜𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻"
-MODERATOR_ROLE = "⚖️・المشرف｜𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿"
-SUPPORT_ROLE = "🎧・الدعم｜𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
+# ══════════════════════ الرتب — هوية Clan of Brothers الفخمة ══════════════════════
+# ── تصميم أنيق موحّد: إيموجي ┇ عربي · English Bold ──
+FOUNDER_ROLE = "👑 ┇ المؤسس · 𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
+CO_FOUNDER_ROLE = "⚜️ ┇ النائب · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
+HEAD_ADMIN_ROLE = "🛡️ ┇ رئيس الإدارة · 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻"
+MODERATOR_ROLE = "⚔️ ┇ مشرف · 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿"
+SUPPORT_ROLE = "🎧 ┇ الدعم الفني · 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 
-CLAN_ROLE = "⚔️・محارب الكلان｜𝗖𝗹𝗮𝗻 𝗪𝗮𝗿𝗿𝗶𝗼𝗿"
-VIP_ROLE = "💎・نخبة السيرفر｜𝗘𝗹𝗶𝘁𝗲"
-STREAMER_ROLE = "📺・ستريمر｜𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿"
-PRINCESS_ROLE = "🌸・بنات｜𝗚𝗶𝗿𝗹𝘀"
-GAMER_ROLE = "🎮・جيمر｜𝗚𝗮𝗺𝗲𝗿"
+CLAN_ROLE = "🔥 ┇ أخوة الكلان · 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿"
+VIP_ROLE = "💎 ┇ النخبة · 𝗩𝗜𝗣"
+STREAMER_ROLE = "🎥 ┇ صانع محتوى · 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿"
+PRINCESS_ROLE = "🌸 ┇ أميرات الكلان · 𝗟𝗮𝗱𝗶𝗲𝘀"
+GAMER_ROLE = "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿"
 
-LEGEND_ROLE = "🌟・الأسطورة｜𝗟𝗲𝗴𝗲𝗻𝗱"      # Level 30+ — القمة
-BROTHER_ROLE = "🧡・الإخوة｜𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝘀"      # Level 15+ — قلب الكلان
-ACTIVE_ROLE = "⭐・المتميزون｜𝗔𝗰𝘁𝗶𝘃𝗲"      # Level 5+ — أوائل الخطوة
-VERIFIED_ROLE = "✅・موثّق｜𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
-ENGLISH_ROLE = "🌐・إنجليزي｜𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
-INTERNATIONAL_ROLE = "🌍・عالمي｜𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
+LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # Level 30+ — القمة
+BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 15+ — قلب الكلان
+ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+ — أوائل الخطوة
+VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
+ENGLISH_ROLE = "🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
+INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
 
-NEWS_ROLE = "📢・الأخبار｜𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀"
-PING_ROLE = "🔔・تنبيهات｜𝗔𝗹𝗲𝗿𝘁𝘀"
+NEWS_ROLE = "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀"
+PING_ROLE = "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀"
+
+# خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup (بدون تكرار)
+LEGACY_ROLE_RENAMES = {
+    "👑・المؤسس｜𝗙𝗼𝘂𝗻𝗱𝗲𝗿": FOUNDER_ROLE,
+    "⚜️・شريك التأسيس｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
+    "🛡️・رئيس الإدارة｜𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻": HEAD_ADMIN_ROLE,
+    "⚖️・المشرف｜𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿": MODERATOR_ROLE,
+    "🎧・الدعم｜𝗦𝘂𝗽𝗽𝗼𝗿𝘁": SUPPORT_ROLE,
+    "⚔️・محارب الكلان｜𝗖𝗹𝗮𝗻 𝗪𝗮𝗿𝗿𝗶𝗼𝗿": CLAN_ROLE,
+    "💎・نخبة السيرفر｜𝗘𝗹𝗶𝘁𝗲": VIP_ROLE,
+    "📺・ستريمر｜𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿": STREAMER_ROLE,
+    "🌸・بنات｜𝗚𝗶𝗿𝗹𝘀": PRINCESS_ROLE,
+    "🎮・جيمر｜𝗚𝗮𝗺𝗲𝗿": GAMER_ROLE,
+    "🌟・الأسطورة｜𝗟𝗲𝗴𝗲𝗻𝗱": LEGEND_ROLE,
+    "🧡・الإخوة｜𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝘀": BROTHER_ROLE,
+    "⭐・المتميزون｜𝗔𝗰𝘁𝗶𝘃𝗲": ACTIVE_ROLE,
+    "✅・موثّق｜𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱": VERIFIED_ROLE,
+    "🌍・عالمي｜𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹": INTERNATIONAL_ROLE,
+    "📢・الأخبار｜𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀": NEWS_ROLE,
+    "🔔・تنبيهات｜𝗔𝗹𝗲𝗿𝘁𝘀": PING_ROLE,
+}
 
 # مستوى الصلاحية: 5 مؤسس/مالك — 4 رئيس أدمن — 3 مشرف — 2 دعم — 1 عضو
 STAFF_LEVELS = {
@@ -251,20 +272,27 @@ def game_role_name(emoji, name):
 GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 
 # ══════════════════════ التصنيفات والرومات — عناوين مضلّعة 𝗔𝗥｜𝗘𝗡 بأول حرف كبير ══════════════════════
-# ترتيب السيرفر من فوق لتحت:
-# البوابة ← الأخبار والإنجازات ← الساحة العامة ← الصوت والروومات
-# ← ساحة الألعاب ← الكلان والبثوث ← السوق والدعم ← غرفة العمليات
+# ترتيب السيرفر الجديد من فوق لتحت:
+# البوابة ← الأخبار والإنجازات ← البثوث المباشرة (في القمة!) ← الساحة العامة
+# ← ساحة الألعاب ← الصوت والروومات ← السوق والدعم ← غرفة العمليات
 CAT_GATEWAY = "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
 CAT_NEWS = "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀"
+CAT_STREAMS = "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
+CAT_CLAN = CAT_STREAMS   # مرجع متوافق لبقية الكود (قسم البثوث فقط — بلا كلان في الاسم)
 CAT_GENERAL = "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
-CAT_VOICE = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 CAT_GAMING = "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯"
-CAT_CLAN = "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
+CAT_VOICE = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 CAT_SHOP = "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 CAT_OPS = "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
-MAIN_CATEGORIES = [CAT_GATEWAY, CAT_NEWS, CAT_GENERAL, CAT_VOICE,
-                   CAT_GAMING, CAT_CLAN, CAT_SHOP, CAT_OPS]
+LEGACY_CATEGORY_RENAMES = {
+    "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+}
+
+MAIN_CATEGORIES = [
+    CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL,
+    CAT_GAMING, CAT_VOICE, CAT_SHOP, CAT_OPS,
+]
 
 # — البوابة (حروف Bold Unicode تحفظ أول حرف كبير حقيقي داخل ديسكورد!) —
 CH_RULES = "📜・𝗥𝘂𝗹𝗲𝘀-القوانين"
@@ -281,17 +309,17 @@ CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشا
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — الكلان والبثوث (5 قنوات بثوث ملوّنة بأسماء المنصات الواقعية + قنوات الستريمرز الخاصة) —
+# — البثوث المباشرة (5 قنوات بثوث ملوّنة بأشهر المنصات + قنوات الستريمرز الخاصة) —
 CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
 CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب"     # أحمر #FF0000
+CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش"       # بنفسجي #9146FF
 CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك"           # أخضر #53FC18
 CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك"      # أسود #111111
 CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك"    # أزرق #1877F2
-CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش"       # بنفسجي #9146FF
 CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE             # مرجع احتياطي للتوافق
 STREAM_PLATFORM_CHANNELS = [
-    CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
-    CH_STREAM_FACEBOOK, CH_STREAM_TWITCH,
+    CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
+    CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
 ]
 # — الصوت —
 CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"

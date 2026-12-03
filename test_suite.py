@@ -55,7 +55,7 @@ con.close()
 print("═══ 3) الرتب الجميلة والصلاحيات ═══")
 role_consts = [v for k, v in vars(C).items()
                if k.endswith("_ROLE") and isinstance(v, str)]
-pat = re.compile(r"^\S+\s*・\s*.+｜.+$")
+pat = re.compile(r"^\S+\s*┇\s*.+\s*·\s*.+$")
 bad = [v for v in role_consts if not pat.match(v)]
 check(f"roles bilingual emoji pattern ({len(role_consts)})", not bad, str(bad))
 
@@ -418,7 +418,7 @@ check("fix: process_commands unchanged", "await bot.process_commands(message)" i
 check("brand: SERVER_NAME used",
       "Clan of Brothers" in open("config.py", encoding="utf-8").read()
       and "C.SERVER_NAME" in src)
-check("brand: girls English label", "𝗚𝗶𝗿𝗹𝘀" in C.PRINCESS_ROLE or "Girls" in C.PRINCESS_ROLE)
+check("brand: ladies English label", "𝗟𝗮𝗱𝗶𝗲𝘀" in C.PRINCESS_ROLE or "Ladies" in C.PRINCESS_ROLE)
 check("brand: old name gone",
       "سام المصري" not in src and "سام المصري" not in open("config.py",
                                                           encoding="utf-8").read()
@@ -482,10 +482,11 @@ print("═══ 19) هيكلة السيرفر الجديدة + أنظمة ال�
 setup_seg = src[src.find("async def run_setup"):src.find("async def run_fixperms")]
 
 # — الهيكلة والتصنيفات —
-check("8 categories exact order",
-      C.MAIN_CATEGORIES == [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL,
-                            C.CAT_VOICE, C.CAT_GAMING, C.CAT_CLAN,
-                            C.CAT_SHOP, C.CAT_OPS])
+check("8 categories exact order (Streams right at top after Gateway & News)",
+      C.MAIN_CATEGORIES == [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_STREAMS, C.CAT_GENERAL,
+                            C.CAT_GAMING, C.CAT_VOICE, C.CAT_SHOP, C.CAT_OPS]
+      and "الكلان" not in C.CAT_STREAMS
+      and "البثوث" in C.CAT_STREAMS)
 check("old protect/tickets cats gone from config",
       not hasattr(C, "CAT_PROTECT") and not hasattr(C, "CAT_TICKETS"))
 check("category order via edit(position)",
@@ -1152,7 +1153,7 @@ check("audit: staff role permission ladder separated cleanly",
       and "manage_messages" not in _sup_perms)
 # 3) الترقية الذكية عبر NFKD تطابق الأسماء القديمة العادية مع Bold Unicode الجديدة بدون تكرار
 check("audit: NFKD smart matching bridges ASCII <-> Bold Unicode seamlessly",
-      C.normalize_discord_name("👑・المؤسس｜Founder") == C.normalize_discord_name(C.FOUNDER_ROLE)
+      C.normalize_discord_name("👑 ┇ المؤسس · Founder") == C.normalize_discord_name(C.FOUNDER_ROLE)
       and C.normalize_discord_name("💬・general-chat-الشات-العام") == C.normalize_discord_name(C.CH_CHAT)
       and C.normalize_discord_name("🔴・youtube-بثوث-يوتيوب") == C.normalize_discord_name(C.CH_STREAM_YOUTUBE)
       and C.normalize_discord_name("🛠️・manage-rooms-إدارة-الرومات") == C.normalize_discord_name(C.CH_ADMIN_ROOMS))
@@ -1266,6 +1267,13 @@ check("final-polish: single-channel streamer under CAT_CLAN + ideas thread + saf
 check("slash-sync: deduplicates global vs guild commands automatically",
       "bulk_upsert_global_commands(self.application_id, [])" in hook
       and "bulk_upsert_guild_commands(bot.application_id, g.id, [])" in src)
+# 12) ترتيب البثوث في القمة + ترقية أسماء الرتب والأقسام تلقائيًا بدون تكرار
+check("layout-roles: streams-only top category + legacy role/category auto-migration + channel ordering",
+      C.MAIN_CATEGORIES[2] == C.CAT_STREAMS
+      and len(C.LEGACY_ROLE_RENAMES) >= 15
+      and "LEGACY_ROLE_RENAMES" in setup_seg
+      and "LEGACY_CATEGORY_RENAMES" in setup_seg
+      and "await _order_channels(" in setup_seg)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
