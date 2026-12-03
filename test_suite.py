@@ -1262,6 +1262,10 @@ check("final-polish: single-channel streamer under CAT_CLAN + ideas thread + saf
       and "بدون ما تكتب حاجة" in (_trap_emb.description or "")
       and "@need_level(4)" in src[src.find('name="announce"'):src.find("async def announce_cmd")]
       and "C.GAMER_ROLE" in src[src.find("async def call_btn"):src.find("class GameModeSwitchView")])
+# 11) منع تكرار أوامر Slash بين Global و Guild عند تشغيل/إيقاف GUILD_ID
+check("slash-sync: deduplicates global vs guild commands automatically",
+      "bulk_upsert_global_commands(self.application_id, [])" in hook
+      and "bulk_upsert_guild_commands(bot.application_id, g.id, [])" in src)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
