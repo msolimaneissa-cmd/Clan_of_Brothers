@@ -1,0 +1,37 @@
+# التشغيل الأبدي:  docker compose up -d
+# يرجع لوحده بعد أي كراش أو إعادة تشغيل للسيرفر تلقائيًا
+services:
+  bot:
+    build: .
+    container_name: clan-brothers-bot
+    restart: unless-stopped
+    environment:
+      - DISCORD_TOKEN=${DISCORD_TOKEN}
+      - GUILD_ID=${GUILD_ID:-0}
+      - DB_FILE=/app/data/clan_brothers.db
+      - TZ=Africa/Cairo
+      - BOT_TIMEZONE=Africa/Cairo
+    volumes:
+      - ./data:/app/data          # قاعدة البيانات تفضل محفوظة
+      - ./backups:/app/backups    # النسخ الاحتياطية
+      - ./assets:/app/assets      # صور GIF قابلة للتعديل
+      - ./config.py:/app/config.py  # عدّل النصوص وإعادة التشغيل
+
+  # (اختياري) نسخة احتياطية كل 12 ساعة — شغّلها بـ:
+  # docker compose --profile backup up -d
+  backup:
+    profiles: ["backup"]
+    image: alpine:3
+    container_name: clan-brothers-backup
+    restart: unless-stopped
+    environment:
+      - TZ=Africa/Cairo
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+    command: >
+      sh -c 'while true; do
+        cp /data/clan_brothers.db /backups/manual_$(date +%Y%m%d_%H%M%S).db 2>/dev/null;
+        ls -1t /backups/manual_*.db 2>/dev/null | tail -n +8 | xargs -r rm -f;
+        sleep 43200;
+      done'
