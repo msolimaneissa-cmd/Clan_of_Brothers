@@ -318,64 +318,60 @@ async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNIS
 
 def roles_panel_embeds():
     e1 = discord.Embed(
-        title="🌍 الجنسيات | Nations",
+        title="🌍 الجنسيات | 𝗡𝗔𝗧𝗜𝗢𝗡𝗦",
         description=(
-            "📣 **الرسالة دي للجنسيات بس** — اختار دولتك من القايمة تحت.\n"
-            "🏴 **عربي؟** القايمة العربية • 🌐 **أجنبي؟** القايمة العالمية — "
-            "ولو دولتك مش موجودة اختار **"
-            f"{C.INTERNATIONAL_ROLE}** وهتاخد `{C.ENGLISH_ROLE}` تلقائيًا.\n"
-            "───────────────\n"
-            "🌐 Nations panel — pick your country below. No country? "
-            f"Pick **{C.INTERNATIONAL_ROLE}**."),
+            "### 🏳️ **اختر دولتك من القائمة تحت**\n"
+            "> 🏴 **عربي؟** اختر من القائمة العربية.\n"
+            "> 🌐 **أجنبي أو دول أخرى؟** اختر من القائمة العالمية أو **"
+            f"{C.INTERNATIONAL_ROLE}**.\n"
+            f"-# Nations panel • اختر جنسيتك لتظهر بجانب اسمك"),
         color=0x3498DB)
     e2 = discord.Embed(
-        title="🎮 الألعاب | Games",
+        title="🎮 نوع العضو والتقديمات | 𝗚𝗔𝗠𝗘𝗥 & 𝗔𝗣𝗣𝗟𝗜𝗖𝗔𝗧𝗜𝗢𝗡𝗦",
         description=(
-            "📣 **الرسالة دي للألعاب بس** — اختار لحد 4 ألعاب من القايمة تحت.\n"
-            "رتبة كل لعبة بتوصلك بناسها + سكوادها التلقائي في الروومات الذكية، "
-            f"ولعبك كله في `{C.CAT_GAMING}`: شات + ابحث عن فريق + لقطات في مكان واحد.\n"
-            "🧹 `شيل كل ألعابي` بيرجّع كل حاجة مكانها.\n"
-            "───────────────\n"
-            "🎮 Games panel — pick up to 4 games below."),
-        color=0x9B59B6)
+            "### ✦ **الرتب المنظمة — بدون فوضى**\n"
+            f"> 🎮 **{C.GAMER_ROLE}** — اضغط الزر تحت لأخذها أو إزالتها في أي وقت.\n"
+            f"> 📺 **{C.STREAMER_ROLE}** — **تُمنح يدويًا بعد المراجعة فقط** (اضغط زر التقديم).\n"
+            f"> 🌸 **{C.PRINCESS_ROLE}** — **تُمنح يدويًا بعد التقديم والتأكد فقط** (اضغط زر التقديم).\n"
+            "> 🔐 **رتب الإدارة والمسؤولين** — تُمنح يدويًا من المؤسس فقط.\n"
+            "-# Controlled Roles • كل الرتب الخاصة بيد الإدارة فقط لمنع أي عبث"),
+        color=0x5865F2)
     e3 = discord.Embed(
-        title="📺 الستريمرز والتنبيهات | Streamers & Alerts",
+        title="📺 متابعة الستريمرز والتنبيهات | 𝗦𝗧𝗥𝗘𝗔𝗠𝗘𝗥𝗦 & 𝗔𝗟𝗘𝗥𝗧𝗦",
         description=(
-            "📣 **الرسالة دي للستريمرز وأزرار التنبيهات بس**.\n"
-            "📺 اتبع الستريمر المفضل عندك وهتاخد رتبة متابعيه + قنواته الخاصة.\n"
-            "🔔 وأزرار التنبيهات تحت: أخبار • بطولات • تنبيهات عامة — "
-            "اضغط للاشتراك واضغط تاني للإلغاء.\n"
-            "───────────────\n"
-            "📺 Streamers panel — follow below + alert role buttons."),
+            "### 🔔 **خصّص إشعاراتك بضغطة**\n"
+            "> 📺 تابع الستريمر المفضل عندك ليصلك تنبيه فور دخوله بث مباشر.\n"
+            "> 📢 أزرار التنبيهات تحت: **الأخبار • البطولات • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
+            "-# Streamers & Alerts • اضغط مرة للاشتراك ومرة للإلغاء"),
         color=0xE74C3C)
     return [e1, e2, e3]
 
 
 def ticket_panel_embed():
     return discord.Embed(
-        title="🎫 الدعم والتقديمات والصفقات | Tickets & Deals",
+        title="🎫 الدعم والتقديمات والصفقات | 𝗦𝗨𝗣𝗣𝗢𝗥𝗧 & 𝗔𝗣𝗣𝗟𝗜𝗖𝗔𝗧𝗜𝗢𝗡𝗦",
         description=(
-            "🛠️ **دعم فني** — أي مشكلة | Any problem\n"
-            "📺 **تقديم ستريمر** — ابعت قناتك وخد قسمك الخاص | Apply for your hub\n"
-            "🌸 **تقديم أميرات** — رتبة البنات المميزة | Princess application\n"
-            "🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة | Protected Deal Ticket\n"
-            "⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة | Punishment appeal"),
+            "### ✦ **اختر نوع التذكرة المطلوبة**\n"
+            "> 🛠️ **دعم فني** — أي مشكلة أو استفسار | `Support`\n"
+            "> 📺 **تقديم ستريمر** — قدّم قنواتك للمراجعة ومنح الرتبة يدويًا | `Streamer App`\n"
+            "> 🌸 **تقديم رتبة بنات (Girls)** — تذكرة خاصة مع الإدارة لمنح الرتبة يدويًا | `Girls App`\n"
+            "> 🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة | `Deal Ticket`\n"
+            "> ⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة | `Appeal`\n"
+            "-# All special roles are reviewed & granted manually by staff"),
         color=0xE74C3C)
 
 
 def shop_panel_embed():
     return discord.Embed(
-        title="🛒 سوق الخدمات — حماية مزدوجة | Dual-Protected Market",
+        title="🛒 سوق الخدمات — حماية مزدوجة | 𝗗𝗨𝗔𝗟-𝗣𝗥𝗢𝗧𝗘𝗖𝗧𝗘𝗗 𝗠𝗔𝗥𝗞𝗘𝗧",
         description=(
-            "🛡️ **حماية المتجر المزدوجة | Dual Shop Protection:**\n"
-            f"1️⃣ **المستوى {C.SHOP_MIN_LEVEL}+ فقط** — عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى "
-            f"(حد أقصى {C.MAX_SERVICES_PER_SELLER} خدمات).\n"
-            "2️⃣ **تذكرة صفقة إلزامية** — اضغط **🤝 تذكرة صفقة** على أي خدمة لفتح روم صفقة خاصة "
+            "### 🛡️ **حماية المتجر المزدوجة**\n"
+            f"> 1️⃣ **المستوى `{C.SHOP_MIN_LEVEL}+` فقط** — عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى "
+            f"(حد أقصى `{C.MAX_SERVICES_PER_SELLER}` خدمات).\n"
+            "> 2️⃣ **تذكرة صفقة إلزامية** — اضغط **🤝 تذكرة صفقة** على أي خدمة لفتح روم صفقة خاصة "
             "مع البائع بإشراف الإدارة وحفظ السجل كاملًا.\n"
-            "───────────────\n"
-            f"1️⃣ **Level {C.SHOP_MIN_LEVEL}+ required** to list services (max {C.MAX_SERVICES_PER_SELLER}).\n"
-            "2️⃣ **Deal Ticket** — press **🤝 Deal Ticket** on any listing for a staff-monitored trade room.\n"
-            "🚫 أي خدمة مخالفة أو نصب = حظر دائم. | Scam = permanent ban."),
+            "> 🚫 أي خدمة مخالفة أو نصب = **حظر دائم**.\n"
+            "-# Level 5+ & Deal Tickets only • Scam = permanent ban"),
         color=0x2ECC71)
 
 
@@ -571,13 +567,8 @@ async def _set_nation(interaction, chosen: str):
     to_add = []
     if added not in member.roles:
         to_add.append(added)
-    # 🌐 التوجيه التلقائي: دولة أجنبية أو International → رتبة English + نصيحة الروم
     is_foreign = (chosen == C.INTERNATIONAL_ROLE) or any(
         chosen == C.nation_role_name(e, c) for e, c in C.FOREIGN_NATIONS)
-    if is_foreign:
-        er = get_role(guild, C.ENGLISH_ROLE)
-        if er and er not in member.roles:
-            to_add.append(er)
     if to_add:
         try:
             await member.add_roles(*to_add, reason="تحديث الجنسية")
@@ -752,10 +743,29 @@ class NationPanelView(_SafeView):
 
 
 class GamesPanelView(_SafeView):
-    """لوحة الألعاب — رسالة بتاعة قايمة الألعاب بس."""
+    """لوحة نوع العضو والتقديمات الذكية: جيمر ذاتي + تقديم يدوي فقط للستريمرز والبنات."""
     def __init__(self, guild: discord.Guild = None):
         super().__init__(timeout=None)
-        self.add_item(GamesSelect())
+
+    @discord.ui.button(label="🎮 جيمر | Gamer", style=discord.ButtonStyle.primary,
+                       custom_id="role_gamer_toggle", row=0)
+    async def toggle_gamer(self, interaction: discord.Interaction,
+                           button: discord.ui.Button):
+        await _toggle_alert_role(interaction, C.GAMER_ROLE)
+
+    @discord.ui.button(label="📺 تقديم ستريمر | Apply Streamer",
+                       style=discord.ButtonStyle.secondary,
+                       custom_id="role_apply_streamer", row=0)
+    async def apply_streamer(self, interaction: discord.Interaction,
+                             button: discord.ui.Button):
+        await interaction.response.send_modal(TicketStreamerModal())
+
+    @discord.ui.button(label="🌸 تقديم رتبة بنات | Apply Girls",
+                       style=discord.ButtonStyle.secondary,
+                       custom_id="role_apply_girls", row=0)
+    async def apply_girls(self, interaction: discord.Interaction,
+                          button: discord.ui.Button):
+        await interaction.response.send_modal(TicketPrincessModal())
 
 
 async def _toggle_alert_role(interaction: discord.Interaction, role_name: str) -> None:
@@ -802,13 +812,13 @@ class StreamerPanelView(_SafeView):
 
 
 # ── التذاكر ──
-class TicketPrincessModal(_SafeModal, title="🌸 تقديم أميرات | Princess App"):
+class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات | Girls App"):
     about = discord.ui.TextInput(label="عرّفي بنفسك | About you",
                                  style=discord.TextStyle.paragraph,
                                  max_length=500)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await _create_ticket(interaction, "princess", "🌸 تقديم أميرات",
+        await _create_ticket(interaction, "princess", "🌸 تقديم رتبة بنات (Girls)",
                              intro=str(self.about.value))
 
 
@@ -1643,7 +1653,7 @@ class SamBot(commands.Bot):
         self.add_view(GameHubPanelView())
         self.add_view(GameRoomPanelView())
         self.add_view(GameKnockApproveView())
-        self.add_view(LfgJoinView())
+        self.add_view(AdminRoomManagerView())
         self.add_view(TournamentSignupView())
         # أوامر سلاش
         if C.GUILD_ID:
@@ -2892,12 +2902,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         pass
     elif before is None:
         created += 1
-    for e, gn in C.GAMES:
-        nm = C.game_role_name(e, gn)
-        before = get_role(guild, nm)
-        r = await _ensure_role(guild, nm, None, False, None, errors)
-        if before is None and r:
-            created += 1
+    # لا ننشئ رتب أسماء الألعاب الـ 10 — نكتفي برتبة 🎮 جيمر فقط لمنع الفوضى في الرتب
 
     # ── 2) ترتيب الهرم + التقوية الأمنية ──
     await edit_role_positions(guild, errors)
@@ -2987,15 +2992,14 @@ async def run_setup(guild: discord.Guild, progress=None):
     await ensure_text(guild, news, C.CH_LEVELUP, errors,
                       overwrites={**verified_ows(guild, send=False), **sows})
 
-    # ── 6) الساحة العامة (بها روم كسر الجليد) ──
+    # ── 6) الساحة العامة (شات عام شامل موحّد بدون شات إنجليزي منفصل) ──
     gen = cats[C.CAT_GENERAL]
     await ensure_text(guild, gen, C.CH_CHAT, errors)
-    await ensure_text(guild, gen, C.CH_ENGLISH_CHAT, errors)
     await ensure_text(guild, gen, C.CH_INTRO, errors)
     await ensure_text(guild, gen, C.CH_MEDIA, errors)
     await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
 
-    # ── 6.5) الكلان والبثوث (شات سري للكلان + بطولات وبثوث للقراءة) ──
+    # ── 6.5) الكلان والبثوث (شات سري للكلان + بطولات + 5 قنوات بثوث ملوّنة حسب المنصة) ──
     clan_cat = cats[C.CAT_CLAN]
     clan_ows = verified_ows(guild, send=False)
     clan_role = get_role(guild, C.CLAN_ROLE)
@@ -3003,11 +3007,12 @@ async def run_setup(guild: discord.Guild, progress=None):
         clan_ows[clan_role] = ov(view_channel=True, send_messages=True,
                                  read_message_history=True, connect=True, speak=True)
     await ensure_text(guild, clan_cat, C.CH_CLAN_CHAT, errors,
-                                  overwrites={**clan_ows, **sows})
+                      overwrites={**clan_ows, **sows})
     await ensure_text(guild, clan_cat, C.CH_TOURNAMENTS, errors,
                       overwrites={**verified_ows(guild, send=False), **sows})
-    await ensure_text(guild, clan_cat, C.CH_SERVER_STREAMS, errors,
-                      overwrites={**verified_ows(guild, send=False), **sows})
+    for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
+        await ensure_text(guild, clan_cat, stream_ch_name, errors,
+                          overwrites={**verified_ows(guild, send=False), **sows})
 
     # ── 8) الصوت والروومات (فويس مؤقت سريع + روم ذكية كاملة — لكل واحدة وظيفة واضحة) ──
     vcat = cats[C.CAT_VOICE]
@@ -3064,13 +3069,24 @@ async def run_setup(guild: discord.Guild, progress=None):
     tickets_ch = await ensure_text(guild, shop_cat, C.CH_TICKETS, errors,
                                    overwrites={**verified_ows(guild, send=False), **sows})
 
-    # ── 10) غرفة العمليات ──
+    # ── 10) غرفة العمليات (بها لوحة إدارة الرومات الذكية) ──
     ops = cats[C.CAT_OPS]
     log_ows = audit_log_ows(guild)
     await ensure_text(guild, ops, C.CH_ADMIN, errors)
+    admin_rooms_ch = await ensure_text(
+        guild, ops, C.CH_ADMIN_ROOMS, errors,
+        overwrites={guild.default_role: ov(view_channel=False), **sows})
     await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors, overwrites=log_ows)
     await ensure_text(guild, ops, C.CH_SERVER_LOG, errors, overwrites=log_ows)
     await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, sows)
+    if admin_rooms_ch is not None:
+        try:
+            await upsert_panel(
+                guild, admin_rooms_ch, "admin_rooms",
+                await _panel_sender(admin_rooms_ch, admin_rooms_panel_embed(),
+                                    AdminRoomManagerView()))
+        except Exception as e:
+            errors.append(f"لوحة إدارة الرومات: {e}")
 
     # ── 10.5) AutoMod أصلي — طبقة تحمي السيرفر حتى لو البوت وقع مؤقتًا ──
     try:
@@ -3101,20 +3117,14 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         errors.append(f"AutoMod: {ex}")
 
-    # ── 11) ساحة الألعاب: مدخل روومات الألعاب الذكية عند الطلب + القنوات الموحدة ──
+    # ── 11) ساحة الألعاب: روومات عند الطلب + قنوات ثابتة (شات + أخبار الألعاب + لقطات) بدون بحث عن فريق ──
     game_play_ch = None
     if C.GAME_SECTIONS_SEPARATE:
         for e, gn in C.GAMES:
             nm = f"{e} {gn}"
-            grole = get_role(guild, C.game_role_name(e, gn))
-            g_ows = verified_ows(guild, send=False)
-            if grole:
-                g_ows[grole] = ov(view_channel=True, send_messages=True,
-                                  read_message_history=True, connect=True, speak=True)
-            gcat = await ensure_category(guild, nm, {**g_ows, **sows}, errors)
+            gcat = await ensure_category(guild, nm, {**verified_ows(guild), **sows}, errors)
             if gcat:
                 await ensure_text(guild, gcat, C.GCH_CHAT, errors)
-                await ensure_text(guild, gcat, C.GCH_LFG, errors)
                 await ensure_text(guild, gcat, C.GCH_CLIPS, errors)
     else:
         gcat = cats[C.CAT_GAMING]
@@ -3125,7 +3135,9 @@ async def run_setup(guild: discord.Guild, progress=None):
             guild, gcat, C.CH_GAME_JOIN, errors,
             overwrites={**verified_ows(guild, send=False), **sows})
         await ensure_text(guild, gcat, C.GAM_CHAT, errors)
-        await ensure_text(guild, gcat, C.GAM_LFG, errors)
+        await ensure_text(
+            guild, gcat, C.GAM_NEWS, errors,
+            overwrites={**verified_ows(guild, send=False), **sows})
         await ensure_text(guild, gcat, C.GAM_CLIPS, errors)
     if game_play_ch is not None:
         try:
@@ -3265,7 +3277,7 @@ async def run_fixperms(guild: discord.Guild):
                                                  read_message_history=True)},
                                   reason="/fixperms trap")
                     fixed += 1
-                elif spec_name == C.CH_ADMIN:
+                elif spec_name in (C.CH_ADMIN, C.CH_ADMIN_ROOMS):
                     await ch.edit(overwrites={guild.default_role: ov(view_channel=False),
                                               **sows}, reason="/fixperms ops")
                     fixed += 1
@@ -4133,9 +4145,7 @@ async def _create_smart_room_inner(guild: discord.Guild, owner: discord.Member,
         pass
     SR_COOLDOWN[(guild.id, owner.id)] = now
 
-    # 🧠 ذكاء المطابقة: إعلان تلقائي في روم LFG بتاعة اللعبة عشان اللاعبين يجوا
-    if kind == "game" and game_tuple:
-        await _sr_announce_lfg(guild, room, game_tuple, owner)
+    # تم إلغاء روم البحث عن فريق — اللاعب يفتح رومه وينتظر أصحابه مباشرة دون إعلان إضافي
     return room, ""
 
 
@@ -5141,23 +5151,19 @@ async def _gr_apply_status(vc: discord.VoiceChannel, status_text: str):
 
 
 def game_hub_panel_embed() -> discord.Embed:
-    """لوحة مدخل ساحة الألعاب (🎮・play-ابدأ-اللعب) — نضيفة وبسيطة."""
+    """لوحة مدخل ساحة الألعاب (🎮・play-ابدأ-اللعب) — نضيفة ومصمّمة بإبداعات ديسكورد."""
     e = discord.Embed(
-        title="🎮 ساحة الألعاب الذكية | On-Demand Game Rooms",
+        title="🎮 ساحة الألعاب الذكية | 𝗢𝗡-𝗗𝗘𝗠𝗔𝗡𝗗 𝗚𝗔𝗠𝗘 𝗥𝗢𝗢𝗠𝗦",
         description=(
-            "لا مزيد من الرومات الفاضية! أنشئ رومك الصوتي (بشاته المدمج) بالضغطة أو بمجرد دخول "
-            f"`{C.CH_GAME_JOIN}`:\n"
-            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-            "• 🌐 **عام (General)** — مفتوحة للجميع بلا حدود\n"
-            "• ⚔️ **سكواد (Squad)** — مقفولة على عدد سكواد اللعبة تلقائيًا\n"
-            "• 🔺 **تريو (Trio - 3)** • ✌️ **ديو (Duo - 2)** • 🧍 **سولو (Solo - 1 خاص)**\n"
-            "• 🤖 **اكتشاف تلقائي للعبة:** ادخل الفويس السريع وهيتسمّى باللعبة اللي فاتحها\n"
-            "• 🔔 **استئذان (Knock):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
-            f"• 🧹 **تنظيف ذكي:** بعد خروج آخر لاعب بـ **{C.GAME_ROOM_EMPTY_GRACE} ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
-            "───────────────\n"
-            "**EN:** Pick your game & mode (`General / Squad / Trio / Duo / Solo`), "
-            f"or join `{C.CH_GAME_JOIN}` for instant auto-detection. "
-            f"Rooms & chat auto-delete **{C.GAME_ROOM_EMPTY_GRACE}s** after everyone leaves."),
+            "### ✦ **افتح رومك في ثانية واستنّى صحابك يدخلوا عليك**\n"
+            f"> اضغط الزر تحت أو ادخل **`{C.CH_GAME_JOIN}`** مباشرة:\n"
+            "• 🌐 **عام (`General`)** — مفتوحة للجميع بلا حدود\n"
+            "• ⚔️ **سكواد (`Squad`)** — على عدد سكواد اللعبة تلقائيًا\n"
+            "• 🔺 **تريو (`3`)** • ✌️ **ديو (`2`)** • 🧍 **سولو (`1 خاص`)**\n"
+            "• 🤖 **اكتشاف تلقائي للعبة:** الفويس يتسمّى باللعبة اللي فاتحها\n"
+            "• 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
+            f"• 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
+            f"-# Pick your game & mode or join {C.CH_GAME_JOIN} • Auto-deletes {C.GAME_ROOM_EMPTY_GRACE}s after everyone leaves"),
         color=0x5865F2, timestamp=discord.utils.utcnow())
     e.set_footer(text="🎮 إنشاء جديد • ⚡ نفس آخر روم بضغطة • 🔔 استئذان للدخول")
     return e
@@ -5967,40 +5973,15 @@ class GameRoomPanelView(_SafeView):
             f"🔄 اختار الوضع الجديد لروم **{room['emoji']} {room['game']}** (تبديل لحظي):",
             view=GameModeSwitchView(vc.id), ephemeral=True)
 
-    @discord.ui.button(label="📣 نادي لاعبين", style=discord.ButtonStyle.success,
-                       custom_id="grp_lfg", row=0)
-    async def lfg_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="💬 حالة الفويس", style=discord.ButtonStyle.success,
+                       custom_id="grp_status", row=0)
+    async def status_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         vc, room = await self._check_owner(interaction)
         if room is None:
             return
-        await interaction.response.defer(ephemeral=True)
-        lfg_ch = discord.utils.get(interaction.guild.text_channels, name=C.GAM_LFG)
-        if lfg_ch is None:
-            return await interaction.followup.send(
-                f"❌ روم `{C.GAM_LFG}` مش موجودة — شغّل `/setup`.", ephemeral=True)
-        if room["lfg_msg_id"] and room["lfg_channel_id"]:
-            await _gr_refresh_lfg(room, vc)
-            return await interaction.followup.send(
-                f"✅ تم تحديث كارت البحث عن لاعبين في {lfg_ch.mention}!", ephemeral=True)
-        # منشن رتبة اللعبة
-        grole = None
-        for em, gn in C.GAMES:
-            if gn == room["game"]:
-                grole = get_role(interaction.guild, C.game_role_name(em, gn))
-                break
-        try:
-            sent = await lfg_ch.send(
-                content=f"{grole.mention} " if grole else None,
-                embed=discord.Embed(title="⏳ جاري تجهيز الكارت...", color=0x2ECC71))
-            room["lfg_msg_id"] = sent.id
-            room["lfg_channel_id"] = lfg_ch.id
-            _gr_save(room)
-            await _gr_refresh_lfg(room, vc)
-            await interaction.followup.send(
-                f"📣 تم نشر نداء السكواد الحي في {lfg_ch.mention} (يتحدّث تلقائيًا ويُحذف عند إغلاق الروم)!",
-                ephemeral=True)
-        except Exception as ex:
-            await interaction.followup.send(f"❌ مقدرتش أنشر النداء: {ex}", ephemeral=True)
+        await interaction.response.send_message(
+            "💬 اختار حالة جاهزة أو اكتب حالة مخصصة تظهر على الروم الصوتي:",
+            view=GameStatusView(vc.id), ephemeral=True)
 
     @discord.ui.button(label="🗑️ إغلاق", style=discord.ButtonStyle.danger,
                        custom_id="grp_delete", row=0)
@@ -6718,118 +6699,440 @@ async def daily_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=e, ephemeral=True)
 
 
-# ── 3) /lfg — بطاقة لعب تفاعلية ──
-class LfgJoinView(_SafeView):
-    """زر الانضمام على بطاقات LFG — stateless: صاحب الطلب من footer الكارت."""
-    def __init__(self):
-        super().__init__(timeout=None)
+# ── 3) تم إلغاء أمر البحث عن فريق (/team / /lfg) — اللعب مباشر عبر روومات الألعاب الذكية ──
+# ══════════════════════ لوحة إدارة الرومات الذكية (إنشاء + تعديل + تنسيق محتوى) ══════════════════════
+def admin_rooms_panel_embed() -> discord.Embed:
+    return discord.Embed(
+        title="🛠️ لوحة إدارة الرومات | 𝗦𝗧𝗔𝗙𝗙 𝗥𝗢𝗢𝗠 𝗠𝗔𝗡𝗔𝗚𝗘𝗥",
+        description=(
+            "### ✦ **تحكّم كامل في رومات السيرفر بضغطة زر**\n"
+            "> ➕ **إنشاء روم جديدة:** اختار القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
+            "والبوت ينسّقها لك تلقائيًا بكل إبداعات تنسيق ديسكورد (`###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!\n"
+            "> ✏️ **تعديل روم / محتوى:** غيّر الاسم أو الوصف، انشر/حدّث رسالة منسّقة ومثبتة، أو اقفل/افتح الكتابة ووضع الصور والفيديو.\n"
+            "> 🗑️ **حذف روم:** حذف آمن مع خطوة تأكيد وتسجيل فوري في سجل السيرفر.\n"
+            "-# Staff Level 3+ only • يمكنك أيضًا فتح هذه اللوحة من أي مكان بأمر /managerooms"),
+        color=0x5865F2, timestamp=discord.utils.utcnow())
 
-    @discord.ui.button(label="🤝 انضم | Join", style=discord.ButtonStyle.success,
-                       custom_id="lfg_join")
-    async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
-        owner_id = 0
+
+def _parse_color_input(raw: str, default: int = 0x5865F2) -> int:
+    s = (raw or "").strip().lower().lstrip("#")
+    if s in C.PRESET_COLORS:
+        return C.PRESET_COLORS[s][1]
+    ar_map = {
+        "أحمر": 0xFF0000, "احمر": 0xFF0000,
+        "أخضر": 0x53FC18, "اخضر": 0x53FC18,
+        "أسود": 0x111111, "اسود": 0x111111,
+        "أزرق": 0x1877F2, "ازرق": 0x1877F2,
+        "بنفسجي": 0x9146FF, "ذهبي": 0xF1C40F,
+    }
+    if s in ar_map:
+        return ar_map[s]
+    if len(s) == 6 and all(ch in "0123456789abcdef" for ch in s):
         try:
-            for e in interaction.message.embeds:
-                ft = (e.footer.text or "") if e.footer else ""
-                if ft.startswith("lfg:"):
-                    owner_id = int(ft.split(":")[1])
+            return int(s, 16)
         except Exception:
             pass
-        if not owner_id:
-            return await interaction.response.send_message(
-                "❌ الكارت قديم — اطلب صاحب الطلب يعمل `/team` جديد.", ephemeral=True)
-        if interaction.user.id == owner_id:
-            return await interaction.response.send_message(
-                "😂 ده طلبك انت!", ephemeral=True)
+    return default
+
+
+class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة وتنسيق محتواها"):
+    room_name = discord.ui.TextInput(
+        label="اسم الروم | Room Name",
+        placeholder="مثال: 🎮・valorant-فالورانت أو 📰・عروض-الألعاب",
+        max_length=90)
+    room_topic = discord.ui.TextInput(
+        label="وصف الروم (Topic) — يظهر أعلى القناة",
+        placeholder="مثال: كل أخبار وتحديثات لعبة فالورانت",
+        required=False, max_length=250)
+    content_title = discord.ui.TextInput(
+        label="عنوان اللوحة المثبتة جوه الروم (اختياري)",
+        placeholder="مثال: مرحبًا بك في ساحة فالورانت",
+        required=False, max_length=120)
+    content_body = discord.ui.TextInput(
+        label="محتوى وتفاصيل الروم (البوت ينسّقها ويثبّتها تلقائيًا)",
+        placeholder="اكتب كل التفاصيل أو القواعد أو المعلومات — سطر لكل نقطة...",
+        style=discord.TextStyle.paragraph, required=False, max_length=2000)
+
+    def __init__(self, category_id: int, room_kind: str, color_key: str):
+        super().__init__()
+        self.category_id = category_id
+        self.room_kind = room_kind
+        self.color_key = color_key
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+
+        cat = guild.get_channel(self.category_id)
+        if not isinstance(cat, discord.CategoryChannel):
+            cat = None
+        name = str(self.room_name.value).strip()[:95]
+        topic = str(self.room_topic.value or "").strip()[:250]
+        c_title = str(self.content_title.value or "").strip()
+        c_body = str(self.content_body.value or "").strip()
+        color_int = _parse_color_input(self.color_key, 0x5865F2)
+        sows = staff_ows(guild)
+
         try:
-            await interaction.user.send(
-                f"🤝 ضغطت انضم في بطاقة البحث عن فريق — كلّم صاحب الطلب مباشرة: <@{owner_id}>")
-        except Exception:
-            pass
-        owner = interaction.guild.get_member(owner_id) if interaction.guild else None
-        if owner:
+            if self.room_kind == "voice":
+                ows = {**verified_ows(guild, send=False), **sows}
+                ch = await guild.create_voice_channel(
+                    name, category=cat, overwrites=ows,
+                    reason=f"AdminRoomManager by {interaction.user}")
+            else:
+                if self.room_kind == "readonly":
+                    ows = {**verified_ows(guild, send=False), **sows}
+                else:
+                    ows = {**verified_ows(guild), **sows}
+                ch = await guild.create_text_channel(
+                    name, category=cat, topic=topic or None, overwrites=ows,
+                    reason=f"AdminRoomManager by {interaction.user}")
+                if self.room_kind == "media":
+                    def _add_m(d):
+                        lst = d.setdefault("media_channels", [])
+                        if ch.id not in lst:
+                            lst.append(ch.id)
+                    cfg_update(guild.id, _add_m)
+        except Exception as ex:
+            return await interaction.followup.send(f"❌ مقدرتش أعمل الروم: {ex}", ephemeral=True)
+
+        # نشر وتنسيق المحتوى التلقائي المثبت داخل الروم إن وُجد
+        posted_note = ""
+        if isinstance(ch, discord.TextChannel) and (c_title or c_body):
+            emb = C.format_discord_showcase(
+                title=c_title or name,
+                body=c_body or topic,
+                color=color_int,
+                subtitle=topic if (topic and c_body) else "",
+                footer=f"أُنشئت بواسطة {interaction.user.display_name} • {C.SERVER_NAME_PLAIN}")
             try:
-                await owner.send(
-                    f"🎮 {interaction.user.mention} عايز ينضم لفريقك!\n"
-                    f"كلّموه وابدأوا — وعايزين روم صوتي للعب؟ افتحوا روم فورًا من "
-                    f"`{C.CH_GAME_PLAY}` أو ادخلوا `{C.CH_GAME_JOIN}`.")
+                m = await ch.send(embed=emb)
+                try:
+                    await m.pin()
+                except Exception:
+                    pass
+                posted_note = "\n✨ تم تنسيق المحتوى بأسلوب ديسكورد وتثبيته داخل الروم!"
             except Exception:
                 pass
-        await interaction.response.send_message(
-            f"✅ اتوصل الإشعار لصاحب الطلب <@{owner_id}> — كلمه وابدأوا!",
-            ephemeral=True)
+
+        await _send_server_log(
+            guild, "🛠️ إنشاء روم إدارية | Room Created",
+            f"بواسطة {interaction.user.mention}\n"
+            f"📌 الروم: {ch.mention} (`{self.room_kind}`)\n"
+            f"📂 القسم: `{cat.name if cat else 'بدون قسم'}`", 0x2ECC71)
+        await interaction.followup.send(
+            f"✅ تم إنشاء الروم {ch.mention} بنجاح!{posted_note}", ephemeral=True)
 
 
-class LfgBuildView(_SafeView):
-    """بانى بطاقة LFG: لعبة + رانك + عدد — ephemeral لصاحب الطلب."""
-    def __init__(self):
+class AdminRoomWizardView(_SafeView):
+    """معالج إنشاء روم إدارية: القسم + النوع + اللون ← ثم فتح نموذج التفاصيل."""
+    def __init__(self, guild: discord.Guild):
         super().__init__(timeout=180)
-        self.game = None
-        self.rank = None
-        self.size = None
+        self.category_id = guild.categories[0].id if guild.categories else 0
+        self.room_kind = "text"
+        self.color_key = "blue"
 
-    @discord.ui.select(placeholder="🎮 اختار اللعبة", custom_id="lfg_game", row=0,
-                       options=[discord.SelectOption(label=n, emoji=e, value=n)
-                                for e, n in C.GAMES])
-    async def pick_game(self, interaction: discord.Interaction,
-                        select: discord.ui.Select):
-        self.game = select.values[0]
+        cat_opts = [
+            discord.SelectOption(label=c.name[:100], value=str(c.id))
+            for c in guild.categories[:25]
+        ] or [discord.SelectOption(label="بدون قسم", value="0")]
+        csel = discord.ui.Select(
+            placeholder="1️⃣ اختار القسم (Category)", options=cat_opts,
+            custom_id="arm_cat", row=0)
+        csel.callback = self._pick_cat
+        self.add_item(csel)
+
+        ksel = discord.ui.Select(
+            placeholder="2️⃣ اختار نوع الروم وصلاحياتها",
+            options=[
+                discord.SelectOption(label="💬 شات مفتوح للأعضاء", value="text", emoji="💬"),
+                discord.SelectOption(label="📢 للقراءة فقط (أخبار/إعلانات/قواعد)", value="readonly", emoji="📢"),
+                discord.SelectOption(label="🖼️ صور وفيديوهات فقط (ميديا)", value="media", emoji="🖼️"),
+                discord.SelectOption(label="🔊 روم صوتي (Voice)", value="voice", emoji="🔊"),
+            ],
+            custom_id="arm_kind", row=1)
+        ksel.callback = self._pick_kind
+        self.add_item(ksel)
+
+        colsel = discord.ui.Select(
+            placeholder="3️⃣ لون لوحة المحتوى (اختياري)",
+            options=[
+                discord.SelectOption(label=lbl, value=k)
+                for k, (lbl, _) in C.PRESET_COLORS.items()
+            ],
+            custom_id="arm_color", row=2)
+        colsel.callback = self._pick_color
+        self.add_item(colsel)
+
+    async def _pick_cat(self, interaction: discord.Interaction):
+        self.category_id = int((interaction.data or {}).get("values", ["0"])[0])
         await interaction.response.defer()
 
-    @discord.ui.select(placeholder="📊 الرانك المطلوب", custom_id="lfg_rank", row=1,
-                       options=[discord.SelectOption(label=nm, emoji=e, value=nm)
-                                for e, nm in C.LFG_RANKS])
-    async def pick_rank(self, interaction: discord.Interaction,
-                        select: discord.ui.Select):
-        self.rank = select.values[0]
+    async def _pick_kind(self, interaction: discord.Interaction):
+        self.room_kind = (interaction.data or {}).get("values", ["text"])[0]
         await interaction.response.defer()
 
-    @discord.ui.select(placeholder="👥 العدد المطلوب", custom_id="lfg_size", row=2,
-                       options=[discord.SelectOption(label=str(n), value=str(n),
-                                                     emoji="👥")
-                                for n in (2, 3, 4, 5, 8, 10)])
-    async def pick_size(self, interaction: discord.Interaction,
-                        select: discord.ui.Select):
-        self.size = select.values[0]
+    async def _pick_color(self, interaction: discord.Interaction):
+        self.color_key = (interaction.data or {}).get("values", ["blue"])[0]
         await interaction.response.defer()
 
-    @discord.ui.button(label="🚀 نشر البطاقة في ساحة الألعاب | Publish",
-                       style=discord.ButtonStyle.primary, custom_id="lfg_publish",
-                       row=3)
-    async def publish(self, interaction: discord.Interaction,
-                      button: discord.ui.Button):
-        if not (self.game and self.rank and self.size):
-            return await interaction.response.send_message(
-                "اختار اللعبة والرانك والعدد الأول.", ephemeral=True)
-        ch = discord.utils.get(interaction.guild.text_channels,
-                               name=C.GAM_LFG) or interaction.channel
-        e = discord.Embed(title="🤝 ابحث عن فريق | Find a Team",
-                          color=0x3498DB, timestamp=discord.utils.utcnow())
-        e.add_field(name="🎮 اللعبة", value=self.game, inline=True)
-        e.add_field(name="📊 المستوى", value=self.rank, inline=True)
-        e.add_field(name="👥 العدد المطلوب", value=str(self.size), inline=True)
-        e.add_field(name="🙋 صاحب الطلب", value=interaction.user.mention, inline=True)
-        e.set_footer(text=f"lfg:{interaction.user.id}")
+    @discord.ui.button(label="📝 كتابة الاسم والتفاصيل والمحتوى ←",
+                       style=discord.ButtonStyle.success, custom_id="arm_open_modal", row=3)
+    async def open_modal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(
+            AdminCreateRoomModal(self.category_id, self.room_kind, self.color_key))
+
+
+class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف الروم"):
+    new_name = discord.ui.TextInput(label="الاسم الجديد | New Name", max_length=95)
+    new_topic = discord.ui.TextInput(
+        label="الوصف الجديد (Topic)", required=False, max_length=250)
+
+    def __init__(self, channel: discord.abc.GuildChannel):
+        super().__init__()
+        self.channel_id = channel.id
+        self.new_name.default = channel.name[:95]
+        if isinstance(channel, discord.TextChannel) and channel.topic:
+            self.new_topic.default = channel.topic[:250]
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.guild is None or staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+        ch = interaction.guild.get_channel(self.channel_id)
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        edits = {"name": str(self.new_name.value).strip()[:95]}
+        if isinstance(ch, discord.TextChannel):
+            edits["topic"] = str(self.new_topic.value or "").strip()[:250]
         try:
-            await ch.send(embed=e, view=LfgJoinView())
-        except Exception as err:
-            return await interaction.response.send_message(
-                f"❌ مقدرتش أنشر: {err}", ephemeral=True)
+            await ch.edit(**edits, reason=f"AdminRoomManager edit by {interaction.user}")
+            await interaction.followup.send(f"✅ تم تحديث {ch.mention}!", ephemeral=True)
+        except Exception as ex:
+            await interaction.followup.send(f"❌ {ex}", ephemeral=True)
+
+
+class AdminPostContentModal(_SafeModal, title="🎨 نشر وتنسيق محتوى احترافي للروم"):
+    title_in = discord.ui.TextInput(
+        label="العنوان الرئيسي | Title", max_length=120)
+    subtitle_in = discord.ui.TextInput(
+        label="سطر تمهيدي مختصر (اختياري)", required=False, max_length=180)
+    body_in = discord.ui.TextInput(
+        label="التفاصيل والمحتوى (سطر لكل نقطة)",
+        style=discord.TextStyle.paragraph, max_length=2500)
+    color_in = discord.ui.TextInput(
+        label="اللون (أحمر/أخضر/أسود/أزرق/بنفسجي/ذهبي أو Hex)",
+        default="أزرق", required=False, max_length=20)
+
+    def __init__(self, channel_id: int):
+        super().__init__()
+        self.channel_id = channel_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.guild is None or staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+        ch = interaction.guild.get_channel(self.channel_id)
+        if not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("❌ اختار قناة نصية.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        col = _parse_color_input(str(self.color_in.value or ""), 0x5865F2)
+        emb = C.format_discord_showcase(
+            title=str(self.title_in.value).strip(),
+            body=str(self.body_in.value).strip(),
+            color=col,
+            subtitle=str(self.subtitle_in.value or "").strip(),
+            footer=f"نُشر بواسطة {interaction.user.display_name} • {C.SERVER_NAME_PLAIN}")
+        try:
+            msg = await ch.send(embed=emb)
+            try:
+                await msg.pin()
+            except Exception:
+                pass
+            await interaction.followup.send(
+                f"✨ تم تنسيق المحتوى ونشره وتثبيته داخل {ch.mention}!", ephemeral=True)
+        except Exception as ex:
+            await interaction.followup.send(f"❌ {ex}", ephemeral=True)
+
+
+class AdminEditRoomActionsView(_SafeView):
+    """أزرار التحكم السريعة في الروم المختارة للتعديل."""
+    def __init__(self, channel_id: int):
+        super().__init__(timeout=180)
+        self.channel_id = channel_id
+
+    @discord.ui.button(label="📝 الاسم والوصف", style=discord.ButtonStyle.primary,
+                       custom_id="arm_act_meta", row=0)
+    async def edit_meta(self, interaction: discord.Interaction, button: discord.ui.Button):
+        ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
+        await interaction.response.send_modal(AdminEditMetaModal(ch))
+
+    @discord.ui.button(label="🎨 نشر محتوى منسّق ومثبت", style=discord.ButtonStyle.success,
+                       custom_id="arm_act_post", row=0)
+    async def post_content(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AdminPostContentModal(self.channel_id))
+
+    @discord.ui.button(label="🔒 قفل / فتح الكتابة", style=discord.ButtonStyle.secondary,
+                       custom_id="arm_act_lock", row=1)
+    async def toggle_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        ch = guild.get_channel(self.channel_id) if guild else None
+        if not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        vr = get_role(guild, C.VERIFIED_ROLE) or guild.default_role
+        cur = ch.overwrites_for(vr)
+        locked = cur.send_messages is False
+        cur.send_messages = True if locked else False
+        try:
+            await ch.set_permissions(vr, overwrite=cur, reason=f"AdminRoomManager lock by {interaction.user}")
+            await interaction.followup.send(
+                f"🔓 تم فتح الكتابة في {ch.mention}." if locked else f"🔒 تم قفل الكتابة (قراءة فقط) في {ch.mention}.",
+                ephemeral=True)
+        except Exception as ex:
+            await interaction.followup.send(f"❌ {ex}", ephemeral=True)
+
+    @discord.ui.button(label="🖼️ تبديل وضع صور وفيديو فقط", style=discord.ButtonStyle.secondary,
+                       custom_id="arm_act_media", row=1)
+    async def toggle_media(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        ch = guild.get_channel(self.channel_id) if guild else None
+        if not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
+        cfg = get_cfg(guild.id)
+        lst = list(cfg.get("media_channels", []))
+        if ch.id in lst:
+            lst.remove(ch.id)
+            state = "❌ تم إلغاء وضع الميديا فقط"
+        else:
+            lst.append(ch.id)
+            state = "🖼️ تم تفعيل وضع الصور والفيديوهات فقط (يمسح النص الفاضي تلقائيًا)"
+        cfg_update(guild.id, lambda d: d.__setitem__("media_channels", lst))
+        await interaction.response.send_message(f"{state} في {ch.mention}.", ephemeral=True)
+
+
+class AdminEditChannelPickView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=120)
+        csel = discord.ui.ChannelSelect(
+            placeholder="✏️ اختار الروم اللي عايز تعدّلها أو تنشر فيها محتوى",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.voice],
+            custom_id="arm_pick_edit")
+        csel.callback = self._pick
+        self.add_item(csel)
+
+    async def _pick(self, interaction: discord.Interaction):
+        cid = int((interaction.data or {}).get("values", ["0"])[0])
+        ch = interaction.guild.get_channel(cid) if interaction.guild else None
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
         await interaction.response.send_message(
-            f"✅ نشرت طلبك في {ch.mention} — اللي مهتم هيدوس انضم.",
-            ephemeral=True)
+            f"🛠️ اختر الإجراء المطلوب لـ {ch.mention}:",
+            view=AdminEditRoomActionsView(ch.id), ephemeral=True)
+
+
+class AdminDeleteConfirmView(_SafeView):
+    def __init__(self, channel_id: int, channel_name: str):
+        super().__init__(timeout=60)
+        self.channel_id = channel_id
+        self.channel_name = channel_name
+
+    @discord.ui.button(label="⚠️ تأكيد الحذف النهائي", style=discord.ButtonStyle.danger,
+                       custom_id="arm_del_yes")
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        if guild is None or staff_level(interaction.user) < 3:
+            return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+        ch = guild.get_channel(self.channel_id)
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم محذوفة بالفعل.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await ch.delete(reason=f"AdminRoomManager delete by {interaction.user}")
+            await _send_server_log(
+                guild, "🗑️ حذف روم إدارية | Room Deleted",
+                f"بواسطة {interaction.user.mention}\nالروم: `#{self.channel_name}`", 0xE74C3C)
+            await interaction.followup.send(f"🗑️ تم حذف `#{self.channel_name}` نهائيًا.", ephemeral=True)
+        except Exception as ex:
+            await interaction.followup.send(f"❌ {ex}", ephemeral=True)
         self.stop()
 
 
-@bot.tree.command(name="team",
-                  description="ابحث عن فريق — اعمل بطاقة تجميع لاعبين تفاعلية | Find a team")
+class AdminDeleteChannelPickView(_SafeView):
+    def __init__(self):
+        super().__init__(timeout=120)
+        csel = discord.ui.ChannelSelect(
+            placeholder="🗑️ اختار الروم اللي عايز تحذفها",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.voice],
+            custom_id="arm_pick_del")
+        csel.callback = self._pick
+        self.add_item(csel)
+
+    async def _pick(self, interaction: discord.Interaction):
+        cid = int((interaction.data or {}).get("values", ["0"])[0])
+        ch = interaction.guild.get_channel(cid) if interaction.guild else None
+        if ch is None:
+            return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
+        if ch.name in (C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_TRAP):
+            return await interaction.response.send_message(
+                "🛡️ القناة دي من قنوات الأمان/السجلات الأساسية ومحمية من الحذف.", ephemeral=True)
+        await interaction.response.send_message(
+            f"⚠️ متأكد إنك عايز تحذف {ch.mention} نهائيًا؟",
+            view=AdminDeleteConfirmView(ch.id, ch.name), ephemeral=True)
+
+
+class AdminRoomManagerView(_SafeView):
+    """اللوحة الثابتة في 🛠️・manage-rooms-إدارة-الرومات (للإدارة فقط)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    def _is_staff(self, interaction: discord.Interaction) -> bool:
+        return interaction.guild is not None and isinstance(interaction.user, discord.Member) \
+            and staff_level(interaction.user) >= 3
+
+    @discord.ui.button(label="➕ إنشاء روم جديدة | Create Room",
+                       style=discord.ButtonStyle.success, custom_id="arm_create", row=0)
+    async def create_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self._is_staff(interaction):
+            return await interaction.response.send_message("❌ للإدارة فقط (مشرف فأعلى).", ephemeral=True)
+        await interaction.response.send_message(
+            "### 🛠️ **معالج إنشاء روم جديدة**\n"
+            "> 1️⃣ اختار القسم • 2️⃣ اختار النوع • 3️⃣ اختار اللون ← ثم اضغط الزر الأخضر لكتابة التفاصيل والمحتوى:",
+            view=AdminRoomWizardView(interaction.guild), ephemeral=True)
+
+    @discord.ui.button(label="✏️ تعديل روم / محتوى | Edit Room",
+                       style=discord.ButtonStyle.primary, custom_id="arm_edit", row=0)
+    async def edit_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self._is_staff(interaction):
+            return await interaction.response.send_message("❌ للإدارة فقط (مشرف فأعلى).", ephemeral=True)
+        await interaction.response.send_message(
+            "✏️ اختار الروم اللي عايز تعدّلها أو تنشر فيها محتوى منسّق:",
+            view=AdminEditChannelPickView(), ephemeral=True)
+
+    @discord.ui.button(label="🗑️ حذف روم | Delete Room",
+                       style=discord.ButtonStyle.danger, custom_id="arm_delete", row=0)
+    async def delete_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self._is_staff(interaction):
+            return await interaction.response.send_message("❌ للإدارة فقط (مشرف فأعلى).", ephemeral=True)
+        await interaction.response.send_message(
+            "🗑️ اختار الروم المراد حذفها:",
+            view=AdminDeleteChannelPickView(), ephemeral=True)
+
+
+@bot.tree.command(name="managerooms",
+                  description="🛠️ لوحة الإدارة لإنشاء أو تعديل أو تنسيق رومات السيرفر")
 @app_commands.guild_only()
-async def lfg_cmd(interaction: discord.Interaction):
+@need_level(3)
+async def manage_rooms_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     await interaction.response.send_message(
-        "🛠️ جهّز طلب الفريق: اختار اللعبة والمستوى والعدد واضغط نشر:",
-        ephemeral=True, view=LfgBuildView())
+        embed=admin_rooms_panel_embed(), view=AdminRoomManagerView(), ephemeral=True)
 
 
 # ── 4) /tournament — بطولات مصغرة بأزرار تسجيل ──
@@ -8046,20 +8349,31 @@ async def streamer_status_cmd(interaction: discord.Interaction):
 bot.tree.add_command(streamer_cmd)
 
 
-@bot.tree.command(name="live", description="إعلان بث مباشر (كل 4 ساعات)")
+@bot.tree.command(name="live", description="إعلان بث مباشر ملوّن حسب منصتك (كل 4 ساعات)")
 @app_commands.guild_only()
+@app_commands.describe(platform="اختر منصة البث لتلوين الإعلان ونشره في قناتها المخصصة",
+                       url="رابط البث المباشر (اختياري)")
+@app_commands.choices(platform=[
+    app_commands.Choice(name="🔴 YouTube (أحمر)", value="youtube"),
+    app_commands.Choice(name="🟢 Kick (أخضر)", value="kick"),
+    app_commands.Choice(name="⚫ TikTok (أسود)", value="tiktok"),
+    app_commands.Choice(name="🔵 Facebook (أزرق)", value="facebook"),
+    app_commands.Choice(name="🟣 Twitch (بنفسجي)", value="twitch"),
+])
 @need_level(1)
-async def live_cmd(interaction: discord.Interaction):
+async def live_cmd(interaction: discord.Interaction,
+                   platform: app_commands.Choice[str] = None,
+                   url: str = None):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     member = interaction.user
-    row = _db.execute("SELECT ch_live, followers_role_id, live_until "
+    row = _db.execute("SELECT ch_live, followers_role_id, live_until, platforms "
                       "FROM streamers WHERE guild_id=? AND user_id=?",
                       (interaction.guild_id, member.id)).fetchone()
     if not row:
         return await interaction.response.send_message(
             "❌ معندكش قسم ستريمر — قدّم في 🎫 الدعم الأول.", ephemeral=True)
-    ch_live, fr_role, live_until = row
+    ch_live, fr_role, live_until, plats_json = row
     now = time.time()
     if now < live_until:
         return await interaction.response.send_message(
@@ -8069,20 +8383,46 @@ async def live_cmd(interaction: discord.Interaction):
     if ch is None:
         return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
+    # تحديد المنصة ولونها وقناتها العامة
+    plat = platform.value if platform else None
+    if plat is None:
+        try:
+            saved_p = json.loads(plats_json or "{}")
+            plat = next(iter(saved_p.keys()), "youtube")
+        except Exception:
+            plat = "youtube"
+    p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
+    p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
     fr = interaction.guild.get_role(fr_role) if fr_role else None
+    safe_url = url.strip() if (url and url.strip().startswith(("http://", "https://"))) else None
     e = discord.Embed(
-        title="🔴 مباشر الآن | LIVE NOW",
-        description=(f"🎬 **{member.display_name}** دخل لايف!\n"
-                     f"{fr.mention if fr else ''}\n"
-                     "يلّي بين — يلا نشوف اللعب | Come hang out!"),
-        color=0xFF0000, timestamp=discord.utils.utcnow())
+        title=f"{p_em} مباشر الآن — {C.to_bold_unicode(p_nm)} | 𝗟𝗜𝗩𝗘 𝗡𝗢𝗪",
+        description=(
+            f"### 🎬 **{member.display_name}** دخل لايف على **{p_nm}**!\n"
+            f"{('> ' + fr.mention + chr(10)) if fr else ''}"
+            + (f"> ▶️ [اضغط هنا لمشاهدة البث]({safe_url})\n" if safe_url else "")
+            + "-# Come hang out • يلا نشوف اللعب!"),
+        color=p_col, timestamp=discord.utils.utcnow())
     e.set_thumbnail(url=member.display_avatar.url)
-    await ch.send(content=fr.mention if fr else None, embed=e)
+    btns = discord.ui.View(timeout=None)
+    if safe_url:
+        btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} | Watch", url=safe_url))
+    await ch.send(content=fr.mention if fr else None, embed=e,
+                  view=btns if safe_url else None)
+    # النشر أيضًا في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
+    pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
+    pub = discord.utils.get(interaction.guild.text_channels, name=pub_name)
+    if pub is not None and pub.id != ch.id:
+        try:
+            await pub.send(embed=e, view=btns if safe_url else None)
+        except Exception:
+            pass
     _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
                 "WHERE guild_id=? AND user_id=?",
                 (now + C.LIVE_COOLDOWN_SECONDS, interaction.guild_id, member.id))
     _db.commit()
-    await interaction.followup.send(f"🚀 اتنشر الإعلان في {ch.mention}!",
+    extra = f" و {pub.mention}" if (pub and pub.id != ch.id) else ""
+    await interaction.followup.send(f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra}!",
                                     ephemeral=True)
 
 
@@ -8414,38 +8754,44 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
         return False
     member = guild.get_member(uid)
     emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
-    e = discord.Embed(title=f"{emoji} مباشر الآن | LIVE NOW — {name}",
-                      color=0xE74C3C, timestamp=discord.utils.utcnow())
+    plat_color = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+    e = discord.Embed(
+        title=f"{emoji} مباشر الآن — {C.to_bold_unicode(name)} | 𝗟𝗜𝗩𝗘 𝗡𝗢𝗪",
+        color=plat_color, timestamp=discord.utils.utcnow())
     e.description = (
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        f"🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**")
+        f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈")
     viewers = probe.get("viewers")
     if isinstance(viewers, int) and viewers > 0:
-        e.description += f"\n👥 المشاهدون: **{viewers:,}**"
+        e.description += f"\n> 👥 المشاهدون الآن: **`{viewers:,}`**"
     if probe.get("url"):
-        e.description += f"\n▶️ اتفرج دلوقتي: [افتح البث]({probe['url']})"
+        e.description += f"\n> ▶️ اتفرج دلوقتي: [**افتح البث على {name}**]({probe['url']})"
+    e.description += f"\n-# {name} Live • كشف تلقائي مجاني"
     if member:
         e.set_author(name=member.display_name,
                      icon_url=member.display_avatar.url)
     if plat == "youtube" and probe.get("video_id"):
         e.set_thumbnail(
             url=f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg")
-    e.set_footer(text="كشف تلقائي مجاني — رتبة المحبيين اتنبهت | Auto-detected")
+    e.set_footer(text=f"بث {name} — رتبة المتابعين اتنبهت | Auto-detected")
     fr = guild.get_role(fr_id) if fr_id else None
-    # إشعار عام في روم بثوث السيرفر مع زر متابعة مباشر (قبل الرد النهائي)
+    # إشعار عام في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
     try:
-        pub = discord.utils.get(guild.text_channels, name=C.CH_SERVER_STREAMS)
+        pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_SERVER_STREAMS)
+        pub = discord.utils.get(guild.text_channels, name=pub_name) or \
+            discord.utils.get(guild.text_channels, name=C.CH_SERVER_STREAMS)
         if pub is not None and pub.id != ch.id and probe.get("url"):
             pe = discord.Embed(
-                title=(f"🔴 {(member.display_name if member else 'ستريمر من السيرفر')} "
-                       "شغّال لايف دلوقتي!"),
-                description=("▶️ البث شغال — ادخله من الزر تحت.\n"
-                             "متابعين الستريمر اتنبهت من روم بثوث السيرفر."),
-                color=0xE74C3C, timestamp=discord.utils.utcnow())
+                title=f"{emoji} {(member.display_name if member else 'ستريمر من السيرفر')} مباشر على {C.to_bold_unicode(name)}!",
+                description=(
+                    f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
+                    f"> ▶️ البث شغال على **{name}** — ادخله من الزر تحت.\n"
+                    "-# Live now • Watch via the button below"),
+                color=plat_color, timestamp=discord.utils.utcnow())
             if member:
                 pe.set_thumbnail(url=member.display_avatar.url)
             btns = discord.ui.View(timeout=None)
-            btns.add_item(discord.ui.Button(label="▶️ شاهد البث | Watch now",
+            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {name} | Watch now",
                                             url=probe["url"]))
             await pub.send(embed=pe, view=btns)
     except Exception:
@@ -8753,8 +9099,9 @@ async def handle_gentle_filters(message: discord.Message) -> bool:
 
 
 async def handle_media_filter(message: discord.Message) -> bool:
-    """يمسح أي كلام نصي فاضي بدون صور/فيديو/لينك في ميديا ولقطات."""
-    if message.channel.name not in C.MEDIA_ONLY_CHANNELS:
+    """يمسح أي كلام نصي فاضي بدون صور/فيديو/لينك في ميديا ولقطات وأي قناة ميديا أضافتها الإدارة."""
+    custom_media = get_cfg(message.guild.id).get("media_channels", []) if message.guild else []
+    if message.channel.name not in C.MEDIA_ONLY_CHANNELS and message.channel.id not in custom_media:
         return False
     if message.author.bot or staff_level(message.author) >= 2:
         return False
