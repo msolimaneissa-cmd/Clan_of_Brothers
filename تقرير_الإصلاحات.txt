@@ -400,6 +400,26 @@ Dockerfile + docker-compose.yml — الأفضل تحمّل الحزمة كام�
   من GRANTABLE، وإضافة INTERNATIONAL_ROLE في ROLE_HIERARCHY، واستثناء المصيدة
   وAFK والإحصائيات من قفل الطوارئ، وإرجاع auto_slow_task للسلو مود الأساسي بدل 0.
 
+── سياسة «صفر إزعاج» وقفل المنشن نهائيًا + تدقيق التذاكر والميديا والفويس ──
+• ضبط allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
+  replied_user=False) كافتراضي على مستوى البوت كله في SamBot، مع فتح منشن
+  الرتبة المقصودة حصريًا (roles=[target_role]) في الإعلانات والبطولات والبثوث فقط.
+• منع @everyone و @here نهائيًا لغير الإدارة العليا (level < 4): دالة حذف فوري
+  handle_everyone_here_guard في on_message و on_message_edit + قاعدة AutoMod
+  أصلية لحظر *@everyone* و *@here* + خفض حد منشن الأشخاص إلى 3 بحد أقصى (4+ = سبام).
+• إزالة ثغرة mention_everyone=True عن الستريمر داخل قنوات البث، واستبدالها بلوحة
+  زر «🔴 إعلان بث مباشر» + أمر /live (بكولداون 4 ساعات) بحيث البوت وحده يمنشن
+  رتبة متابعيه حصريًا عبر AllowedMentions(everyone=False, roles=[fan_role]).
+• إغلاق mentionable=False على كل الرتب بما فيها رتب الإدارة في setup و harden_guild.
+• منح الدعم الفني (Support) صلاحية manage_messages و manage_threads حصريًا داخل
+  التذاكر والصفقات (support_manage=True)، وقفل mention_everyone و send_tts_messages
+  و use_soundboard و create_private_threads على الأعضاء العاديين.
+• فتح الكتابة في شات الفويس المؤقت (TempVoice) لجميع أعضاء السكواد مع منع الإزعاج.
+• تقوية فك الطوارئ (end_lockdown) لحراسة media_ows و clan_chat_ows و READONLY_CHANNELS.
+• تشديد فلتر الميديا (handle_media_filter) ليسمح بالمرفقات وروابط الصور/الفيديو
+  الموثوقة فقط (YouTube/Twitch/Kick/TikTok/Medal/Imgur/Tenor/...) ويحذف أي رابط غريب.
+
+
 
 
 

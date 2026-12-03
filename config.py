@@ -517,9 +517,26 @@ TRAP_TIMEOUT_DAYS = 7
 SPAM_RATE_COUNT = 5          # 5 رسايل
 SPAM_RATE_WINDOW = 4.0       # في 4 ثوانٍ
 SPAM_DUP_COUNT = 3           # نفس الرسالة 3 مرات
-SPAM_MENTION_COUNT = 5       # 5 منشن فأكثر في رسالة واحدة
+SPAM_MENTION_MAX_ALLOWED = 3 # أقصى عدد منشن مسموح به في الرسالة الواحدة (3 أشخاص بالكتير)
+SPAM_MENTION_COUNT = 4       # 4 منشن فأكثر (تجاوز الحد 3) = سبام وحذف فوري
 SPAM_FIRST_TIMEOUT_MIN = 60  # أول مخالفة: تايم آوت ساعة
 SPAM_REPEAT_HOURS = 24       # تكرار خلال 24 ساعة → حظر نهائي + مسح رسايله
+
+# النطاقات والامتدادات المسموحة للروابط داخل قنوات الميديا واللقطات (لمنع سبام الروابط الغريبة)
+MEDIA_ALLOWED_DOMAINS = (
+    "youtube.com", "youtu.be", "m.youtube.com",
+    "twitch.tv", "clips.twitch.tv",
+    "kick.com",
+    "tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
+    "medal.tv", "outplayed.tv", "streamable.com",
+    "imgur.com", "i.imgur.com", "tenor.com", "media.tenor.com",
+    "giphy.com", "media.giphy.com", "gfycat.com",
+    "cdn.discordapp.com", "media.discordapp.net",
+    "instagram.com", "fb.watch", "facebook.com", "x.com", "twitter.com",
+)
+MEDIA_ALLOWED_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm", ".mkv",
+)
 
 MASS_SPAM_ATTACKERS = 3      # 3 مهاجمين مختلفين
 MASS_SPAM_WINDOW = 15.0      # خلال 15 ثانية → وضع طوارئ

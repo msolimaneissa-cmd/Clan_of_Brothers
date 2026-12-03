@@ -1108,6 +1108,97 @@ class TicketCloseView(_SafeView):
             _CLOSING_CHANNELS.discard(ch.id)
 
 
+class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go Live Alert"):
+    platform = discord.ui.TextInput(
+        label="المنصة (youtube / kick / tiktok / facebook / twitch)",
+        placeholder="youtube", default="youtube", max_length=20)
+    stream_url = discord.ui.TextInput(
+        label="رابط البث المباشر (اختياري)",
+        placeholder="https://youtube.com/...", required=False, max_length=300)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        member = interaction.user
+        if guild is None or not isinstance(member, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT ch_live, followers_role_id, live_until, platforms "
+            "FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild.id, member.id)).fetchone()
+        if not row:
+            return await interaction.response.send_message(
+                "❌ ده لصاحب قسم الستريمر فقط.", ephemeral=True)
+        ch_live, fr_role, live_until, plats_json = row
+        now = time.time()
+        if now < live_until:
+            return await interaction.response.send_message(
+                f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
+                ephemeral=True)
+        ch = guild.get_channel(ch_live) if ch_live else None
+        if ch is None:
+            return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        raw_plat = (self.platform.value or "").strip().lower()
+        plat = raw_plat if raw_plat in C.PLATFORM_META else "youtube"
+        raw_url = (self.stream_url.value or "").strip()
+        safe_url = raw_url if raw_url.startswith(("http://", "https://")) else None
+        p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
+        p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+        fr = guild.get_role(fr_role) if fr_role else None
+        e = discord.Embed(
+            title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
+            description=(
+                f"### 🎬 **{member.display_name}** دخل لايف على **{p_nm}**!\n"
+                f"{('> ' + fr.mention + chr(10)) if fr else ''}"
+                + (f"> ▶️ [**اضغط هنا لمشاهدة البث**]({safe_url})\n" if safe_url else "")
+                + f"-# ✦ {p_nm} Live • Come Hang Out!"),
+            color=p_col, timestamp=discord.utils.utcnow())
+        e.set_thumbnail(url=member.display_avatar.url)
+        btns = discord.ui.View(timeout=None)
+        if safe_url:
+            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
+        # البوت فقط هو من يمنشن رتبة متابعي الستريمر حصريًا (بلا @everyone ولا أي رتبة أخرى)
+        await ch.send(
+            content=fr.mention if fr else None,
+            embed=e,
+            view=btns if safe_url else None,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=False, roles=[fr] if fr else False))
+        pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
+        pub = find_text_channel(guild, pub_name)
+        if pub is not None and pub.id != ch.id:
+            try:
+                await pub.send(embed=e, view=btns if safe_url else None)
+            except Exception:
+                pass
+        _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
+                    "WHERE guild_id=? AND user_id=?",
+                    (now + C.LIVE_COOLDOWN_SECONDS, guild.id, member.id))
+        _db.commit()
+        extra = f" و {pub.mention}" if (pub and pub.id != ch.id) else ""
+        await interaction.followup.send(
+            f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra} وتنبّه متابعينك!",
+            ephemeral=True)
+
+
+class StreamerLiveButtonView(_SafeView):
+    """زر إعلان البث المباشر للستريمر — يمنشن رتبة متابعيه فقط عبر البوت بكولداون 4 ساعات."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🔴 إعلان بث مباشر ｜ Go Live Alert",
+                       style=discord.ButtonStyle.danger,
+                       custom_id="streamer_go_live_btn")
+    async def go_live(self, interaction: discord.Interaction, button: discord.ui.Button):
+        row = _db.execute(
+            "SELECT user_id FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, interaction.user.id)).fetchone()
+        if not row:
+            return await interaction.response.send_message(
+                "❌ الزر ده لصاحب قسم الستريمر فقط.", ephemeral=True)
+        await interaction.response.send_modal(StreamerLiveModal())
+
+
 class StreamerTicketCloseView(TicketCloseView):
     """تذكرة ستريمر: زر إغلاق + زر قبول وإنشاء القسم."""
     def __init__(self):
@@ -1192,15 +1283,19 @@ async def _create_deal_ticket(interaction: discord.Interaction, *,
 
         seller_id = seller.id if seller else 0
         overwrites = {
-            guild.default_role: ov(view_channel=False),
+            guild.default_role: ov(view_channel=False, mention_everyone=False),
             guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
             buyer: ov(view_channel=True, send_messages=True,
-                      read_message_history=True, attach_files=True),
-            **staff_ows(guild),
+                      read_message_history=True, attach_files=True,
+                      embed_links=True, mention_everyone=False,
+                      send_tts_messages=False),
+            **staff_ows(guild, manage=True, support_manage=True),
         }
         if seller is not None:
             overwrites[seller] = ov(view_channel=True, send_messages=True,
-                                    read_message_history=True, attach_files=True)
+                                    read_message_history=True, attach_files=True,
+                                    embed_links=True, mention_everyone=False,
+                                    send_tts_messages=False)
         ch_name = f"صفقة-{buyer.display_name}"[:100]
         try:
             ch = await cat.create_text_channel(
@@ -1685,7 +1780,15 @@ intents.moderation = True         # ⚠️ مطلوب لـ on_audit_log_entry_cr
 
 class SamBot(commands.Bot):
     def __init__(self):
-        super().__init__(command_prefix="!", intents=intents)
+        # حماية افتراضية شاملة على مستوى البوت كله:
+        # منع @everyone / @here ومنشن الرتب وإزعاج الردود إلا بتصريح صريح ومقيّد بالرتبة المقصودة فقط
+        super().__init__(
+            command_prefix="!",
+            intents=intents,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, replied_user=False
+            ),
+        )
 
     async def setup_hook(self):
         # تسجيل جميع الألواح الثابتة (Persistent Views)
@@ -1696,6 +1799,7 @@ class SamBot(commands.Bot):
         self.add_view(TicketPanelView())
         self.add_view(TicketCloseView())
         self.add_view(StreamerTicketAcceptView())
+        self.add_view(StreamerLiveButtonView())
         self.add_view(ShopPanelView())
         self.add_view(ServiceActionsView())
         self.add_view(DealTicketView())
@@ -2092,6 +2196,33 @@ class TrapAlertView(_SafeView):
 
 
 # ── الطبقة 2: صائد السبام + وضع الطوارئ التلقائي ──
+_EVERYONE_HERE_RX = re.compile(r"(?:^|\s|[^\w])@(everyone|here)(?:\b|$)", re.I)
+
+
+async def handle_everyone_here_guard(message: discord.Message, member: discord.Member) -> bool:
+    """سياسة «صفر إزعاج»: حذف فوري لأي رسالة فيها @everyone أو @here من غير الإدارة العليا (level < 4)
+    حتى لو الرسالة لم ترسل إشعارًا فعليًا."""
+    if message.guild is None or member is None or member.bot:
+        return False
+    if _is_exempt(message.guild, member) or staff_level(member) >= 4:
+        return False
+    content = message.content or ""
+    if not (message.mention_everyone or _EVERYONE_HERE_RX.search(content)):
+        return False
+    try:
+        await message.delete(reason="صفر إزعاج: منع @everyone / @here")
+    except Exception:
+        pass
+    try:
+        await message.channel.send(
+            f"🔕 {member.mention} منشن `@everyone` و `@here` ممنوع تمامًا — للإدارة العليا فقط.",
+            delete_after=5,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
+    except Exception:
+        pass
+    return True
+
+
 async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
     """يرجع True لو الرسالة ماسحة/اتعاقب عليها."""
     guild = message.guild
@@ -2113,7 +2244,7 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
         len(message.mentions) + len(message.role_mentions),
         raw_mentions,
     ) + (2 if message.mention_everyone else 0)
-    is_mention = mentions >= C.SPAM_MENTION_COUNT                 # 5 منشن فأكثر
+    is_mention = mentions >= C.SPAM_MENTION_COUNT                 # أكثر من 3 منشن (4+) = سبام
 
     if not (is_rate or is_dup or is_mention):
         return False
@@ -2457,7 +2588,7 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
     # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
     #  الكتابة عن الموثّقين — والحفظ pair كامل عشان الاسترجاع مضمون)
     vr = get_role(guild, C.VERIFIED_ROLE)
-    lock_roles = [guild.default_role] + ([vr] if vr else [])
+    cr = get_role(guild, C.CLAN_ROLE)
     saved = {}
     locked = []
     # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
@@ -2470,6 +2601,7 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
         C.normalize_discord_name(C.CH_AFK),
         C.normalize_discord_name(C.CH_STATS),
     }
+    clan_norm = C.normalize_discord_name(C.CH_CLAN_CHAT)
     stats_cid = cfg.get("stats_channel_id")
     for cat in guild.categories:
         if C.normalize_discord_name(cat.name) in public_norms:
@@ -2477,14 +2609,19 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
                 try:
                     if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
                         continue
+                    ch_norm = C.normalize_discord_name(ch.name)
                     if (ch.id == stats_cid or ch.name.startswith("👥・الأعضاء")
-                            or C.normalize_discord_name(ch.name) in skip_norms):
+                            or ch_norm in skip_norms):
                         continue  # البوابة لها قفل مخصص، والمصيدة/AFK/الإحصائيات لا تُقفل
                     entry = {}
                     new_ows = dict(ch.overwrites)
                     is_text = isinstance(ch, discord.TextChannel)
-                    for role in lock_roles:
-                        key = "everyone" if role is guild.default_role else "verified"
+                    targets = [guild.default_role] + ([vr] if vr else [])
+                    if cr and ch_norm == clan_norm:
+                        targets.append(cr)
+                    for role in targets:
+                        key = ("everyone" if role is guild.default_role
+                               else ("clan" if role is cr else "verified"))
                         ow = ch.overwrites_for(role)
                         allow, deny = ow.pair()
                         entry[key] = {"allow": allow.value, "deny": deny.value}
@@ -2502,7 +2639,7 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
         try:
             entry = {"gate": True}
             new_ows = dict(verify_ch.overwrites)
-            for role in lock_roles:
+            for role in [guild.default_role] + ([vr] if vr else []):
                 key = "everyone" if role is guild.default_role else "verified"
                 ow = verify_ch.overwrites_for(role)
                 allow, deny = ow.pair()
@@ -2524,21 +2661,23 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
     }
     save_cfg(guild.id, cfg)
 
-    # إنذار عاجل للإدارة مع زر إنهاء الطوارئ
+    # إنذار عاجل للإدارة (منشن لرتبة رئيس الإدارة فقط — بدون @everyone) مع زر إنهاء الطوارئ
     alert_ch = None
     for nm in (C.CH_ADMIN, C.CH_PUNISH_LOG, C.CH_ANNOUNCE):
-        alert_ch = discord.utils.get(guild.text_channels, name=nm)
+        alert_ch = find_text_channel(guild, nm)
         if alert_ch:
             break
     if alert_ch:
         full_desc = (f"{desc}\n\n🕒 بدأ: {C.discord_ts_full(now)}\n"
                      f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
         e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
+        ha = get_role(guild, C.HEAD_ADMIN_ROLE)
         try:
             await alert_ch.send(
-                content=f"<@&{get_role(guild, C.HEAD_ADMIN_ROLE).id}>"
-                        if get_role(guild, C.HEAD_ADMIN_ROLE) else "@everyone",
-                embed=e, view=LockdownEndView())
+                content=ha.mention if ha else None,
+                embed=e, view=LockdownEndView(),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, users=False, roles=[ha] if ha else False))
         except Exception:
             try:
                 await alert_ch.send(embed=e, view=LockdownEndView())
@@ -2557,9 +2696,18 @@ async def _end_lockdown_inner(guild: discord.Guild, by: str, manual: bool = True
     ld = cfg.get("lockdown", {})
     if not ld.get("active"):
         return False
-    # استرجاع الصلاحيات المحفوظة (الشكل الجديد: everyone+verified —
-    # والشكل القديم: allow/deny مباشرة من نسخ سابقة)
+    # استرجاع الصلاحيات المحفوظة بدقة + حراسة القنوات الحساسة (الميديا/الكلان/القراءة فقط)
     vr = get_role(guild, C.VERIFIED_ROLE)
+    cr = get_role(guild, C.CLAN_ROLE)
+    media_norms = {C.normalize_discord_name(n) for n in C.MEDIA_ONLY_CHANNELS}
+    custom_media = set(cfg.get("media_channels", []))
+    readonly_norms = {C.normalize_discord_name(n) for n in C.READONLY_CHANNELS} | {
+        C.normalize_discord_name(C.CH_ROLES),
+        C.normalize_discord_name(C.CH_GAME_PLAY),
+        C.normalize_discord_name(C.CH_RULES),
+        C.normalize_discord_name(C.CH_WELCOME),
+    }
+    clan_norm = C.normalize_discord_name(C.CH_CLAN_CHAT)
 
     def _restore(new_ows: dict, target, st: dict):
         """رجّع الحالة الأصلية بالظبط:
@@ -2579,14 +2727,28 @@ async def _end_lockdown_inner(guild: discord.Guild, by: str, manual: bool = True
         if ch is None:
             continue
         try:
-            new_ows = dict(ch.overwrites)
-            if "allow" in state:      # الشكل القديم — everyone بس
-                _restore(new_ows, guild.default_role, state)
+            ch_norm = C.normalize_discord_name(ch.name)
+            if ch_norm == clan_norm:
+                new_ows = clan_chat_ows(guild)
+            elif (ch_norm in media_norms or ch.id in custom_media) and isinstance(ch, discord.TextChannel):
+                new_ows = media_ows(guild)
             else:
-                if "everyone" in state:
-                    _restore(new_ows, guild.default_role, state["everyone"])
-                if "verified" in state and vr is not None:
-                    _restore(new_ows, vr, state["verified"])
+                new_ows = dict(ch.overwrites)
+                if "allow" in state:      # الشكل القديم — everyone بس
+                    _restore(new_ows, guild.default_role, state)
+                else:
+                    if "everyone" in state:
+                        _restore(new_ows, guild.default_role, state["everyone"])
+                    if "verified" in state and vr is not None:
+                        _restore(new_ows, vr, state["verified"])
+                    if "clan" in state and cr is not None:
+                        _restore(new_ows, cr, state["clan"])
+                # حراسة إضافية: قنوات القراءة فقط تبقى send_messages=False للأعضاء أبدًا
+                if ch_norm in readonly_norms and isinstance(ch, discord.TextChannel) and vr is not None:
+                    cur = new_ows.get(vr) or ov(view_channel=True, read_message_history=True)
+                    cur.send_messages = False
+                    cur.mention_everyone = False
+                    new_ows[vr] = cur
             await ch.edit(overwrites=new_ows,
                           reason=f"فك الطوارئ بواسطة {by}")
         except Exception:
@@ -2708,32 +2870,42 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
     return r
 
 
-def staff_ows(guild, *, min_level: int = 2, send: bool = True, manage: bool = True):
-    """صلاحيات فريق الإدارة على القنوات مع دعم تحديد أقل مستوى مسموح له بالرؤية/الكتابة."""
+def staff_ows(guild, *, min_level: int = 2, send: bool = True,
+              manage: bool = True, support_manage: bool = False):
+    """صلاحيات فريق الإدارة على القنوات:
+    - mention_everyone مقفول عن المشرف والدعم (level < 4) ومحصور بالإدارة العليا فقط.
+    - support_manage=True يمنح الدعم manage_messages و manage_threads حصريًا داخل التذاكر."""
     ows = {}
     for name, lvl in C.STAFF_LEVELS.items():
         if lvl < min_level:
             continue
         r = get_role(guild, name)
         if r:
-            can_manage = manage and (lvl >= 3)
-            ows[r] = ov(view_channel=True, send_messages=send,
-                        read_message_history=True, connect=True, speak=True,
-                        attach_files=send, embed_links=send,
-                        manage_messages=can_manage)
+            can_manage = manage and (lvl >= 3 or (support_manage and lvl == 2))
+            kw = dict(
+                view_channel=True, send_messages=send,
+                read_message_history=True, connect=True, speak=True,
+                attach_files=send, embed_links=send,
+                manage_messages=can_manage,
+                mention_everyone=(True if lvl >= 4 else False),
+            )
+            if can_manage:
+                kw["manage_threads"] = True
+            ows[r] = ov(**kw)
     return ows
 
 
 def panel_staff_ows(guild):
     """لقنوات اللوحات الثابتة (القوانين/التفعيل/الرتب/السوق/التذاكر...):
-    كل الإدارة تراها، لكن الإرسال وتعديل الرسائل للإدارة العليا (level >= 4) فقط."""
+    كل الإدارة تراها، لكن الإرسال وتعديل الرسائل والمنشن للإدارة العليا (level >= 4) فقط."""
     ows = {}
     for name, lvl in C.STAFF_LEVELS.items():
         r = get_role(guild, name)
         if r:
             high = lvl >= 4
             ows[r] = ov(view_channel=True, send_messages=high,
-                        read_message_history=True, manage_messages=high)
+                        read_message_history=True, manage_messages=high,
+                        mention_everyone=high)
     return ows
 
 
@@ -2754,11 +2926,16 @@ def audit_log_ows(guild):
 
 
 def verified_ows(guild, send=True, connect=True, attach_files=None):
-    ows = {guild.default_role: ov(view_channel=False)}
+    """صلاحيات الموثّقين الآمنة — صفر إزعاج (بلا mention_everyone ولا TTS ولا Soundboard ولا ثريد خاص)."""
+    ows = {guild.default_role: ov(view_channel=False, mention_everyone=False,
+                                  send_tts_messages=False, use_soundboard=False,
+                                  create_private_threads=False)}
     v = get_role(guild, C.VERIFIED_ROLE)
     if v:
         kw = dict(view_channel=True, send_messages=send,
-                  read_message_history=True, connect=connect, speak=True)
+                  read_message_history=True, connect=connect, speak=True,
+                  mention_everyone=False, send_tts_messages=False,
+                  use_soundboard=False, create_private_threads=False)
         if attach_files is not None:
             kw["attach_files"] = attach_files
             kw["embed_links"] = attach_files
@@ -2767,13 +2944,13 @@ def verified_ows(guild, send=True, connect=True, attach_files=None):
 
 
 def media_ows(guild):
-    """قنوات الصور والفيديوهات واللقطات: تسمح برفع المرفقات لكل عضو موثّق (حتى لفل 0)."""
+    """قنوات الصور والفيديوهات واللقطات: تسمح برفع المرفقات لكل عضو موثّق (حتى لفل 0) بدون إزعاج."""
     return {**verified_ows(guild, send=True, attach_files=True), **staff_ows(guild)}
 
 
 def clan_chat_ows(guild):
-    """شات الكلان السرّي: مخفي عن غير الكلان — يراه محاربو الكلان والإدارة فقط."""
-    ows = {guild.default_role: ov(view_channel=False)}
+    """شات الكلان السرّي: مخفي عن غير الكلان — يراه محاربو الكلان والإدارة فقط بدون @everyone/TTS."""
+    ows = {guild.default_role: ov(view_channel=False, mention_everyone=False)}
     vr = get_role(guild, C.VERIFIED_ROLE)
     if vr:
         ows[vr] = ov(view_channel=False)
@@ -2781,7 +2958,8 @@ def clan_chat_ows(guild):
     if cr:
         ows[cr] = ov(view_channel=True, send_messages=True,
                      read_message_history=True, attach_files=True,
-                     embed_links=True)
+                     embed_links=True, mention_everyone=False,
+                     send_tts_messages=False, create_private_threads=False)
     ows.update(staff_ows(guild))
     return ows
 
@@ -2962,8 +3140,17 @@ async def harden_guild(guild: discord.Guild, errors: list):
     staff_names = set(C.STAFF_LEVELS)
     level_perms_norm = {C.normalize_discord_name(k): v for k, v in C.LEVEL_ROLE_PERMS.items()}
     for r in list(guild.roles):
-        if (r.is_default() or r.managed or r.name in staff_names
-                or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM):
+        if r.is_default() or r.managed:
+            continue
+        is_staff_role = (r.name in staff_names
+                         or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM)
+        if is_staff_role:
+            # رتب الإدارة نفسها لازم تبقى mentionable=False لمنع إزعاج الإدارة في الشات العام
+            if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
+                try:
+                    await r.edit(mentionable=False, reason="harden: staff anti-mass-ping")
+                except Exception:
+                    pass
             continue
         keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(C.normalize_discord_name(r.name))
         if keys:
@@ -3013,11 +3200,12 @@ async def run_setup(guild: discord.Guild, progress=None):
         "roles_created": 0, "categories": 0, "channels": 0,
         "trap": "❌", "verify": "❌", "roles_panel": "❌"}
 
-    # ── 1) الرتب ──
+    # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
     for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
         perms = discord.Permissions(**{k: True for k in keys})
         before = get_role(guild, name)
-        r = await _ensure_role(guild, name, color, hoist, perms, errors)
+        r = await _ensure_role(guild, name, color, hoist, perms, errors,
+                               mentionable=False)
         if before is None and r:
             created += 1
     for name, color, hoist in C.SPECIAL_ROLE_DEFS:
@@ -3227,18 +3415,34 @@ async def run_setup(guild: discord.Guild, progress=None):
     try:
         existing_rules = {r.name for r in await guild.fetch_automod_rules()}
         staff_ids = [r.id for r in guild.roles
-                     if r.name in C.STAFF_LEVELS]
+                     if r.name in C.STAFF_LEVELS
+                     or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM]
+        upper_staff_ids = [
+            r.id for r in guild.roles
+            if C.STAFF_LEVELS.get(r.name, _STAFF_LEVELS_NORM.get(C.normalize_discord_name(r.name), 0)) >= 4
+        ]
         if "🛡️・منشن فيضاني | Mention flood" not in existing_rules:
             await guild.create_automod_rule(
                 name="🛡️・منشن فيضاني | Mention flood",
                 event_type=discord.AutoModRuleEventType.message_send,
                 trigger=discord.AutoModTrigger(
                     type=discord.AutoModRuleTriggerType.mention_spam,
-                    mention_limit=C.SPAM_MENTION_COUNT),
+                    mention_limit=C.SPAM_MENTION_MAX_ALLOWED),
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
                 exempt_roles=staff_ids, enabled=True,
-                reason="/setup — AutoMod backstop")
+                reason="/setup — AutoMod backstop (max 3 mentions)")
+        if "🔕・منع منشن الجميع | Block @everyone/@here" not in existing_rules:
+            await guild.create_automod_rule(
+                name="🔕・منع منشن الجميع | Block @everyone/@here",
+                event_type=discord.AutoModRuleEventType.message_send,
+                trigger=discord.AutoModTrigger(
+                    type=discord.AutoModRuleTriggerType.keyword,
+                    keyword_filter=["*@everyone*", "*@here*"]),
+                actions=[discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.block_message)],
+                exempt_roles=upper_staff_ids, enabled=True,
+                reason="/setup — AutoMod block @everyone/@here for non-upper-staff")
         if "🚫・بذاءة | Slurs backstop" not in existing_rules:
             await guild.create_automod_rule(
                 name="🚫・بذاءة | Slurs backstop",
@@ -3552,14 +3756,20 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             return f"❌ مقدرتش أعمل رتبة المتابعين: {e}"
     # تحديث عضوية صاحب القسم في رتبته لا يُنفَّذ — صاحب القسم يملك رتبة 📺 أعلى
 
-    # القسم المغلق (بدون manage_channels لمنع إنشاء رومات غير محدودة أو حذف القسم)
+    # القسم المغلق (بدون manage_channels وبدون mention_everyone لمنع @everyone/@here)
+    # المنشن لرتبة المتابعين يتم عبر البوت فقط (/live أو زر الإعلان أو الكشف التلقائي)
     c_ows = {
-        guild.default_role: ov(view_channel=False),
+        guild.default_role: ov(view_channel=False, mention_everyone=False,
+                               send_tts_messages=False, use_soundboard=False,
+                               create_private_threads=False),
         frole: ov(view_channel=True, send_messages=True, read_message_history=True,
-                  connect=True, speak=True),
+                  connect=True, speak=True, mention_everyone=False,
+                  send_tts_messages=False, use_soundboard=False,
+                  create_private_threads=False),
         member: ov(view_channel=True, send_messages=True, read_message_history=True,
                    connect=True, speak=True, attach_files=True, embed_links=True,
-                   manage_messages=True, manage_threads=True),
+                   mention_everyone=False, send_tts_messages=False,
+                   use_soundboard=False, manage_messages=True, manage_threads=True),
         **sows,
     }
     cat = discord.utils.get(guild.categories, name=f"📺 {name}")
@@ -3570,14 +3780,14 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         except Exception as e:
             return f"❌ مقدرتش أعمل القسم: {e}"
 
-    # 1) البث المباشر — مقفول على المتابعين، الإرسال والمنشن للستريمر فقط
+    # 1) البث المباشر — مقفول على المتابعين، والمنشن لرتبة المحبين يتم عبر البوت فقط (mention_everyone=False)
     live_ows = {**c_ows,
                 frole: ov(view_channel=True, send_messages=False,
-                          read_message_history=True),
+                          read_message_history=True, mention_everyone=False),
                 member: ov(view_channel=True, send_messages=True,
                            read_message_history=True, attach_files=True,
-                           embed_links=True, mention_everyone=True,
-                           manage_messages=True)}
+                           embed_links=True, mention_everyone=False,
+                           send_tts_messages=False, manage_messages=True)}
     live = discord.utils.get(cat.text_channels, name=C.SCH_LIVE) or \
         await cat.create_text_channel(C.SCH_LIVE, overwrites=live_ows,
                                       reason="streamer hub")
@@ -3621,6 +3831,24 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         "ch_fans=excluded.ch_fans, ch_ideas=excluded.ch_ideas",
         (guild.id, user_id, frole.id, cat.id, live.id, yt.id, fans.id, ideas.id))
     _db.commit()
+
+    # تثبيت لوحة إعلان البث للستريمر داخل قناة البث (البوت يمنشن المتابعين فقط بدون @everyone)
+    try:
+        panel_e = discord.Embed(
+            title="🔴 لوحة إعلان البث المباشر ｜ 𝗚𝗼 𝗟𝗶𝘃𝗲 𝗣𝗮𝗻𝗲𝗹",
+            description=(
+                f"### 📺 **أهلًا {member.display_name}!**\n"
+                f"> 🔔 اضغط الزر تحت (أو استخدم `/live`) لإرسال تنبيه فوري لمتابعينك **{frole.mention}**.\n"
+                "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone` ولا إزعاج للسيرفر) وبكولداون 4 ساعات.\n"
+                "-# ✦ Streamer Live Panel • Safe Follower-Only Alerts"),
+            color=0xFF0000)
+        m = await live.send(embed=panel_e, view=StreamerLiveButtonView())
+        try:
+            await m.pin()
+        except Exception:
+            pass
+    except Exception:
+        pass
 
     # تحديث قايمة اختيار الستريمرز في لوحة الرتب لحظيًا
     await refresh_streamer_select(guild)
@@ -3705,11 +3933,14 @@ async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceC
         else:
             ch_name = f"🔊・{member.display_name}"[:32]
         vcat = find_category(guild, C.CAT_VOICE) or channel.category
-        # بدون manage_channels أو move_members الخام — التحكم يتم عبر أزرار اللوحة المحمية
+        # بدون manage_channels أو move_members الخام — التحكم عبر اللوحة،
+        # وكل أعضاء السكواد يقدروا يكتبوا في شات الفويس (مع منع @everyone/TTS/Soundboard)
         overwrites = {
-            **verified_ows(guild, send=False),
+            **verified_ows(guild, send=True),
             member: ov(view_channel=True, connect=True, speak=True, stream=True,
-                       send_messages=True, read_message_history=True),
+                       send_messages=True, read_message_history=True,
+                       mention_everyone=False, send_tts_messages=False,
+                       use_soundboard=False, create_private_threads=False),
             **staff_ows(guild),
         }
         try:
@@ -5302,13 +5533,17 @@ def _gr_build_overwrites(guild: discord.Guild, owner_id: int, mode: str,
     if vr:
         ows[vr] = ov(view_channel=True, read_message_history=True,
                      send_messages=True, speak=True, stream=True,
-                     connect=not is_closed)
+                     connect=not is_closed, mention_everyone=False,
+                     send_tts_messages=False, use_soundboard=False,
+                     create_private_threads=False)
     # المسموح لهم (Permit / Knock Accept) يدخلوا حتى لو الروم مقفولة أو Solo
     for uid in permitted_ids:
         m = guild.get_member(uid)
         if m and not m.bot:
             ows[m] = ov(view_channel=True, connect=True, speak=True,
-                        stream=True, send_messages=True, read_message_history=True)
+                        stream=True, send_messages=True, read_message_history=True,
+                        mention_everyone=False, send_tts_messages=False,
+                        use_soundboard=False, create_private_threads=False)
     # المحظورين (Block) — مع حماية كاملة لرتب الإدارة
     for uid in blocked_ids:
         m = guild.get_member(uid)
@@ -5318,7 +5553,9 @@ def _gr_build_overwrites(guild: discord.Guild, owner_id: int, mode: str,
     if owner:
         ows[owner] = ov(view_channel=True, connect=True, speak=True,
                         stream=True, send_messages=True,
-                        read_message_history=True, manage_messages=True)
+                        read_message_history=True, manage_messages=True,
+                        mention_everyone=False, send_tts_messages=False,
+                        use_soundboard=False, create_private_threads=False)
     ows.update(staff_ows(guild))
     return ows
 
@@ -6661,12 +6898,13 @@ async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
                     f"📍 عندك تذكرة مفتوحة بالفعل: {ch.mention}", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         overwrites = {
-            guild.default_role: ov(view_channel=False),
+            guild.default_role: ov(view_channel=False, mention_everyone=False),
             guild.me: ov(view_channel=True, send_messages=True, manage_channels=True),
             member: ov(view_channel=True, send_messages=True,
                        read_message_history=True, attach_files=True,
-                       embed_links=True),
-            **staff_ows(guild, manage=True),
+                       embed_links=True, mention_everyone=False,
+                       send_tts_messages=False),
+            **staff_ows(guild, manage=True, support_manage=True),
         }
         prefix = {"support": "دعم", "streamer": "ستريمر", "princess": "أميرات",
                   "appeal": "استئناف"}[kind_key]
@@ -7480,7 +7718,12 @@ async def tournament_cmd(interaction: discord.Interaction, title: str,
             event_note = f"\n⚠️ الإيفنت متعملش: {ex}"
     if event_note:
         e.description += event_note
-    m = await ch.send(embed=e, view=TournamentSignupView())
+    tr_role = get_role(guild, C.TOURNAMENT_ROLE)
+    m = await ch.send(
+        content=tr_role.mention if tr_role else None,
+        embed=e, view=TournamentSignupView(),
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, users=False, roles=[tr_role] if tr_role else False))
     _db.execute("UPDATE tournaments SET message_id=?, channel_id=? WHERE id=?",
                 (m.id, ch.id, tid))
     _db.commit()
@@ -7857,7 +8100,11 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
                  icon_url=interaction.user.display_avatar.url)
     e.set_footer(text="إعلان رسمي — تابع رتبة @الأخبار عشان ما يفوتكش | Follow announcements")
     ping = get_role(guild, C.NEWS_ROLE)
-    await ch.send(content=ping.mention if ping else None, embed=e)
+    await ch.send(
+        content=ping.mention if ping else None,
+        embed=e,
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, users=False, roles=[ping] if ping else False))
     if vt is not None:
         try:
             vt_utc = vt.astimezone(timezone.utc)
@@ -8610,11 +8857,15 @@ async def live_cmd(interaction: discord.Interaction,
     btns = discord.ui.View(timeout=None)
     if safe_url:
         btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} | Watch", url=safe_url))
-    await ch.send(content=fr.mention if fr else None, embed=e,
-                  view=btns if safe_url else None)
+    await ch.send(
+        content=fr.mention if fr else None,
+        embed=e,
+        view=btns if safe_url else None,
+        allowed_mentions=discord.AllowedMentions(
+            everyone=False, users=False, roles=[fr] if fr else False))
     # النشر أيضًا في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
     pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
-    pub = discord.utils.get(interaction.guild.text_channels, name=pub_name)
+    pub = find_text_channel(interaction.guild, pub_name)
     if pub is not None and pub.id != ch.id:
         try:
             await pub.send(embed=e, view=btns if safe_url else None)
@@ -9002,7 +9253,8 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
     try:
         await ch.send(content=fr.mention if fr else None, embed=e,
                       allowed_mentions=discord.AllowedMentions(
-                          roles=True, users=False))
+                          everyone=False, users=False,
+                          roles=[fr] if fr else False))
         return True
     except Exception:
         return False
@@ -9239,7 +9491,28 @@ async def help_cmd(interaction: discord.Interaction):
 
 
 # ══════════════════════ فلاتر الرسايل + التحويلات ══════════════════════
-MEDIA_RX = re.compile(r"https?://|www\.", re.I)
+MEDIA_RX = re.compile(r"https?://[^\s<>()]+", re.I)
+
+
+def _is_allowed_media_url(content: str) -> bool:
+    """يتحقق أن الروابط الموجودة في قنوات الميديا هي روابط صور/فيديو/لقطات موثوقة فقط
+    وليس سبام روابط غريبة."""
+    from urllib.parse import urlparse
+    urls = MEDIA_RX.findall(content or "")
+    if not urls:
+        return False
+    for raw in urls:
+        try:
+            u = urlparse(raw)
+            host = (u.hostname or "").lower().strip(".")
+            path = (u.path or "").lower()
+            if any(path.endswith(ext) for ext in C.MEDIA_ALLOWED_EXTS):
+                return True
+            if any(host == d or host.endswith("." + d) for d in C.MEDIA_ALLOWED_DOMAINS):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 async def handle_suggestions(message: discord.Message) -> bool:
@@ -9302,18 +9575,28 @@ async def handle_gentle_filters(message: discord.Message) -> bool:
 
 
 async def handle_media_filter(message: discord.Message) -> bool:
-    """يمسح أي كلام نصي فاضي بدون صور/فيديو/لينك في ميديا ولقطات وأي قناة ميديا أضافتها الإدارة."""
+    """يمسح أي كلام نصي فاضي أو روابط غريبة غير موثوقة في ميديا ولقطات وأي قناة ميديا أضافتها الإدارة.
+    يسمح فقط بالمرفقات الفعلية (صور/فيديو) أو روابط الميديا الموثوقة (YouTube/Twitch/Kick/TikTok/Medal/Imgur/Tenor...)."""
     custom_media = get_cfg(message.guild.id).get("media_channels", []) if message.guild else []
-    if message.channel.name not in C.MEDIA_ONLY_CHANNELS and message.channel.id not in custom_media:
+    media_norms = {C.normalize_discord_name(n) for n in C.MEDIA_ONLY_CHANNELS}
+    if (message.channel.name not in C.MEDIA_ONLY_CHANNELS
+            and C.normalize_discord_name(message.channel.name) not in media_norms
+            and message.channel.id not in custom_media):
         return False
     if message.author.bot or staff_level(message.author) >= 2:
         return False
-    has_media = bool(message.attachments) or bool(message.embeds)
-    has_link = bool(MEDIA_RX.search(message.content or ""))
-    if has_media or has_link:
+    has_attachment = bool(message.attachments)
+    has_media_embed = any(
+        getattr(e, "type", None) in ("image", "video", "gifv")
+        or bool(getattr(e, "image", None))
+        or bool(getattr(e, "video", None))
+        for e in (message.embeds or [])
+    )
+    has_allowed_link = _is_allowed_media_url(message.content or "")
+    if has_attachment or has_media_embed or has_allowed_link:
         return False
     try:
-        await message.delete(reason="فلتر الميديا — نص فاضي")
+        await message.delete(reason="فلتر الميديا — صور/فيديو/لقطات موثوقة فقط")
     except Exception:
         pass
     return True
@@ -9584,6 +9867,9 @@ async def on_message(message: discord.Message):
     # 1) المصيدة الأمنية
     if await handle_trap(message, member):
         return
+    # 1.5) سياسة «صفر إزعاج»: حذف فوري لـ @everyone و @here من غير الإدارة العليا
+    if await handle_everyone_here_guard(message, member):
+        return
     # عدّاد ضغط الشات (للسلو مود التلقائي)
     _track_auto_slow(message)
     # 2) فلتر الشتائم — حذف + كتم دقيقتين
@@ -9729,9 +10015,11 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
         return
     if after.channel.name == C.CH_TRAP:
         return
-    # سد ثغرة تجاوز الفلاتر بالتعديل: فحص الشتائم والروابط على النص المعدّل
+    # سد ثغرة تجاوز الفلاتر بالتعديل: فحص @everyone/@here والشتائم والروابط على النص المعدّل
     member = author if isinstance(author, discord.Member) else after.guild.get_member(author.id)
     if member is not None:
+        if await handle_everyone_here_guard(after, member):
+            return
         if await handle_profanity(after, member):
             return
         if await handle_links(after, member):

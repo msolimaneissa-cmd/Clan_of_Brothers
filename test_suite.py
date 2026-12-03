@@ -1171,6 +1171,57 @@ check("audit: tickets attach_files + clean GRANTABLE + admin rooms mod-only",
       and "min_level=3" in setup_seg and "min_level=3" in _fix_seg2
       and "mentionable=False" in src[src.find("async def create_streamer_hub"):src.find("async def create_streamer_hub") + 1400])
 
+print("═══ 25) سياسة صفر إزعاج + قفل المنشن + صلاحيات التذاكر والميديا والفويس ═══")
+# 1) AllowedMentions الافتراضي على مستوى البوت كله (everyone=False, roles=False, replied_user=False)
+_init_seg = src[src.find("class SamBot"):src.find("async def setup_hook")]
+check("zero-noise: SamBot default AllowedMentions blocks everyone & roles",
+      "allowed_mentions=discord.AllowedMentions(" in _init_seg
+      and "everyone=False" in _init_seg
+      and "roles=False" in _init_seg
+      and "replied_user=False" in _init_seg)
+# 2) منع @everyone/@here فورًا + AutoMod rule + حد أقصى 3 منشن للأشخاص
+check("zero-noise: @everyone/@here guard + AutoMod keyword rule + max 3 mentions",
+      "async def handle_everyone_here_guard(" in src
+      and "handle_everyone_here_guard(message, member)" in src
+      and "handle_everyone_here_guard(after, member)" in src
+      and '"*@everyone*", "*@here*"' in setup_seg
+      and C.SPAM_MENTION_MAX_ALLOWED == 3
+      and C.SPAM_MENTION_COUNT == 4)
+# 3) إزالة mention_everyone من الستريمر + زر/أمر البوت المقيّد بـ roles=[fr] فقط
+_st_hub_seg = src[src.find("async def create_streamer_hub"):src.find("async def remove_streamer_hub")]
+check("zero-noise: streamer has no mention_everyone; bot pings fan role only via button/live",
+      "mention_everyone=True" not in _st_hub_seg
+      and "mention_everyone=False" in _st_hub_seg
+      and "class StreamerLiveButtonView" in src
+      and "roles=[fr] if fr else False" in src)
+# 4) الدعم الفني يمتلك manage_messages داخل التذاكر والصفقات فقط + قفل TTS/Soundboard/private threads
+_deal_seg = src[src.find("async def _create_deal_ticket"):src.find("class ServiceOrderModal")]
+check("zero-noise: Support gets manage_messages inside tickets/deals + TTS/Soundboard locked",
+      "support_manage=True" in _tk_seg
+      and "support_manage=True" in _deal_seg
+      and "use_soundboard=False" in src
+      and "send_tts_messages=False" in src
+      and "create_private_threads=False" in src)
+# 5) TempVoice يسمح لباقي السكواد بالكتابة في شات الفويس + قفل mention_everyone
+_tv_idx = src.find("class TempVoiceNameModal")
+_tv_seg2 = src[max(0, _tv_idx - 2500):_tv_idx]
+check("zero-noise: TempVoice lets squad chat while blocking @everyone/TTS/Soundboard",
+      "verified_ows(guild, send=True)" in _tv_seg2
+      and "mention_everyone=False" in _tv_seg2)
+# 6) end_lockdown يحرس media_ows و clan_chat_ows و READONLY_CHANNELS
+_end_seg3 = src[src.find("async def _end_lockdown_inner"):src.find("class LockdownEndView")]
+check("zero-noise: end_lockdown preserves media_ows, clan_chat_ows & readonly rooms",
+      "clan_chat_ows(guild)" in _end_seg3
+      and "media_ows(guild)" in _end_seg3
+      and "readonly_norms" in _end_seg3)
+# 7) فلتر الميديا يقبل روابط الصور/الفيديو الموثوقة فقط ويرفض الروابط الغريبة
+check("zero-noise: media filter allows trusted media URLs & rejects random spam links",
+      bot._is_allowed_media_url("https://youtu.be/dQw4w9WgXcQ") is True
+      and bot._is_allowed_media_url("https://clips.twitch.tv/Clip123") is True
+      and bot._is_allowed_media_url("https://example.com/pic.png") is True
+      and bot._is_allowed_media_url("https://random-spam-site.xyz/promo") is False
+      and bot._is_allowed_media_url("سلام عليكم يا شباب") is False)
+
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
 print(f"النتيجة: {len(PASSED)} ناجح ✅ | {len(FAILED)} فاشل ❌")
