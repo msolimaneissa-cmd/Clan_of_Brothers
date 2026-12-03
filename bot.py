@@ -3004,18 +3004,23 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
     if cat is None:
         return None
     ch = find_text_channel(guild, name, cat=cat)
+    # لو القناة موجودة في تصنيف قديم (مثل انتقال شات الكلان): نلاقيها وننقلها بدل التكرار
+    if ch is None and name not in (C.GCH_CHAT, C.GCH_CLIPS):
+        ch = find_text_channel(guild, name)
     if ch is None:
         try:
             ch = await cat.create_text_channel(name, reason="/setup")
         except Exception as e:
             errors.append(f"روم {name}: {e}")
             return None
-    # تثبيت الاسم المجمّل والمواصفات والـ Slowmode
+    # تثبيت الاسم المجمّل والمواصفات والـ Slowmode والتصنيف الصحيح
     try:
         spec_topic, spec_slow = C.CHANNEL_SPECS.get(name, (topic, slowmode))
         final_topic = topic if topic is not None else spec_topic
         final_slow = slowmode if slowmode is not None else spec_slow
         edits = {}
+        if ch.category_id != cat.id:
+            edits["category"] = cat
         if ch.name != name:
             edits["name"] = name
         if final_topic and ch.topic != final_topic:
@@ -3029,6 +3034,17 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
     except Exception:
         pass
     return ch
+
+
+async def _order_channels(channels: list):
+    """يرتّب القنوات داخل القسم بدقة حسب التسلسل المطلوب (عند الاختلاف فقط)."""
+    valid = [c for c in channels if c is not None]
+    for idx, ch in enumerate(valid):
+        try:
+            if ch.position != idx:
+                await ch.edit(position=idx, reason="/setup — ترتيب القنوات")
+        except Exception:
+            pass
 
 
 async def ensure_voice(guild, cat, name, errors, overwrites=None):
@@ -3205,6 +3221,24 @@ async def run_setup(guild: discord.Guild, progress=None):
         "roles_created": 0, "categories": 0, "channels": 0,
         "trap": "❌", "verify": "❌", "roles_panel": "❌"}
 
+    # ── 0.5) ترقية أسماء الرتب والتصنيفات القديمة تلقائيًا بدون تكرار ──
+    for old_nm, new_nm in C.LEGACY_ROLE_RENAMES.items():
+        if get_role(guild, new_nm) is None:
+            old_r = get_role(guild, old_nm)
+            if old_r is not None and old_r < me.top_role:
+                try:
+                    await old_r.edit(name=new_nm, reason="/setup — ترقية اسم الرتبة")
+                except Exception:
+                    pass
+    for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        if find_category(guild, new_cat_nm) is None:
+            old_c = find_category(guild, old_cat_nm)
+            if old_c is not None:
+                try:
+                    await old_c.edit(name=new_cat_nm, reason="/setup — ترقية اسم القسم")
+                except Exception:
+                    pass
+
     # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
     for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
         perms = discord.Permissions(**{k: True for k in keys})
@@ -3233,8 +3267,8 @@ async def run_setup(guild: discord.Guild, progress=None):
     await harden_guild(guild, errors)
 
     # ── 3) التصنيفات الثمانية بترتيب السيرفر الجديد ──
-    # البوابة ← الأخبار والإنجازات ← الساحة العامة ← الصوت والروومات
-    # ← ساحة الألعاب ← الكلان والبثوث ← السوق والدعم ← غرفة العمليات
+    # البوابة ← الأخبار والإنجازات ← البثوث المباشرة (في القمة!) ← الساحة العامة
+    # ← ساحة الألعاب ← الصوت والروومات ← السوق والدعم ← غرفة العمليات
     sows = staff_ows(guild)
     psows = panel_staff_ows(guild)
     cats = {}
@@ -3245,10 +3279,10 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                read_message_history=True),
                         **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
+        C.CAT_STREAMS: {**verified_ows(guild, send=False), **sows},
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
-        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_CLAN: {**verified_ows(guild, send=False), **sows},
+        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
     }
@@ -3317,37 +3351,44 @@ async def run_setup(guild: discord.Guild, progress=None):
         # التحذير مثبت فوق — مطابق للنص في topic الروم
         await _pin_panel(trap, "trap_warn")
 
+    # ترتيب البوابة بدقة: القوانين ← التفعيل ← الترحيب ← الرتب ← المصيدة (آخر روم)
+    await _order_channels([rules_ch, verify_ch, welcome_ch, roles_ch, trap])
+
     # ── 5) الأخبار والإنجازات ──
     news = cats[C.CAT_NEWS]
-    await ensure_text(guild, news, C.CH_ANNOUNCE, errors,
-                      overwrites={**verified_ows(guild, send=False), **psows})
-    await ensure_text(guild, news, C.CH_LEVELUP, errors,
-                      overwrites={**verified_ows(guild, send=False), **psows})
+    n_ann = await ensure_text(guild, news, C.CH_ANNOUNCE, errors,
+                              overwrites={**verified_ows(guild, send=False), **psows})
+    n_lvl = await ensure_text(guild, news, C.CH_LEVELUP, errors,
+                              overwrites={**verified_ows(guild, send=False), **psows})
+    await _order_channels([n_ann, n_lvl])
 
-    # ── 6) الساحة العامة (شات عام شامل موحّد + ميديا بـ attach_files لكل الموثّقين) ──
-    gen = cats[C.CAT_GENERAL]
-    await ensure_text(guild, gen, C.CH_CHAT, errors)
-    await ensure_text(guild, gen, C.CH_INTRO, errors)
-    await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
-    await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
-
-    # ── 6.5) الكلان والبثوث (شات سري للكلان + 5 قنوات بثوث ملوّنة حسب المنصة + قنوات الستريمرز) ──
-    clan_cat = cats[C.CAT_CLAN]
-    await ensure_text(guild, clan_cat, C.CH_CLAN_CHAT, errors,
-                      overwrites=clan_chat_ows(guild))
+    # ── 5.5) البثوث المباشرة (في القمة بعد البوابة والأخبار — بثوث المنصات + قنوات الستريمرز الخاصة) ──
+    streams_cat = cats[C.CAT_STREAMS]
+    stream_chs = []
     for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
-        await ensure_text(guild, clan_cat, stream_ch_name, errors,
-                          overwrites={**verified_ows(guild, send=False), **psows})
+        sc = await ensure_text(guild, streams_cat, stream_ch_name, errors,
+                               overwrites={**verified_ows(guild, send=False), **psows})
+        stream_chs.append(sc)
+    await _order_channels(stream_chs)
 
-    # ── 8) الصوت والروومات (فويس مؤقت سريع + روم ذكية كاملة — لكل واحدة وظيفة واضحة) ──
+    # ── 6) الساحة العامة (الشات العام ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
+    gen = cats[C.CAT_GENERAL]
+    ch_chat = await ensure_text(guild, gen, C.CH_CHAT, errors)
+    ch_intro = await ensure_text(guild, gen, C.CH_INTRO, errors)
+    ch_media = await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
+    ch_sugg = await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
+    ch_clan = await ensure_text(guild, gen, C.CH_CLAN_CHAT, errors, overwrites=clan_chat_ows(guild))
+    await _order_channels([ch_chat, ch_intro, ch_media, ch_sugg, ch_clan])
+
+    # ── 8) الصوت والروومات (صوتي عام ← اصنع صوتك ← روومات ذكية ← AFK ← عدّاد الأعضاء) ──
     vcat = cats[C.CAT_VOICE]
     v_ows = {**verified_ows(guild, send=False), **sows}
-    await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
-    afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors, afk_voice_ows(guild))
-    await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
+    v_main = await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
+    v_temp = await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
     # ── 8.5) لوحة الروومات الذكية: شات + فويسين بالضغطة (للقراءة فقط للأعضاء) ──
     smart_ch = await ensure_text(guild, vcat, C.CH_SMART_ROOM, errors,
                                  overwrites={**verified_ows(guild, send=False), **psows})
+    afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors, afk_voice_ows(guild))
     try:
         if smart_ch:
             await upsert_panel(guild, smart_ch, "smart_room",
@@ -3358,8 +3399,8 @@ async def run_setup(guild: discord.Guild, progress=None):
     # روم الإحصائيات — بيتحدّث لوحده (المهمة stats_task بتلاقيه بالـ ID)
     # ⚠️ الاسم بيتغير كل تحديث ("الأعضاء: X ┇ متصلين: Y") — فلوبة بحث بالاسم
     #    الأصلي هتعمل روم مكررة مع كل /setup — عشان كده بنبحث بالبادئة الأول
+    stats_v = None
     try:
-        stats_v = None
         for v in vcat.voice_channels:
             if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS:
                 stats_v = v
@@ -3379,6 +3420,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                          stats_v.id))
     except Exception:
         pass
+    await _order_channels([smart_ch, v_main, v_temp, afk_v, stats_v])
     try:
         if afk_v and guild.afk_channel != afk_v:
             await guild.edit(afk_channel=afk_v, afk_timeout=900,
@@ -3386,25 +3428,27 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as e:
         errors.append(f"ربط AFK: {e}")
 
-    # ── 9) السوق والدعم (في تصنيف واحد) ──
+    # ── 9) السوق والدعم (الدعم والتذاكر ← السوق) ──
     shop_cat = cats[C.CAT_SHOP]
-    shop_ch = await ensure_text(guild, shop_cat, C.CH_SHOP, errors,
-                                overwrites={**verified_ows(guild, send=False), **psows})
     tickets_ch = await ensure_text(guild, shop_cat, C.CH_TICKETS, errors,
                                    overwrites={**verified_ows(guild, send=False), **psows})
+    shop_ch = await ensure_text(guild, shop_cat, C.CH_SHOP, errors,
+                                overwrites={**verified_ows(guild, send=False), **psows})
+    await _order_channels([tickets_ch, shop_ch])
 
     # ── 10) غرفة العمليات (بها لوحة إدارة الرومات الذكية للمشرف فما فوق) ──
     ops = cats[C.CAT_OPS]
     log_ows = audit_log_ows(guild)
     ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
     ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
-    await ensure_text(guild, ops, C.CH_ADMIN, errors, overwrites=ops_all_ows)
+    op_chat = await ensure_text(guild, ops, C.CH_ADMIN, errors, overwrites=ops_all_ows)
     admin_rooms_ch = await ensure_text(
         guild, ops, C.CH_ADMIN_ROOMS, errors,
         overwrites=ops_mod_ows)
-    await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors, overwrites=log_ows)
-    await ensure_text(guild, ops, C.CH_SERVER_LOG, errors, overwrites=log_ows)
-    await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, overwrites=ops_all_ows)
+    op_plog = await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors, overwrites=log_ows)
+    op_slog = await ensure_text(guild, ops, C.CH_SERVER_LOG, errors, overwrites=log_ows)
+    op_voice = await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, overwrites=ops_all_ows)
+    await _order_channels([op_chat, admin_rooms_ch, op_plog, op_slog, op_voice])
     if admin_rooms_ch is not None:
         try:
             await upsert_panel(
@@ -3473,14 +3517,15 @@ async def run_setup(guild: discord.Guild, progress=None):
         game_play_ch = await ensure_text(
             guild, gcat, C.CH_GAME_PLAY, errors,
             overwrites={**verified_ows(guild, send=False), **psows})
-        await ensure_voice(
+        g_join = await ensure_voice(
             guild, gcat, C.CH_GAME_JOIN, errors,
             overwrites={**verified_ows(guild, send=False), **sows})
-        await ensure_text(guild, gcat, C.GAM_CHAT, errors)
-        await ensure_text(
+        g_chat = await ensure_text(guild, gcat, C.GAM_CHAT, errors)
+        g_news = await ensure_text(
             guild, gcat, C.GAM_NEWS, errors,
             overwrites={**verified_ows(guild, send=False), **psows})
-        await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
+        g_clips = await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
+        await _order_channels([game_play_ch, g_chat, g_news, g_clips, g_join])
     if game_play_ch is not None:
         try:
             await upsert_panel(

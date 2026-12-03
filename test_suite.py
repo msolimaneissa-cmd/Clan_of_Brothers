@@ -482,10 +482,11 @@ print("═══ 19) هيكلة السيرفر الجديدة + أنظمة ال�
 setup_seg = src[src.find("async def run_setup"):src.find("async def run_fixperms")]
 
 # — الهيكلة والتصنيفات —
-check("8 categories exact order",
-      C.MAIN_CATEGORIES == [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL,
-                            C.CAT_VOICE, C.CAT_GAMING, C.CAT_CLAN,
-                            C.CAT_SHOP, C.CAT_OPS])
+check("8 categories exact order (Streams right at top after Gateway & News)",
+      C.MAIN_CATEGORIES == [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_STREAMS, C.CAT_GENERAL,
+                            C.CAT_GAMING, C.CAT_VOICE, C.CAT_SHOP, C.CAT_OPS]
+      and "الكلان" not in C.CAT_STREAMS
+      and "البثوث" in C.CAT_STREAMS)
 check("old protect/tickets cats gone from config",
       not hasattr(C, "CAT_PROTECT") and not hasattr(C, "CAT_TICKETS"))
 check("category order via edit(position)",
@@ -1266,6 +1267,13 @@ check("final-polish: single-channel streamer under CAT_CLAN + ideas thread + saf
 check("slash-sync: deduplicates global vs guild commands automatically",
       "bulk_upsert_global_commands(self.application_id, [])" in hook
       and "bulk_upsert_guild_commands(bot.application_id, g.id, [])" in src)
+# 12) ترتيب البثوث في القمة + ترقية أسماء الرتب والأقسام تلقائيًا بدون تكرار
+check("layout-roles: streams-only top category + legacy role/category auto-migration + channel ordering",
+      C.MAIN_CATEGORIES[2] == C.CAT_STREAMS
+      and len(C.LEGACY_ROLE_RENAMES) >= 15
+      and "LEGACY_ROLE_RENAMES" in setup_seg
+      and "LEGACY_CATEGORY_RENAMES" in setup_seg
+      and "await _order_channels(" in setup_seg)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
