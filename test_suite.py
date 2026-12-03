@@ -1239,6 +1239,18 @@ check("zero-noise: external apps & polls locked + voice chat restricted when loc
       and "def _tv_build_overwrites(" in src
       and "chat_restricted = is_closed or is_full" in src
       and "chat_restricted = locked or is_full" in src)
+# 9) فحص جاهزية الإطلاق (Knock + Persistence + Onboarding + SQLite & Tasks stability)
+_reconcile_seg = src[src.find("async def game_rooms_reconcile"):src.find("class GameHubPanelView")]
+_knock_seg = src[src.find("class GameKnockApproveView"):src.find("class GameRoomPanelView")]
+_captcha_seg = src[src.find("class CaptchaModal"):src.find("class AskCodeView")]
+check("pre-launch: knock auto-expands full/solo + reconcile transfers owner + onboarding defer + SQLite 15s + stats 360s",
+      'user_limit=room["limit_n"]' in _knock_seg
+      and 'room["owner_id"] not in {m.id for m in humans}' in _reconcile_seg
+      and "await interaction.response.defer(ephemeral=True)" in _captcha_seg
+      and "C.CH_GAME_PLAY" in _captcha_seg
+      and "PRAGMA busy_timeout=15000" in src
+      and "timeout=15.0" in src
+      and C.STATS_INTERVAL >= 360)
 
 # ═══════════════════════════════════════════════════════════
 print("\n" + "═" * 56)
