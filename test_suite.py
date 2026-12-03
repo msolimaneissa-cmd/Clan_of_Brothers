@@ -55,7 +55,7 @@ con.close()
 print("═══ 3) الرتب الجميلة والصلاحيات ═══")
 role_consts = [v for k, v in vars(C).items()
                if k.endswith("_ROLE") and isinstance(v, str)]
-pat = re.compile(r"^\S+\s*・\s*.+｜.+$")
+pat = re.compile(r"^\S+\s*┇\s*.+\s*·\s*.+$")
 bad = [v for v in role_consts if not pat.match(v)]
 check(f"roles bilingual emoji pattern ({len(role_consts)})", not bad, str(bad))
 
@@ -418,7 +418,7 @@ check("fix: process_commands unchanged", "await bot.process_commands(message)" i
 check("brand: SERVER_NAME used",
       "Clan of Brothers" in open("config.py", encoding="utf-8").read()
       and "C.SERVER_NAME" in src)
-check("brand: girls English label", "𝗚𝗶𝗿𝗹𝘀" in C.PRINCESS_ROLE or "Girls" in C.PRINCESS_ROLE)
+check("brand: ladies English label", "𝗟𝗮𝗱𝗶𝗲𝘀" in C.PRINCESS_ROLE or "Ladies" in C.PRINCESS_ROLE)
 check("brand: old name gone",
       "سام المصري" not in src and "سام المصري" not in open("config.py",
                                                           encoding="utf-8").read()
@@ -1153,7 +1153,7 @@ check("audit: staff role permission ladder separated cleanly",
       and "manage_messages" not in _sup_perms)
 # 3) الترقية الذكية عبر NFKD تطابق الأسماء القديمة العادية مع Bold Unicode الجديدة بدون تكرار
 check("audit: NFKD smart matching bridges ASCII <-> Bold Unicode seamlessly",
-      C.normalize_discord_name("👑・المؤسس｜Founder") == C.normalize_discord_name(C.FOUNDER_ROLE)
+      C.normalize_discord_name("👑 ┇ المؤسس · Founder") == C.normalize_discord_name(C.FOUNDER_ROLE)
       and C.normalize_discord_name("💬・general-chat-الشات-العام") == C.normalize_discord_name(C.CH_CHAT)
       and C.normalize_discord_name("🔴・youtube-بثوث-يوتيوب") == C.normalize_discord_name(C.CH_STREAM_YOUTUBE)
       and C.normalize_discord_name("🛠️・manage-rooms-إدارة-الرومات") == C.normalize_discord_name(C.CH_ADMIN_ROOMS))
