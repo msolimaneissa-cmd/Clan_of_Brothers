@@ -455,6 +455,10 @@ Dockerfile + docker-compose.yml — الأفضل تحمّل الحزمة كام�
   remove_streamer_hub من حذف CAT_CLAN ومنع mention_everyone و manage_channels.
 • حصر أمر /announce على رئيس الإدارة فما فوق (Level 4+) وتأكيد عدم منشن 🎮・جيمر
   في زر «📣 نادي لاعبين» (grp_call).
+• منع تكرار أوامر السلاش (Slash Commands) بين النسخة العالمية ونسخة السيرفر تلقائيًا:
+  عند تفعيل GUILD_ID يتم تنظيف الأوامر العالمية المكررة عبر bulk_upsert_global_commands([])،
+  وعند الوضع العالمي (GUILD_ID=0) يتم تنظيف أوامر السيرفر القديمة المكررة في on_ready.
+
 
 
 

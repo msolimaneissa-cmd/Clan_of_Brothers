@@ -1802,12 +1802,18 @@ class SamBot(commands.Bot):
         self.add_view(GameRoomPanelView())
         self.add_view(GameKnockApproveView())
         self.add_view(AdminRoomManagerView())
-        # أوامر سلاش
+        # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
             gobj = discord.Object(id=C.GUILD_ID)
             self.tree.copy_global_to(guild=gobj)
             await self.tree.sync(guild=gobj)
-            print(f"✅ الأوامر اتسّنت للسيرفر {C.GUILD_ID} فورًا")
+            # حذف أي أوامر عالمية قديمة من ديسكورد دون لمس self.tree في الذاكرة
+            if self.application_id:
+                try:
+                    await self.http.bulk_upsert_global_commands(self.application_id, [])
+                except Exception as ex:
+                    print(f"⚠️ تعذّر تنظيف الأوامر العالمية المكررة: {ex}")
+            print(f"✅ الأوامر اتسّنت للسيرفر {C.GUILD_ID} فورًا (بدون تكرار)")
         else:
             await self.tree.sync()
             print("✅ الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
@@ -10191,6 +10197,12 @@ async def on_ready():
         # الروومات الذكية + روومات الألعاب: تنظيف اليتيمة مرة واحدة عند الإقلاع (ليس عند كل reconnect)
         if g.id not in _BOOT_RECONCILED:
             _BOOT_RECONCILED.add(g.id)
+            # لو البوت شغّال عالميًا (بدون GUILD_ID): نحذف أي أوامر guild قديمة مكررة في السيرفر
+            if not C.GUILD_ID and bot.application_id:
+                try:
+                    await bot.http.bulk_upsert_guild_commands(bot.application_id, g.id, [])
+                except Exception:
+                    pass
             await smart_reconcile(g)
             await game_rooms_reconcile(g)
     await bot.change_presence(
