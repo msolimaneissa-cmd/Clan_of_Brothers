@@ -127,33 +127,39 @@ ROLE_HIERARCHY = [
     CLAN_ROLE, VIP_ROLE, STREAMER_ROLE, PRINCESS_ROLE,
     # التفاعل ونوع العضو
     GAMER_ROLE, LEGEND_ROLE, BROTHER_ROLE, ACTIVE_ROLE, VERIFIED_ROLE,
+    INTERNATIONAL_ROLE,
     # التنبيهات
     NEWS_ROLE, TOURNAMENT_ROLE, PING_ROLE,
 ]
 
-# رتب التنبيهات — لازم تكون mentionable عشان /announce والبطولات
-# تبعت تنبيه حقيقي للمشتركين (من غيرها المنشن بيطلع نص ميت مش بيبلّغ حد)
-MENTIONABLE_ROLES = [NEWS_ROLE, TOURNAMENT_ROLE, PING_ROLE]
+# رتب التنبيهات — mentionable=False لحماية السيرفر من Mass-Ping الأعضاء العاديين؛
+# البوت (Administrator) والإدارة العليا (mention_everyone) يعملوا لها منشن حقيقي بأمان
+MENTIONABLE_ROLES = []
 
 # رتب الإدارة: (الاسم، اللون، hoist، صلاحيات مفتاحية)
 # hoist = الرتبة تظهر في قسم منفصل فوق قايمة الأعضاء — الإدارة كلها ظاهرة للكل
 # لا أحد تحت المؤسس له Administrator (حماية ضد اختراق الحساب)
 STAFF_ROLE_DEFS = [
     (FOUNDER_ROLE, 0xF1C40F, True, ["administrator"]),
-    # شريك التأسيس: صلاحيات إدارة عليا بدون administrator (حماية ضد اختراق الحساب)
+    # شريك التأسيس: صلاحيات إدارة عليا شاملة بدون administrator (حماية ضد اختراق الحساب)
     (CO_FOUNDER_ROLE, 0xE67E22, True, [
         "manage_guild", "manage_roles", "manage_channels", "manage_messages",
-        "manage_nicknames", "kick_members", "ban_members", "moderate_members",
-        "view_audit_log", "move_members", "mute_members"]),
+        "manage_threads", "manage_nicknames", "kick_members", "ban_members",
+        "moderate_members", "view_audit_log", "move_members", "mute_members",
+        "deafen_members", "mention_everyone", "manage_events"]),
+    # رئيس الإدارة: إدارة كاملة بدون manage_guild (لحماية إعدادات السيرفر العليا)
     (HEAD_ADMIN_ROLE, 0xE74C3C, True, [
-        "manage_guild", "manage_roles", "manage_channels", "manage_messages",
+        "manage_roles", "manage_channels", "manage_messages", "manage_threads",
         "manage_nicknames", "kick_members", "ban_members", "moderate_members",
-        "view_audit_log", "move_members", "mute_members"]),
+        "view_audit_log", "move_members", "mute_members", "deafen_members",
+        "mention_everyone", "manage_events"]),
     (MODERATOR_ROLE, 0x3498DB, True, [
-        "manage_messages", "kick_members", "moderate_members",
-        "view_audit_log", "manage_nicknames", "move_members", "mute_members"]),
+        "manage_messages", "manage_threads", "kick_members", "moderate_members",
+        "view_audit_log", "manage_nicknames", "move_members", "mute_members",
+        "deafen_members"]),
+    # الدعم الفني: مساعدة الأعضاء والتذاكر والنظام بدون مسح عشوائي لرسائل السيرفر
     (SUPPORT_ROLE, 0x9B59B6, True, [
-        "manage_messages", "moderate_members", "move_members", "mute_members"]),
+        "moderate_members", "manage_nicknames", "move_members", "mute_members"]),
 ]
 
 SPECIAL_ROLE_DEFS = [
@@ -455,7 +461,7 @@ CHANNEL_SPECS = {
     CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
     CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
     CH_ANNOUNCE: ("📢 إعلانات السيرفر — الإرسال للإدارة فقط ｜ Staff Announcements Only", 0),
-    CH_ROLES:    ("🎭 اختر جنسيتك أو رتبة جيمر، وقدّم يدويًا للستريمرز والبنات ｜ Pick Nation, Gamer, Or Apply", 5),
+    CH_ROLES:    ("🎭 اختر جنسيتك أو رتبة جيمر، وقدّم يدويًا للستريمرز والبنات ｜ Pick Nation, Gamer, Or Apply", 0),
     CH_CHAT:     ("💬 الشات العام الشامل للجميع — احترام الجميع مطلوب ｜ General Chat For Everyone", 3),
     CH_MEDIA:    ("🖼️ قناة ثابتة للصور والفيديوهات والميمز فقط — النص الفاضي يُحذف ｜ Photos & Videos Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك وهيتحول لكارت تصويت تلقائيًا ｜ Ideas Become Vote Cards", 10),
@@ -487,20 +493,23 @@ CHANNEL_SPECS = {
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
     GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
+    SCH_LIVE:    ("🔴 إشعارات البث المباشر — للستريمر فقط ｜ Live Stream Alerts Only", 0),
+    SCH_YT:      ("🎬 فيديوهات يوتيوب الجديدة — للستريمر فقط ｜ New YouTube Videos", 0),
+    SCH_FANS:    ("💬 شات المتابعين — احترام الجميع مطلوب ｜ Fans Chat", 5),
+    SCH_IDEAS:   ("📋 اقتراحات وأفكار المتابعين للمحتوى القادم ｜ Content Ideas", 10),
 }
 
-# الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة/أزرار البوت)
+# الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة العليا/أزرار البوت)
 READONLY_CHANNELS = [
-    CH_SHOP, CH_ANNOUNCE, CH_LEVELUP, CH_TOURNAMENTS, GAM_NEWS,
+    CH_SHOP, CH_TICKETS, CH_SMART_ROOM, CH_ANNOUNCE, CH_LEVELUP,
+    CH_TOURNAMENTS, GAM_NEWS,
     CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
     CH_STREAM_FACEBOOK, CH_STREAM_TWITCH,
 ]
 
 # رومات عامة لازم صلاحياتها تجي من القسم مباشرة (مفيش channel-level
 # overwrites للأعضاء) — /fixperms بيشيل أي قفل غربي بيقع عليها
-INHERIT_CHANNELS = [CH_CHAT, CH_INTRO, CH_MEDIA,
-                    CH_SUGGESTIONS, CH_SMART_ROOM,
-                    GAM_CHAT, GAM_CLIPS]
+INHERIT_CHANNELS = [CH_CHAT, CH_INTRO, CH_SUGGESTIONS, GAM_CHAT]
 
 # ══════════════════════ إعدادات المنظومة (Auto-Shield) ══════════════════════
 TRAP_TIMEOUT_DAYS = 7
@@ -814,6 +823,16 @@ _PROPER_BRAND_CASE = {
 def to_bold_unicode(text: str) -> str:
     """تحويل الأحرف اللاتينية والأرقام لخط مضلّع سميك أنيق (Bold Sans Unicode)."""
     return (text or "").translate(_BOLD_SANS_MAP)
+
+
+def normalize_discord_name(text: str) -> str:
+    """تطبيع أسماء القنوات/الأقسام/الرتب (Bold Unicode ↔ ASCII عادي) للمطابقة الذكية بدون تكرار عند الترقية."""
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFKD", text or "")
+    s = s.replace("\ufe0f", "").replace("｜", "|").replace("┇", "|").replace("・", "-")
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
 
 
 def proper_english_case(text: str) -> str:

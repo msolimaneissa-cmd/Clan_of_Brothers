@@ -377,6 +377,30 @@ Dockerfile + docker-compose.yml — الأفضل تحمّل الحزمة كام�
 • تجميل تلقائي لأي اسم روم أو محتوى إنجليزي تكتبه الإدارة في لوحة إدارة
   الرومات عبر proper_english_case / beautify_en / beautify_channel_name.
 
+── فحص وتدقيق شامل للرتب والقنوات والصلاحيات (15 إصلاحًا أمنيًا وهندسيًا) ──
+• إغلاق ثغرة Mass-Ping: جعل رتب التنبيهات (الأخبار/البطولات/التنبيهات) ورتب
+  متابعي الستريمرز mentionable=False، ومنح mention_everyone للإدارة العليا
+  وللستريمر داخل قنوات البث فقط.
+• فصل صلاحيات رتب الإدارة بدقة: Co-Founder (مع manage_guild) ← Head Admin
+  (بدون manage_guild + إضافة manage_threads/deafen_members/mention_everyone/
+  manage_events) ← Moderator (+ manage_threads/deafen_members) ← Support
+  (بدون manage_messages الشامل على السيرفر).
+• إصلاح قناة الصور والميديا (CH_MEDIA) واللقطات (GAM_CLIPS) والميديا الإدارية:
+  منح attach_files=True و embed_links=True لجميع الأعضاء الموثّقين (حتى لفل 0)
+  بعد أن كانوا ممنوعين من رفع الصور فيها!
+• إصلاح قناة شات الكلان (CH_CLAN_CHAT) لتكون سرية فعليًا لمحاربي الكلان والإدارة فقط.
+• إصلاح فويس الإدارة (CH_ADMIN_VOICE) ليُخفى عن @everyone في setup و fixperms.
+• إصلاح قناة AFK لتُخفى عن الزوار وتكون صامتة فعليًا (speak=False, stream=False).
+• إصلاح الأقسام الـ 8 لتشمل صلاحيات الإدارة، وقنوات اللوحات الثابتة لتكون كتابتها
+  للإدارة العليا (level 4+)، وقناة إدارة الرومات لتكون للمشرف فما فوق (level 3+).
+• إضافة مطابقة ذكية NFKD (normalize_discord_name) في get_role/staff_level/
+  ensure_category/ensure_text/ensure_voice/run_fixperms لترقية أسماء الرتب
+  والقنوات القديمة تلقائيًا إلى Bold Unicode بدون إنشاء أي نسخ مكررة.
+• إضافة attach_files للعضو داخل تذاكر الدعم والتقديم، وإزالة ENGLISH_ROLE الملغاة
+  من GRANTABLE، وإضافة INTERNATIONAL_ROLE في ROLE_HIERARCHY، واستثناء المصيدة
+  وAFK والإحصائيات من قفل الطوارئ، وإرجاع auto_slow_task للسلو مود الأساسي بدل 0.
+
+
 
 
 
