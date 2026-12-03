@@ -30,10 +30,10 @@ from discord.ext import commands, tasks
 import config as C
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
-_db = sqlite3.connect(C.DB_FILE, check_same_thread=False)
+_db = sqlite3.connect(C.DB_FILE, timeout=15.0, check_same_thread=False)
 _db.execute("PRAGMA journal_mode=WAL")
 _db.execute("PRAGMA synchronous=NORMAL")
-_db.execute("PRAGMA busy_timeout=5000")
+_db.execute("PRAGMA busy_timeout=15000")
 _db.execute("PRAGMA temp_store=MEMORY")
 _db.execute("PRAGMA cache_size=-16000")
 _db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
@@ -444,18 +444,19 @@ def suggest_card_embed(message: discord.Message):
     return e
 # ══════════════════════ الألواح التفاعلية (Persistent Views) ══════════════════════
 async def reply_with_asset(interaction, embed, asset):
-    """يرسل embed مع GIF محلي كـ reply إبدالي (assets/verify.gif وغيره)."""
+    """يرسل embed مع GIF محلي كـ reply إبدالي (assets/verify.gif وغيره) مع دعم defer المسبق."""
     p = asset_path(asset)
+    sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
     try:
         if p:
             embed.set_image(url=f"attachment://{os.path.basename(p)}")
-            await interaction.response.send_message(
-                embed=embed, file=discord.File(p, os.path.basename(p)), ephemeral=True)
+            await sender(embed=embed, file=discord.File(p, os.path.basename(p)), ephemeral=True)
         else:
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            await sender(embed=embed, ephemeral=True)
     except Exception:
         try:
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+            sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+            await sender(embed=embed, ephemeral=True)
         except Exception:
             pass
 
@@ -518,11 +519,17 @@ class CaptchaModal(_SafeModal):
         if role is None:
             return await interaction.response.send_message(
                 "⚠️ السيرفر متجهزش — شغّل `/setup`", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
         if role not in member.roles:
-            await member.add_roles(role, reason="كابتشا ناجح")
+            try:
+                await member.add_roles(role, reason="كابتشا ناجح")
+            except Exception as ex:
+                return await interaction.followup.send(
+                    f"⚠️ تعذّر منح رتبة التفعيل — تأكد إن رتبة البوت أعلى من `{C.VERIFIED_ROLE}` ({ex})",
+                    ephemeral=True)
         # إخفاء روم التفعيل بيتم برتبة VERIFIED_ROLE على مستوى الروم نفسه
         # (بدون per-member overwrites عشان ما نوصلش لحد ديسكورد ولا نمنع إعادة التفعيل)
-        verify_ch = discord.utils.get(guild.text_channels, name=C.CH_VERIFY)
+        verify_ch = find_text_channel(guild, C.CH_VERIFY)
         if verify_ch and member in verify_ch.overwrites:
             try:
                 await verify_ch.set_permissions(member, overwrite=None,
@@ -540,10 +547,10 @@ class CaptchaModal(_SafeModal):
                     f"1️⃣ {C.CH_ROLES} — اختار جنسيتك وألعابك وستريمرزك.\n"
                     f"2️⃣ {C.CH_INTRO} — عرّف نفسك وخد **+{C.INTRO_XP_BONUS} XP** هدية.\n"
                     f"3️⃣ {C.CH_CHAT} — انزل سلام على الجماعة.\n"
-                    f"4️⃣ {C.CH_SMART_ROOM} — محتاج سكواد؟ اعمل روم كاملة بضغطة.\n"
+                    f"4️⃣ {C.CH_GAME_PLAY} — عايز تلعب؟ اعمل روم لعبة بشاتها بضغطة!\n"
                     "───────────────\n"
                     f"You're member **#{n}** — roles → intro (+XP bonus) → "
-                    "say hi → smart rooms."),
+                    "say hi → game rooms."),
                 color=0x2ECC71)
             await interaction.followup.send(embed=steps, ephemeral=True)
         except Exception:
@@ -2780,12 +2787,18 @@ class LockdownEndView(_SafeView):
 @tasks.loop(seconds=30)
 async def lockdown_watchdog():
     """يفك الطوارئ أوتوماتيك بعد 15 دقيقة هدوء تام."""
-    now = time.time()
-    for guild in list(bot.guilds):
-        cfg = get_cfg(guild.id)
-        ld = cfg.get("lockdown", {})
-        if ld.get("active") and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS:
-            await end_lockdown(guild, "المراقب الزمني", manual=False)
+    try:
+        now = time.time()
+        for guild in list(bot.guilds):
+            try:
+                cfg = get_cfg(guild.id)
+                ld = cfg.get("lockdown", {})
+                if ld.get("active") and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS:
+                    await end_lockdown(guild, "المراقب الزمني", manual=False)
+            except Exception as ex:
+                print(f"[lockdown-watchdog] {guild.id}: {ex}")
+    except Exception as ex:
+        print(f"[lockdown-watchdog] {ex}")
 
 
 @lockdown_watchdog.before_loop
@@ -4288,27 +4301,33 @@ class TempVoiceLimitView(_SafeView):
 @tasks.loop(seconds=20)
 async def temp_voice_cleanup():
     """بيمسح الروم المؤقت أول ما يفضى."""
-    now = time.time()
-    rows = _db.execute("SELECT guild_id, channel_id, created_at FROM temp_voices").fetchall()
-    for gid, cid, created in rows:
-        if now - created < 10:      # تأخير أمان بعد الإنشاء
-            continue
-        guild = bot.get_guild(gid)
-        if guild is None:
-            continue
-        ch = guild.get_channel(cid)
-        if ch is None:
-            _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
-            _db.commit()
-            continue
-        humans = [m for m in ch.members if not m.bot]
-        if not humans:
+    try:
+        now = time.time()
+        rows = _db.execute("SELECT guild_id, channel_id, created_at FROM temp_voices").fetchall()
+        for gid, cid, created in rows:
             try:
-                await ch.delete(reason="فويس مؤقت فاضي")
-            except Exception:
-                pass
-            _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
-            _db.commit()
+                if now - created < 10:      # تأخير أمان بعد الإنشاء
+                    continue
+                guild = bot.get_guild(gid)
+                if guild is None:
+                    continue
+                ch = guild.get_channel(cid)
+                if ch is None:
+                    _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
+                    _db.commit()
+                    continue
+                humans = [m for m in ch.members if not m.bot]
+                if not humans:
+                    try:
+                        await ch.delete(reason="فويس مؤقت فاضي")
+                    except Exception:
+                        pass
+                    _db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
+                    _db.commit()
+            except Exception as ex:
+                print(f"[temp-voice-cleanup] {cid}: {ex}")
+    except Exception as ex:
+        print(f"[temp-voice-cleanup] {ex}")
 
 
 @temp_voice_cleanup.before_loop
@@ -5300,24 +5319,30 @@ async def _sr_sweep_empty(cat_id: int):
 @tasks.loop(seconds=15)
 async def smart_room_cleanup():
     """⏳ شبكة الأمان الدورية: روم فاضية = حذف فوري."""
-    now = time.time()
-    rows = _db.execute("SELECT category_id FROM smart_rooms").fetchall()
-    for (cat_id,) in rows:
-        room = _sr_row(cat_id)
-        if room is None:
-            continue
-        if _sr_in_voice(room):
-            continue
-        age = now - room["created_at"]
-        if room["category_id"] in SR_JOINED:
-            # كانت شغالة — بتموت أول ما تفضى (بعد مهلة الأمان القصيرة)
-            if age >= C.SMART_EMPTY_GRACE:
-                await delete_smart_room(room,
-                                        reason="الفويس فضى — حذف تلقائي")
-        elif age >= C.SMART_MIN_LIFE:
-            # محدش دخلها خالص — بتتحذف عشان مفيش رومات مهجورة
-            await delete_smart_room(room,
-                                    reason="محدش دخلها — حذف تلقائي")
+    try:
+        now = time.time()
+        rows = _db.execute("SELECT category_id FROM smart_rooms").fetchall()
+        for (cat_id,) in rows:
+            try:
+                room = _sr_row(cat_id)
+                if room is None:
+                    continue
+                if _sr_in_voice(room):
+                    continue
+                age = now - room["created_at"]
+                if room["category_id"] in SR_JOINED:
+                    # كانت شغالة — بتموت أول ما تفضى (بعد مهلة الأمان القصيرة)
+                    if age >= C.SMART_EMPTY_GRACE:
+                        await delete_smart_room(room,
+                                                reason="الفويس فضى — حذف تلقائي")
+                elif age >= C.SMART_MIN_LIFE:
+                    # محدش دخلها خالص — بتتحذف عشان مفيش رومات مهجورة
+                    await delete_smart_room(room,
+                                            reason="محدش دخلها — حذف تلقائي")
+            except Exception as ex:
+                print(f"[smart-room-cleanup] {cat_id}: {ex}")
+    except Exception as ex:
+        print(f"[smart-room-cleanup] {ex}")
 
 
 @smart_room_cleanup.before_loop
@@ -6075,35 +6100,41 @@ async def game_owner_left_guild(member: discord.Member):
 @tasks.loop(seconds=5)
 async def game_room_cleanup():
     """تنظيف روومات الألعاب الفاضية بعد مهلة الـ 10 ثوانٍ بالظبط (أو 90ث لو محدش دخلها)."""
-    now = time.time()
-    rows = _db.execute("SELECT channel_id FROM game_rooms").fetchall()
-    for (cid,) in rows:
-        room = _gr_row(cid)
-        if room is None:
-            continue
-        guild = bot.get_guild(room["guild_id"])
-        if guild is None:
-            continue
-        vc = guild.get_channel(cid)
-        if not isinstance(vc, discord.VoiceChannel):
-            await delete_game_room(room, reason="القناة لم تعد موجودة")
-            continue
-        humans = _gr_humans(vc)
-        if humans:
-            if room["empty_since"] > 0:
-                room["empty_since"] = 0.0
-                _gr_save(room)
-            continue
-        if room["joined_ever"]:
-            if room["empty_since"] <= 0:
-                room["empty_since"] = now
-                _gr_save(room)
-            elif now - room["empty_since"] >= C.GAME_ROOM_EMPTY_GRACE:
-                await delete_game_room(
-                    room, reason=f"فاضية لمدة {C.GAME_ROOM_EMPTY_GRACE} ثانية")
-        else:
-            if now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
-                await delete_game_room(room, reason="محدش دخلها خلال 90 ثانية")
+    try:
+        now = time.time()
+        rows = _db.execute("SELECT channel_id FROM game_rooms").fetchall()
+        for (cid,) in rows:
+            try:
+                room = _gr_row(cid)
+                if room is None:
+                    continue
+                guild = bot.get_guild(room["guild_id"])
+                if guild is None:
+                    continue
+                vc = guild.get_channel(cid)
+                if not isinstance(vc, discord.VoiceChannel):
+                    await delete_game_room(room, reason="القناة لم تعد موجودة")
+                    continue
+                humans = _gr_humans(vc)
+                if humans:
+                    if room["empty_since"] > 0:
+                        room["empty_since"] = 0.0
+                        _gr_save(room)
+                    continue
+                if room["joined_ever"]:
+                    if room["empty_since"] <= 0:
+                        room["empty_since"] = now
+                        _gr_save(room)
+                    elif now - room["empty_since"] >= C.GAME_ROOM_EMPTY_GRACE:
+                        await delete_game_room(
+                            room, reason=f"فاضية لمدة {C.GAME_ROOM_EMPTY_GRACE} ثانية")
+                else:
+                    if now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
+                        await delete_game_room(room, reason="محدش دخلها خلال 90 ثانية")
+            except Exception as ex:
+                print(f"[game-room-cleanup] {cid}: {ex}")
+    except Exception as ex:
+        print(f"[game-room-cleanup] {ex}")
 
 
 @game_room_cleanup.before_loop
@@ -6112,28 +6143,57 @@ async def _before_game_room_cleanup():
 
 
 async def game_rooms_reconcile(guild: discord.Guild):
-    """استعادة حالة روومات الألعاب بعد إعادة تشغيل البوت."""
+    """استعادة حالة روومات الألعاب بعد إعادة تشغيل البوت (نقل الملكية + تنظيف الفاضية)."""
     now = time.time()
     rows = _db.execute(
         "SELECT channel_id FROM game_rooms WHERE guild_id=?",
         (guild.id,)).fetchall()
     for (cid,) in rows:
-        room = _gr_row(cid)
-        if room is None:
-            continue
-        vc = guild.get_channel(cid)
-        if not isinstance(vc, discord.VoiceChannel):
-            await delete_game_room(room, reason="تنظيف بعد إعادة التشغيل")
-            continue
-        humans = _gr_humans(vc)
-        if humans:
-            for m in humans:
-                _GR_JOIN_ORDER.setdefault(cid, {}).setdefault(m.id, now)
-            room["empty_since"] = 0.0
-            _gr_save(room)
-            await _gr_refresh_panel(room, vc)
-        elif now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
-            await delete_game_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
+        try:
+            room = _gr_row(cid)
+            if room is None:
+                continue
+            vc = guild.get_channel(cid)
+            if not isinstance(vc, discord.VoiceChannel):
+                await delete_game_room(room, reason="تنظيف بعد إعادة التشغيل")
+                continue
+            humans = _gr_humans(vc)
+            if humans:
+                for m in humans:
+                    _GR_JOIN_ORDER.setdefault(cid, {}).setdefault(m.id, now)
+                room["empty_since"] = 0.0
+                room["joined_ever"] = True
+                # لو صاحب الروم خرج أثناء الريستارت: نقل الملكية تلقائيًا لأحد الموجودين
+                if room["owner_id"] not in {m.id for m in humans}:
+                    new_owner = humans[0]
+                    room["owner_id"] = new_owner.id
+                    try:
+                        ows = _gr_build_overwrites(
+                            guild, new_owner.id, room["mode"], room["locked"],
+                            room["permitted_ids"], room["blocked_ids"],
+                            limit_n=room["limit_n"], vc=vc)
+                        await vc.edit(overwrites=ows, reason="استعادة ملكية الروم بعد إعادة التشغيل")
+                    except Exception:
+                        pass
+                    try:
+                        await vc.send(
+                            f"👑 بعد إعادة تشغيل البوت، انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention}!",
+                            allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
+                    except Exception:
+                        pass
+                _gr_save(room)
+                await _gr_refresh_panel(room, vc)
+                await _gr_refresh_lfg(room, vc)
+            elif room["joined_ever"]:
+                if room["empty_since"] <= 0:
+                    room["empty_since"] = now
+                    _gr_save(room)
+                elif now - room["empty_since"] >= C.GAME_ROOM_EMPTY_GRACE:
+                    await delete_game_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
+            elif now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
+                await delete_game_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
+        except Exception as ex:
+            print(f"[game-rooms-reconcile] {cid}: {ex}")
 
 
 # ── واجهات روومات الألعاب الذكية (نظيفة وسهلة للموبايل والكمبيوتر) ──
@@ -6197,16 +6257,21 @@ class GameHubPanelView(_SafeView):
                 continue
             if room["owner_id"] == interaction.user.id:
                 continue
-            # نعرض الروومات المقفولة أو Solo أو الممتلئة
-            is_closed = room["locked"] or room["mode"] == "solo" or (
-                room["limit_n"] > 0 and len(_gr_humans(vc)) >= room["limit_n"])
+            humans = _gr_humans(vc)
+            if any(m.id == interaction.user.id for m in humans):
+                continue
+            # نعرض الروومات المقفولة أو Solo أو الممتلئة (ما عدا اللي معاه إذن دخول بالفعل لو فيها مكان)
+            is_full = room["limit_n"] > 0 and len(humans) >= room["limit_n"]
+            if interaction.user.id in room["permitted_ids"] and not is_full:
+                continue
+            is_closed = room["locked"] or room["mode"] == "solo" or is_full
             if is_closed:
                 m_icon, m_en, _, _, _ = _gr_mode_meta(room["mode"])
                 opts.append(discord.SelectOption(
                     label=f"{room['game']} ({m_en})"[:100],
                     value=str(cid),
                     emoji=room["emoji"] if len(room["emoji"]) <= 2 else "🎮",
-                    description=f"عدد اللاعبين: {len(_gr_humans(vc))}/{room['limit_n'] or '∞'}"))
+                    description=f"عدد اللاعبين: {len(humans)}/{room['limit_n'] or '∞'}"))
         if not opts:
             return await interaction.response.send_message(
                 "🔓 مفيش روومات مقفولة حاليًا — كل الروومات الموجودة مفتوحة تقدر تدخلها مباشرة!",
@@ -6376,15 +6441,23 @@ class GameKnockApproveView(_SafeView):
                 room["permitted_ids"].append(req_id)
             if req_id in room["blocked_ids"]:
                 room["blocked_ids"].remove(req_id)
+            # لو الروم Solo أو ممتلئة: نرفع user_limit تلقائيًا +1 عشان المقبول يقدر يدخل بدون خطأ Channel is full
+            humans_now = _gr_humans(vc)
+            expanded_note = ""
+            if room["limit_n"] > 0 and len(humans_now) >= room["limit_n"]:
+                room["limit_n"] = min(room["limit_n"] + 1, 99)
+                expanded_note = f" (تم توسيع السعة تلقائيًا إلى `{room['limit_n']}`)"
             _gr_save(room)
             try:
                 ows = _gr_build_overwrites(
                     interaction.guild, room["owner_id"], room["mode"], room["locked"],
                     room["permitted_ids"], room["blocked_ids"],
                     limit_n=room["limit_n"], vc=vc)
-                await vc.edit(overwrites=ows, reason="knock approved")
+                await vc.edit(user_limit=room["limit_n"], overwrites=ows, reason="knock approved")
             except Exception:
                 pass
+            await _gr_refresh_panel(room, vc)
+            await _gr_refresh_lfg(room, vc)
             moved_note = ""
             if req_member and req_member.voice and req_member.voice.channel is not None:
                 try:
@@ -6394,11 +6467,12 @@ class GameKnockApproveView(_SafeView):
                     pass
             try:
                 await interaction.message.edit(
-                    content=f"✅ تم قبول <@{req_id}> بواسطة {interaction.user.mention}{moved_note}",
+                    content=f"✅ تم قبول <@{req_id}> بواسطة {interaction.user.mention}{moved_note}{expanded_note}",
                     view=None)
             except Exception:
                 pass
-            await interaction.followup.send(f"✅ تم السماح لـ <@{req_id}> بالدخول.", ephemeral=True)
+            await interaction.followup.send(
+                f"✅ تم السماح لـ <@{req_id}> بالدخول{expanded_note}.", ephemeral=True)
         else:
             try:
                 await interaction.message.edit(
@@ -6435,7 +6509,9 @@ class GameRoomPanelView(_SafeView):
             return None, None
         if interaction.user.id != room["owner_id"] and staff_level(interaction.user) < 3:
             await interaction.response.send_message(
-                "❌ التحكم لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+                f"❌ التحكم لصاحب الروم أو الإدارة فقط.\n"
+                f"🔔 لو عايز تستأذن للدخول، اضغط **«🔔 استئذان للدخول | Knock»** في `{C.CH_GAME_PLAY}`.",
+                ephemeral=True)
             return None, None
         return vc, room
 
@@ -7162,30 +7238,39 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
 @tasks.loop(seconds=C.VOICE_XP_INTERVAL)
 async def voice_xp_task():
     """نقاط الفويس: شخصين فأكثر + بدون Deaf + بدون AFK → خبرة كل دقيقة."""
-    now = time.time()
-    for guild in list(bot.guilds):
-        for vc in guild.voice_channels:
-            if vc.name in (C.CH_AFK, C.CH_TEMP_VOICE) or vc == guild.afk_channel:
-                continue
-            eligible = []
-            for m in vc.members:
-                if m.bot:
-                    continue
-                st = m.voice
-                if st is None or st.deaf or st.self_deaf or st.afk:
-                    continue
-                eligible.append(m)
-            if len(eligible) < 2:
-                continue
-            for m in eligible:
-                key = (guild.id, m.id)
-                if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
-                    continue
-                VOICE_XP[key] = now
-                amount = random.randint(C.XP_MIN, C.XP_MAX)
-                old, new = db_add_xp(guild.id, m.id, amount)
-                if level_of(new) > level_of(old):
-                    await grant_level_roles(m, level_of(new))
+    try:
+        now = time.time()
+        for guild in list(bot.guilds):
+            try:
+                for vc in list(guild.voice_channels):
+                    if vc.name in (C.CH_AFK, C.CH_TEMP_VOICE) or vc == guild.afk_channel:
+                        continue
+                    eligible = []
+                    for m in vc.members:
+                        if m.bot:
+                            continue
+                        st = m.voice
+                        if st is None or st.deaf or st.self_deaf or st.afk:
+                            continue
+                        eligible.append(m)
+                    if len(eligible) < 2:
+                        continue
+                    for m in eligible:
+                        key = (guild.id, m.id)
+                        if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
+                            continue
+                        VOICE_XP[key] = now
+                        amount = random.randint(C.XP_MIN, C.XP_MAX)
+                        old, new = db_add_xp(guild.id, m.id, amount)
+                        if level_of(new) > level_of(old):
+                            try:
+                                await grant_level_roles(m, level_of(new))
+                            except Exception:
+                                pass
+            except Exception as ex:
+                print(f"[voice-xp] {guild.id}: {ex}")
+    except Exception as ex:
+        print(f"[voice-xp] {ex}")
 
 
 @voice_xp_task.before_loop
@@ -9465,11 +9550,15 @@ async def _post_video(guild, uid, ch_yt, plat, probe) -> bool:
 @tasks.loop(seconds=C.STREAM_TICK)
 async def stream_watch_task():
     """بيفحص كل ستريمر كل منصة على حدة — كشف مجاني بدون مفاتيح API."""
-    rows = _db.execute(
-        "SELECT guild_id, user_id, ch_live, ch_yt, followers_role_id, "
-        "platforms, is_live, auto_live, live_platform, live_until, last_video_id "
-        "FROM streamers WHERE category_id IS NOT NULL "
-        "AND platforms IS NOT NULL AND platforms != '{}'").fetchall()
+    try:
+        rows = _db.execute(
+            "SELECT guild_id, user_id, ch_live, ch_yt, followers_role_id, "
+            "platforms, is_live, auto_live, live_platform, live_until, last_video_id "
+            "FROM streamers WHERE category_id IS NOT NULL "
+            "AND platforms IS NOT NULL AND platforms != '{}'").fetchall()
+    except Exception as ex:
+        print(f"[stream-watch] db: {ex}")
+        return
     now = time.time()
     for (gid, uid, ch_live, ch_yt, fr_id, plats_s, is_live, auto_live,
          live_plat, live_until, last_vid) in rows:
@@ -9482,9 +9571,12 @@ async def stream_watch_task():
             continue
         # صمام أمان: إعلان قديم اتشال لوحده بعد انتهاء مهلته
         if is_live and live_until and now > live_until:
-            _db.execute("UPDATE streamers SET is_live=0, auto_live=0 "
-                        "WHERE guild_id=? AND user_id=?", (gid, uid))
-            _db.commit()
+            try:
+                _db.execute("UPDATE streamers SET is_live=0, auto_live=0 "
+                            "WHERE guild_id=? AND user_id=?", (gid, uid))
+                _db.commit()
+            except Exception:
+                pass
             is_live, auto_live = 0, 0
         for plat, key in plats.items():
             if not key:
@@ -9548,6 +9640,8 @@ async def stream_watch_task():
                                 (probe.get("video_id"), gid, uid))
                             _db.commit()
                             last_vid = probe.get("video_id")
+            except Exception as ex:
+                print(f"[stream-watch] action {gid}/{uid}/{plat}: {ex}")
             finally:
                 _LIVE_IN_FLIGHT.discard((gid, uid))
 
@@ -10060,7 +10154,7 @@ async def on_member_join(member: discord.Member):
     # تحديد رابط الدعوة اللي جاب العضو
     await _track_invite(member)
     # الترحيب
-    ch = discord.utils.get(member.guild.text_channels, name=C.CH_WELCOME)
+    ch = find_text_channel(member.guild, C.CH_WELCOME)
     if ch:
         e = discord.Embed(
             title="🎉 عضو جديد في البيت | New Member",
