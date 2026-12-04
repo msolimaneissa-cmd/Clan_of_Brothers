@@ -2823,7 +2823,7 @@ class LockdownEndView(_SafeView):
             ephemeral=True)
 
 
-@tasks.loop(seconds=30)
+@tasks.loop(seconds=60)
 async def lockdown_watchdog():
     """يفك الطوارئ أوتوماتيك بعد 15 دقيقة هدوء تام."""
     try:
@@ -4473,7 +4473,7 @@ class TempVoiceLimitView(_SafeView):
         self.stop()
 
 
-@tasks.loop(seconds=20)
+@tasks.loop(seconds=30)
 async def temp_voice_cleanup():
     """بيمسح الروم المؤقت أول ما يفضى."""
     try:
@@ -5491,7 +5491,7 @@ async def _sr_sweep_empty(cat_id: int):
     await delete_smart_room(room, reason="الفويس فضى — حذف تلقائي")
 
 
-@tasks.loop(seconds=15)
+@tasks.loop(seconds=30)
 async def smart_room_cleanup():
     """⏳ شبكة الأمان الدورية: روم فاضية = حذف فوري."""
     try:
@@ -6277,7 +6277,7 @@ async def game_owner_left_guild(member: discord.Member):
             _gr_save(room)
 
 
-@tasks.loop(seconds=5)
+@tasks.loop(seconds=10)
 async def game_room_cleanup():
     """تنظيف روومات الألعاب الفاضية بعد مهلة الـ 10 ثوانٍ بالظبط (أو 90ث لو محدش دخلها)."""
     try:
@@ -8578,13 +8578,15 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                         continue
                     remote_blob_sha = item.get("sha", "")
                     local_path = os.path.join(base_dir, rel)
-                    local_sha = ""
-                    if os.path.isfile(local_path):
+                    def _local_blob(p=local_path):
+                        if not os.path.isfile(p):
+                            return ""
                         try:
-                            with open(local_path, "rb") as fh:
-                                local_sha = _git_blob_sha1(fh.read())
+                            with open(p, "rb") as fh:
+                                return _git_blob_sha1(fh.read())
                         except Exception:
-                            local_sha = ""
+                            return ""
+                    local_sha = await asyncio.to_thread(_local_blob)
                     if local_sha != remote_blob_sha:
                         to_download.append((rel, item.get("url", "")))
 
@@ -8592,7 +8594,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                     _write_saved_sha(remote_sha)
                     return False, f"كل الملفات مطابقة لأحدث نسخة (`{remote_sha[:7]}`)."
 
-                # تحميل وفحص كل ملف قبل الكتابة (Atomic safety)
+                # تحميل وفحص كل ملف قبل الكتابة (بدون حظر event loop)
                 staged = {}
                 for rel, blob_url in to_download:
                     async with sess.get(blob_url, headers=tree_headers) as bresp:
@@ -8600,12 +8602,12 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                             return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
                         bdata = await bresp.json()
                     if bdata.get("encoding") == "base64":
-                        raw = base64.b64decode(bdata.get("content", ""))
+                        raw = await asyncio.to_thread(base64.b64decode, bdata.get("content", ""))
                     else:
                         raw = (bdata.get("content") or "").encode("utf-8")
                     if rel.endswith(".py"):
                         try:
-                            compile(raw.decode("utf-8"), rel, "exec")
+                            await asyncio.to_thread(compile, raw.decode("utf-8"), rel, "exec")
                         except Exception as ex:
                             return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
                     staged[rel] = raw
