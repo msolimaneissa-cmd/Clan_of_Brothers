@@ -10508,9 +10508,13 @@ async def on_ready():
                                   name=f"/help — {C.SERVER_NAME}"))
 
 
-if __name__ == "__main__":
+def start_bot():
     if not C.TOKEN:
-        print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)")
-        print("   discord.com/developers/applications → Bot → Reset Token")
+        print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)", flush=True)
+        print("   discord.com/developers/applications → Bot → Reset Token", flush=True)
     else:
         bot.run(C.TOKEN)
+
+
+if __name__ == "__main__":
+    start_bot()
