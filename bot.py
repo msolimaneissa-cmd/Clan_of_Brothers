@@ -10510,7 +10510,7 @@ async def on_ready():
 
 if __name__ == "__main__":
     if not C.TOKEN:
-        print("⚠️ حط التوكن في config.py (TOKEN) أو في متغير البيئة DISCORD_TOKEN")
+        print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)")
         print("   discord.com/developers/applications → Bot → Reset Token")
     else:
         bot.run(C.TOKEN)
