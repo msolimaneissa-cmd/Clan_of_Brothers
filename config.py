@@ -124,7 +124,7 @@ AUTO_UPDATE_TOKEN = (
     or os.environ.get("GH_TOKEN")
     or os.environ.get("GIT_TOKEN", "")
 ).strip()
-AUTO_UPDATE_INTERVAL = max(60, int(os.environ.get("AUTO_UPDATE_INTERVAL", "120") or 120))
+AUTO_UPDATE_INTERVAL = max(120, int(os.environ.get("AUTO_UPDATE_INTERVAL", "300") or 300))
 
 
 def _resolve_tz(name: str):
