@@ -23,16 +23,35 @@ _bot = None
 _db = None
 _hooks: dict = {}
 
-# ذاكرة مؤقتة خفيفة جدًا (تُنظف تلقائيًا)
+# ذاكرة مؤقتة خفيفة جدًا (تُنظّف دوريًا عبر prune_feature_caches من memory_janitor_task)
 _STICKY_MSG_IDS: dict[int, int] = {}         # channel_id -> last sticky message_id
 _STICKY_COUNTERS: dict[int, int] = {}        # channel_id -> messages since last sticky
 _STICKY_TASKS: dict[int, asyncio.Task] = {}  # channel_id -> pending debounce task
 _CLIP_CD: dict[tuple[int, int], float] = {}  # (guild_id, user_id) -> last clip mark ts
-_GIFT_DAILY: dict[tuple[int, int, str], int] = {}
 _SPY_ROUNDS: dict[int, dict] = {}            # message_id -> {word, cat, spy_id, players}
 _WILDCARD_VOTES: dict[int, dict] = {}        # message_id -> {voters: set, done: bool, title: str, guild_id: int}
 _GG_CLICKED: dict[int, set] = {}             # message_id -> set(user_id)
 _GG_PARTICIPANTS: dict[int, list] = {}       # message_id -> list(user_id)
+
+
+def prune_feature_caches(now: float | None = None) -> int:
+    """ينظّف القواميس المؤقتة في features.py للحفاظ على الذاكرة تحت حد 256MB RAM."""
+    now = time.time() if now is None else now
+    removed = 0
+    for k in [k for k, ts in _CLIP_CD.items() if now - ts > 1800]:
+        _CLIP_CD.pop(k, None)
+        removed += 1
+    for d, limit in ((_SPY_ROUNDS, 40), (_WILDCARD_VOTES, 60),
+                     (_GG_CLICKED, 80), (_GG_PARTICIPANTS, 80)):
+        if len(d) > limit:
+            for k in list(d.keys())[:len(d) - limit]:
+                d.pop(k, None)
+                removed += 1
+    for cid, task in list(_STICKY_TASKS.items()):
+        if task.done():
+            _STICKY_TASKS.pop(cid, None)
+            removed += 1
+    return removed
 
 
 def init_feature_tables(db):
@@ -95,6 +114,12 @@ def init_feature_tables(db):
         guild_id INTEGER NOT NULL,
         kind TEXT NOT NULL,
         message_id INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS gift_daily (
+        guild_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (guild_id, user_id, day_key))""")
     for ddl in (
         "CREATE INDEX IF NOT EXISTS idx_salutes_to ON salutes(guild_id, to_id)",
         "CREATE INDEX IF NOT EXISTS idx_salutes_from ON salutes(guild_id, from_id, created_at)",
@@ -205,17 +230,62 @@ def shared_voice_minutes(guild_id: int, uid1: int, uid2: int) -> int:
     return int(row[0]) if row else 0
 
 
+_QUEST_SLOT_SQL: dict[int, str] = {
+    1: ("INSERT INTO daily_quests (guild_id, user_id, day_key, q1_done) VALUES (?,?,?,1) "
+        "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET q1_done=1"),
+    2: ("INSERT INTO daily_quests (guild_id, user_id, day_key, q2_done) VALUES (?,?,?,1) "
+        "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET q2_done=1"),
+    3: ("INSERT INTO daily_quests (guild_id, user_id, day_key, q3_done) VALUES (?,?,?,1) "
+        "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET q3_done=1"),
+}
+
+
 def mark_quest_done(guild_id: int, user_id: int, slot: int):
-    """slot 1 = مشاركة/شات • slot 2 = فويس مع الإخوة • slot 3 = تزكية/ميعاد/تفاعل."""
-    if slot not in (1, 2, 3):
+    """slot 1 = مشاركة/شات/ترحيب • slot 2 = فويس مع الإخوة • slot 3 = تزكية/ميعاد/تفاعل."""
+    sql = _QUEST_SLOT_SQL.get(slot)
+    if sql is None:
         return
-    day = _today_key()
-    col = f"q{slot}_done"
-    _db.execute(
-        f"INSERT INTO daily_quests (guild_id, user_id, day_key, {col}) VALUES (?,?,?,1) "
-        f"ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET {col}=1",
-        (guild_id, user_id, day))
+    _db.execute(sql, (guild_id, user_id, _today_key()))
     _db.commit()
+
+
+def get_top_wingman(guild_id: int, user_id: int) -> tuple[int, int] | None:
+    """يرجع (partner_id, minutes) لأقرب رفيق لعب في الفويس أو None."""
+    row = _db.execute(
+        "SELECT CASE WHEN user_a=? THEN user_b ELSE user_a END AS partner, minutes "
+        "FROM voice_pairs WHERE guild_id=? AND (user_a=? OR user_b=?) "
+        "ORDER BY minutes DESC LIMIT 1",
+        (user_id, guild_id, user_id, user_id)).fetchone()
+    if row and row[1] > 0:
+        return int(row[0]), int(row[1])
+    return None
+
+
+def grant_mvp_reward(guild_id: int, user_id: int, period_kind: str) -> str:
+    """مكافأة تلقائية لنجم الأسبوع / الشهر: درع ستريك + نقاط GG (وإطار إضافي للشهري)."""
+    c = _ensure_cosmetics_row(guild_id, user_id)
+    if period_kind == "monthly":
+        shields, gg_add = 2, 100
+        owned = list(c["owned_frames"])
+        extra_frame = ""
+        for cand in ("fire", "crimson", "rgb"):
+            if cand in C.PROFILE_FRAMES and cand not in owned:
+                owned.append(cand)
+                extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
+                break
+        _db.execute(
+            "UPDATE user_cosmetics SET streak_shield=streak_shield+?, gg_points=gg_points+?, owned_frames=? "
+            "WHERE guild_id=? AND user_id=?",
+            (shields, gg_add, json.dumps(owned), guild_id, user_id))
+        _db.commit()
+        return f"🛡️ **+{shields} درع ستريك** + ❤️ **+{gg_add} GG**{extra_frame}"
+    shields, gg_add = 1, 35
+    _db.execute(
+        "UPDATE user_cosmetics SET streak_shield=streak_shield+?, gg_points=gg_points+? "
+        "WHERE guild_id=? AND user_id=?",
+        (shields, gg_add, guild_id, user_id))
+    _db.commit()
+    return f"🛡️ **+{shields} درع ستريك** + ❤️ **+{gg_add} GG**"
 
 
 def _parse_time_cairo(text: str) -> datetime | None:
@@ -336,11 +406,11 @@ def _sticky_kind_for_channel(ch: discord.TextChannel) -> str | None:
         return "intro"
     if nm == C.CH_SUGGESTIONS:
         return "suggestions"
-    if nm == C.CH_MEDIA:
+    if nm in (C.CH_MEDIA, C.GAM_CLIPS):
         return "media"
     if nm == C.CH_CLAN_CHAT:
         return "clan"
-    if nm in (C.GAM_CHAT, C.CH_GAME_PLAY):
+    if nm == C.GAM_CHAT:
         return "gaming"
     if nm in C.STREAM_PLATFORM_CHANNELS:
         return "streams"
@@ -405,9 +475,13 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
             _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id) VALUES (?,?)",
                         (guild.id, member.id))
             _db.commit()
-            add_xp = _hooks.get("db_add_xp")
-            if add_xp:
-                add_xp(guild.id, member.id, C.INTRO_XP_BONUS)
+            award_async = _hooks.get("award_xp_async")
+            if award_async:
+                await award_async(guild, member, C.INTRO_XP_BONUS)
+            else:
+                add_xp = _hooks.get("db_add_xp")
+                if add_xp:
+                    add_xp(guild.id, member.id, C.INTRO_XP_BONUS)
             got_bonus = f" واخدت **+{C.INTRO_XP_BONUS} XP** مكافأة التعريف!"
         mark_quest_done(guild.id, member.id, 1)
         schedule_sticky_refresh(ch, immediate=True)
@@ -527,6 +601,11 @@ async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str):
     if not old_id:
         row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
         old_id = row[0] if row else 0
+    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت، لا نحذفها ولا نعيد إرسالها (صفر وميض)
+    if old_id and ch.last_message_id == old_id:
+        _STICKY_MSG_IDS[ch.id] = old_id
+        _STICKY_COUNTERS[ch.id] = 0
+        return
     if old_id:
         try:
             old_m = await ch.fetch_message(old_id)
@@ -858,9 +937,14 @@ class WildcardDoneView(discord.ui.View):
             need = max(1, (len(humans) + 1) // 2)
         if len(st["voters"]) >= need:
             st["done"] = True
+            award = _hooks.get("award_xp_async")
             add_xp = _hooks.get("db_add_xp")
-            if add_xp:
-                for uid in st["voters"]:
+            guild = interaction.guild
+            for uid in st["voters"]:
+                m_obj = guild.get_member(uid) if guild else None
+                if award and guild and m_obj:
+                    await award(guild, m_obj, 25)
+                elif add_xp:
                     add_xp(st["guild_id"], uid, 25)
             await interaction.response.edit_message(
                 content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
@@ -1105,7 +1189,11 @@ class QuestsClaimView(discord.ui.View):
             "UPDATE daily_quests SET bonus_claimed=1 WHERE guild_id=? AND user_id=? AND day_key=?",
             (interaction.guild_id, interaction.user.id, day))
         _db.commit()
-        _hooks["db_add_xp"](interaction.guild_id, interaction.user.id, 150)
+        award_async = _hooks.get("award_xp_async")
+        if award_async and interaction.guild and isinstance(interaction.user, discord.Member):
+            await award_async(interaction.guild, interaction.user, 150)
+        else:
+            _hooks["db_add_xp"](interaction.guild_id, interaction.user.id, 150)
         await interaction.response.edit_message(
             content="🎉 **مبروك!** أكملت مهامك الـ 3 واستلمت **+150 XP** بونص يومي!",
             embed=None, view=None)
@@ -1119,14 +1207,25 @@ async def _send_quests_response(interaction: discord.Interaction):
         (interaction.guild_id, interaction.user.id, day)).fetchone()
     q1, q2, q3, claimed = row if row else (0, 0, 0, 0)
     done_cnt = int(bool(q1)) + int(bool(q2)) + int(bool(q3))
+    # S6: تذكير ذكي هادئ قبل ضياع الستريك اليومي (فقط لو الستريك >= 3 ولم يستلم /daily اليوم)
+    streak_hint = ""
+    try:
+        st_row = _db.execute(
+            "SELECT last_claim, streak FROM daily_streak WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, interaction.user.id)).fetchone()
+        if st_row and st_row[0] != day and int(st_row[1] or 0) >= 3:
+            streak_hint = f"\n> 🔥 **تذكير هادئ:** ستريكك اليومي **{st_row[1]} أيام** — لا تنسَ `/daily` قبل منتصف الليل!"
+    except Exception:
+        pass
     e = discord.Embed(
         description=(
             f"## 📋 مهامك اليومية ({done_cnt}/3)\n"
-            f"{'✅' if q1 else '⬜'} **1. شارك في السيرفر:** اكتب رسالة أو اقتراح أو عرّف نفسك\n"
+            f"{'✅' if q1 else '⬜'} **1. شارك في السيرفر:** اكتب رسالة أو رحّب بعضو جديد أو اقتراح\n"
             f"{'✅' if q2 else '⬜'} **2. سهرة مع الإخوة:** اقعد في أي فويس مع أخ ليك\n"
             f"{'✅' if q3 else '⬜'} **3. روح الكلان:** اعمل `/salute` أو اضغط `✅ جاي` على ميعاد `/when`\n\n"
             f"🎁 **مكافأة الإكمال:** **`+150 XP`**"
             + (" (✅ تم الاستلام اليوم!)" if claimed else "")
+            + streak_hint
         ),
         color=0x2ECC71 if done_cnt == 3 else 0x00D4FF)
     await interaction.response.send_message(
@@ -1296,7 +1395,10 @@ def register_features(bot, db, hooks: dict):
                 f"❌ الكمية لازم تكون بين `50` و `{C.GIFT_DAILY_LIMIT}` XP.", ephemeral=True)
         gid, uid = interaction.guild_id, interaction.user.id
         day = _today_key()
-        sent_today = _GIFT_DAILY.get((gid, uid, day), 0)
+        gd_row = _db.execute(
+            "SELECT amount FROM gift_daily WHERE guild_id=? AND user_id=? AND day_key=?",
+            (gid, uid, day)).fetchone()
+        sent_today = int(gd_row[0]) if gd_row else 0
         if sent_today + amount > C.GIFT_DAILY_LIMIT:
             return await interaction.response.send_message(
                 f"⏳ الحد اليومي للإهداء `{C.GIFT_DAILY_LIMIT} XP` — فاضلك اليوم `{C.GIFT_DAILY_LIMIT - sent_today} XP`.",
@@ -1308,8 +1410,16 @@ def register_features(bot, db, hooks: dict):
         tax = max(1, int(round(amount * C.GIFT_TAX_RATE)))
         net = amount - tax
         _hooks["db_add_xp"](gid, uid, -amount)
-        _hooks["db_add_xp"](gid, member.id, net)
-        _GIFT_DAILY[(gid, uid, day)] = sent_today + amount
+        award_async = _hooks.get("award_xp_async")
+        if award_async and interaction.guild:
+            await award_async(interaction.guild, member, net)
+        else:
+            _hooks["db_add_xp"](gid, member.id, net)
+        _db.execute(
+            "INSERT INTO gift_daily (guild_id, user_id, day_key, amount) VALUES (?,?,?,?) "
+            "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET amount = gift_daily.amount + excluded.amount",
+            (gid, uid, day, amount))
+        _db.commit()
         e = discord.Embed(
             description=(
                 f"🎁 **{interaction.user.display_name}** أهدى **`{net:,} XP`** إلى **{member.display_name}**!\n"

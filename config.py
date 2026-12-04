@@ -28,8 +28,8 @@ def _load_dotenv(path: str = None):
         if not os.path.isfile(path):
             return
         with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
+            for raw_line in fh:
+                line = raw_line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, val = line.split("=", 1)
@@ -1005,13 +1005,14 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
 # ══════════════════════ مساعدات نصوص الأوامر ══════════════════════
 HELP_SECTIONS = [
     (1, "🌍 للجميع ｜ 𝗘𝘃𝗲𝗿𝘆𝗼𝗻𝗲", [
-        ("/profile", "مستواك وشرفك وإطارك وشارات خدمتك ｜ Profile & Honor"),
+        ("/profile [member]", "كارت خبرتك الناري وشرفك وإطارك ورفيق لعبك (لك أو لصديق) ｜ Profile"),
         ("/daily • /quests", "🎁 مكافأة يومية بستريك + 3 مهام يومية ببونص ｜ Daily & Quests"),
         ("/salute • /squad", "🫡 تزكية أخ لعبت معاه 15+ د + دفتر الدوو الذهبي ｜ Honor & Duo"),
         ("/when • /whenis", "🕘 تنظيم ميعاد سهرة بدون منشن + محوّل توقيت بلادك ｜ Sessions & Time"),
         ("/cosmetics • /gift", "🛡️ حرس الستريك وزينة البروفايل + إهداء نقاط بضريبة 5% ｜ Cosmetics & Gift"),
-        ("/leaderboard • /invites", "🏆 لوحة الشرف الشهرية ودعواتك ｜ Top Players & Invites"),
+        ("/leaderboard • /invites", "🏆 لوحة الشرف (الكل/الشهر/الأسبوع) بأزرار تبديل ودعواتك ｜ Top & Invites"),
         ("/gameroom • /myroom", "🎮 لوحة روم اللعبة (تحديات + الجاسوس) ورومك الذكي ｜ Rooms"),
+        ("/live [preview]", "🔴 إعلان بث مباشر للستريمرز ببطاقة LIVE NOW (أو معاينة خاصة) ｜ Go Live"),
         ("/help", "دليل الأوامر حسب رتبتك ｜ Rank-Aware Help"),
         ("زر يمين على أي رسالة", "🔖 احفظ في الخاص أو 🚨 إبلاغ سري للإدارة ｜ Bookmark / Report"),
     ]),
@@ -1026,15 +1027,13 @@ HELP_SECTIONS = [
         ("/giverank • /takerank", "منح/سحب رتب ｜ Manage Ranks"),
         ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق الرومات ｜ Room Manager"),
         ("/streamer add|remove|list", "إدارة الستريمرز ｜ Manage Streamers"),
-        ("/live", "بث مباشر ملوّن حسب منصتك ｜ Go Live Alert"),
     ]),
     (4, "🛡️ إدارة عليا ｜ 𝗦𝗲𝗻𝗶𝗼𝗿 𝗦𝘁𝗮𝗳𝗳", [
-        ("/announce", "📢 إعلان رسمي للإدارة العليا ｜ Official Announcement"),
-        ("/ban", "حظر نهائي ｜ Permanent Ban"),
-        ("/raidmode", "وضع الطوارئ يدويًا ｜ Manual Lockdown"),
-        ("/backup", "نسخة احتياطية يدوية لقاعدة البيانات ｜ Manual DB Backup"),
-        ("/setup • /update • /fixperms", "بناء وتحديث وإصلاح السيرفر ｜ Build, Live Update & Repair"),
-        ("/selfupdate", "تحديث البوت تلقائيًا من GitHub فورًا ｜ Pull & Restart from GitHub"),
+        ("/announce • /mvp", "📢 إعلان رسمي + معاينة/نشر بطاقة نجم الأسبوع والشهر بهدوء ｜ Announce & MVP"),
+        ("/testwelcome • /health", "🎉 معاينة بطاقة الترحيب بكل ثيماتها + لوحة صحة البوت والذاكرة ｜ Preview & Health"),
+        ("/ban • /raidmode", "حظر نهائي + وضع الطوارئ يدويًا ｜ Ban & Lockdown"),
+        ("/backup • /selfupdate", "نسخة احتياطية يدوية + تحديث فوري من GitHub ｜ Backup & Auto-Update"),
+        ("/setup • /update • /fixperms", "بناء وتحديث وإصلاح السيرفر في مكانه ｜ Build, Live Update & Repair"),
     ]),
     (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
         ("/wipe", "مسح كل شيء (خطر) ｜ Nuclear Wipe"),
