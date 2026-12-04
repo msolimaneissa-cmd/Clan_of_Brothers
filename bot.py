@@ -129,6 +129,20 @@ _db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
     xp INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id, month))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS xp_week (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, week TEXT NOT NULL,
+    xp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id, week))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS member_history (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    first_joined_at REAL NOT NULL, join_count INTEGER NOT NULL DEFAULT 1,
+    last_left_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS welcome_greets (
+    guild_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
+    greeter_id INTEGER NOT NULL, day_key TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, msg_id, greeter_id))""")
 _db.execute("""CREATE TABLE IF NOT EXISTS intro_done (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     created_at REAL NOT NULL,
@@ -194,6 +208,8 @@ for _idx_ddl in (
     "CREATE INDEX IF NOT EXISTS idx_warnings_user ON warnings(guild_id, user_id)",
     "CREATE INDEX IF NOT EXISTS idx_xp_rank ON xp(guild_id, xp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_xp_month_rank ON xp_month(guild_id, month, xp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_xp_week_rank ON xp_week(guild_id, week, xp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_welcome_greets_day ON welcome_greets(guild_id, greeter_id, day_key)",
     "CREATE INDEX IF NOT EXISTS idx_smart_chat ON smart_rooms(chat_id)",
     "CREATE INDEX IF NOT EXISTS idx_smart_owner ON smart_rooms(guild_id, owner_id)",
     "CREATE INDEX IF NOT EXISTS idx_temp_voices_ch ON temp_voices(channel_id)",
@@ -559,7 +575,7 @@ class CaptchaModal(_SafeModal):
             except Exception:
                 pass
         await reply_with_asset(interaction, C.verify_success_embed(), "verify")
-        # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية
+        # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية + اختصارات القنوات المفتوحة بعد الكابتشا
         try:
             n = guild.member_count or len(guild.members)
             steps = discord.Embed(
@@ -574,9 +590,97 @@ class CaptchaModal(_SafeModal):
                     f"You're member **#{n}** — roles → intro (+XP bonus) → "
                     "say hi → game rooms."),
                 color=0x2ECC71)
-            await interaction.followup.send(embed=steps, ephemeral=True)
+            post_view = discord.ui.View(timeout=180)
+            for lbl, ch_nm in (
+                ("🎭 الرتب والألعاب", C.CH_ROLES),
+                ("✨ عرّف بنفسك (+XP)", C.CH_INTRO),
+                ("🎮 رومات اللعب", C.CH_GAME_PLAY),
+            ):
+                tch = find_text_channel(guild, ch_nm)
+                if tch is not None:
+                    post_view.add_item(discord.ui.Button(label=lbl, url=tch.jump_url))
+            await interaction.followup.send(
+                embed=steps,
+                view=post_view if post_view.children else None,
+                ephemeral=True)
         except Exception:
             pass
+
+
+_WELCOME_GREET_XP = 10
+_WELCOME_GREET_DAILY_CAP = 5
+
+
+class WelcomeGreetView(_SafeView):
+    """أزرار ترحيب خفيفة بدون سبام: زر ترحيب (+10 XP مرة واحدة بحد يومي) + اختصارات البوابة فقط."""
+    def __init__(self, guild: discord.Guild | None = None, greet_count: int = 0):
+        super().__init__(timeout=None)
+        if greet_count > 0:
+            for item in self.children:
+                if getattr(item, "custom_id", None) == "welcome_greet_btn":
+                    item.label = f"👋 رحّب بالعضو ({greet_count})"
+        if guild is not None:
+            # قنوات البوابة الظاهرة لغير الموثّقين فقط (لا نعرض أي قناة مخفية هنا)
+            for lbl, ch_nm in (("📖 القوانين", C.CH_RULES), ("✅ التوثيق", C.CH_VERIFY)):
+                tch = find_text_channel(guild, ch_nm)
+                if tch is not None:
+                    self.add_item(discord.ui.Button(label=lbl, url=tch.jump_url))
+
+    @discord.ui.button(label="👋 رحّب بالعضو (+10 XP)",
+                       style=discord.ButtonStyle.success,
+                       custom_id="welcome_greet_btn")
+    async def greet_member(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        msg = interaction.message
+        if guild is None or msg is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        # منع العضو الجديد من الترحيب بنفسه
+        if msg.mentions and msg.mentions[0].id == interaction.user.id:
+            return await interaction.response.send_message(
+                "😄 ما ينفعش ترحّب بنفسك — استنى الإخوة يرحّبوا بيك!", ephemeral=True)
+        # مرة واحدة فقط لكل عضو على نفس رسالة الترحيب
+        exists = _db.execute(
+            "SELECT 1 FROM welcome_greets WHERE guild_id=? AND msg_id=? AND greeter_id=?",
+            (guild.id, msg.id, interaction.user.id)).fetchone()
+        if exists:
+            return await interaction.response.send_message(
+                "✅ إنت بالفعل رحّبت بالعضو ده قبل كده — شكراً على ذوقك!", ephemeral=True)
+        day_key = C.now_cairo().strftime("%Y-%m-%d")
+        daily_cnt = _db.execute(
+            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND greeter_id=? AND day_key=?",
+            (guild.id, interaction.user.id, day_key)).fetchone()[0]
+        _db.execute(
+            "INSERT OR IGNORE INTO welcome_greets (guild_id, msg_id, greeter_id, day_key, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (guild.id, msg.id, interaction.user.id, day_key, time.time()))
+        _db.commit()
+        total_greets = _db.execute(
+            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND msg_id=?",
+            (guild.id, msg.id)).fetchone()[0]
+        # تحديث العدّاد في نفس رسالة الترحيب بدون إرسال أي رسالة زيادة في الشات
+        try:
+            new_view = WelcomeGreetView(guild=guild, greet_count=total_greets)
+            embeds = list(msg.embeds)
+            if embeds:
+                emb = embeds[0]
+                ft = (emb.footer.text or "").split(" • 👋")[0]
+                emb.set_footer(text=f"{ft} • 👋 رحّب به {total_greets} إخوة")
+                await msg.edit(embed=emb, view=new_view)
+            else:
+                await msg.edit(view=new_view)
+        except Exception:
+            pass
+        if daily_cnt < _WELCOME_GREET_DAILY_CAP:
+            db_add_xp(guild.id, interaction.user.id, _WELCOME_GREET_XP)
+            rem = _WELCOME_GREET_DAILY_CAP - daily_cnt - 1
+            await interaction.response.send_message(
+                f"👋 تسلم! رحّبت بالعضو الجديد واخدت **+{_WELCOME_GREET_XP} XP** "
+                f"(متبقي لك **{rem}** مكافآت ترحيب اليوم).",
+                ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                "👋 تسلم على الترحيب! (وصلت للحد اليومي لمكافأة XP الترحيب — 5/يوم لمنع التفريم).",
+                ephemeral=True)
 
 
 class AskCodeView(_SafeView):
@@ -1180,10 +1284,18 @@ class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go 
         btns = discord.ui.View(timeout=None)
         if safe_url:
             btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
+        live_png = None
+        try:
+            lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
+            live_png = lbuf.getvalue()
+            e.set_image(url="attachment://live_now.png")
+        except Exception:
+            live_png = None
         # البوت فقط هو من يمنشن رتبة متابعي الستريمر حصريًا (بلا @everyone ولا أي رتبة أخرى)
         await ch.send(
             content=fr.mention if fr else None,
             embed=e,
+            file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
             view=btns if safe_url else None,
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=False, roles=[fr] if fr else False))
@@ -1191,7 +1303,10 @@ class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go 
         pub = find_text_channel(guild, pub_name)
         if pub is not None and pub.id != ch.id:
             try:
-                await pub.send(embed=e, view=btns if safe_url else None)
+                await pub.send(
+                    embed=e,
+                    file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
+                    view=btns if safe_url else None)
             except Exception:
                 pass
         _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
@@ -1826,6 +1941,7 @@ class SamBot(commands.Bot):
     async def setup_hook(self):
         # تسجيل جميع الألواح الثابتة (Persistent Views)
         self.add_view(GateView())
+        self.add_view(WelcomeGreetView())
         self.add_view(NationPanelView())
         self.add_view(GamesPanelView())
         self.add_view(StreamerPanelView())
@@ -1873,6 +1989,7 @@ class SamBot(commands.Bot):
         stats_task.start()
         auto_slow_task.start()
         stream_watch_task.start()
+        mvp_spotlight_task.start()
         memory_janitor_task.start()
         if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
             auto_update_task.start()
@@ -7366,11 +7483,17 @@ def db_add_xp(guild_id, user_id, amount) -> tuple:
     _db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?) "
                 "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp=excluded.xp",
                 (guild_id, user_id, new))
-    month = C.now_cairo().strftime("%Y-%m")
+    now_c = C.now_cairo()
+    month = now_c.strftime("%Y-%m")
+    week = now_c.strftime("%G-W%V")
     _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
                 "ON CONFLICT(guild_id, user_id, month) "
                 "DO UPDATE SET xp = xp_month.xp + excluded.xp",
                 (guild_id, user_id, month, amount))
+    _db.execute("INSERT INTO xp_week (guild_id, user_id, week, xp) VALUES (?,?,?,?) "
+                "ON CONFLICT(guild_id, user_id, week) "
+                "DO UPDATE SET xp = xp_week.xp + excluded.xp",
+                (guild_id, user_id, week, amount))
     _db.commit()
     return old, new
 
@@ -8460,10 +8583,62 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
         cur += draw.textlength(seg, font=fonts[fi])
 
 
+async def _fetch_avatar_safe(member: discord.abc.User | None, timeout: float = 3.5) -> bytes | None:
+    """يجلب أفاتار العضو بمهلة آمنة حتى لا يعلّق إعلان البث أو الترحيب عند بطء CDN."""
+    if member is None:
+        return None
+    try:
+        return await asyncio.wait_for(member.display_avatar.with_size(256).read(), timeout=timeout)
+    except Exception:
+        return None
+
+
+def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 40),
+                        darken: float = 0.50, logo_watermark: bool = True):
+    """يبني خلفية بركانية نارية صافية مشتقة من هوية CB الرسمية مع علامة مائية اختيارية للوجو CB."""
+    from PIL import Image, ImageEnhance, ImageFilter
+    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
+    if os.path.isfile(bg_path):
+        src = Image.open(bg_path).convert("RGB")
+        # اقتطاع الشريط الناري السفلي الصافي (خالٍ تمامًا من أي نص) لخامة بركانية نقية 100%
+        sw, sh = src.size
+        crop = src.crop((int(sw * 0.24), int(sh * 0.52), int(sw * 0.71), int(sh * 0.87)))
+        base = crop.resize((W, H), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(1.2))
+        base = ImageEnhance.Brightness(base).enhance(max(0.24, 1.0 - darken))
+        base = ImageEnhance.Contrast(base).enhance(1.18)
+        overlay = Image.new("RGB", (W, H), tint)
+        base = Image.blend(base, overlay, 0.18)
+    else:
+        base = Image.new("RGB", (W, H), (16, 12, 20))
+    canvas = base.convert("RGBA")
+    from PIL import ImageDraw
+    vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vig)
+    for y in range(H):
+        a = int(115 * (0.35 + 0.65 * abs((y / H) - 0.5) * 2))
+        vd.line([(0, y), (W, y)], fill=(8, 6, 12, a))
+    canvas = Image.alpha_composite(canvas, vig)
+    if logo_watermark:
+        lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+        if os.path.isfile(lp):
+            try:
+                lg = Image.open(lp).convert("RGBA")
+                lh = int(H * 0.90)
+                lw = int(lg.width * (lh / max(lg.height, 1)))
+                lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+                r, g, b, a = lg.split()
+                a = a.point(lambda p: int(p * 0.24))
+                lg = Image.merge("RGBA", (r, g, b, a))
+                canvas.alpha_composite(lg, (W - lw - 16, (H - lh) // 2))
+            except Exception:
+                pass
+    return canvas
+
+
 def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
                            xp: int, level: int, rank_num: int,
                            need: int, prev: int, extras: dict | None = None):
-    """رسم كارت الخبرة بـ Pillow مع إطار الزينة (بما فيه RGB) وشارات الخدمة والشرف."""
+    """رسم كارت البروفايل بهوية CB النارية مع الحفاظ الكامل على إطارات وألوان الـ cosmetics والـ RGB."""
     import colorsys
     from PIL import Image, ImageDraw
     ex = extras or {}
@@ -8472,84 +8647,127 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     honor = int(ex.get("honor", 0))
     gg = int(ex.get("gg_points", 0))
     bars = int(ex.get("service_bars", 0))
-    W, H = 800, 270
-    img = Image.new("RGB", (W, H), (14, 15, 28))
+    custom_title = (ex.get("custom_title") or "").strip()[:30]
+    W, H = 840, 280
+    img = _make_fire_backdrop(W, H, tint=accent, darken=0.42, logo_watermark=True)
     d = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / H
-        d.line([(0, y), (W, y)],
-               fill=(int(14 + accent[0] * 0.12 * t),
-                     int(15 + accent[1] * 0.10 * t),
-                     int(28 + accent[2] * 0.18 * t)))
-    # شريط RGB علوي وسفلي لو الإطار نيون RGB، أو إطار ملوّن حسب اختيار العضو
+    # لوحة زجاجية داكنة شفافة خلف البيانات لوضوح النص مع إظهار النار والعلامة المائية
+    d.rounded_rectangle([206, 22, W - 22, H - 22], radius=18,
+                        fill=(10, 9, 16, 130), outline=(*accent, 130), width=2)
+    # شريط RGB علوي وسفلي لو الإطار نيون RGB، أو شريط متوهج بلون الثيم المختار
     if frame_key == "rgb":
-        for x in range(10, W - 10, 4):
-            r, g, b = colorsys.hsv_to_rgb(x / W, 0.88, 1.0)
-            col = (int(r * 255), int(g * 255), int(b * 255))
+        for x in range(18, W - 18, 4):
+            r, g, b = colorsys.hsv_to_rgb(x / W, 0.90, 1.0)
+            col = (int(r * 255), int(g * 255), int(b * 255), 255)
             d.rectangle([x, 4, x + 4, 10], fill=col)
             d.rectangle([x, H - 10, x + 4, H - 4], fill=col)
-    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24, outline=accent, width=3)
+    else:
+        d.rounded_rectangle([24, 5, W - 24, 9], radius=2, fill=(*accent, 235))
+        d.rounded_rectangle([24, H - 9, W - 24, H - 5], radius=2, fill=(*accent, 235))
+    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24, outline=(*accent, 245), width=3)
+
+    # أفاتار العضو داخل حلقة مزدوجة مضيئة بلون الـ cosmetic
+    acx, acy, diam = 108, 126, 146
+    d.ellipse([acx - diam // 2 - 11, acy - diam // 2 - 11,
+               acx + diam // 2 + 11, acy + diam // 2 + 11],
+              outline=(*accent, 90), width=6)
     pasted = False
     if av_bytes:
         try:
-            av = Image.open(io.BytesIO(av_bytes)).convert("RGB").resize((150, 150), Image.Resampling.LANCZOS)
-            mask = Image.new("L", (150, 150), 0)
-            ImageDraw.Draw(mask).ellipse([0, 0, 149, 149], fill=255)
-            img.paste(av, (36, 55), mask)
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (diam, diam), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, diam - 1, diam - 1], fill=255)
+            img.paste(av, (acx - diam // 2, acy - diam // 2), mask)
             pasted = True
         except Exception:
             pass
     if not pasted:
-        d.ellipse([36, 55, 186, 205], fill=(52, 52, 84))
-    d.ellipse([30, 49, 192, 211], outline=accent, width=5)
-    # شرائط الخدمة تحت الأفاتار (شريط ذهبي لكل 3 شهور في السيرفر)
+        d.ellipse([acx - diam // 2, acy - diam // 2, acx + diam // 2, acy + diam // 2],
+                  fill=(44, 34, 48, 255))
+    d.ellipse([acx - diam // 2 - 4, acy - diam // 2 - 4,
+               acx + diam // 2 + 4, acy + diam // 2 + 4],
+              outline=(*accent, 255), width=5)
+
+    # شرائط الخدمة تحت الأفاتار (شريط لكل 3 شهور في السيرفر)
     if bars > 0:
-        bx_start = 42
-        for bi in range(min(bars, 8)):
-            d.rounded_rectangle([bx_start + bi * 18, 224, bx_start + bi * 18 + 12, 236],
-                                radius=3, fill=accent)
-    f_sub = _rank_font(24, True)
-    f_small = _rank_font(20)
-    _draw_smart_text(d, display_name[:28], 222, 54, max_w=540,
-                     base_size=36, min_size=20, fill=(255, 255, 255),
+        cnt = min(bars, 7)
+        total_bw = cnt * 16 - 4
+        bx_start = acx - total_bw // 2
+        for bi in range(cnt):
+            d.rounded_rectangle([bx_start + bi * 16, 224, bx_start + bi * 16 + 12, 236],
+                                radius=3, fill=(*accent, 255))
+
+    f_sub = _rank_font(23, True)
+    f_small = _rank_font(19, True)
+    f_tiny = _rank_font(16, True)
+    _draw_smart_text(d, display_name[:28], 228, 56, max_w=560,
+                     base_size=34, min_size=19, fill=(255, 255, 255, 255),
                      anchor="lm", shadow=True, bold=True)
-    d.text((222, 92), f"Level {level}  |  Rank #{rank_num}", font=f_sub, fill=accent)
-    d.text((222, 130), f"Honor: {honor}   |   GG: {gg}   |   Service: {bars * 3}m+",
-           font=f_small, fill=(180, 220, 255))
+    if custom_title:
+        _draw_smart_text(d, f"✦ {custom_title}", 228, 88, max_w=540,
+                         base_size=17, min_size=13, fill=(255, 210, 130, 240),
+                         anchor="lm", shadow=False, bold=True)
+        lv_y, st_y = 114, 148
+    else:
+        lv_y, st_y = 98, 136
+    d.text((228, lv_y), f"Level {level}   •   Rank #{rank_num}", font=f_sub, fill=(*accent, 255))
+    d.text((228, st_y), f"Honor: {honor}   |   GG: {gg}   |   Service: {bars * 3}m+",
+           font=f_small, fill=(215, 225, 245, 255))
+
     progress = max(0.0, min(1.0, (xp - prev) / max(need - prev, 1)))
-    bx0, by0, bx1, by1 = 222, 178, 762, 208
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=15, fill=(34, 36, 58))
+    bx0, by0, bx1, by1 = 228, 186, W - 44, 216
+    d.rounded_rectangle([bx0, by0, bx1, by1], radius=15, fill=(28, 24, 38, 240),
+                        outline=(*accent, 110), width=1)
     fillw = int((bx1 - bx0 - 8) * progress)
     if fillw > 14:
         d.rounded_rectangle([bx0 + 4, by0 + 4, bx0 + 4 + fillw, by1 - 4],
-                            radius=11, fill=accent)
-    d.text((222, 222), f"XP {xp:,} / {need:,}", font=f_small, fill=(215, 218, 235))
-    d.text((765, 222), C.SERVER_NAME_PLAIN, font=f_small, fill=(140, 145, 180), anchor="rm")
-    return img
+                            radius=11, fill=(*accent, 255))
+        # لمعة خفيفة أعلى شريط التقدم
+        d.rounded_rectangle([bx0 + 8, by0 + 6, bx0 + fillw, by0 + 11],
+                            radius=3, fill=(255, 255, 255, 75))
+    d.text((228, 232), f"XP  {xp:,} / {need:,}", font=f_small, fill=(235, 235, 245, 255))
+    d.text((W - 44, 238), f"CB • {C.SERVER_NAME_PLAIN.upper()}",
+           font=f_tiny, fill=(255, 190, 100, 215), anchor="rm")
+    return img.convert("RGB")
 
 
 async def make_rank_card(member: discord.Member, xp: int, level: int,
                          rank_num: int, need: int, prev: int, extras: dict | None = None):
-    """كارت خبرة صورة — مع إطار الزينة وشارات الخدمة والشرف (بدون حظر event loop)."""
-    av_bytes = None
-    try:
-        av_bytes = await member.display_avatar.with_size(256).read()
-    except Exception:
-        av_bytes = None
+    """كارت خبرة صورة بهوية CB النارية — مع إطار الزينة وشارات الخدمة والشرف."""
+    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
     return await asyncio.to_thread(
         _render_rank_card_sync, member.display_name, av_bytes,
         xp, level, rank_num, need, prev, extras)
 
 
-def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_num: int):
-    """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد داخل الدائرة اليمنى."""
+def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_num: int,
+                              inviter_name: str | None = None,
+                              returning: bool = False,
+                              theme: str = "normal"):
+    """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد + ثيمات VIP والعائدين."""
     from PIL import Image, ImageDraw
     bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
     img = Image.open(bg_path).convert("RGBA")
     d = ImageDraw.Draw(img)
 
+    # ألوان إطارات الثيمات الخاصة (عادي / دعوة المؤسس / دعوة ستريمر)
+    theme_styles = {
+        "normal":   ((255, 200, 105, 255), None, None),
+        "founder":  ((255, 215, 0, 255),   (255, 215, 0, 120),   "♛ FOUNDER VIP INVITE"),
+        "streamer": ((192, 110, 255, 255), (168, 85, 247, 130),  "✦ STREAMER VIP INVITE"),
+    }
+    ring_col, glow_col, vip_badge = theme_styles.get(theme, theme_styles["normal"])
+
     # وضع أفاتار العضو داخل الدائرة اليمنى (المركز 842, 150 — القطر الداخلي 216px)
     acx, acy, diam = 842, 150, 216
+    r_in = diam // 2
+    if glow_col is not None:
+        # هالة VIP متوهجة + خط علوي وسفلي بلون الثيم الخاص
+        d.ellipse((acx - r_in - 16, acy - r_in - 16, acx + r_in + 16, acy + r_in + 16),
+                  outline=glow_col, width=10)
+        d.rectangle((230, 34, 718, 38), fill=ring_col)
+        d.rectangle((230, 260, 718, 264), fill=ring_col)
+
     if av_bytes:
         try:
             av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
@@ -8558,39 +8776,253 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
             img.paste(av, (acx - diam // 2, acy - diam // 2), mask)
         except Exception:
             pass
-    # إعادة رسم حلقة ذهبية داخلية ناعمة فوق حافة الأفاتار لدمج احترافي 100%
     d = ImageDraw.Draw(img)
-    r_in = diam // 2
-    d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=(255, 200, 105, 255), width=4)
+    d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=ring_col, width=5)
+
+    tx_c = 492
+    # شارة علوية خفيفة لو VIP أو عائد للسيرفر
+    top_badge = vip_badge or ("✦ WELCOME BACK ✦" if returning else None)
+    if top_badge:
+        pill_col = (145, 70, 220, 215) if theme == "streamer" else (185, 130, 15, 220)
+        d.rounded_rectangle((tx_c - 125, 146, tx_c + 125, 170), radius=12,
+                            fill=pill_col, outline=ring_col, width=1)
+        _draw_smart_text(d, top_badge, tx_c, 158, max_w=236, base_size=14, min_size=11,
+                         fill=(255, 255, 255, 255), anchor="mm", shadow=False, bold=True)
+        name_y, sub_y, inv_y = 198, 229, 251
+    else:
+        name_y, sub_y, inv_y = 184, 222, 248
 
     # كتابة اسم العضو الجديد (عربي / إنجليزي / مزخرف Discord) مع auto-fit وصفر مربعات
     nm = (display_name or "New Brother").strip()[:30]
-    tx_c = 492
-    _draw_smart_text(d, nm, tx_c, 186, max_w=410, base_size=34, min_size=18,
+    _draw_smart_text(d, nm, tx_c, name_y, max_w=410, base_size=34, min_size=18,
                      fill=(255, 255, 255, 255), anchor="mm", shadow=True, bold=True)
-    f_sub = _rank_font(20, True)
+
+    f_sub = _rank_font(18 if top_badge else 20, True)
+    sub_txt = f"MEMBER #{member_num}  •  {'WELCOME BACK' if (returning and vip_badge) else 'EST. 2027'}"
     for ox, oy in ((2, 2), (-1, -1)):
-        d.text((tx_c + ox, 228 + oy), f"MEMBER #{member_num}  •  EST. 2027",
-               font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
-    d.text((tx_c, 228), f"MEMBER #{member_num}  •  EST. 2027",
-           font=f_sub, fill=(255, 195, 95, 255), anchor="mm")
+        d.text((tx_c + ox, sub_y + oy), sub_txt, font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
+    d.text((tx_c, sub_y), sub_txt, font=f_sub, fill=ring_col, anchor="mm")
+
+    # سطر «بدعوة من» يظهر فقط لو الداعي معروف
+    if inviter_name:
+        _draw_smart_text(d, f"Invited by {inviter_name[:22]}", tx_c, inv_y,
+                         max_w=390, base_size=15, min_size=12,
+                         fill=(225, 230, 245, 235), anchor="mm", shadow=True, bold=False)
+
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
     buf.seek(0)
     return buf
 
 
-async def make_welcome_card(member: discord.Member) -> io.BytesIO | None:
+async def make_welcome_card(member: discord.Member,
+                            inviter_name: str | None = None,
+                            returning: bool = False,
+                            theme: str = "normal") -> io.BytesIO | None:
     bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
     if not os.path.isfile(bg_path):
         return None
-    av_bytes = None
-    try:
-        av_bytes = await member.display_avatar.with_size(256).read()
-    except Exception:
-        av_bytes = None
+    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
     mnum = member.guild.member_count or len(member.guild.members)
-    return await asyncio.to_thread(_render_welcome_card_sync, member.display_name, av_bytes, mnum)
+    return await asyncio.to_thread(
+        _render_welcome_card_sync, member.display_name, av_bytes, mnum,
+        inviter_name, returning, theme)
+
+
+def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
+                           platform_key: str, stream_title: str | None = None):
+    """يرسم بطاقة LIVE NOW السينمائية للستريمرز بلون المنصة وشعار CB الرسمي."""
+    from PIL import Image, ImageDraw
+    plat_rgb = {
+        "youtube":  (255, 38, 38),
+        "kick":     (83, 252, 24),
+        "twitch":   (155, 89, 255),
+        "facebook": (45, 136, 255),
+        "tiktok":   (254, 44, 85),
+    }
+    p_name = C.PLATFORM_META.get(platform_key, ("🔴", "YouTube"))[1]
+    accent = plat_rgb.get(platform_key, (255, 60, 60))
+    W, H = 900, 300
+    img = _make_fire_backdrop(W, H, tint=accent, darken=0.56, logo_watermark=False)
+    d = ImageDraw.Draw(img)
+
+    # شرائط نيون علوية وسفلية + إطار بلون المنصة
+    d.rounded_rectangle([24, 5, W - 24, 10], radius=2, fill=(*accent, 245))
+    d.rounded_rectangle([24, H - 10, W - 24, H - 5], radius=2, fill=(*accent, 245))
+    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=22, outline=(*accent, 235), width=3)
+
+    # لوحة زجاجية للنصوص في المنتصف/اليسار
+    d.rounded_rectangle([28, 26, 622, H - 26], radius=18,
+                        fill=(10, 9, 16, 178), outline=(*accent, 110), width=2)
+
+    # شعار CB الرسمي المصغّر في الزاوية اليسرى العليا كختم للكلان
+    lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+    if os.path.isfile(lp):
+        try:
+            lg = Image.open(lp).convert("RGBA")
+            lh = 76
+            lw = int(lg.width * (lh / max(lg.height, 1)))
+            lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+            img.alpha_composite(lg, (46, 38))
+        except Exception:
+            pass
+
+    # شارة LIVE NOW الحمراء النابضة بجانب الشعار
+    d.rounded_rectangle([136, 52, 314, 92], radius=20,
+                        fill=(220, 26, 40, 250), outline=(255, 190, 190, 230), width=2)
+    d.ellipse([152, 65, 166, 79], fill=(255, 255, 255, 255))
+    _draw_smart_text(d, "LIVE NOW", 238, 72, max_w=132, base_size=21, min_size=15,
+                     fill=(255, 255, 255, 255), anchor="mm", shadow=False, bold=True)
+
+    # اسم المنصة بجانب شارة LIVE NOW
+    d.rounded_rectangle([326, 52, 598, 92], radius=20,
+                        fill=(24, 20, 34, 225), outline=(*accent, 230), width=2)
+    _draw_smart_text(d, f"{p_name.upper()} STREAM", 462, 72, max_w=250, base_size=18, min_size=13,
+                     fill=(*accent, 255), anchor="mm", shadow=False, bold=True)
+
+    # اسم الستريمر
+    _draw_smart_text(d, (streamer_name or "Clan Streamer")[:28], 325, 152, max_w=555,
+                     base_size=40, min_size=20, fill=(255, 255, 255, 255),
+                     anchor="mm", shadow=True, bold=True)
+
+    # عنوان البث أو جملة دعوة أنيقة
+    sub = (stream_title or "").strip()[:48] or f"Streaming Live on {p_name} • Clan of Brothers"
+    _draw_smart_text(d, sub, 325, 204, max_w=555, base_size=20, min_size=14,
+                     fill=(220, 228, 245, 240), anchor="mm", shadow=True, bold=False)
+
+    # سطر ختامي بالأسفل
+    _draw_smart_text(d, "CLAN OF BROTHERS  •  OFFICIAL STREAMER", 325, 246, max_w=540,
+                     base_size=14, min_size=11, fill=(255, 195, 105, 220),
+                     anchor="mm", shadow=False, bold=True)
+
+    # أفاتار الستريمر داخل دائرة مضيئة على اليمين (أو شعار CB كبديل آمن عند تأخر CDN)
+    acx, acy, diam = 762, 150, 200
+    r = diam // 2
+    d.ellipse([acx - r - 14, acy - r - 14, acx + r + 14, acy + r + 14],
+              outline=(*accent, 110), width=8)
+    pasted = False
+    if av_bytes:
+        try:
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (diam, diam), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
+            img.paste(av, (acx - r, acy - r), mask)
+            pasted = True
+        except Exception:
+            pass
+    if not pasted:
+        d.ellipse([acx - r, acy - r, acx + r, acy + r], fill=(22, 18, 30, 255))
+        if os.path.isfile(lp):
+            try:
+                lg2 = Image.open(lp).convert("RGBA").resize((156, 156), Image.Resampling.LANCZOS)
+                img.alpha_composite(lg2, (acx - 78, acy - 78))
+            except Exception:
+                pass
+    d.ellipse([acx - r - 4, acy - r - 4, acx + r + 4, acy + r + 4],
+              outline=(*accent, 255), width=6)
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    buf.seek(0)
+    return buf
+
+
+async def make_live_card(member: discord.Member | None, platform_key: str,
+                         stream_title: str | None = None,
+                         fallback_name: str = "Clan Streamer") -> io.BytesIO:
+    """توليد بطاقة LIVE NOW بمهلة آمنة لتحميل أفاتار الستريمر (3.5s max)."""
+    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    sname = member.display_name if member is not None else fallback_name
+    return await asyncio.to_thread(_render_live_card_sync, sname, av_bytes, platform_key, stream_title)
+
+
+def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
+                          period_kind: str, period_label: str, xp_amount: int):
+    """يرسم بطاقة نجم الأسبوع / الشهر (MVP Card) بنفس الهوية النارية الملكية لـ CB."""
+    from PIL import Image, ImageDraw
+    is_monthly = (period_kind == "monthly")
+    accent = (255, 200, 45) if is_monthly else (255, 130, 40)
+    badge_txt = "♛  MONTHLY MVP  ♛" if is_monthly else "★  WEEKLY MVP  ★"
+    W, H = 960, 320
+    img = _make_fire_backdrop(W, H, tint=accent, darken=0.50, logo_watermark=False)
+    d = ImageDraw.Draw(img)
+
+    # إطار ملكي متوهج علوي وسفلي
+    d.rounded_rectangle([26, 6, W - 26, 12], radius=3, fill=(*accent, 250))
+    d.rounded_rectangle([26, H - 12, W - 26, H - 6], radius=3, fill=(*accent, 250))
+    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24, outline=(*accent, 240), width=3)
+
+    # شعار CB الرسمي على اليسار
+    lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+    if os.path.isfile(lp):
+        try:
+            lg = Image.open(lp).convert("RGBA")
+            lh = 232
+            lw = int(lg.width * (lh / max(lg.height, 1)))
+            lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+            img.alpha_composite(lg, (26, (H - lh) // 2))
+        except Exception:
+            pass
+
+    # لوحة النجم الوسطى
+    cx = 492
+    d.rounded_rectangle([264, 30, 720, H - 30], radius=20,
+                        fill=(10, 8, 15, 178), outline=(*accent, 130), width=2)
+    _draw_smart_text(d, "CLAN OF BROTHERS", cx, 60, max_w=420, base_size=22, min_size=16,
+                     fill=(255, 225, 160, 245), anchor="mm", shadow=True, bold=True)
+    # شارة MVP الذهبية
+    d.rounded_rectangle([cx - 155, 84, cx + 155, 124], radius=20,
+                        fill=(*accent, 240), outline=(255, 245, 200, 255), width=2)
+    _draw_smart_text(d, badge_txt, cx, 104, max_w=290, base_size=22, min_size=15,
+                     fill=(20, 12, 6, 255), anchor="mm", shadow=False, bold=True)
+    # اسم النجم
+    _draw_smart_text(d, (winner_name or "Clan Legend")[:28], cx, 174, max_w=430,
+                     base_size=38, min_size=20, fill=(255, 255, 255, 255),
+                     anchor="mm", shadow=True, bold=True)
+    # نقاط الفترة
+    _draw_smart_text(d, f"+{xp_amount:,} XP EARNED", cx, 224, max_w=410,
+                     base_size=22, min_size=15, fill=(*accent, 255),
+                     anchor="mm", shadow=True, bold=True)
+    _draw_smart_text(d, period_label, cx, 260, max_w=410,
+                     base_size=16, min_size=12, fill=(215, 220, 238, 225),
+                     anchor="mm", shadow=False, bold=False)
+
+    # أفاتار النجم داخل إطار ذهبي ملكي على اليمين
+    acx, acy, diam = 838, 166, 194
+    r = diam // 2
+    d.ellipse([acx - r - 14, acy - r - 14, acx + r + 14, acy + r + 14],
+              outline=(*accent, 115), width=9)
+    pasted = False
+    if av_bytes:
+        try:
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (diam, diam), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
+            img.paste(av, (acx - r, acy - r), mask)
+            pasted = True
+        except Exception:
+            pass
+    if not pasted:
+        d.ellipse([acx - r, acy - r, acx + r, acy + r], fill=(34, 24, 18, 255))
+    d.ellipse([acx - r - 4, acy - r - 4, acx + r + 4, acy + r + 4],
+              outline=(*accent, 255), width=6)
+    # تاج ملكي فوق دائرة النجم
+    _draw_smart_text(d, "♛", acx, 38, max_w=60, base_size=34, min_size=22,
+                     fill=(255, 220, 70, 255), anchor="mm", shadow=True, bold=True)
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    buf.seek(0)
+    return buf
+
+
+async def make_mvp_card(member: discord.Member | None, period_kind: str,
+                        period_label: str, xp_amount: int,
+                        fallback_name: str = "Clan Legend") -> io.BytesIO:
+    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    wname = member.display_name if member is not None else fallback_name
+    return await asyncio.to_thread(
+        _render_mvp_card_sync, wname, av_bytes, period_kind, period_label, xp_amount)
 
 
 # ══════════════════════ الأوامر السلاش ══════════════════════
@@ -9078,26 +9510,90 @@ async def selfupdate_cmd(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="testwelcome",
-                  description="معاينة بطاقة الترحيب السينمائية بصورتك أو صورة أي عضو فورًا (للإدارة)")
-@app_commands.describe(member="اختار عضو لمعاينة بطاقته (اختياري — الافتراضي أنت)")
+                  description="معاينة بطاقة الترحيب السينمائية بكل ثيماتها (للإدارة)")
+@app_commands.describe(
+    member="اختار عضو لمعاينة بطاقته (اختياري — الافتراضي أنت)",
+    style="اختار ثيم البطاقة للمعاينة (عادي / دعوة المؤسس / دعوة ستريمر / عضو عائد)",
+)
+@app_commands.choices(style=[
+    app_commands.Choice(name="🔥 عادي | Normal", value="normal"),
+    app_commands.Choice(name="👑 دعوة المؤسس VIP | Founder Invite", value="founder"),
+    app_commands.Choice(name="🎬 دعوة ستريمر VIP | Streamer Invite", value="streamer"),
+    app_commands.Choice(name="🔄 عضو عائد | Welcome Back", value="returning"),
+])
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def testwelcome_cmd(interaction: discord.Interaction,
-                          member: discord.Member | None = None):
-    if not isinstance(interaction.user, discord.Member):
+                          member: discord.Member | None = None,
+                          style: app_commands.Choice[str] | None = None):
+    if not isinstance(interaction.user, discord.Member) or interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     target = member or interaction.user
+    st_val = style.value if style else "normal"
+    theme = st_val if st_val in ("normal", "founder", "streamer") else "normal"
+    returning = (st_val == "returning")
+    inv_nm = interaction.user.display_name if st_val in ("founder", "streamer") else None
     await interaction.response.defer(ephemeral=True, thinking=True)
-    wbuf = await make_welcome_card(target)
+    wbuf = await make_welcome_card(
+        target, inviter_name=inv_nm, returning=returning, theme=theme)
     if wbuf is None:
         return await interaction.followup.send("❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.", ephemeral=True)
     e = discord.Embed(
         title="🎉 معاينة بطاقة الترحيب | Welcome Card Preview",
-        description=f"كده بالظبط هيظهر الترحيب للعضو {target.mention} عند دخول **{C.SERVER_NAME}**!",
-        color=0xFF8C2A)
+        description=f"كده بالظبط هيظهر الترحيب للعضو {target.mention} (ثيم: **{st_val}**) في **{C.SERVER_NAME}**!",
+        color=0xFFD700 if theme == "founder" else (0xA855F7 if theme == "streamer" else 0xFF8C2A))
     e.set_image(url="attachment://welcome_card.png")
-    await interaction.followup.send(embed=e, file=discord.File(wbuf, "welcome_card.png"), ephemeral=True)
+    await interaction.followup.send(
+        embed=e,
+        file=discord.File(wbuf, "welcome_card.png"),
+        view=WelcomeGreetView(guild=interaction.guild, greet_count=0),
+        ephemeral=True)
+
+
+@bot.tree.command(name="mvp",
+                  description="معاينة أو نشر بطاقة نجم الأسبوع/الشهر بهدوء بدون منشن جماعي (للإدارة)")
+@app_commands.describe(
+    period="اختار الفترة (أسبوعي / شهري)",
+    publish="نشر فوري في روم الإعلانات بدون منشن؟ (الافتراضي: معاينة لك فقط)",
+)
+@app_commands.choices(period=[
+    app_commands.Choice(name="⭐ نجم الأسبوع | Weekly MVP", value="weekly"),
+    app_commands.Choice(name="♛ نجم الشهر | Monthly MVP", value="monthly"),
+])
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+@need_level(4)
+async def mvp_cmd(interaction: discord.Interaction,
+                  period: app_commands.Choice[str] | None = None,
+                  publish: bool = False):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    pkind = period.value if period else "weekly"
+    now = C.now_cairo()
+    if pkind == "weekly":
+        pkey = now.strftime("%G-W%V")
+        plabel = f"Week {now.isocalendar().week} • {now.year}"
+    else:
+        pkey = now.strftime("%Y-%m")
+        plabel = now.strftime("%B %Y")
+    res = await _build_mvp_payload(interaction.guild, pkind, pkey, plabel)
+    if res is None:
+        return await interaction.followup.send("ℹ️ لا توجد نقاط XP مسجلة لهذه الفترة بعد.", ephemeral=True)
+    emb, card = res
+    if publish:
+        target_ch = find_text_channel(interaction.guild, C.CH_ANNOUNCE) or find_text_channel(interaction.guild, C.CH_LEVELUP)
+        if target_ch is None:
+            return await interaction.followup.send("❌ روم الإعلانات غير موجود.", ephemeral=True)
+        await target_ch.send(
+            embed=emb, file=discord.File(card, "mvp_card.png"),
+            allowed_mentions=discord.AllowedMentions.none())
+        return await interaction.followup.send(
+            f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!",
+            ephemeral=True)
+    await interaction.followup.send(
+        embed=emb, file=discord.File(card, "mvp_card.png"), ephemeral=True)
 
 
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
@@ -9363,8 +9859,9 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (25 جدول: 18 أساسي + 7 ميزات V2) ──
-        for table in ("guild_cfg", "warnings", "xp", "xp_month", "services",
+        # ── 5) تفريغ كل جداول السيرفر (28 جدول: 21 أساسي + 7 ميزات V2) ──
+        for table in ("guild_cfg", "warnings", "xp", "xp_month", "xp_week",
+                      "member_history", "welcome_greets", "services",
                       "streamers", "suggestions", "temp_voices",
                       "smart_rooms", "game_rooms", "game_room_presets",
                       "invite_cache", "invite_stats",
@@ -9948,9 +10445,17 @@ async def live_cmd(interaction: discord.Interaction,
     btns = discord.ui.View(timeout=None)
     if safe_url:
         btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} | Watch", url=safe_url))
+    live_png = None
+    try:
+        lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
+        live_png = lbuf.getvalue()
+        e.set_image(url="attachment://live_now.png")
+    except Exception:
+        live_png = None
     await ch.send(
         content=fr.mention if fr else None,
         embed=e,
+        file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
         view=btns if safe_url else None,
         allowed_mentions=discord.AllowedMentions(
             everyone=False, users=False, roles=[fr] if fr else False))
@@ -9959,7 +10464,10 @@ async def live_cmd(interaction: discord.Interaction,
     pub = find_text_channel(interaction.guild, pub_name)
     if pub is not None and pub.id != ch.id:
         try:
-            await pub.send(embed=e, view=btns if safe_url else None)
+            await pub.send(
+                embed=e,
+                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
+                view=btns if safe_url else None)
         except Exception:
             pass
     _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
@@ -10325,6 +10833,15 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
             url=f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg")
     e.set_footer(text=f"✦ بث {name} — رتبة المتابعين اتنبهت ｜ Auto-Detected")
     fr = guild.get_role(fr_id) if fr_id else None
+    live_png = None
+    try:
+        lbuf = await make_live_card(
+            member, plat, stream_title=(probe.get("title") or "")[:60],
+            fallback_name=f"{name} Streamer")
+        live_png = lbuf.getvalue()
+        e.set_image(url="attachment://live_now.png")
+    except Exception:
+        live_png = None
     # إشعار عام في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
     try:
         pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_SERVER_STREAMS)
@@ -10340,14 +10857,20 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
                 color=plat_color, timestamp=discord.utils.utcnow())
             if member:
                 pe.set_thumbnail(url=member.display_avatar.url)
+            if live_png:
+                pe.set_image(url="attachment://live_now.png")
             btns = discord.ui.View(timeout=None)
             btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {name} ｜ Watch Now",
                                             url=probe["url"]))
-            await pub.send(embed=pe, view=btns)
+            await pub.send(
+                embed=pe,
+                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
+                view=btns)
     except Exception:
         pass
     try:
         await ch.send(content=fr.mention if fr else None, embed=e,
+                      file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
                       allowed_mentions=discord.AllowedMentions(
                           everyone=False, users=False,
                           roles=[fr] if fr else False))
@@ -10804,13 +11327,13 @@ async def _refresh_invites(guild: discord.Guild):
     _db.commit()
 
 
-async def _track_invite(member: discord.Member):
-    """بيحدد أي رابط دعوة اتستخدم في دخول العضو ويزوّد عدّاد الداعي."""
+async def _track_invite(member: discord.Member) -> discord.abc.User | None:
+    """بيحدد أي رابط دعوة اتستخدم في دخول العضو، يزوّد عدّاد الداعي، ويرجع الداعي لو معروف."""
     guild = member.guild
     try:
         fresh = await guild.invites()
     except Exception:
-        return
+        return None
     cached = dict(_db.execute(
         "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,)))
     best = None
@@ -10836,6 +11359,29 @@ async def _track_invite(member: discord.Member):
                     "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
                     (guild.id, best.inviter.id))
         _db.commit()
+        return best.inviter
+    return None
+
+
+def _welcome_theme_for_inviter(guild: discord.Guild, inviter: discord.abc.User | None) -> str:
+    """يحدد إطار VIP لبطاقة الترحيب لو الداعي هو المؤسس/الإدارة العليا أو ستريمر معتمد."""
+    if inviter is None or getattr(inviter, "bot", False):
+        return "normal"
+    if inviter.id in C.OWNER_IDS or inviter.id == guild.owner_id:
+        return "founder"
+    inv_m = guild.get_member(inviter.id)
+    if inv_m is not None and staff_level(inv_m) >= 4:
+        return "founder"
+    is_st = _db.execute(
+        "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, inviter.id)).fetchone()
+    if is_st:
+        return "streamer"
+    if inv_m is not None:
+        st_role = get_role(guild, C.STREAMER_ROLE)
+        if st_role and st_role in inv_m.roles:
+            return "streamer"
+    return "normal"
 
 
 # ══════════════════════ النسخ الاحتياطي اليومي ══════════════════════
@@ -10859,6 +11405,107 @@ async def daily_backup():
 
 @daily_backup.before_loop
 async def _before_backup():
+    await bot.wait_until_ready()
+
+
+# ══════════════════════ نجم الأسبوع / الشهر (MVP Card — هادئ بدون منشن جماعي) ══════════════════════
+def _resolve_mvp_winner(guild: discord.Guild, period_kind: str, period_key: str) -> tuple[discord.Member | None, int]:
+    """يرجع أعلى عضو (غير بوت) في الأسبوع أو الشهر المطلوب مع نقاطه."""
+    if period_kind == "weekly":
+        rows = _db.execute(
+            "SELECT user_id, xp FROM xp_week WHERE guild_id=? AND week=? ORDER BY xp DESC LIMIT 15",
+            (guild.id, period_key)).fetchall()
+        # رجوع تلقائي لـ xp_month لو لم تتجمع بيانات xp_week بعد (مثلاً أول أسبوع بعد التحديث)
+        if not rows:
+            mkey = C.now_cairo().strftime("%Y-%m")
+            rows = _db.execute(
+                "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? ORDER BY xp DESC LIMIT 15",
+                (guild.id, mkey)).fetchall()
+    else:
+        rows = _db.execute(
+            "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? ORDER BY xp DESC LIMIT 15",
+            (guild.id, period_key)).fetchall()
+    if not rows:
+        rows = _db.execute(
+            "SELECT user_id, xp FROM xp WHERE guild_id=? ORDER BY xp DESC LIMIT 15",
+            (guild.id,)).fetchall()
+    for uid, pts in rows:
+        if pts <= 0:
+            continue
+        m = guild.get_member(uid)
+        if m is not None and not m.bot:
+            return m, int(pts)
+    return None, 0
+
+
+async def _build_mvp_payload(guild: discord.Guild, period_kind: str,
+                             period_key: str, period_label: str) -> tuple[discord.Embed, io.BytesIO] | None:
+    winner, pts = _resolve_mvp_winner(guild, period_kind, period_key)
+    if winner is None:
+        return None
+    card = await make_mvp_card(winner, period_kind, period_label, pts)
+    is_m = (period_kind == "monthly")
+    title = "♛ نجم الشهر في كلان الأخوة ｜ Monthly MVP" if is_m else "⭐ نجم الأسبوع في كلان الأخوة ｜ Weekly MVP"
+    e = discord.Embed(
+        title=title,
+        description=(
+            f"### 🏆 تهانينا للأخ {winner.mention}!\n"
+            f"> ⚡ إجمالي نشاط الفترة: **`+{pts:,} XP`**\n"
+            f"> 📅 الفترة: **{period_label}**\n"
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            "-# ✦ بطاقة تقدير هادئة لأكثر عضو تفاعلاً — شكرًا لحضورك الدائم في Clan of Brothers!"),
+        color=0xFFC82D if is_m else 0xFF8228,
+        timestamp=discord.utils.utcnow())
+    e.set_image(url="attachment://mvp_card.png")
+    e.set_footer(text=f"{C.SERVER_NAME} • MVP Spotlight")
+    return e, card
+
+
+@tasks.loop(hours=1)
+async def mvp_spotlight_task():
+    """ينشر تلقائيًا وبتكتم (صفر منشن جماعي) بطاقة نجم الأسبوع (الجمعة 9م) ونجم الشهر (يوم 1 الساعة 9م)."""
+    now = C.now_cairo()
+    if now.hour < 21:
+        return
+    is_friday = (now.weekday() == 4)
+    is_first_of_month = (now.day == 1)
+    if not is_friday and not is_first_of_month:
+        return
+    for guild in bot.guilds:
+        try:
+            target_ch = find_text_channel(guild, C.CH_ANNOUNCE) or find_text_channel(guild, C.CH_LEVELUP)
+            if target_ch is None:
+                continue
+            cfg = get_cfg(guild.id)
+            if is_friday:
+                wkey = now.strftime("%G-W%V")
+                if cfg.get("last_weekly_mvp") != wkey:
+                    wlabel = f"Week {now.isocalendar().week} • {now.year}"
+                    res = await _build_mvp_payload(guild, "weekly", wkey, wlabel)
+                    if res is not None:
+                        emb, card = res
+                        await target_ch.send(
+                            embed=emb, file=discord.File(card, "mvp_card.png"),
+                            allowed_mentions=discord.AllowedMentions.none())
+                        cfg_update(guild.id, lambda d, _k=wkey: d.__setitem__("last_weekly_mvp", _k))
+            if is_first_of_month:
+                prev_dt = (now.replace(day=1) - timedelta(days=1))
+                mkey = prev_dt.strftime("%Y-%m")
+                if cfg.get("last_monthly_mvp") != mkey:
+                    mlabel = prev_dt.strftime("%B %Y")
+                    res = await _build_mvp_payload(guild, "monthly", mkey, mlabel)
+                    if res is not None:
+                        emb, card = res
+                        await target_ch.send(
+                            embed=emb, file=discord.File(card, "mvp_card.png"),
+                            allowed_mentions=discord.AllowedMentions.none())
+                        cfg_update(guild.id, lambda d, _k=mkey: d.__setitem__("last_monthly_mvp", _k))
+        except Exception:
+            pass
+
+
+@mvp_spotlight_task.before_loop
+async def _before_mvp():
     await bot.wait_until_ready()
 
 
@@ -11025,43 +11672,105 @@ async def on_member_join(member: discord.Member):
     # صد موجات الدخول + حسابات الطوارئ — لو اتحظر نكملش عليه
     if await handle_join_raid(member):
         return
-    # تحديد رابط الدعوة اللي جاب العضو
-    await _track_invite(member)
-    # الترحيب — بطاقة سينمائية مخصّصة بصورة واسم العضو الجديد ولوجو CB الرسمي
+    # تحديد رابط الدعوة اللي جاب العضو (ميزة #1 + #5)
+    inviter = await _track_invite(member)
+    inviter_known = inviter if (inviter is not None and not getattr(inviter, "bot", False)) else None
+    inviter_name = inviter_known.display_name if inviter_known is not None else None
+    card_theme = _welcome_theme_for_inviter(member.guild, inviter_known)
+
+    # سجل العودة والحسابات العريقة (ميزة #2)
+    now_ts = time.time()
+    hist = _db.execute(
+        "SELECT join_count, last_left_at FROM member_history WHERE guild_id=? AND user_id=?",
+        (member.guild.id, member.id)).fetchone()
+    returning = bool(hist and (hist[0] >= 1 or hist[1] > 0))
+    if hist:
+        _db.execute(
+            "UPDATE member_history SET join_count=join_count+1 WHERE guild_id=? AND user_id=?",
+            (member.guild.id, member.id))
+    else:
+        _db.execute(
+            "INSERT INTO member_history (guild_id, user_id, first_joined_at, join_count, last_left_at) "
+            "VALUES (?,?,?,1,0)",
+            (member.guild.id, member.id, now_ts))
+    _db.commit()
+
+    age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 0
+    veteran_badge = f"🏅 حساب عريق (منذ **{member.created_at.year}**)" if age_days >= 365 else ""
+
+    # الترحيب — بطاقة سينمائية مخصّصة بصورة واسم العضو ولوجو CB الرسمي + أزرار بدون سبام
     ch = find_text_channel(member.guild, C.CH_WELCOME)
     if ch:
+        if returning:
+            w_title = "🔥 نورت بيتك من جديد | Welcome Back Brother"
+            w_intro = f"أهلاً برجوعك يا {member.mention} — مكانك محفوظ دايمًا في **{C.SERVER_NAME}** 👑"
+        else:
+            w_title = "🎉 عضو جديد في البيت | New Brother Joined"
+            w_intro = C.welcome_text(member.mention)
+
+        extras_lines = []
+        if inviter_known is not None:
+            vip_tag = " *(دعوة ملكية 👑)*" if card_theme == "founder" else (
+                " *(دعوة ستريمر 🎬)*" if card_theme == "streamer" else "")
+            extras_lines.append(f"> 🎟️ **بدعوة من:** {inviter_known.mention}{vip_tag}")
+        if veteran_badge:
+            extras_lines.append(f"> {veteran_badge}")
+        extras_block = ("\n" + "\n".join(extras_lines)) if extras_lines else ""
+
+        embed_col = 0xFFD700 if card_theme == "founder" else (
+            0xA855F7 if card_theme == "streamer" else 0xFF8C2A)
         e = discord.Embed(
-            title="🎉 عضو جديد في البيت | New Brother Joined",
-            description=(f"{C.welcome_text(member.mention)}\n"
+            title=w_title,
+            description=(f"{w_intro}{extras_block}\n"
                          "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                         "📖 اقرأ القوانين أول حاجة — وادخل عرّف نفسك للإخوة 👋\n"
-                         "-# Read the rules first — then introduce yourself to the clan."),
-            color=0xFF8C2A, timestamp=discord.utils.utcnow())
+                         "📖 اقرأ القوانين وفعّل حسابك من الأزرار تحت عشان تنفتح لك كل الرومات 👋\n"
+                         "-# Read the rules & verify via the buttons below to unlock the server."),
+            color=embed_col, timestamp=discord.utils.utcnow())
         e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Member #{member.guild.member_count or ''}")
+        w_view = WelcomeGreetView(guild=member.guild, greet_count=0)
         try:
-            wbuf = await make_welcome_card(member)
+            wbuf = await make_welcome_card(
+                member, inviter_name=inviter_name, returning=returning, theme=card_theme)
             if wbuf is not None:
                 e.set_image(url="attachment://welcome_card.png")
                 await ch.send(content=member.mention, embed=e,
                               file=discord.File(wbuf, "welcome_card.png"),
+                              view=w_view,
                               allowed_mentions=discord.AllowedMentions(users=True))
             else:
                 img = _attach_image(e, "welcome")
                 if img:
-                    await ch.send(embed=e, file=discord.File(img, "welcome.gif"))
+                    await ch.send(content=member.mention, embed=e,
+                                  file=discord.File(img, "welcome.gif"),
+                                  view=w_view,
+                                  allowed_mentions=discord.AllowedMentions(users=True))
                 else:
-                    await ch.send(embed=e)
+                    await ch.send(content=member.mention, embed=e, view=w_view,
+                                  allowed_mentions=discord.AllowedMentions(users=True))
         except Exception:
             pass
     await _send_server_log(member.guild, "📥 دخول عضو | Join",
-                           f"{member.mention} ({member.name})\n"
-                           f"العمر: {C.discord_ts(member.created_at, 'D')} "
+                           f"{member.mention} ({member.name})"
+                           + (" 🔄 **(عائد)**" if returning else "")
+                           + (f"\n🎟️ الداعي: {inviter_known.mention}" if inviter_known else "")
+                           + f"\nالعمر: {C.discord_ts(member.created_at, 'D')} "
                            f"({C.discord_ts(member.created_at, 'R')})",
                            0x2ECC71)
 
 
 @bot.event
 async def on_member_remove(member: discord.Member):
+    if not member.bot:
+        try:
+            _db.execute(
+                "INSERT INTO member_history (guild_id, user_id, first_joined_at, join_count, last_left_at) "
+                "VALUES (?,?,?,1,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET last_left_at=excluded.last_left_at",
+                (member.guild.id, member.id,
+                 member.joined_at.timestamp() if member.joined_at else time.time(),
+                 time.time()))
+            _db.commit()
+        except Exception:
+            pass
     await _send_server_log(member.guild, "📤 خروج عضو | Leave",
                            f"{member.mention} ساب السيرفر | left\n"
                            "🚪 الباب مفتوح لو رجعت — نورتنا أول ما ترجع.",
