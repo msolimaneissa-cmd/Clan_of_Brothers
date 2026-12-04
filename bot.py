@@ -11,6 +11,7 @@
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -221,7 +222,8 @@ for _idx_ddl in (
     _db.execute(_idx_ddl)
 _db.commit()
 
-# أقفال التزامن ومنع التكرار
+# أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
+_BOT_STARTED_AT: float = time.time()
 _LOCKDOWN_LOCKS: dict[int, asyncio.Lock] = {}
 _USER_CREATE_INFLIGHT: set[tuple[str, int, int]] = set()
 _CLOSING_CHANNELS: set[int] = set()
@@ -634,6 +636,11 @@ class WelcomeGreetView(_SafeView):
         msg = interaction.message
         if guild is None or msg is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        # B3: في معاينة /testwelcome (رسالة ephemeral) نعرض رسالة توضيحية فقط بدون تسجيل أو XP
+        if getattr(msg.flags, "ephemeral", False):
+            return await interaction.response.send_message(
+                "👀 **وضع المعاينة:** عند دخول عضو حقيقي في روم الترحيب، هذا الزر يحدّث العدّاد في نفس الرسالة ويمنح المرحّب **+10 XP** (مرة واحدة وبحد 5/يوم).",
+                ephemeral=True)
         # منع العضو الجديد من الترحيب بنفسه
         if msg.mentions and msg.mentions[0].id == interaction.user.id:
             return await interaction.response.send_message(
@@ -670,8 +677,13 @@ class WelcomeGreetView(_SafeView):
                 await msg.edit(view=new_view)
         except Exception:
             pass
+        # I2: احتساب الترحيب بالعضو الجديد ضمن المهمة اليومية #1
+        try:
+            F.mark_quest_done(guild.id, interaction.user.id, 1)
+        except Exception:
+            pass
         if daily_cnt < _WELCOME_GREET_DAILY_CAP:
-            db_add_xp(guild.id, interaction.user.id, _WELCOME_GREET_XP)
+            await award_xp_async(guild, interaction.user, _WELCOME_GREET_XP)
             rem = _WELCOME_GREET_DAILY_CAP - daily_cnt - 1
             await interaction.response.send_message(
                 f"👋 تسلم! رحّبت بالعضو الجديد واخدت **+{_WELCOME_GREET_XP} XP** "
@@ -1235,6 +1247,80 @@ class TicketCloseView(_SafeView):
             _CLOSING_CHANNELS.discard(ch.id)
 
 
+async def _publish_live_alert(guild: discord.Guild, member: discord.Member | None,
+                              ch: discord.TextChannel, fr: discord.Role | None,
+                              plat: str, safe_url: str | None = None,
+                              stream_title: str | None = None,
+                              viewers: int | None = None,
+                              auto_detected: bool = False,
+                              video_id: str | None = None) -> tuple[bool, discord.TextChannel | None]:
+    """مسار موحّد (B10+I6) لبناء بطاقة LIVE NOW ونشر إعلان البث في قناة الستريمر وقناة المنصة العامة."""
+    p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
+    p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+    sname = member.display_name if member is not None else f"{p_nm} Streamer"
+    headline = (stream_title or "").strip()[:200] or f"{sname} دخل لايف على {p_nm}!"
+    desc_lines = [f"### 🎬 **{headline}**"]
+    if fr is not None and not auto_detected:
+        desc_lines.append(f"> {fr.mention}")
+    if isinstance(viewers, int) and viewers > 0:
+        desc_lines.append(f"> 👥 المشاهدون الآن: **`{viewers:,}`**")
+    if safe_url:
+        desc_lines.append(f"> ▶️ [**اضغط هنا لمشاهدة البث على {p_nm}**]({safe_url})")
+    desc_lines.append(f"-# ✦ {p_nm} Live • {'Auto-Detected Free Alert' if auto_detected else 'Come Hang Out!'}")
+
+    e = discord.Embed(
+        title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
+        description="\n".join(desc_lines),
+        color=p_col, timestamp=discord.utils.utcnow())
+    if member is not None:
+        e.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+        e.set_thumbnail(url=member.display_avatar.url)
+    elif plat == "youtube" and video_id:
+        e.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+    e.set_footer(text=f"✦ بث {p_nm} — رتبة المتابعين اتنبهت ｜ {C.SERVER_NAME}")
+
+    btns = discord.ui.View(timeout=None)
+    if safe_url:
+        btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
+
+    live_png = None
+    try:
+        lbuf = await make_live_card(member, plat, stream_title=stream_title or f"{sname} Live on {p_nm}",
+                                    fallback_name=sname)
+        live_png = lbuf.getvalue()
+        e.set_image(url="attachment://live_now.png")
+    except Exception:
+        live_png = None
+
+    # 1) النشر في قناة الستريمر الخاصة (منشن رتبة متابعيه فقط عبر البوت)
+    try:
+        await ch.send(
+            content=fr.mention if fr else None,
+            embed=e,
+            file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
+            view=btns if safe_url else None,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=False, roles=[fr] if fr else False))
+    except Exception:
+        return False, None
+
+    # 2) النشر الهادئ (بدون منشن) في قناة المنصة العامة المخصصة
+    pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
+    pub = find_text_channel(guild, pub_name) or find_text_channel(guild, C.CH_SERVER_STREAMS)
+    if pub is not None and pub.id != ch.id:
+        try:
+            await pub.send(
+                embed=e,
+                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
+                view=btns if safe_url else None,
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            pub = None
+    else:
+        pub = None
+    return True, pub
+
+
 class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go Live Alert"):
     platform = discord.ui.TextInput(
         label="المنصة (youtube/kick/tiktok/fb/twitch)",
@@ -1255,65 +1341,31 @@ class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go 
         if not row:
             return await interaction.response.send_message(
                 "❌ ده لصاحب قسم الستريمر فقط.", ephemeral=True)
-        ch_live, fr_role, live_until, plats_json = row
+        ch_live, fr_role, live_until, _plats_json = row
         now = time.time()
         if now < live_until:
             return await interaction.response.send_message(
                 f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
                 ephemeral=True)
         ch = guild.get_channel(ch_live) if ch_live else None
-        if ch is None:
+        if not isinstance(ch, discord.TextChannel):
             return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         raw_plat = (self.platform.value or "").strip().lower()
         plat = raw_plat if raw_plat in C.PLATFORM_META else "youtube"
         raw_url = (self.stream_url.value or "").strip()
         safe_url = raw_url if raw_url.startswith(("http://", "https://")) else None
-        p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
-        p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+        p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))[1]
         fr = guild.get_role(fr_role) if fr_role else None
-        e = discord.Embed(
-            title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
-            description=(
-                f"### 🎬 **{member.display_name}** دخل لايف على **{p_nm}**!\n"
-                f"{('> ' + fr.mention + chr(10)) if fr else ''}"
-                + (f"> ▶️ [**اضغط هنا لمشاهدة البث**]({safe_url})\n" if safe_url else "")
-                + f"-# ✦ {p_nm} Live • Come Hang Out!"),
-            color=p_col, timestamp=discord.utils.utcnow())
-        e.set_thumbnail(url=member.display_avatar.url)
-        btns = discord.ui.View(timeout=None)
-        if safe_url:
-            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
-        live_png = None
-        try:
-            lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
-            live_png = lbuf.getvalue()
-            e.set_image(url="attachment://live_now.png")
-        except Exception:
-            live_png = None
-        # البوت فقط هو من يمنشن رتبة متابعي الستريمر حصريًا (بلا @everyone ولا أي رتبة أخرى)
-        await ch.send(
-            content=fr.mention if fr else None,
-            embed=e,
-            file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-            view=btns if safe_url else None,
-            allowed_mentions=discord.AllowedMentions(
-                everyone=False, users=False, roles=[fr] if fr else False))
-        pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
-        pub = find_text_channel(guild, pub_name)
-        if pub is not None and pub.id != ch.id:
-            try:
-                await pub.send(
-                    embed=e,
-                    file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-                    view=btns if safe_url else None)
-            except Exception:
-                pass
+        ok, pub = await _publish_live_alert(
+            guild, member, ch, fr, plat, safe_url=safe_url, auto_detected=False)
+        if not ok:
+            return await interaction.followup.send("⚠️ تعذّر نشر إعلان البث — تأكد من صلاحيات الروم.", ephemeral=True)
         _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
                     "WHERE guild_id=? AND user_id=?",
                     (now + C.LIVE_COOLDOWN_SECONDS, guild.id, member.id))
         _db.commit()
-        extra = f" و {pub.mention}" if (pub and pub.id != ch.id) else ""
+        extra = f" و {pub.mention}" if pub else ""
         await interaction.followup.send(
             f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra} وتنبّه متابعينك!",
             ephemeral=True)
@@ -3794,7 +3846,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         if roles_msgs:
             try:
                 got = []
-                for i, (emb, vw) in enumerate(zip(ems, views)):
+                for i, (emb, vw) in enumerate(zip(ems, views, strict=False)):
                     if i < len(roles_msgs):
                         mm = await roles_ch.fetch_message(roles_msgs[i])
                         await mm.edit(
@@ -3814,7 +3866,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 roles_msgs = None
         if not roles_msgs:
             got = []
-            for i, (emb, vw) in enumerate(zip(ems, views)):
+            for i, (emb, vw) in enumerate(zip(ems, views, strict=False)):
                 m = await roles_ch.send(
                     embed=emb, view=vw,
                     file=roles_file if (i == 0 and roles_file) else None)
@@ -4212,7 +4264,7 @@ async def refresh_streamer_select(guild: discord.Guild):
         return
     views = [NationPanelView(guild), GamesPanelView(guild),
              StreamerPanelView(guild)]
-    for mid, vw in zip(ids, views):
+    for mid, vw in zip(ids, views, strict=False):
         try:
             m = await ch.fetch_message(mid)
             await m.edit(view=vw)
@@ -7416,7 +7468,7 @@ async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
     if cat is None and hasattr(C, "CAT_TICKETS"):
-        cat = discord.utils.get(guild.categories, name=getattr(C, "CAT_TICKETS"))
+        cat = discord.utils.get(guild.categories, name=C.CAT_TICKETS)
     if cat is None:
         return await interaction.response.send_message(
             "⚠️ متجهزش — شغّل `/setup`", ephemeral=True)
@@ -7475,26 +7527,38 @@ CHAT_XP_COOLDOWN = C.CHAT_XP_COOLDOWN
 
 
 def db_add_xp(guild_id, user_id, amount) -> tuple:
-    """يضيف خبرة (إجمالي + شهرية) ويرجع (xp_القديم, xp_الجديد)."""
+    """يضيف/يخصم خبرة إجمالية (ويسجّل الإضافات الموجبة في الشهري والأسبوعي) ويرجع (old, new)."""
     row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
                       (guild_id, user_id)).fetchone()
     old = row[0] if row else 0
-    new = old + amount
+    new = max(0, old + amount)
     _db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?) "
                 "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp=excluded.xp",
                 (guild_id, user_id, new))
-    now_c = C.now_cairo()
-    month = now_c.strftime("%Y-%m")
-    week = now_c.strftime("%G-W%V")
-    _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
-                "ON CONFLICT(guild_id, user_id, month) "
-                "DO UPDATE SET xp = xp_month.xp + excluded.xp",
-                (guild_id, user_id, month, amount))
-    _db.execute("INSERT INTO xp_week (guild_id, user_id, week, xp) VALUES (?,?,?,?) "
-                "ON CONFLICT(guild_id, user_id, week) "
-                "DO UPDATE SET xp = xp_week.xp + excluded.xp",
-                (guild_id, user_id, week, amount))
+    if amount > 0:
+        now_c = C.now_cairo()
+        month = now_c.strftime("%Y-%m")
+        week = now_c.strftime("%G-W%V")
+        _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
+                    "ON CONFLICT(guild_id, user_id, month) "
+                    "DO UPDATE SET xp = xp_month.xp + excluded.xp",
+                    (guild_id, user_id, month, amount))
+        _db.execute("INSERT INTO xp_week (guild_id, user_id, week, xp) VALUES (?,?,?,?) "
+                    "ON CONFLICT(guild_id, user_id, week) "
+                    "DO UPDATE SET xp = xp_week.xp + excluded.xp",
+                    (guild_id, user_id, week, amount))
     _db.commit()
+    return old, new
+
+
+async def award_xp_async(guild: discord.Guild, member: discord.Member, amount: int) -> tuple[int, int]:
+    """مسار موحّد لمنح الخبرة: يحدّث XP + الشهري/الأسبوعي + يمنح رتب المستوى التلقائية عند الترقية."""
+    old, new = db_add_xp(guild.id, member.id, amount)
+    if amount > 0 and level_of(new) > level_of(old):
+        try:
+            await grant_level_roles(member, level_of(new))
+        except Exception:
+            pass
     return old, new
 
 
@@ -7614,7 +7678,7 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
     _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id, created_at) "
                 "VALUES (?,?,?)", (message.guild.id, member.id, time.time()))
     _db.commit()
-    old, new = db_add_xp(message.guild.id, member.id, C.INTRO_XP_BONUS)
+    await award_xp_async(message.guild, member, C.INTRO_XP_BONUS)
     try:
         await message.reply(
             f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت\n"
@@ -7622,7 +7686,6 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
             f"Your first intro = **+{C.INTRO_XP_BONUS} XP** bonus!")
     except Exception:
         pass
-    await grant_level_roles(member, level_of(new))
 
 
 # ── 2) /daily — مكافأة يومية متصاعدة بالاستمرار ──
@@ -7658,7 +7721,7 @@ async def daily_cmd(interaction: discord.Interaction):
     else:
         streak = 1
     xp = min(C.DAILY_BASE_XP + (streak - 1) * C.DAILY_STEP_XP, C.DAILY_MAX_XP)
-    old, new = db_add_xp(interaction.guild.id, interaction.user.id, xp)
+    old, new = await award_xp_async(interaction.guild, interaction.user, xp)
     _db.execute(
         "INSERT INTO daily_streak (guild_id, user_id, last_claim, streak, total) "
         "VALUES (?,?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
@@ -7666,7 +7729,6 @@ async def daily_cmd(interaction: discord.Interaction):
         (interaction.guild.id, interaction.user.id, today, streak,
          (row[2] if row else 0) + xp))
     _db.commit()
-    await grant_level_roles(interaction.user, level_of(new))
     keep = ("🛡️ **حرس الستريك أنقذ ستريكك تلقائيًا!** استمر!"
             if shield_used else
             (f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"))
@@ -8491,59 +8553,61 @@ def _rank_font(size: int, bold: bool = False):
         return ImageFont.load_default()
 
 
-def _build_font_runs(raw_text: str, primary_cmap: set[int], fancy_cmap: set[int]) -> list[tuple[int, str]]:
+def _build_font_runs(raw_text: str, primary_cmap: set[int], fancy_cmap: set[int],
+                     fallback_text: str = "New Brother") -> list[tuple[int, str]]:
     """يُحوّل أي اسم Discord (عربي / إنجليزي / مزخرف Unicode / رموز) لمقاطع قابلة للرسم بصفر مربعات."""
     import unicodedata
     txt = _visual_bidi_arabic((raw_text or "").strip())
     runs: list[tuple[int, str]] = []
 
-    def _push(fidx: int, ch: str):
+    def _push(fidx: int, glyph: str):
         if runs and runs[-1][0] == fidx:
-            runs[-1] = (fidx, runs[-1][1] + ch)
+            runs[-1] = (fidx, runs[-1][1] + glyph)
         else:
-            runs.append((fidx, ch))
+            runs.append((fidx, glyph))
 
-    for ch in txt:
-        cp = ord(ch)
-        cat = unicodedata.category(ch)
-        # تجاهل أحرف التحكم و variation selectors و ZWJ
+    for raw_ch in txt:
+        cp = ord(raw_ch)
+        cat = unicodedata.category(raw_ch)
         if cat in ("Cf", "Cc", "Cs") or cp in (0xFE0E, 0xFE0F, 0x200D):
             continue
-        # تحويل الإيموجي الشائعة إلى رموز أنيقة مدعومة بدل المربعات
-        mapped = _EMOJI_GLYPH_MAP.get(ch)
-        if mapped is not None:
-            ch = mapped
-            cp = ord(ch)
+        mapped = _EMOJI_GLYPH_MAP.get(raw_ch)
+        glyph = mapped if mapped is not None else raw_ch
+        cp = ord(glyph)
         if cp in primary_cmap:
-            _push(0, ch)
+            _push(0, glyph)
         elif cp in fancy_cmap:
-            _push(1, ch)
+            _push(1, glyph)
         else:
-            # تطبيع تلقائي لأي حرف مزخرف نادر (مثل Circled/Fullwidth) بدل ظهور مربع
-            norm = unicodedata.normalize("NFKC", ch)
+            norm = unicodedata.normalize("NFKC", glyph)
             for nc in norm:
                 ncp = ord(nc)
                 if ncp in primary_cmap:
                     _push(0, nc)
                 elif ncp in fancy_cmap:
                     _push(1, nc)
-    # تنظيف المسافات الزائدة
     cleaned = "".join(seg for _, seg in runs).strip()
-    if not cleaned:
-        return [(0, "New Brother")]
+    has_readable = any(ch.isalnum() for ch in cleaned)
+    if not cleaned or (not has_readable and fallback_text and fallback_text not in ("New Brother", "Brother")):
+        fb = (fallback_text or "New Brother").strip()
+        if fb and fb != (raw_text or "").strip():
+            return _build_font_runs(fb, primary_cmap, fancy_cmap, fallback_text="New Brother")
+        if not cleaned:
+            return [(0, "New Brother")]
     return runs
 
 
 def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
                      base_size: int, min_size: int = 18,
                      fill=(255, 255, 255, 255), anchor: str = "mm",
-                     shadow: bool = True, bold: bool = True):
+                     shadow: bool = True, bold: bool = True,
+                     fallback_text: str = "New Brother"):
     """يرسم أي اسم Discord بدعم كامل للعربي والخطوط المزخرفة مع تصغير تلقائي ليناسب المساحة."""
     from PIL import ImageFont
     primary_p, fancy_p = _font_paths_ordered(bold=bold)
     p_cmap = _read_ttf_cmap(primary_p) if primary_p else set()
     f_cmap = _read_ttf_cmap(fancy_p) if fancy_p else set()
-    runs = _build_font_runs(text, p_cmap, f_cmap)
+    runs = _build_font_runs(text, p_cmap, f_cmap, fallback_text=fallback_text)
 
     def _load_pair(sz: int):
         f0 = ImageFont.truetype(primary_p, sz) if primary_p else ImageFont.load_default()
@@ -8560,7 +8624,6 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
         fonts = _load_pair(sz)
 
     total_w = sum(draw.textlength(seg, font=fonts[fi]) for fi, seg in runs)
-    # حساب نقطة البداية الأفقية حسب anchor
     if anchor.startswith("m"):
         cx = x - total_w / 2.0
     elif anchor.startswith("r"):
@@ -8583,12 +8646,45 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
         cur += draw.textlength(seg, font=fonts[fi])
 
 
-async def _fetch_avatar_safe(member: discord.abc.User | None, timeout: float = 3.5) -> bytes | None:
+# S3: كاش خفيف للأصول الأساسية (الخامة البركانية + شعار CB + قالب الترحيب) لتسريع الريندر 4-5× على 0.25 vCPU
+_IMG_ASSET_CACHE: dict[str, object] = {}
+
+
+def _get_cached_image(key: str):
+    """يحمل صورة أصل مرة واحدة ويخزّنها في الذاكرة (حجم إجمالي < 2MB)."""
+    from PIL import Image, ImageFilter
+    if key in _IMG_ASSET_CACHE:
+        return _IMG_ASSET_CACHE[key]
+    if key == "welcome_bg":
+        p = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
+        if os.path.isfile(p):
+            im = Image.open(p).convert("RGBA")
+            _IMG_ASSET_CACHE[key] = im
+            return im
+    elif key == "fire_strip":
+        bg = _get_cached_image("welcome_bg")
+        if bg is not None:
+            rgb = bg.convert("RGB")
+            sw, sh = rgb.size
+            crop = rgb.crop((int(sw * 0.24), int(sh * 0.52), int(sw * 0.71), int(sh * 0.87)))
+            crop = crop.filter(ImageFilter.GaussianBlur(1.2))
+            _IMG_ASSET_CACHE[key] = crop
+            return crop
+    elif key == "cb_logo":
+        p = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+        if os.path.isfile(p):
+            im = Image.open(p).convert("RGBA")
+            _IMG_ASSET_CACHE[key] = im
+            return im
+    return None
+
+
+async def _fetch_avatar_safe(member: discord.abc.User | None, max_sec: float = 3.5) -> bytes | None:
     """يجلب أفاتار العضو بمهلة آمنة حتى لا يعلّق إعلان البث أو الترحيب عند بطء CDN."""
     if member is None:
         return None
     try:
-        return await asyncio.wait_for(member.display_avatar.with_size(256).read(), timeout=timeout)
+        return await asyncio.wait_for(member.display_avatar.with_size(256).read(), timeout=max_sec)
     except Exception:
         return None
 
@@ -8596,14 +8692,10 @@ async def _fetch_avatar_safe(member: discord.abc.User | None, timeout: float = 3
 def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 40),
                         darken: float = 0.50, logo_watermark: bool = True):
     """يبني خلفية بركانية نارية صافية مشتقة من هوية CB الرسمية مع علامة مائية اختيارية للوجو CB."""
-    from PIL import Image, ImageEnhance, ImageFilter
-    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
-    if os.path.isfile(bg_path):
-        src = Image.open(bg_path).convert("RGB")
-        # اقتطاع الشريط الناري السفلي الصافي (خالٍ تمامًا من أي نص) لخامة بركانية نقية 100%
-        sw, sh = src.size
-        crop = src.crop((int(sw * 0.24), int(sh * 0.52), int(sw * 0.71), int(sh * 0.87)))
-        base = crop.resize((W, H), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(1.2))
+    from PIL import Image, ImageDraw, ImageEnhance
+    strip = _get_cached_image("fire_strip")
+    if strip is not None:
+        base = strip.resize((W, H), Image.Resampling.LANCZOS)
         base = ImageEnhance.Brightness(base).enhance(max(0.24, 1.0 - darken))
         base = ImageEnhance.Contrast(base).enhance(1.18)
         overlay = Image.new("RGB", (W, H), tint)
@@ -8611,7 +8703,6 @@ def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 
     else:
         base = Image.new("RGB", (W, H), (16, 12, 20))
     canvas = base.convert("RGBA")
-    from PIL import ImageDraw
     vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     vd = ImageDraw.Draw(vig)
     for y in range(H):
@@ -8619,13 +8710,12 @@ def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 
         vd.line([(0, y), (W, y)], fill=(8, 6, 12, a))
     canvas = Image.alpha_composite(canvas, vig)
     if logo_watermark:
-        lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
-        if os.path.isfile(lp):
+        lg_src = _get_cached_image("cb_logo")
+        if lg_src is not None:
             try:
-                lg = Image.open(lp).convert("RGBA")
                 lh = int(H * 0.90)
-                lw = int(lg.width * (lh / max(lg.height, 1)))
-                lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+                lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
+                lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
                 r, g, b, a = lg.split()
                 a = a.point(lambda p: int(p * 0.24))
                 lg = Image.merge("RGBA", (r, g, b, a))
@@ -8637,7 +8727,8 @@ def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 
 
 def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
                            xp: int, level: int, rank_num: int,
-                           need: int, prev: int, extras: dict | None = None):
+                           need: int, prev: int, extras: dict | None = None,
+                           fallback_name: str = "Brother"):
     """رسم كارت البروفايل بهوية CB النارية مع الحفاظ الكامل على إطارات وألوان الـ cosmetics والـ RGB."""
     import colorsys
     from PIL import Image, ImageDraw
@@ -8647,7 +8738,8 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     honor = int(ex.get("honor", 0))
     gg = int(ex.get("gg_points", 0))
     bars = int(ex.get("service_bars", 0))
-    custom_title = (ex.get("custom_title") or "").strip()[:30]
+    # B1 FIX: get_user_profile_extras ترجّع اللقب في المفتاح "title" (المخصّص أو لقب الشرف التلقائي)
+    custom_title = (ex.get("title") or ex.get("custom_title") or "").strip()[:30]
     W, H = 840, 280
     img = _make_fire_backdrop(W, H, tint=accent, darken=0.42, logo_watermark=True)
     d = ImageDraw.Draw(img)
@@ -8702,7 +8794,7 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     f_tiny = _rank_font(16, True)
     _draw_smart_text(d, display_name[:28], 228, 56, max_w=560,
                      base_size=34, min_size=19, fill=(255, 255, 255, 255),
-                     anchor="lm", shadow=True, bold=True)
+                     anchor="lm", shadow=True, bold=True, fallback_text=fallback_name)
     if custom_title:
         _draw_smart_text(d, f"✦ {custom_title}", 228, 88, max_w=540,
                          base_size=17, min_size=13, fill=(255, 210, 130, 240),
@@ -8722,7 +8814,6 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     if fillw > 14:
         d.rounded_rectangle([bx0 + 4, by0 + 4, bx0 + 4 + fillw, by1 - 4],
                             radius=11, fill=(*accent, 255))
-        # لمعة خفيفة أعلى شريط التقدم
         d.rounded_rectangle([bx0 + 8, by0 + 6, bx0 + fillw, by0 + 11],
                             radius=3, fill=(255, 255, 255, 75))
     d.text((228, 232), f"XP  {xp:,} / {need:,}", font=f_small, fill=(235, 235, 245, 255))
@@ -8734,23 +8825,25 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
 async def make_rank_card(member: discord.Member, xp: int, level: int,
                          rank_num: int, need: int, prev: int, extras: dict | None = None):
     """كارت خبرة صورة بهوية CB النارية — مع إطار الزينة وشارات الخدمة والشرف."""
-    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     return await asyncio.to_thread(
         _render_rank_card_sync, member.display_name, av_bytes,
-        xp, level, rank_num, need, prev, extras)
+        xp, level, rank_num, need, prev, extras, member.name)
 
 
 def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_num: int,
                               inviter_name: str | None = None,
                               returning: bool = False,
-                              theme: str = "normal"):
+                              theme: str = "normal",
+                              fallback_name: str = "New Brother"):
     """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد + ثيمات VIP والعائدين."""
     from PIL import Image, ImageDraw
-    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
-    img = Image.open(bg_path).convert("RGBA")
+    base = _get_cached_image("welcome_bg")
+    if base is None:
+        return None
+    img = base.copy()
     d = ImageDraw.Draw(img)
 
-    # ألوان إطارات الثيمات الخاصة (عادي / دعوة المؤسس / دعوة ستريمر)
     theme_styles = {
         "normal":   ((255, 200, 105, 255), None, None),
         "founder":  ((255, 215, 0, 255),   (255, 215, 0, 120),   "♛ FOUNDER VIP INVITE"),
@@ -8758,11 +8851,9 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
     }
     ring_col, glow_col, vip_badge = theme_styles.get(theme, theme_styles["normal"])
 
-    # وضع أفاتار العضو داخل الدائرة اليمنى (المركز 842, 150 — القطر الداخلي 216px)
     acx, acy, diam = 842, 150, 216
     r_in = diam // 2
     if glow_col is not None:
-        # هالة VIP متوهجة + خط علوي وسفلي بلون الثيم الخاص
         d.ellipse((acx - r_in - 16, acy - r_in - 16, acx + r_in + 16, acy + r_in + 16),
                   outline=glow_col, width=10)
         d.rectangle((230, 34, 718, 38), fill=ring_col)
@@ -8780,7 +8871,6 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
     d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=ring_col, width=5)
 
     tx_c = 492
-    # شارة علوية خفيفة لو VIP أو عائد للسيرفر
     top_badge = vip_badge or ("✦ WELCOME BACK ✦" if returning else None)
     if top_badge:
         pill_col = (145, 70, 220, 215) if theme == "streamer" else (185, 130, 15, 220)
@@ -8792,10 +8882,10 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
     else:
         name_y, sub_y, inv_y = 184, 222, 248
 
-    # كتابة اسم العضو الجديد (عربي / إنجليزي / مزخرف Discord) مع auto-fit وصفر مربعات
-    nm = (display_name or "New Brother").strip()[:30]
+    nm = (display_name or fallback_name or "New Brother").strip()[:30]
     _draw_smart_text(d, nm, tx_c, name_y, max_w=410, base_size=34, min_size=18,
-                     fill=(255, 255, 255, 255), anchor="mm", shadow=True, bold=True)
+                     fill=(255, 255, 255, 255), anchor="mm", shadow=True, bold=True,
+                     fallback_text=fallback_name)
 
     f_sub = _rank_font(18 if top_badge else 20, True)
     sub_txt = f"MEMBER #{member_num}  •  {'WELCOME BACK' if (returning and vip_badge) else 'EST. 2027'}"
@@ -8803,7 +8893,6 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
         d.text((tx_c + ox, sub_y + oy), sub_txt, font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
     d.text((tx_c, sub_y), sub_txt, font=f_sub, fill=ring_col, anchor="mm")
 
-    # سطر «بدعوة من» يظهر فقط لو الداعي معروف
     if inviter_name:
         _draw_smart_text(d, f"Invited by {inviter_name[:22]}", tx_c, inv_y,
                          max_w=390, base_size=15, min_size=12,
@@ -8819,14 +8908,11 @@ async def make_welcome_card(member: discord.Member,
                             inviter_name: str | None = None,
                             returning: bool = False,
                             theme: str = "normal") -> io.BytesIO | None:
-    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
-    if not os.path.isfile(bg_path):
-        return None
-    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     mnum = member.guild.member_count or len(member.guild.members)
     return await asyncio.to_thread(
         _render_welcome_card_sync, member.display_name, av_bytes, mnum,
-        inviter_name, returning, theme)
+        inviter_name, returning, theme, member.name)
 
 
 def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
@@ -8855,14 +8941,13 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
     d.rounded_rectangle([28, 26, 622, H - 26], radius=18,
                         fill=(10, 9, 16, 178), outline=(*accent, 110), width=2)
 
-    # شعار CB الرسمي المصغّر في الزاوية اليسرى العليا كختم للكلان
-    lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
-    if os.path.isfile(lp):
+    # شعار CB الرسمي المصغّر في الزاوية اليسرى العليا كختم للكلان (من الكاش)
+    lg_src = _get_cached_image("cb_logo")
+    if lg_src is not None:
         try:
-            lg = Image.open(lp).convert("RGBA")
             lh = 76
-            lw = int(lg.width * (lh / max(lg.height, 1)))
-            lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+            lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
+            lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
             img.alpha_composite(lg, (46, 38))
         except Exception:
             pass
@@ -8912,9 +8997,9 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
             pass
     if not pasted:
         d.ellipse([acx - r, acy - r, acx + r, acy + r], fill=(22, 18, 30, 255))
-        if os.path.isfile(lp):
+        if lg_src is not None:
             try:
-                lg2 = Image.open(lp).convert("RGBA").resize((156, 156), Image.Resampling.LANCZOS)
+                lg2 = lg_src.resize((156, 156), Image.Resampling.LANCZOS)
                 img.alpha_composite(lg2, (acx - 78, acy - 78))
             except Exception:
                 pass
@@ -8931,7 +9016,7 @@ async def make_live_card(member: discord.Member | None, platform_key: str,
                          stream_title: str | None = None,
                          fallback_name: str = "Clan Streamer") -> io.BytesIO:
     """توليد بطاقة LIVE NOW بمهلة آمنة لتحميل أفاتار الستريمر (3.5s max)."""
-    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     sname = member.display_name if member is not None else fallback_name
     return await asyncio.to_thread(_render_live_card_sync, sname, av_bytes, platform_key, stream_title)
 
@@ -8952,14 +9037,13 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
     d.rounded_rectangle([26, H - 12, W - 26, H - 6], radius=3, fill=(*accent, 250))
     d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24, outline=(*accent, 240), width=3)
 
-    # شعار CB الرسمي على اليسار
-    lp = os.path.join(C.ASSETS_DIR, "cb_logo.png")
-    if os.path.isfile(lp):
+    # شعار CB الرسمي على اليسار (من الكاش)
+    lg_src = _get_cached_image("cb_logo")
+    if lg_src is not None:
         try:
-            lg = Image.open(lp).convert("RGBA")
             lh = 232
-            lw = int(lg.width * (lh / max(lg.height, 1)))
-            lg = lg.resize((lw, lh), Image.Resampling.LANCZOS)
+            lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
+            lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
             img.alpha_composite(lg, (26, (H - lh) // 2))
         except Exception:
             pass
@@ -9019,7 +9103,7 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
 async def make_mvp_card(member: discord.Member | None, period_kind: str,
                         period_label: str, xp_amount: int,
                         fallback_name: str = "Clan Legend") -> io.BytesIO:
-    av_bytes = await _fetch_avatar_safe(member, timeout=3.5)
+    av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     wname = member.display_name if member is not None else fallback_name
     return await asyncio.to_thread(
         _render_mvp_card_sync, wname, av_bytes, period_kind, period_label, xp_amount)
@@ -9222,7 +9306,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         roles_path = asset_path("roles")
         if roles_path:
             ems[0].set_image(url="attachment://roles.gif")
-        for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views)):
+        for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views, strict=False)):
             try:
                 mm = await roles_ch.fetch_message(mid)
                 kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if (idx == 0 and roles_path) else {}
@@ -9330,6 +9414,9 @@ def _write_saved_sha(sha: str):
     os.replace(tmp, _UPDATER_STATE_FILE)
 
 
+_UPDATER_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
 async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str]:
     """يفحص مستودع GitHub (حتى لو Private باستخدام AUTO_UPDATE_TOKEN).
     يرجع (updated: bool, summary: str). يتحقق من صحة الكود قبل الكتابة ولا يلمس DB أبدًا."""
@@ -9349,7 +9436,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
         if _LAST_UPDATE_ETAG and not force:
             headers["If-None-Match"] = _LAST_UPDATE_ETAG
 
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        base_dir = _UPDATER_BASE_DIR
         timeout = aiohttp.ClientTimeout(total=25)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as sess:
@@ -9425,6 +9512,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
 
                 # كتابة ذرية آمنة لكل الملفات المتغيّرة فقط (خارج event loop لعدم تأخير heartbeat)
                 req_changed = "requirements.txt" in staged
+                assets_changed = any(k.startswith("assets/") for k in staged)
 
                 def _write_staged_files():
                     for rel_f, raw_b in staged.items():
@@ -9436,24 +9524,30 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                         os.replace(tmp_f, dst_f)
 
                 await asyncio.to_thread(_write_staged_files)
+                if assets_changed:
+                    _IMG_ASSET_CACHE.clear()
 
                 if req_changed:
-                    try:
+                    def _run_pip_upgrade():
                         deps_dir = os.path.join(base_dir, ".python-deps")
                         req_file = os.path.join(base_dir, "requirements.txt")
                         cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "-r", req_file]
                         if os.path.isdir(deps_dir):
                             cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade",
                                    "--target", deps_dir, "-r", req_file]
-                        await asyncio.to_thread(subprocess.run, cmd, check=False, timeout=90)
+                        subprocess.run(cmd, check=False, timeout=90)
+                    try:
+                        await asyncio.to_thread(_run_pip_upgrade)
                     except Exception:
                         pass
 
                 _write_saved_sha(remote_sha)
                 commit_msg = (cdata.get("commit", {}).get("message") or "").splitlines()[0][:80]
                 files_list = ", ".join(sorted(staged.keys())[:6])
+                assets_hint = "\n💡 تم تحديث ملفات صور/أصول (`assets/`) — شغّل `/update` لو حابب تحدث اللوحات الثابتة داخل السيرفر." if assets_changed else ""
                 return True, (f"تم التحديث إلى `{remote_sha[:7]}` ({files_list})"
-                              + (f" — {commit_msg}" if commit_msg else ""))
+                              + (f" — {commit_msg}" if commit_msg else "")
+                              + assets_hint)
         except Exception as ex:
             return False, f"تعذّر الاتصال بـ GitHub: {ex}"
 
@@ -9581,7 +9675,7 @@ async def mvp_cmd(interaction: discord.Interaction,
     res = await _build_mvp_payload(interaction.guild, pkind, pkey, plabel)
     if res is None:
         return await interaction.followup.send("ℹ️ لا توجد نقاط XP مسجلة لهذه الفترة بعد.", ephemeral=True)
-    emb, card = res
+    emb, card, winner = res
     if publish:
         target_ch = find_text_channel(interaction.guild, C.CH_ANNOUNCE) or find_text_channel(interaction.guild, C.CH_LEVELUP)
         if target_ch is None:
@@ -9589,11 +9683,115 @@ async def mvp_cmd(interaction: discord.Interaction,
         await target_ch.send(
             embed=emb, file=discord.File(card, "mvp_card.png"),
             allowed_mentions=discord.AllowedMentions.none())
+        # I3: منح مكافأة MVP التلقائية عند النشر الحقيقي (لا عند المعاينة)
+        reward_note = ""
+        try:
+            rtxt = F.grant_mvp_reward(interaction.guild.id, winner.id, pkind)
+            reward_note = f"\n🎁 تم منح **{winner.display_name}** مكافأة: {rtxt}"
+        except Exception:
+            pass
         return await interaction.followup.send(
-            f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!",
+            f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!{reward_note}",
             ephemeral=True)
     await interaction.followup.send(
         embed=emb, file=discord.File(card, "mvp_card.png"), ephemeral=True)
+
+
+def _read_rss_mb() -> float:
+    """يقرأ استهلاك الذاكرة الفعلي (RSS بالميجابايت) على Linux/Bothosting بدون أي مكتبات إضافية."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for ln in fh:
+                if ln.startswith("VmRSS:"):
+                    kb = int(ln.split()[1])
+                    return kb / 1024.0
+    except Exception:
+        pass
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return rss / 1024.0
+    except Exception:
+        return 0.0
+
+
+@bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (RAM / المهام / DB / التحديث) — للإدارة العليا")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+@need_level(4)
+async def health_cmd(interaction: discord.Interaction):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+
+    def _collect_fs_stats():
+        rss_mb = _read_rss_mb()
+        db_bytes = os.path.getsize(C.DB_FILE) if os.path.isfile(C.DB_FILE) else 0
+        sha = _read_saved_sha()
+        return rss_mb, db_bytes, sha
+
+    rss_mb, db_bytes, sha = await asyncio.to_thread(_collect_fs_stats)
+    up_sec = int(max(0, time.time() - _BOT_STARTED_AT))
+    d, rem = divmod(up_sec, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    uptime_txt = f"{d}d {h}h {m}m" if d else (f"{h}h {m}m {s}s" if h else f"{m}m {s}s")
+
+    n_tables = _db.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+    ping_ms = round(bot.latency * 1000)
+
+    all_tasks = [
+        ("Lockdown", lockdown_watchdog),
+        ("TempVoice", temp_voice_cleanup),
+        ("SmartRooms", smart_room_cleanup),
+        ("GameRooms", game_room_cleanup),
+        ("VoiceXP", voice_xp_task),
+        ("AutoUpdate", auto_update_task),
+        ("Streams", stream_watch_task),
+        ("Stats", stats_task),
+        ("AutoSlow", auto_slow_task),
+        ("Backup", daily_backup),
+        ("MVP", mvp_spotlight_task),
+        ("Janitor", memory_janitor_task),
+        ("Sessions", F.session_scheduler_task),
+    ]
+    running_cnt = sum(1 for _, t in all_tasks if t.is_running())
+    task_lines = [
+        f"{'🟢' if t.is_running() else ('🟡' if nm == 'AutoUpdate' and not C.AUTO_UPDATE_TOKEN else '🔴')} `{nm}`"
+        for nm, t in all_tasks
+    ]
+    ram_pct = min(999, round((rss_mb / 256.0) * 100)) if rss_mb else 0
+    ram_bar = "🟢" if rss_mb < 160 else ("🟡" if rss_mb < 215 else "🔴")
+    color = 0x2ECC71 if (rss_mb < 200 and running_cnt >= 11) else 0xF1C40F
+
+    e = discord.Embed(
+        title="🩺 لوحة صحة البوت والاستضافة ｜ Bot Health",
+        color=color, timestamp=discord.utils.utcnow())
+    e.add_field(
+        name="💾 الذاكرة | RAM (256 MB)",
+        value=f"{ram_bar} **`{rss_mb:.1f} MB`** / 256 MB (`{ram_pct}%`)\n🖼️ Assets Cache: `{len(_IMG_ASSET_CACHE)}`",
+        inline=True)
+    e.add_field(
+        name="⏱️ التشغيل | Uptime & Ping",
+        value=f"🕒 **`{uptime_txt}`**\n📡 Ping: **`{ping_ms} ms`**",
+        inline=True)
+    e.add_field(
+        name="🗄️ قاعدة البيانات | SQLite",
+        value=f"📦 **`{db_bytes / 1024:.1f} KB`** (WAL)\n📊 الجداول: **`{n_tables}`**",
+        inline=True)
+    e.add_field(
+        name=f"⚙️ المهام المجدولة ({running_cnt}/{len(all_tasks)})",
+        value=" • ".join(task_lines),
+        inline=False)
+    upd_state = f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else (
+        "مفعّل 🔄 (بانتظار أول فحص)" if C.AUTO_UPDATE_TOKEN else "غير مفعّل (`AUTO_UPDATE_TOKEN` فارغ)")
+    e.add_field(
+        name="🔄 Auto-Updater & Version",
+        value=f"GitHub: `{C.AUTO_UPDATE_REPO}` (`{C.AUTO_UPDATE_BRANCH}`)\nالحالة: {upd_state}",
+        inline=False)
+    e.set_footer(text=f"Python {sys.version.split()[0]} • discord.py {discord.__version__}")
+    await interaction.followup.send(embed=e, ephemeral=True)
 
 
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
@@ -9859,19 +10057,40 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (28 جدول: 21 أساسي + 7 ميزات V2) ──
-        for table in ("guild_cfg", "warnings", "xp", "xp_month", "xp_week",
-                      "member_history", "welcome_greets", "services",
-                      "streamers", "suggestions", "temp_voices",
-                      "smart_rooms", "game_rooms", "game_room_presets",
-                      "invite_cache", "invite_stats",
-                      "intro_done", "daily_streak", "vouches",
-                      "profanity_strikes", "shop_deals",
-                      "clip_marks", "daily_quests", "salutes",
-                      "scheduled_sessions", "sticky_state",
-                      "user_cosmetics", "voice_pairs"):
+        # ── 5) تفريغ كل جداول السيرفر (29 جدول: 21 أساسي + 8 ميزات V2 — استعلامات ثابتة) ──
+        for sql in (
+            "DELETE FROM guild_cfg WHERE guild_id=?",
+            "DELETE FROM warnings WHERE guild_id=?",
+            "DELETE FROM xp WHERE guild_id=?",
+            "DELETE FROM xp_month WHERE guild_id=?",
+            "DELETE FROM xp_week WHERE guild_id=?",
+            "DELETE FROM member_history WHERE guild_id=?",
+            "DELETE FROM welcome_greets WHERE guild_id=?",
+            "DELETE FROM services WHERE guild_id=?",
+            "DELETE FROM streamers WHERE guild_id=?",
+            "DELETE FROM suggestions WHERE guild_id=?",
+            "DELETE FROM temp_voices WHERE guild_id=?",
+            "DELETE FROM smart_rooms WHERE guild_id=?",
+            "DELETE FROM game_rooms WHERE guild_id=?",
+            "DELETE FROM game_room_presets WHERE guild_id=?",
+            "DELETE FROM invite_cache WHERE guild_id=?",
+            "DELETE FROM invite_stats WHERE guild_id=?",
+            "DELETE FROM intro_done WHERE guild_id=?",
+            "DELETE FROM daily_streak WHERE guild_id=?",
+            "DELETE FROM vouches WHERE guild_id=?",
+            "DELETE FROM profanity_strikes WHERE guild_id=?",
+            "DELETE FROM shop_deals WHERE guild_id=?",
+            "DELETE FROM clip_marks WHERE guild_id=?",
+            "DELETE FROM daily_quests WHERE guild_id=?",
+            "DELETE FROM gift_daily WHERE guild_id=?",
+            "DELETE FROM salutes WHERE guild_id=?",
+            "DELETE FROM scheduled_sessions WHERE guild_id=?",
+            "DELETE FROM sticky_state WHERE guild_id=?",
+            "DELETE FROM user_cosmetics WHERE guild_id=?",
+            "DELETE FROM voice_pairs WHERE guild_id=?",
+        ):
             try:
-                _db.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild.id,))
+                _db.execute(sql, (guild.id,))
             except Exception:
                 pass
         _db.commit()
@@ -10387,10 +10606,13 @@ async def streamer_status_cmd(interaction: discord.Interaction):
 bot.tree.add_command(streamer_cmd)
 
 
-@bot.tree.command(name="live", description="إعلان بث مباشر ملوّن حسب منصتك (كل 4 ساعات)")
+@bot.tree.command(name="live", description="إعلان بث مباشر (أو معاينة بطاقة LIVE NOW بدون نشر)")
 @app_commands.guild_only()
-@app_commands.describe(platform="اختر منصة البث لتلوين الإعلان ونشره في قناتها المخصصة",
-                       url="رابط البث المباشر (اختياري)")
+@app_commands.describe(
+    platform="اختر منصة البث لتلوين الإعلان ونشره في قناتها المخصصة",
+    url="رابط البث المباشر (اختياري)",
+    preview="معاينة بطاقة LIVE NOW لك فقط بدون نشر أو منشن؟ (اختياري)",
+)
 @app_commands.choices(platform=[
     app_commands.Choice(name="🔴 YouTube (أحمر)", value="youtube"),
     app_commands.Choice(name="🟢 Kick (أخضر)", value="kick"),
@@ -10401,13 +10623,32 @@ bot.tree.add_command(streamer_cmd)
 @need_level(1)
 async def live_cmd(interaction: discord.Interaction,
                    platform: app_commands.Choice[str] = None,
-                   url: str = None):
-    if interaction.guild is None:
+                   url: str = None,
+                   preview: bool = False):
+    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     member = interaction.user
     row = _db.execute("SELECT ch_live, followers_role_id, live_until, platforms "
                       "FROM streamers WHERE guild_id=? AND user_id=?",
                       (interaction.guild_id, member.id)).fetchone()
+    # M4: معاينة بطاقة LIVE NOW فورية بدون نشر ولا منشن ولا كولداون (للستريمرز أو Level 4+)
+    if preview:
+        if not row and staff_level(member) < 4:
+            return await interaction.response.send_message(
+                "❌ المعاينة متاحة للستريمرز المعتمدين والإدارة العليا فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        plat = platform.value if platform else "youtube"
+        p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
+        p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+        lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
+        e = discord.Embed(
+            title=f"{p_em} معاينة بطاقة البث — {C.beautify_en(p_nm)} ｜ Preview",
+            description=f"كده بالظبط هيظهر إعلان بثك على **{p_nm}** عند التشغيل الفعلي!",
+            color=p_col)
+        e.set_image(url="attachment://live_now.png")
+        return await interaction.followup.send(
+            embed=e, file=discord.File(lbuf, "live_now.png"), ephemeral=True)
+
     if not row:
         return await interaction.response.send_message(
             "❌ معندكش قسم ستريمر — قدّم في 🎫 الدعم الأول.", ephemeral=True)
@@ -10418,10 +10659,9 @@ async def live_cmd(interaction: discord.Interaction,
             f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
             ephemeral=True)
     ch = interaction.guild.get_channel(ch_live) if ch_live else None
-    if ch is None:
+    if not isinstance(ch, discord.TextChannel):
         return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
-    # تحديد المنصة ولونها وقناتها العامة
     plat = platform.value if platform else None
     if plat is None:
         try:
@@ -10429,64 +10669,35 @@ async def live_cmd(interaction: discord.Interaction,
             plat = next(iter(saved_p.keys()), "youtube")
         except Exception:
             plat = "youtube"
-    p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
-    p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+    p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))[1]
     fr = interaction.guild.get_role(fr_role) if fr_role else None
     safe_url = url.strip() if (url and url.strip().startswith(("http://", "https://"))) else None
-    e = discord.Embed(
-        title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
-        description=(
-            f"### 🎬 **{member.display_name}** دخل لايف على **{p_nm}**!\n"
-            f"{('> ' + fr.mention + chr(10)) if fr else ''}"
-            + (f"> ▶️ [**اضغط هنا لمشاهدة البث**]({safe_url})\n" if safe_url else "")
-            + f"-# ✦ {p_nm} Live • Come Hang Out!"),
-        color=p_col, timestamp=discord.utils.utcnow())
-    e.set_thumbnail(url=member.display_avatar.url)
-    btns = discord.ui.View(timeout=None)
-    if safe_url:
-        btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} | Watch", url=safe_url))
-    live_png = None
-    try:
-        lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
-        live_png = lbuf.getvalue()
-        e.set_image(url="attachment://live_now.png")
-    except Exception:
-        live_png = None
-    await ch.send(
-        content=fr.mention if fr else None,
-        embed=e,
-        file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-        view=btns if safe_url else None,
-        allowed_mentions=discord.AllowedMentions(
-            everyone=False, users=False, roles=[fr] if fr else False))
-    # النشر أيضًا في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
-    pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
-    pub = find_text_channel(interaction.guild, pub_name)
-    if pub is not None and pub.id != ch.id:
-        try:
-            await pub.send(
-                embed=e,
-                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-                view=btns if safe_url else None)
-        except Exception:
-            pass
+    ok, pub = await _publish_live_alert(
+        interaction.guild, member, ch, fr, plat, safe_url=safe_url, auto_detected=False)
+    if not ok:
+        return await interaction.followup.send("⚠️ تعذّر نشر إعلان البث — تأكد من صلاحيات الروم.", ephemeral=True)
     _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
                 "WHERE guild_id=? AND user_id=?",
                 (now + C.LIVE_COOLDOWN_SECONDS, interaction.guild_id, member.id))
     _db.commit()
-    extra = f" و {pub.mention}" if (pub and pub.id != ch.id) else ""
+    extra = f" و {pub.mention}" if pub else ""
     await interaction.followup.send(f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra}!",
                                     ephemeral=True)
 
 
 # ── المستويات ──
-@bot.tree.command(name="profile", description="كارت خبرتك: المستوى والترتيب")
+@bot.tree.command(name="profile", description="كارت خبرتك الناري: المستوى والترتيب والشرف (لك أو لصديق)")
+@app_commands.describe(member="اختار عضو لعرض بروفايله (اختياري — الافتراضي أنت)")
 @app_commands.guild_only()
-async def profile_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
+async def profile_cmd(interaction: discord.Interaction,
+                      member: discord.Member | None = None):
+    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    target = member or interaction.user
+    if target.bot:
+        return await interaction.response.send_message("🤖 البوتات ليس لها بروفايل خبرة!", ephemeral=True)
     await interaction.response.defer()
-    uid, gid = interaction.user.id, interaction.guild_id
+    uid, gid = target.id, interaction.guild_id
     row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
                       (gid, uid)).fetchone()
     xp = row[0] if row else 0
@@ -10496,23 +10707,43 @@ async def profile_cmd(interaction: discord.Interaction):
                            (gid, xp)).fetchone()[0] + 1
     warns = _db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
                         (gid, uid)).fetchone()[0]
-    ex = F.get_user_profile_extras(gid, uid, interaction.user if isinstance(interaction.user, discord.Member) else None)
+    st_row = _db.execute("SELECT last_claim, streak FROM daily_streak WHERE guild_id=? AND user_id=?",
+                         (gid, uid)).fetchone()
+    daily_streak = int(st_row[1]) if st_row else 0
+    inv_row = _db.execute("SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                          (gid, uid)).fetchone()
+    invites_cnt = int(inv_row[0]) if inv_row else 0
+    wing = F.get_top_wingman(gid, uid)
+    wing_txt = f"<@{wing[0]}> (`{wing[1]}` د)" if wing else "—"
+
+    ex = F.get_user_profile_extras(gid, uid, target)
     ttl_line = f"🏷️ **اللقب:** {ex['title']}\n" if ex["title"] else ""
     bars_txt = ("🎖️ " + "▰" * ex["service_bars"]) if ex["service_bars"] > 0 else "🌱 عضو جديد"
+    # S6: تذكير هادئ بالستريك لصاحب البروفايل فقط إن لم يستلم /daily اليوم
+    today_k = C.now_cairo().strftime("%Y-%m-%d")
+    streak_tip = ""
+    if target.id == interaction.user.id and daily_streak >= 3 and (not st_row or st_row[0] != today_k):
+        streak_tip = f"\n> 🔥 ستريكك **{daily_streak} أيام** — لا تنسَ `/daily` قبل منتصف الليل!"
+
     e = discord.Embed(
-        title=f"📈 بروفايل {interaction.user.display_name}",
-        description=f"{ttl_line}-# شرائط الخدمة: {bars_txt} • درع الستريك: 🛡️ `{ex['streak_shield']}`",
-        color=0x2ECC71, timestamp=discord.utils.utcnow())
-    e.set_thumbnail(url=interaction.user.display_avatar.url)
+        title=f"📈 بروفايل {target.display_name}",
+        description=(f"{ttl_line}-# شرائط الخدمة: {bars_txt} • درع الستريك: 🛡️ `{ex['streak_shield']}`"
+                     f"{streak_tip}"),
+        color=0xFF8C2A, timestamp=discord.utils.utcnow())
+    e.set_thumbnail(url=target.display_avatar.url)
     e.add_field(name="🌟 المستوى | Level", value=f"**{lvl}**", inline=True)
     e.add_field(name="✨ الخبرة | XP", value=f"**{xp:,}**", inline=True)
     e.add_field(name="🏁 الترتيب | Rank", value=f"**#{rank_num}**", inline=True)
     e.add_field(name="🫡 الشرف | Honor", value=f"**{ex['honor']}**", inline=True)
     e.add_field(name="❤️ GG | سهرات", value=f"**{ex['gg_points']}**", inline=True)
-    e.add_field(name="⚠️ الإنذارات | Warnings", value=str(warns), inline=True)
+    e.add_field(name="🔥 الستريك | 🎟️ الدعوات", value=f"**{daily_streak}** يوم • **`{invites_cnt}`** دعوة", inline=True)
+    e.add_field(name="🤝 رفيق اللعب الأول", value=wing_txt, inline=True)
+    # إخفاء عدد الإنذارات عن الغرباء — يظهر لصاحب البروفايل أو الإدارة (Level 2+) فقط
+    if target.id == interaction.user.id or staff_level(interaction.user) >= 2:
+        e.add_field(name="⚠️ الإنذارات | Warnings", value=str(warns), inline=True)
     e.set_footer(text="كمّل تتكلم وتلعب مع الإخوة • /cosmetics لتخصيص إطارك ولقبك")
     try:
-        card = await make_rank_card(interaction.user, xp, lvl, rank_num,
+        card = await make_rank_card(target, xp, lvl, rank_num,
                                     need, prev, extras=ex)
 
         def _encode_png(im):
@@ -10524,48 +10755,96 @@ async def profile_cmd(interaction: discord.Interaction):
         buf = await asyncio.to_thread(_encode_png, card)
         file = discord.File(buf, filename="rank.png")
         e.set_image(url="attachment://rank.png")
-        await interaction.followup.send(embed=e, file=file)
+        await interaction.followup.send(embed=e, file=file, allowed_mentions=discord.AllowedMentions.none())
     except Exception:
-        await interaction.followup.send(embed=e)
+        await interaction.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="leaderboard", description="أعلى 10 أعضاء خبرة")
+def _build_leaderboard_embed(guild_id: int, period: str) -> discord.Embed:
+    """يبني إيمبد لوحة الشرف (الكل / الشهر / الأسبوع) مع عرض المستوى الإجمالي الحقيقي لكل عضو (B2+M2)."""
+    now = C.now_cairo()
+    if period == "week":
+        rows = _db.execute(
+            "SELECT w.user_id, w.xp, COALESCE(x.xp, w.xp) FROM xp_week w "
+            "LEFT JOIN xp x ON x.guild_id=w.guild_id AND x.user_id=w.user_id "
+            "WHERE w.guild_id=? AND w.week=? ORDER BY w.xp DESC LIMIT 10",
+            (guild_id, now.strftime("%G-W%V"))).fetchall()
+        title = f"⚡ أوائل الأسبوع | Weekly Top (W{now.isocalendar().week})"
+        xp_tag = "خبرة الأسبوع"
+        col = 0xFF8228
+    elif period == "month":
+        rows = _db.execute(
+            "SELECT m.user_id, m.xp, COALESCE(x.xp, m.xp) FROM xp_month m "
+            "LEFT JOIN xp x ON x.guild_id=m.guild_id AND x.user_id=m.user_id "
+            "WHERE m.guild_id=? AND m.month=? ORDER BY m.xp DESC LIMIT 10",
+            (guild_id, now.strftime("%Y-%m"))).fetchall()
+        title = f"🗓️ أوائل الشهر | Monthly Top ({now.strftime('%B')})"
+        xp_tag = "خبرة الشهر"
+        col = 0xF1C40F
+    else:
+        rows = _db.execute(
+            "SELECT user_id, xp, xp FROM xp WHERE guild_id=? ORDER BY xp DESC LIMIT 10",
+            (guild_id,)).fetchall()
+        title = "🏆 لوحة الشرف | All-Time Leaderboard"
+        xp_tag = "إجمالي الخبرة"
+        col = 0xFFC82D
+
+    if not rows:
+        return discord.Embed(
+            title=title,
+            description="لسه مفيش نقاط متسجّلة للفترة دي — شارك في الشات والفويس عشان تتصدّر! 🔥",
+            color=col, timestamp=discord.utils.utcnow())
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [
+        f"{medals[i] if i < 3 else f'**{i + 1}.**'} <@{u}> — "
+        f"المستوى **{level_of(tot_x)}** • `{px:,}` {xp_tag}"
+        for i, (u, px, tot_x) in enumerate(rows)
+    ]
+    e = discord.Embed(
+        title=title,
+        description="╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" + "\n".join(lines),
+        color=col, timestamp=discord.utils.utcnow())
+    e.set_footer(text="بدّل بين الفترات من الأزرار تحت • Chat & voice to climb the ranks")
+    return e
+
+
+class LeaderboardView(_SafeView):
+    """أزرار تبديل هادئة في نفس الرسالة بين (الكل / الشهر / الأسبوع) — S5."""
+    def __init__(self, guild_id: int, active: str = "all"):
+        super().__init__(timeout=180)
+        self.guild_id = guild_id
+        for key, lbl in (("all", "🏆 الكل"), ("month", "🗓️ الشهر"), ("week", "⚡ الأسبوع")):
+            btn = discord.ui.Button(
+                label=lbl,
+                style=discord.ButtonStyle.primary if key == active else discord.ButtonStyle.secondary,
+                disabled=(key == active))
+
+            async def _cb(interaction: discord.Interaction, _k=key):
+                await interaction.response.edit_message(
+                    embed=_build_leaderboard_embed(self.guild_id, _k),
+                    view=LeaderboardView(self.guild_id, active=_k))
+
+            btn.callback = _cb
+            self.add_item(btn)
+
+
+@bot.tree.command(name="leaderboard", description="لوحة الشرف: أعلى 10 أعضاء (الكل / الشهر / الأسبوع)")
 @app_commands.guild_only()
 @app_commands.describe(period="فترة الترتيب")
 @app_commands.choices(period=[
-    app_commands.Choice(name="كل الأوقات | All time", value="all"),
-    app_commands.Choice(name="الشهر ده | This month", value="month")])
+    app_commands.Choice(name="🏆 كل الأوقات | All time", value="all"),
+    app_commands.Choice(name="🗓️ الشهر ده | This month", value="month"),
+    app_commands.Choice(name="⚡ الأسبوع ده | This week", value="week"),
+])
 async def leaderboard_cmd(interaction: discord.Interaction,
                           period: app_commands.Choice[str] = None):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     p = period.value if period else "all"
-    if p == "month":
-        rows = _db.execute(
-            "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? "
-            "ORDER BY xp DESC LIMIT 10",
-            (interaction.guild_id, C.now_cairo().strftime("%Y-%m"))).fetchall()
-        title = "🗓️ أوائل الشهر | Monthly Top"
-    else:
-        rows = _db.execute("SELECT user_id, xp FROM xp WHERE guild_id=? "
-                           "ORDER BY xp DESC LIMIT 10",
-                           (interaction.guild_id,)).fetchall()
-        title = "🏆 لوحة الشرف | Leaderboard"
-    if not rows:
-        return await interaction.response.send_message(
-            "لسه مفيش خبرة — اتكلموا في الشات!", ephemeral=True)
-    medals = ["🥇", "🥈", "🥉"]
-    lines = [f"{medals[i] if i < 3 else f'**{i+1}.**'} <@{u}> — "
-             f"المستوى **{level_of(x)}** • `{x:,}` خبرة"
-             for i, (u, x) in enumerate(rows)]
-    e = discord.Embed(
-        title=title,
-        description=("╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" +
-                     "\n".join(lines)),
-        color=0xF1C40F, timestamp=discord.utils.utcnow())
-    e.set_footer(text="اتكلم في الشات واجمع خبرة — الشرف للنشطين | "
-                      "Chat to climb the ranks")
-    await interaction.response.send_message(embed=e)
+    await interaction.response.send_message(
+        embed=_build_leaderboard_embed(interaction.guild_id, p),
+        view=LeaderboardView(interaction.guild_id, active=p),
+        allowed_mentions=discord.AllowedMentions.none())
 
 
 # ══════════════════════ كشف البث التلقائي (مجّاني) ══════════════════════
@@ -10582,11 +10861,11 @@ _TWT_WEB_CID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # client-id العام بتاع
 _MAX_HTTP_BYTES = 512 * 1024  # حد أقصى 512KB لكل استجابة HTTP لمنع استنزاف الذاكرة
 
 
-async def _fetch_text(url, headers=None, data=None, timeout=12):
+async def _fetch_text(url, headers=None, data=None, req_timeout=12):
     def _go():
         req = urllib.request.Request(url, data=data,
                                      headers={**_HTTP_UA, **(headers or {})})
-        with urllib.request.urlopen(req, timeout=timeout,
+        with urllib.request.urlopen(req, timeout=req_timeout,
                                     context=_TLS) as r:
             return r.read(_MAX_HTTP_BYTES).decode("utf-8", "ignore")
     return await asyncio.to_thread(_go)
@@ -10763,7 +11042,7 @@ async def _fb_probe(page: str):
     for url in (f"https://m.facebook.com/{safe}",
                 f"https://www.facebook.com/{safe}"):
         try:
-            txt = await _fetch_text(url, timeout=10)
+            txt = await _fetch_text(url, req_timeout=10)
         except Exception:
             continue
         low = txt[:4000].lower()
@@ -10811,72 +11090,18 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
     if not isinstance(ch, discord.TextChannel):
         return False
     member = guild.get_member(uid)
-    emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
-    plat_color = C.PLATFORM_COLORS.get(plat, 0xFF0000)
-    e = discord.Embed(
-        title=f"{emoji} مباشر الآن — {C.beautify_en(name)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
-        color=plat_color, timestamp=discord.utils.utcnow())
-    e.description = (
-        f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈")
-    viewers = probe.get("viewers")
-    if isinstance(viewers, int) and viewers > 0:
-        e.description += f"\n> 👥 المشاهدون الآن: **`{viewers:,}`**"
-    if probe.get("url"):
-        e.description += f"\n> ▶️ اتفرج دلوقتي: [**افتح البث على {name}**]({probe['url']})"
-    e.description += f"\n-# ✦ {name} Live • Auto-Detected Free Alert"
-    if member:
-        e.set_author(name=member.display_name,
-                     icon_url=member.display_avatar.url)
-    if plat == "youtube" and probe.get("video_id"):
-        e.set_thumbnail(
-            url=f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg")
-    e.set_footer(text=f"✦ بث {name} — رتبة المتابعين اتنبهت ｜ Auto-Detected")
     fr = guild.get_role(fr_id) if fr_id else None
-    live_png = None
-    try:
-        lbuf = await make_live_card(
-            member, plat, stream_title=(probe.get("title") or "")[:60],
-            fallback_name=f"{name} Streamer")
-        live_png = lbuf.getvalue()
-        e.set_image(url="attachment://live_now.png")
-    except Exception:
-        live_png = None
-    # إشعار عام في قناة المنصة المخصصة (أحمر ليوتيوب / أخضر لكيك / أسود لتيك توك / أزرق لفيسبوك / بنفسجي لتويتش)
-    try:
-        pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_SERVER_STREAMS)
-        pub = discord.utils.get(guild.text_channels, name=pub_name) or \
-            discord.utils.get(guild.text_channels, name=C.CH_SERVER_STREAMS)
-        if pub is not None and pub.id != ch.id and probe.get("url"):
-            pe = discord.Embed(
-                title=f"{emoji} {(member.display_name if member else 'ستريمر من السيرفر')} مباشر على {C.beautify_en(name)}!",
-                description=(
-                    f"### 🎬 **{(probe.get('title') or 'بث مباشر')[:200]}**\n"
-                    f"> ▶️ البث شغال الآن على **{name}** — ادخله من الزر تحت.\n"
-                    f"-# ✦ {name} Live Now • Watch Via The Button Below"),
-                color=plat_color, timestamp=discord.utils.utcnow())
-            if member:
-                pe.set_thumbnail(url=member.display_avatar.url)
-            if live_png:
-                pe.set_image(url="attachment://live_now.png")
-            btns = discord.ui.View(timeout=None)
-            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {name} ｜ Watch Now",
-                                            url=probe["url"]))
-            await pub.send(
-                embed=pe,
-                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-                view=btns)
-    except Exception:
-        pass
-    try:
-        await ch.send(content=fr.mention if fr else None, embed=e,
-                      file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-                      allowed_mentions=discord.AllowedMentions(
-                          everyone=False, users=False,
-                          roles=[fr] if fr else False))
-        return True
-    except Exception:
-        return False
+    thumb = (f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
+             if (plat == "youtube" and probe.get("video_id")) else None)
+    ok, _pub = await _publish_live_alert(
+        guild, member, ch, fr, plat,
+        safe_url=probe.get("url"),
+        stream_title=probe.get("title") or "",
+        viewers=probe.get("viewers"),
+        auto_detected=True,
+        extra_thumb=thumb,
+    )
+    return ok
 
 
 async def _post_off(guild, uid, ch_live, plat, last_video_id):
@@ -10941,8 +11166,10 @@ async def stream_watch_task():
         print(f"[stream-watch] db: {ex}")
         return
     now = time.time()
-    for (gid, uid, ch_live, ch_yt, fr_id, plats_s, is_live, auto_live,
-         live_plat, live_until, last_vid) in rows:
+    for (gid, uid, ch_live, ch_yt, fr_id, plats_s, row_is_live, row_auto_live,
+         row_live_plat, live_until, row_last_vid) in rows:
+        is_live, auto_live = row_is_live, row_auto_live
+        live_plat, last_vid = row_live_plat, row_last_vid
         try:
             plats = json.loads(plats_s or "{}")
         except Exception:
@@ -11039,11 +11266,15 @@ async def _before_stream_watch():
 async def backup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     try:
-        os.makedirs(C.BACKUP_DIR, exist_ok=True)
         stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
         dest = os.path.join(C.BACKUP_DIR, f"manual_{stamp}.db")
-        await asyncio.to_thread(_sqlite_backup_sync, dest)
-        size = os.path.getsize(dest)
+
+        def _manual_backup_sync(p: str) -> int:
+            os.makedirs(C.BACKUP_DIR, exist_ok=True)
+            _sqlite_backup_sync(p)
+            return os.path.getsize(p)
+
+        size = await asyncio.to_thread(_manual_backup_sync, dest)
         await interaction.followup.send(
             f"✅ نسخة احتياطية جاهزة: `{dest}`\n💾 الحجم: {size:,} بايت\n"
             f"🕒 {C.discord_ts_full(time.time())}",
@@ -11384,21 +11615,67 @@ def _welcome_theme_for_inviter(guild: discord.Guild, inviter: discord.abc.User |
     return "normal"
 
 
-# ══════════════════════ النسخ الاحتياطي اليومي ══════════════════════
+# ══════════════════════ النسخ الاحتياطي اليومي + الصيانة الأسبوعية (M7 + S4) ══════════════════════
+def _run_backup_and_compress_sync(dest: str, compress_gz: bool) -> bytes | None:
+    """ينشئ نسخة احتياطية آمنة عبر SQLite backup API ويحذف النسخ الأقدم، واختياريًا يضغطها gzip."""
+    os.makedirs(C.BACKUP_DIR, exist_ok=True)
+    _sqlite_backup_sync(dest)
+    files = sorted(f for f in os.listdir(C.BACKUP_DIR) if f.endswith(".db"))
+    for f in files[:-C.BACKUP_KEEP]:
+        try:
+            os.remove(os.path.join(C.BACKUP_DIR, f))
+        except Exception:
+            pass
+    if not compress_gz:
+        return None
+    try:
+        with open(dest, "rb") as fh:
+            raw = fh.read()
+        gz = gzip.compress(raw, compresslevel=6)
+        return gz if len(gz) <= 7_500_000 else None
+    except Exception:
+        return None
+
+
 @tasks.loop(hours=24)
 async def daily_backup():
-    """نسخة احتياطية من قاعدة البيانات كل يوم + الاحتفاظ بآخر 7 نسخ (بدون حظر event loop)."""
+    """نسخة احتياطية يومية + تنظيف جداول >30 يوم + PRAGMA optimize + نسخة .db.gz أسبوعية لـ CH_SERVER_LOG."""
     try:
-        os.makedirs(C.BACKUP_DIR, exist_ok=True)
-        stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
+        now = C.now_cairo()
+        stamp = now.strftime("%Y%m%d_%H%M%S")
         dest = os.path.join(C.BACKUP_DIR, f"clan_brothers_{stamp}.db")
-        await asyncio.to_thread(_sqlite_backup_sync, dest)
-        files = sorted(f for f in os.listdir(C.BACKUP_DIR) if f.endswith(".db"))
-        for f in files[:-C.BACKUP_KEEP]:
-            try:
-                os.remove(os.path.join(C.BACKUP_DIR, f))
-            except Exception:
-                pass
+        # S4: تنظيف السجلات المؤقتة الأقدم من 30 يومًا + تحسين فهارس SQLite بدون حظر
+        cutoff_day = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        try:
+            _db.execute("DELETE FROM welcome_greets WHERE day_key < ?", (cutoff_day,))
+            _db.execute("DELETE FROM gift_daily WHERE day_key < ?", (cutoff_day,))
+            _db.execute("PRAGMA optimize")
+            _db.commit()
+        except Exception:
+            pass
+
+        # M7: تحديد هل أي سيرفر يحتاج النسخة الأسبوعية المضغوطة (.db.gz) اليوم
+        wkey = now.strftime("%G-W%V")
+        need_weekly = any(get_cfg(g.id).get("last_db_gz_week") != wkey for g in bot.guilds)
+        gz_bytes = await asyncio.to_thread(_run_backup_and_compress_sync, dest, need_weekly)
+
+        if need_weekly and gz_bytes:
+            fname = f"clan_brothers_{stamp}.db.gz"
+            for g in bot.guilds:
+                if get_cfg(g.id).get("last_db_gz_week") == wkey:
+                    continue
+                log_ch = find_text_channel(g, C.CH_SERVER_LOG)
+                if log_ch is None:
+                    continue
+                try:
+                    await log_ch.send(
+                        content=(f"🗄️ **نسخة احتياطية أسبوعية مشفّرة-مضغوطة لقاعدة البيانات (`{wkey}`)**\n"
+                                 f"-# الحجم المضغوط: `{len(gz_bytes) / 1024:.1f} KB` • احتفظ بها للاستعادة في أي وقت"),
+                        file=discord.File(io.BytesIO(gz_bytes), filename=fname),
+                        allowed_mentions=discord.AllowedMentions.none())
+                    cfg_update(g.id, lambda d, _k=wkey: d.__setitem__("last_db_gz_week", _k))
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -11438,38 +11715,40 @@ def _resolve_mvp_winner(guild: discord.Guild, period_kind: str, period_key: str)
     return None, 0
 
 
-async def _build_mvp_payload(guild: discord.Guild, period_kind: str,
-                             period_key: str, period_label: str) -> tuple[discord.Embed, io.BytesIO] | None:
+async def _build_mvp_payload(
+    guild: discord.Guild, period_kind: str, period_key: str, period_label: str
+) -> tuple[discord.Embed, io.BytesIO, discord.Member] | None:
     winner, pts = _resolve_mvp_winner(guild, period_kind, period_key)
     if winner is None:
         return None
     card = await make_mvp_card(winner, period_kind, period_label, pts)
     is_m = (period_kind == "monthly")
     title = "♛ نجم الشهر في كلان الأخوة ｜ Monthly MVP" if is_m else "⭐ نجم الأسبوع في كلان الأخوة ｜ Weekly MVP"
+    reward_line = ("> 🎁 **المكافأة:** 🛡️ `+2` درع ستريك + ❤️ `+100` GG + 🖼️ فتح إطار مميز"
+                   if is_m else "> 🎁 **المكافأة:** 🛡️ `+1` درع ستريك + ❤️ `+35` GG")
     e = discord.Embed(
         title=title,
         description=(
             f"### 🏆 تهانينا للأخ {winner.mention}!\n"
             f"> ⚡ إجمالي نشاط الفترة: **`+{pts:,} XP`**\n"
             f"> 📅 الفترة: **{period_label}**\n"
+            f"{reward_line}\n"
             "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
             "-# ✦ بطاقة تقدير هادئة لأكثر عضو تفاعلاً — شكرًا لحضورك الدائم في Clan of Brothers!"),
         color=0xFFC82D if is_m else 0xFF8228,
         timestamp=discord.utils.utcnow())
     e.set_image(url="attachment://mvp_card.png")
     e.set_footer(text=f"{C.SERVER_NAME} • MVP Spotlight")
-    return e, card
+    return e, card, winner
 
 
 @tasks.loop(hours=1)
 async def mvp_spotlight_task():
-    """ينشر تلقائيًا وبتكتم (صفر منشن جماعي) بطاقة نجم الأسبوع (الجمعة 9م) ونجم الشهر (يوم 1 الساعة 9م)."""
+    """ينشر تلقائيًا وبهدوء (صفر منشن جماعي) نجم الأسبوع (الجمعة 9م → السبت) ونجم الشهر (يوم 1 أو 2) — B7+I3."""
     now = C.now_cairo()
-    if now.hour < 21:
-        return
-    is_friday = (now.weekday() == 4)
-    is_first_of_month = (now.day == 1)
-    if not is_friday and not is_first_of_month:
+    in_weekly_window = (now.weekday() == 4 and now.hour >= 21) or (now.weekday() == 5)
+    in_monthly_window = (now.day == 1 and now.hour >= 21) or (now.day == 2)
+    if not in_weekly_window and not in_monthly_window:
         return
     for guild in bot.guilds:
         try:
@@ -11477,28 +11756,36 @@ async def mvp_spotlight_task():
             if target_ch is None:
                 continue
             cfg = get_cfg(guild.id)
-            if is_friday:
+            if in_weekly_window:
                 wkey = now.strftime("%G-W%V")
                 if cfg.get("last_weekly_mvp") != wkey:
                     wlabel = f"Week {now.isocalendar().week} • {now.year}"
                     res = await _build_mvp_payload(guild, "weekly", wkey, wlabel)
                     if res is not None:
-                        emb, card = res
+                        emb, card, winner = res
                         await target_ch.send(
                             embed=emb, file=discord.File(card, "mvp_card.png"),
                             allowed_mentions=discord.AllowedMentions.none())
+                        try:
+                            F.grant_mvp_reward(guild.id, winner.id, "weekly")
+                        except Exception:
+                            pass
                         cfg_update(guild.id, lambda d, _k=wkey: d.__setitem__("last_weekly_mvp", _k))
-            if is_first_of_month:
+            if in_monthly_window:
                 prev_dt = (now.replace(day=1) - timedelta(days=1))
                 mkey = prev_dt.strftime("%Y-%m")
                 if cfg.get("last_monthly_mvp") != mkey:
                     mlabel = prev_dt.strftime("%B %Y")
                     res = await _build_mvp_payload(guild, "monthly", mkey, mlabel)
                     if res is not None:
-                        emb, card = res
+                        emb, card, winner = res
                         await target_ch.send(
                             embed=emb, file=discord.File(card, "mvp_card.png"),
                             allowed_mentions=discord.AllowedMentions.none())
+                        try:
+                            F.grant_mvp_reward(guild.id, winner.id, "monthly")
+                        except Exception:
+                            pass
                         cfg_update(guild.id, lambda d, _k=mkey: d.__setitem__("last_monthly_mvp", _k))
         except Exception:
             pass
@@ -11521,11 +11808,25 @@ def prune_memory_caches(now: float = None) -> int:
         (SR_CARD_DEBOUNCE, 600),
         (TEMP_VOICE_COOLDOWN, 300),
         (_last_presence_announce, 3600),
+        (_ZERO_NOISE_MEMBER_LOCK, 3600),
     ):
         stale = [k for k, ts in list(cache.items()) if now - ts > ttl]
         for k in stale:
             cache.pop(k, None)
             removed += 1
+    # B4: تنظيف طلبات الانضمام المعلقة في Smart-Rooms الأقدم من ساعة
+    for k, val in list(SR_PENDING.items()):
+        ts_p = val.get("ts", 0) if isinstance(val, dict) else 0
+        if ts_p and now - ts_p > 3600:
+            SR_PENDING.pop(k, None)
+            removed += 1
+    # B4: تنظيف كاشات الستريمرز غير النشطين في قاعدة البيانات
+    active_st = {(r[0], r[1]) for r in _db.execute("SELECT guild_id, user_id FROM streamers")}
+    for sd in (STREAM_DUE, STREAM_FAILS):
+        for k in list(sd.keys()):
+            if (k[0], k[1]) not in active_st:
+                sd.pop(k, None)
+                removed += 1
     # SPAM_BUF / SPAM_MARKS / NUKE_AUDIT (guild -> user -> ...)
     for gid, users in list(SPAM_BUF.items()):
         for uid, lst in list(users.items()):
@@ -11594,6 +11895,11 @@ def prune_memory_caches(now: float = None) -> int:
         if not lst or cid not in active_gr:
             _GR_RENAME_TS.pop(cid, None)
             removed += 1
+    # B4: تنظيف كاشات features.py المؤقتة أيضًا
+    try:
+        removed += F.prune_feature_caches(now)
+    except Exception:
+        pass
     return removed
 
 
@@ -11749,13 +12055,21 @@ async def on_member_join(member: discord.Member):
                                   allowed_mentions=discord.AllowedMentions(users=True))
         except Exception:
             pass
+    # S1: تلميح Anti-Alt هادئ للإدارة فقط في سجل السيرفر (بدون طرد تلقائي ولا إزعاج للعضو)
+    alt_flags = []
+    if age_days < 7:
+        alt_flags.append(f"حساب جديد جدًا (`{age_days}` يوم)")
+    if member.avatar is None and age_days < 30:
+        alt_flags.append("بدون صورة شخصية")
+    alt_note = ("\n⚠️ **تلميح مراقبة (Anti-Alt):** " + " • ".join(alt_flags)) if alt_flags else ""
+    log_color = 0xF39C12 if alt_flags else 0x2ECC71
     await _send_server_log(member.guild, "📥 دخول عضو | Join",
                            f"{member.mention} ({member.name})"
                            + (" 🔄 **(عائد)**" if returning else "")
                            + (f"\n🎟️ الداعي: {inviter_known.mention}" if inviter_known else "")
                            + f"\nالعمر: {C.discord_ts(member.created_at, 'D')} "
-                           f"({C.discord_ts(member.created_at, 'R')})",
-                           0x2ECC71)
+                           f"({C.discord_ts(member.created_at, 'R')}){alt_note}",
+                           log_color)
 
 
 @bot.event
@@ -11991,6 +12305,7 @@ def _get_xp_sync(guild_id: int, user_id: int) -> int:
 # تسجيل أوامر وميزات features.py على نفس شجرة الأوامر وقاعدة البيانات
 F.register_features(bot, _db, {
     "db_add_xp": db_add_xp,
+    "award_xp_async": award_xp_async,
     "get_xp": _get_xp_sync,
     "staff_level": staff_level,
     "find_text_channel": find_text_channel,
