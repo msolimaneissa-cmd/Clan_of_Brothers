@@ -33,6 +33,33 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+
+
+def _bootstrap_features_module():
+    """لو التحديث الذاتي جاب bot.py قبل features.py لأول مرة: يحمّل features.py تلقائيًا من GitHub."""
+    fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "features.py")
+    if os.path.isfile(fpath) or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
+        return
+    try:
+        url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
+               f"/contents/features.py?ref={C.AUTO_UPDATE_BRANCH}")
+        req = urllib.request.Request(url, headers={
+            "Authorization": f"Bearer {C.AUTO_UPDATE_TOKEN}",
+            "Accept": "application/vnd.github.raw+json",
+            "User-Agent": "ClanOfBrothers-AutoUpdater",
+        })
+        with urllib.request.urlopen(req, timeout=15) as r:
+            raw = r.read()
+        compile(raw.decode("utf-8"), "features.py", "exec")
+        with open(fpath + ".tmp", "wb") as fh:
+            fh.write(raw)
+        os.replace(fpath + ".tmp", fpath)
+        print("✅ [Auto-Updater] تم تنزيل features.py تلقائيًا!", flush=True)
+    except Exception as ex:
+        print(f"⚠️ تعذّر تنزيل features.py تلقائيًا: {ex}", flush=True)
+
+
+_bootstrap_features_module()
 import features as F
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
