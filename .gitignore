@@ -11,4 +11,6 @@ backups/
 __pycache__/
 *.pyc
 *.log
+*.upd.tmp
+.last_commit_sha
 _rank_test.png
