@@ -407,8 +407,8 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
             _db.commit()
             add_xp = _hooks.get("db_add_xp")
             if add_xp:
-                add_xp(guild.id, member.id, C.INTRO_XP)
-            got_bonus = f" واخدت **+{C.INTRO_XP} XP** مكافأة التعريف!"
+                add_xp(guild.id, member.id, C.INTRO_XP_BONUS)
+            got_bonus = f" واخدت **+{C.INTRO_XP_BONUS} XP** مكافأة التعريف!"
         mark_quest_done(guild.id, member.id, 1)
         schedule_sticky_refresh(ch, immediate=True)
         await interaction.followup.send(f"✅ نزّلت بطاقة تعريفك بنجاح{got_bonus}", ephemeral=True)

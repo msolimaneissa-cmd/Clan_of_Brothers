@@ -3179,10 +3179,11 @@ async def upsert_panel(guild, channel, key, sender):
     if entry:
         try:
             msg = await channel.fetch_message(entry["msg"])
-            await sender(msg)
-            panels[key] = {"ch": channel.id, "msg": msg.id}
-            save_cfg(guild.id, cfg)
-            return
+            res = await sender(msg)
+            if res is not None:
+                panels[key] = {"ch": channel.id, "msg": res.id}
+                save_cfg(guild.id, cfg)
+                return
         except Exception:
             pass
     msg = await sender(None)
@@ -3193,17 +3194,17 @@ async def upsert_panel(guild, channel, key, sender):
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None):
     """يرجع sender للوحة — مع صورة GIF مرفقة (تتحدّث مع اللوحة القديمة)."""
-    file = None
-    if image_name:
-        path = asset_path(image_name)
-        if path:
-            embed.set_image(url=f"attachment://{image_name}.gif")
-            file = discord.File(path, filename=f"{image_name}.gif")
+    img_path = asset_path(image_name) if image_name else None
+    if img_path:
+        embed.set_image(url=f"attachment://{image_name}.gif")
+
+    def _make_file():
+        return discord.File(img_path, filename=f"{image_name}.gif") if img_path else None
 
     async def sender(existing):
         if existing is not None:
             try:
-                if file is not None and not existing.attachments:
+                if img_path is not None and not existing.attachments:
                     # لوحة قديمة بدون صورة → نبدلها بنسخة مصوّرة
                     try:
                         await existing.delete(reason="تحديث اللوحة بصورة")
@@ -3211,8 +3212,8 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
                     except Exception:
                         pass
                 else:
-                    kw = {"attachments": [file]} if (file is not None
-                                                     and existing.attachments) else {}
+                    kw = {"attachments": [_make_file()]} if (img_path is not None
+                                                             and existing.attachments) else {}
                     await existing.edit(content=content, embed=embed,
                                         view=view, **kw)
                     return existing
@@ -3220,7 +3221,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
                 return None
         try:
             return await channel.send(content=content, embed=embed,
-                                      view=view, file=file)
+                                      view=view, file=_make_file())
         except Exception:
             return None
     return sender
@@ -3645,7 +3646,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             await upsert_panel(
                 guild, game_play_ch, "game_hub",
                 await _panel_sender(game_play_ch, game_hub_panel_embed(),
-                                    GameHubPanelView()))
+                                    GameHubPanelView(), image_name="gaming"))
         except Exception as e:
             errors.append(f"لوحة روومات الألعاب: {e}")
 
@@ -8477,19 +8478,23 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         roles_msgs = cfg.get("panels", {}).get("roles_multi") or []
         ems = roles_panel_embeds()
         views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
-        for mid, emb, vw in zip(roles_msgs, ems, views):
+        roles_path = asset_path("roles")
+        if roles_path:
+            ems[0].set_image(url="attachment://roles.gif")
+        for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views)):
             try:
                 mm = await roles_ch.fetch_message(mid)
-                await mm.edit(embed=emb, view=vw)
+                kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if (idx == 0 and roles_path) else {}
+                await mm.edit(embed=emb, view=vw, **kw)
                 stats["panels_refreshed"] += 1
-            except Exception:
-                pass
+            except Exception as ex:
+                errors.append(f"لوحة الرتب #{idx + 1}: {ex}")
     # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF الفخمة الجديدة + نشر شريط الدليل الذكي الثابت بكل روم
     for ch_name, key, emb_fn, vw_fn, img_nm in (
         (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
-        (C.CH_VERIFY, "verify", C.verify_embed, GateView, "verify"),
-        (C.CH_TICKETS, "tickets", C.ticket_panel_embed, TicketPanelView, "tickets"),
-        (C.CH_SHOP, "shop", C.shop_panel_embed, ShopPanelView, "shop"),
+        (C.CH_VERIFY, "gate", C.gate_embed, GateView, "verify"),
+        (C.CH_TICKETS, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
+        (C.CH_SHOP, "shop", shop_panel_embed, ShopPanelView, "shop"),
         (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
     ):
         tch = find_text_channel(guild, ch_name)
@@ -8498,8 +8503,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 await upsert_panel(guild, tch, key,
                                    await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm))
                 stats["panels_refreshed"] += 1
-            except Exception:
-                pass
+            except Exception as ex:
+                errors.append(f"لوحة {key}: {ex}")
     w_ch = find_text_channel(guild, C.CH_WELCOME)
     if w_ch is not None:
         try:
