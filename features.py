@@ -786,7 +786,7 @@ async def session_scheduler_task():
         "SELECT id, guild_id, channel_id, message_id, host_id, game, start_ts, reminded, opened, going_json, maybe_json "
         "FROM scheduled_sessions WHERE opened=0 AND start_ts <= ?",
         (now + 620,)).fetchall()
-    for sid, gid, cid, mid, host_id, game, start_ts, reminded, opened, gj, mj in rows:
+    for sid, gid, cid, mid, host_id, game, start_ts, reminded, _opened, gj, mj in rows:
         guild = _bot.get_guild(gid)
         if guild is None:
             continue

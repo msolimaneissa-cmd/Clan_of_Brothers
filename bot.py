@@ -907,7 +907,7 @@ class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Stre
     followers = discord.ui.TextInput(label="عدد المتابعين | Followers",
                                      placeholder="1000")
     platforms_url = discord.ui.TextInput(
-        label="منصاتك (روابط — سطر لكل منصة) — للكشف التلقائي",
+        label="روابط منصاتك (سطر لكل منصة)",
         placeholder="twitch.tv/اسمك  •  kick.com/اسمك  •  tiktok.com/@اسمك",
         required=False, style=discord.TextStyle.paragraph, max_length=500)
 
@@ -1133,7 +1133,7 @@ class TicketCloseView(_SafeView):
 
 class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go Live Alert"):
     platform = discord.ui.TextInput(
-        label="المنصة (youtube / kick / tiktok / facebook / twitch)",
+        label="المنصة (youtube/kick/tiktok/fb/twitch)",
         placeholder="youtube", default="youtube", max_length=20)
     stream_url = discord.ui.TextInput(
         label="رابط البث المباشر (اختياري)",
@@ -7612,7 +7612,7 @@ class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة �
         placeholder="مثال: مرحبًا بك في ساحة فالورانت",
         required=False, max_length=120)
     content_body = discord.ui.TextInput(
-        label="محتوى وتفاصيل الروم (البوت ينسّقها ويثبّتها تلقائيًا)",
+        label="محتوى وتفاصيل الروم (يُنسّق ويُثبّت تلقائيًا)",
         placeholder="اكتب كل التفاصيل أو القواعد أو المعلومات — سطر لكل نقطة...",
         style=discord.TextStyle.paragraph, required=False, max_length=2000)
 
@@ -7792,7 +7792,7 @@ class AdminPostContentModal(_SafeModal, title="🎨 نشر وتنسيق محتو
         label="التفاصيل والمحتوى (سطر لكل نقطة)",
         style=discord.TextStyle.paragraph, max_length=2500)
     color_in = discord.ui.TextInput(
-        label="اللون (أحمر/أخضر/أسود/أزرق/بنفسجي/ذهبي أو Hex)",
+        label="اللون (أحمر/أخضر/أزرق/ذهبي/بنفسجي أو Hex)",
         default="أزرق", required=False, max_length=20)
 
     def __init__(self, channel_id: int):
@@ -8134,21 +8134,330 @@ def _attach_image(e: discord.Embed, name: str):
     return None
 
 
-# ══════════════════════ كارت الخبرة (صورة) ══════════════════════
-def _rank_font(size: int, bold: bool = False):
-    """خط Tajawal العربي — مع رجوع آمن لخط آخر."""
-    path = os.path.join(C.ASSETS_DIR, "fonts",
-                        "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf")
+# ══════════════════════ محرك الخطوط الذكي + كارت الخبرة + بطاقة الترحيب ══════════════════════
+_FONT_CMAP_CACHE: dict[str, set[int]] = {}
+
+# خريطة الحروف العربية إلى Arabic Presentation Forms-B: (isolated, final, initial, medial)
+_AR_FORMS: dict[str, tuple[str, str, str | None, str | None]] = {
+    "\u0621": ("\ufe80", "\ufe80", None, None),          # ء
+    "\u0622": ("\ufe81", "\ufe82", None, None),          # آ
+    "\u0623": ("\ufe83", "\ufe84", None, None),          # أ
+    "\u0624": ("\ufe85", "\ufe86", None, None),          # ؤ
+    "\u0625": ("\ufe87", "\ufe88", None, None),          # إ
+    "\u0626": ("\ufe89", "\ufe8a", "\ufe8b", "\ufe8c"),  # ئ
+    "\u0627": ("\ufe8d", "\ufe8e", None, None),          # ا
+    "\u0628": ("\ufe8f", "\ufe90", "\ufe91", "\ufe92"),  # ب
+    "\u0629": ("\ufe93", "\ufe94", None, None),          # ة
+    "\u062a": ("\ufe95", "\ufe96", "\ufe97", "\ufe98"),  # ت
+    "\u062b": ("\ufe99", "\ufe9a", "\ufe9b", "\ufe9c"),  # ث
+    "\u062c": ("\ufe9d", "\ufe9e", "\ufe9f", "\ufea0"),  # ج
+    "\u062d": ("\ufea1", "\ufea2", "\ufea3", "\ufea4"),  # ح
+    "\u062e": ("\ufea5", "\ufea6", "\ufea7", "\ufea8"),  # خ
+    "\u062f": ("\ufea9", "\ufeaa", None, None),          # د
+    "\u0630": ("\ufeab", "\ufeac", None, None),          # ذ
+    "\u0631": ("\ufead", "\ufeae", None, None),          # ر
+    "\u0632": ("\ufeaf", "\ufeb0", None, None),          # ز
+    "\u0633": ("\ufeb1", "\ufeb2", "\ufeb3", "\ufeb4"),  # س
+    "\u0634": ("\ufeb5", "\ufeb6", "\ufeb7", "\ufeb8"),  # ش
+    "\u0635": ("\ufeb9", "\ufeba", "\ufebb", "\ufebc"),  # ص
+    "\u0636": ("\ufebd", "\ufebe", "\ufebf", "\ufec0"),  # ض
+    "\u0637": ("\ufec1", "\ufec2", "\ufec3", "\ufec4"),  # ط
+    "\u0638": ("\ufec5", "\ufec6", "\ufec7", "\ufec8"),  # ظ
+    "\u0639": ("\ufec9", "\ufeca", "\ufecb", "\ufecc"),  # ع
+    "\u063a": ("\ufecd", "\ufece", "\ufecf", "\ufed0"),  # غ
+    "\u0640": ("\u0640", "\u0640", "\u0640", "\u0640"),  # ـ
+    "\u0641": ("\ufed1", "\ufed2", "\ufed3", "\ufed4"),  # ف
+    "\u0642": ("\ufed5", "\ufed6", "\ufed7", "\ufed8"),  # ق
+    "\u0643": ("\ufed9", "\ufeda", "\ufedb", "\ufedc"),  # ك
+    "\u0644": ("\ufedd", "\ufede", "\ufedf", "\ufee0"),  # ل
+    "\u0645": ("\ufee1", "\ufee2", "\ufee3", "\ufee4"),  # م
+    "\u0646": ("\ufee5", "\ufee6", "\ufee7", "\ufee8"),  # ن
+    "\u0647": ("\ufee9", "\ufeea", "\ufeeb", "\ufeec"),  # ه
+    "\u0648": ("\ufeed", "\ufeee", None, None),          # و
+    "\u0649": ("\ufeef", "\ufef0", None, None),          # ى
+    "\u064a": ("\ufef1", "\ufef2", "\ufef3", "\ufef4"),  # ي
+    "\u067e": ("\ufb56", "\ufb57", "\ufb58", "\ufb59"),  # پ
+    "\u0686": ("\ufb7a", "\ufb7b", "\ufb7c", "\ufb7d"),  # چ
+    "\u06a9": ("\ufb8e", "\ufb8f", "\ufb90", "\ufb91"),  # ک
+    "\u06af": ("\ufb92", "\ufb93", "\ufb94", "\ufb95"),  # گ
+    "\u06cc": ("\ufbfc", "\ufbfd", "\ufbfe", "\ufbff"),  # ی
+}
+_AR_LAM_ALEF: dict[str, tuple[str, str]] = {
+    "\u0622": ("\ufef5", "\ufef6"),  # لآ
+    "\u0623": ("\ufef7", "\ufef8"),  # لأ
+    "\u0625": ("\ufef9", "\ufefa"),  # لإ
+    "\u0627": ("\ufefb", "\ufefc"),  # لا
+}
+_EMOJI_GLYPH_MAP: dict[str, str] = {
+    "👑": "♛", "🔥": "✦", "⚡": "⚡", "⭐": "★", "🌟": "★", "✨": "✦",
+    "❤️": "♥", "❤": "♥", "🖤": "♥", "💙": "♥", "💚": "♥", "💛": "♥", "💜": "♥",
+    "💎": "◆", "🛡": "❖", "⚔": "⚔", "☠": "☠", "💀": "☠", "♠": "♠",
+    "♣": "♣", "♦": "♦", "●": "•", "▪": "•", "▫": "•",
+}
+
+
+def _read_ttf_cmap(path: str) -> set[int]:
+    """قارئ Pure-Python خفيف لجدول cmap في خطوط TrueType (يدعم BMP + Full Unicode 1D400+)."""
+    if path in _FONT_CMAP_CACHE:
+        return _FONT_CMAP_CACHE[path]
+    import struct
+    cps: set[int] = set()
     try:
-        from PIL import ImageFont
-        try:
-            return ImageFont.truetype(path, size)
-        except Exception:
-            return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold
-                                      else "DejaVuSans.ttf", size)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        num_tables = struct.unpack_from(">H", data, 4)[0]
+        cmap_off = None
+        for i in range(num_tables):
+            off = 12 + i * 16
+            if data[off:off + 4] == b"cmap":
+                cmap_off = struct.unpack_from(">I", data, off + 8)[0]
+                break
+        if cmap_off is not None:
+            nsub = struct.unpack_from(">H", data, cmap_off + 2)[0]
+            for i in range(nsub):
+                rec = cmap_off + 4 + i * 8
+                sub_off = cmap_off + struct.unpack_from(">I", data, rec + 4)[0]
+                fmt = struct.unpack_from(">H", data, sub_off)[0]
+                if fmt == 4:
+                    seg_count = struct.unpack_from(">H", data, sub_off + 6)[0] // 2
+                    end_off = sub_off + 14
+                    start_off = end_off + 2 * seg_count + 2
+                    for s in range(seg_count):
+                        ec = struct.unpack_from(">H", data, end_off + 2 * s)[0]
+                        sc = struct.unpack_from(">H", data, start_off + 2 * s)[0]
+                        if sc == 0xFFFF and ec == 0xFFFF:
+                            break
+                        cps.update(range(sc, ec + 1))
+                elif fmt == 12:
+                    ng = struct.unpack_from(">I", data, sub_off + 12)[0]
+                    goff = sub_off + 16
+                    for g in range(ng):
+                        sc, ec, _ = struct.unpack_from(">III", data, goff + g * 12)
+                        cps.update(range(sc, ec + 1))
     except Exception:
-        from PIL import ImageFont
+        pass
+    _FONT_CMAP_CACHE[path] = cps
+    return cps
+
+
+def _has_arabic(text: str) -> bool:
+    return any("\u0600" <= c <= "\u06ff" or "\u0750" <= c <= "\u077f" for c in text)
+
+
+def _reshape_arabic_word(word: str) -> str:
+    """يربط حروف كلمة عربية بـ Arabic Presentation Forms-B (مع لام-ألف) بدون مكتبات خارجية."""
+    # تجاهل التشكيل عند الربط
+    cleaned = [c for c in word if not ("\u064b" <= c <= "\u065f" or c == "\u0670")]
+    out: list[str] = []
+    n = len(cleaned)
+    i = 0
+    while i < n:
+        ch = cleaned[i]
+        # لام + ألف (لا / لأ / لإ / لآ)
+        if ch == "\u0644" and i + 1 < n and cleaned[i + 1] in _AR_LAM_ALEF:
+            prev_ch = cleaned[i - 1] if i > 0 else None
+            prev_conn = bool(prev_ch and prev_ch in _AR_FORMS and _AR_FORMS[prev_ch][2] is not None)
+            iso_la, fin_la = _AR_LAM_ALEF[cleaned[i + 1]]
+            out.append(fin_la if prev_conn else iso_la)
+            i += 2
+            continue
+        form = _AR_FORMS.get(ch)
+        if form is None:
+            out.append(ch)
+            i += 1
+            continue
+        prev_ch = cleaned[i - 1] if i > 0 else None
+        next_ch = cleaned[i + 1] if i + 1 < n else None
+        prev_conn = bool(prev_ch and prev_ch in _AR_FORMS and _AR_FORMS[prev_ch][2] is not None)
+        next_conn = bool(next_ch and next_ch in _AR_FORMS)
+        iso, fin, ini, med = form
+        if prev_conn and next_conn and med is not None:
+            out.append(med)
+        elif prev_conn and fin is not None:
+            out.append(fin)
+        elif next_conn and ini is not None:
+            out.append(ini)
+        else:
+            out.append(iso)
+        i += 1
+    return "".join(out)
+
+
+def _visual_bidi_arabic(text: str) -> str:
+    """يحول نصًا يحتوي على عربي (أو خليط عربي + إنجليزي/أرقام) للترتيب البصري الصحيح في Pillow."""
+    if not _has_arabic(text):
+        return text
+    # تقسيم إلى مقاطع: عربي (RTL) / غير عربي (LTR) / مسافات
+    tokens: list[tuple[str, str]] = []
+    cur_kind = ""
+    cur_buf: list[str] = []
+    for ch in text:
+        if "\u0600" <= ch <= "\u06ff" or "\u0750" <= ch <= "\u077f":
+            k = "ar"
+        elif ch.isspace():
+            k = "sp"
+        else:
+            k = "ltr"
+        if k != cur_kind and cur_buf:
+            tokens.append((cur_kind, "".join(cur_buf)))
+            cur_buf = []
+        cur_kind = k
+        cur_buf.append(ch)
+    if cur_buf:
+        tokens.append((cur_kind, "".join(cur_buf)))
+
+    # تشكيل وعكس كل مقطع عربي على حدة
+    shaped: list[tuple[str, str]] = []
+    for k, seg in tokens:
+        if k == "ar":
+            shaped.append((k, _reshape_arabic_word(seg)[::-1]))
+        else:
+            shaped.append((k, seg))
+
+    # دمج المقاطع العربية المتجاورة (بينها مسافة فقط) في كتلة RTL واحدة مع عكس ترتيب كلماتها
+    merged: list[tuple[str, str]] = []
+    i = 0
+    while i < len(shaped):
+        if shaped[i][0] == "ar":
+            grp = [shaped[i][1]]
+            j = i + 1
+            while j + 1 < len(shaped) and shaped[j][0] == "sp" and shaped[j + 1][0] == "ar":
+                grp.append(shaped[j][1])
+                grp.append(shaped[j + 1][1])
+                j += 2
+            merged.append(("ar", "".join(reversed(grp))))
+            i = j
+        else:
+            merged.append(shaped[i])
+            i += 1
+
+    # إذا بدأ النص بعربي، نعكس ترتيب الكتل الرئيسية ليبقى الترتيب الطبيعي من اليمين لليسار
+    first_strong = next((k for k, _ in merged if k in ("ar", "ltr")), "ltr")
+    if first_strong == "ar":
+        merged.reverse()
+    return "".join(seg for _, seg in merged)
+
+
+def _font_paths_ordered(bold: bool = True) -> tuple[str | None, str | None]:
+    """يرجع (مسار الخط الأساسي الداعم للعربي واللاتيني، مسار الخط المزخرف FancyMath)."""
+    fonts_dir = os.path.join(C.ASSETS_DIR, "fonts")
+    primary_candidates = [
+        os.path.join(fonts_dir, "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"),
+        os.path.join(fonts_dir, "DejaVuSans-Bold.ttf"),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        os.path.join(fonts_dir, "Tajawal-Bold.ttf" if bold else "Tajawal-Regular.ttf"),
+    ]
+    primary = next((p for p in primary_candidates if os.path.isfile(p)), None)
+    fancy_p = os.path.join(fonts_dir, "FancyMath.ttf")
+    fancy = fancy_p if os.path.isfile(fancy_p) else None
+    return primary, fancy
+
+
+def _rank_font(size: int, bold: bool = False):
+    """خط DejaVuSans-Bold/Tajawal — مع رجوع آمن."""
+    from PIL import ImageFont
+    primary, _ = _font_paths_ordered(bold=bold)
+    if primary:
+        try:
+            return ImageFont.truetype(primary, size)
+        except Exception:
+            pass
+    try:
+        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+    except Exception:
         return ImageFont.load_default()
+
+
+def _build_font_runs(raw_text: str, primary_cmap: set[int], fancy_cmap: set[int]) -> list[tuple[int, str]]:
+    """يُحوّل أي اسم Discord (عربي / إنجليزي / مزخرف Unicode / رموز) لمقاطع قابلة للرسم بصفر مربعات."""
+    import unicodedata
+    txt = _visual_bidi_arabic((raw_text or "").strip())
+    runs: list[tuple[int, str]] = []
+
+    def _push(fidx: int, ch: str):
+        if runs and runs[-1][0] == fidx:
+            runs[-1] = (fidx, runs[-1][1] + ch)
+        else:
+            runs.append((fidx, ch))
+
+    for ch in txt:
+        cp = ord(ch)
+        cat = unicodedata.category(ch)
+        # تجاهل أحرف التحكم و variation selectors و ZWJ
+        if cat in ("Cf", "Cc", "Cs") or cp in (0xFE0E, 0xFE0F, 0x200D):
+            continue
+        # تحويل الإيموجي الشائعة إلى رموز أنيقة مدعومة بدل المربعات
+        mapped = _EMOJI_GLYPH_MAP.get(ch)
+        if mapped is not None:
+            ch = mapped
+            cp = ord(ch)
+        if cp in primary_cmap:
+            _push(0, ch)
+        elif cp in fancy_cmap:
+            _push(1, ch)
+        else:
+            # تطبيع تلقائي لأي حرف مزخرف نادر (مثل Circled/Fullwidth) بدل ظهور مربع
+            norm = unicodedata.normalize("NFKC", ch)
+            for nc in norm:
+                ncp = ord(nc)
+                if ncp in primary_cmap:
+                    _push(0, nc)
+                elif ncp in fancy_cmap:
+                    _push(1, nc)
+    # تنظيف المسافات الزائدة
+    cleaned = "".join(seg for _, seg in runs).strip()
+    if not cleaned:
+        return [(0, "New Brother")]
+    return runs
+
+
+def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
+                     base_size: int, min_size: int = 18,
+                     fill=(255, 255, 255, 255), anchor: str = "mm",
+                     shadow: bool = True, bold: bool = True):
+    """يرسم أي اسم Discord بدعم كامل للعربي والخطوط المزخرفة مع تصغير تلقائي ليناسب المساحة."""
+    from PIL import ImageFont
+    primary_p, fancy_p = _font_paths_ordered(bold=bold)
+    p_cmap = _read_ttf_cmap(primary_p) if primary_p else set()
+    f_cmap = _read_ttf_cmap(fancy_p) if fancy_p else set()
+    runs = _build_font_runs(text, p_cmap, f_cmap)
+
+    def _load_pair(sz: int):
+        f0 = ImageFont.truetype(primary_p, sz) if primary_p else ImageFont.load_default()
+        f1 = ImageFont.truetype(fancy_p, sz) if fancy_p else f0
+        return (f0, f1)
+
+    sz = base_size
+    fonts = _load_pair(sz)
+    while sz > min_size:
+        total_w = sum(draw.textlength(seg, font=fonts[fi]) for fi, seg in runs)
+        if total_w <= max_w:
+            break
+        sz -= 2
+        fonts = _load_pair(sz)
+
+    total_w = sum(draw.textlength(seg, font=fonts[fi]) for fi, seg in runs)
+    # حساب نقطة البداية الأفقية حسب anchor
+    if anchor.startswith("m"):
+        cx = x - total_w / 2.0
+    elif anchor.startswith("r"):
+        cx = x - total_w
+    else:
+        cx = float(x)
+    v_anchor = "l" + (anchor[1] if len(anchor) > 1 else "m")
+
+    if shadow:
+        for ox, oy in ((2, 2), (-1, -1)):
+            cur = cx
+            for fi, seg in runs:
+                draw.text((cur + ox, y + oy), seg, font=fonts[fi],
+                          fill=(4, 2, 4, 235), anchor=v_anchor)
+                cur += draw.textlength(seg, font=fonts[fi])
+
+    cur = cx
+    for fi, seg in runs:
+        draw.text((cur, y), seg, font=fonts[fi], fill=fill, anchor=v_anchor)
+        cur += draw.textlength(seg, font=fonts[fi])
 
 
 def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
@@ -8183,7 +8492,7 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     pasted = False
     if av_bytes:
         try:
-            av = Image.open(io.BytesIO(av_bytes)).convert("RGB").resize((150, 150))
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGB").resize((150, 150), Image.Resampling.LANCZOS)
             mask = Image.new("L", (150, 150), 0)
             ImageDraw.Draw(mask).ellipse([0, 0, 149, 149], fill=255)
             img.paste(av, (36, 55), mask)
@@ -8199,10 +8508,11 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
         for bi in range(min(bars, 8)):
             d.rounded_rectangle([bx_start + bi * 18, 224, bx_start + bi * 18 + 12, 236],
                                 radius=3, fill=accent)
-    f_name = _rank_font(38, True)
     f_sub = _rank_font(24, True)
     f_small = _rank_font(20)
-    d.text((222, 34), display_name[:26], font=f_name, fill=(255, 255, 255))
+    _draw_smart_text(d, display_name[:28], 222, 54, max_w=540,
+                     base_size=36, min_size=20, fill=(255, 255, 255),
+                     anchor="lm", shadow=True, bold=True)
     d.text((222, 92), f"Level {level}  |  Rank #{rank_num}", font=f_sub, fill=accent)
     d.text((222, 130), f"Honor: {honor}   |   GG: {gg}   |   Service: {bars * 3}m+",
            font=f_small, fill=(180, 220, 255))
@@ -8253,16 +8563,15 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
     r_in = diam // 2
     d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=(255, 200, 105, 255), width=4)
 
-    # كتابة اسم العضو الجديد ورقم العضوية في المنتصف تحت خط CLAN OF BROTHERS
-    nm = (display_name or "New Brother").strip()[:22]
-    f_user = _rank_font(34, True)
-    f_sub = _rank_font(20, True)
+    # كتابة اسم العضو الجديد (عربي / إنجليزي / مزخرف Discord) مع auto-fit وصفر مربعات
+    nm = (display_name or "New Brother").strip()[:30]
     tx_c = 492
+    _draw_smart_text(d, nm, tx_c, 186, max_w=410, base_size=34, min_size=18,
+                     fill=(255, 255, 255, 255), anchor="mm", shadow=True, bold=True)
+    f_sub = _rank_font(20, True)
     for ox, oy in ((2, 2), (-1, -1)):
-        d.text((tx_c + ox, 186 + oy), nm, font=f_user, fill=(4, 2, 4, 235), anchor="mm")
         d.text((tx_c + ox, 228 + oy), f"MEMBER #{member_num}  •  EST. 2027",
                font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
-    d.text((tx_c, 186), nm, font=f_user, fill=(255, 255, 255, 255), anchor="mm")
     d.text((tx_c, 228), f"MEMBER #{member_num}  •  EST. 2027",
            font=f_sub, fill=(255, 195, 95, 255), anchor="mm")
     buf = io.BytesIO()
@@ -8682,15 +8991,19 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                             return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
                     staged[rel] = raw
 
-                # كتابة ذرية آمنة لكل الملفات المتغيّرة فقط
+                # كتابة ذرية آمنة لكل الملفات المتغيّرة فقط (خارج event loop لعدم تأخير heartbeat)
                 req_changed = "requirements.txt" in staged
-                for rel, raw in staged.items():
-                    dst = os.path.join(base_dir, rel)
-                    os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    tmp = f"{dst}.upd.tmp"
-                    with open(tmp, "wb") as fh:
-                        fh.write(raw)
-                    os.replace(tmp, dst)
+
+                def _write_staged_files():
+                    for rel_f, raw_b in staged.items():
+                        dst_f = os.path.join(base_dir, rel_f)
+                        os.makedirs(os.path.dirname(dst_f), exist_ok=True)
+                        tmp_f = f"{dst_f}.upd.tmp"
+                        with open(tmp_f, "wb") as fh:
+                            fh.write(raw_b)
+                        os.replace(tmp_f, dst_f)
+
+                await asyncio.to_thread(_write_staged_files)
 
                 if req_changed:
                     try:
@@ -8765,20 +9078,23 @@ async def selfupdate_cmd(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="testwelcome",
-                  description="معاينة بطاقة الترحيب السينمائية الجديدة بصورتك واسمك فورًا (للإدارة)")
+                  description="معاينة بطاقة الترحيب السينمائية بصورتك أو صورة أي عضو فورًا (للإدارة)")
+@app_commands.describe(member="اختار عضو لمعاينة بطاقته (اختياري — الافتراضي أنت)")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
 @need_level(4)
-async def testwelcome_cmd(interaction: discord.Interaction):
+async def testwelcome_cmd(interaction: discord.Interaction,
+                          member: discord.Member | None = None):
     if not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    target = member or interaction.user
     await interaction.response.defer(ephemeral=True, thinking=True)
-    wbuf = await make_welcome_card(interaction.user)
+    wbuf = await make_welcome_card(target)
     if wbuf is None:
         return await interaction.followup.send("❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.", ephemeral=True)
     e = discord.Embed(
         title="🎉 معاينة بطاقة الترحيب | Welcome Card Preview",
-        description=f"كده بالظبط هيظهر الترحيب لكل عضو جديد يدخل **{C.SERVER_NAME}**!",
+        description=f"كده بالظبط هيظهر الترحيب للعضو {target.mention} عند دخول **{C.SERVER_NAME}**!",
         color=0xFF8C2A)
     e.set_image(url="attachment://welcome_card.png")
     await interaction.followup.send(embed=e, file=discord.File(wbuf, "welcome_card.png"), ephemeral=True)
@@ -9047,21 +9363,16 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (18 جدول) ──
-        # tournament_entries مرتبط بـ tid مش guild_id — نحذفه قبل tournaments
-        try:
-            _db.execute(
-                "DELETE FROM tournament_entries WHERE tid IN "
-                "(SELECT id FROM tournaments WHERE guild_id=?)",
-                (guild.id,))
-        except Exception:
-            pass
+        # ── 5) تفريغ كل جداول السيرفر (25 جدول: 18 أساسي + 7 ميزات V2) ──
         for table in ("guild_cfg", "warnings", "xp", "xp_month", "services",
                       "streamers", "suggestions", "temp_voices",
                       "smart_rooms", "game_rooms", "game_room_presets",
                       "invite_cache", "invite_stats",
                       "intro_done", "daily_streak", "vouches",
-                      "tournaments", "profanity_strikes", "shop_deals"):
+                      "profanity_strikes", "shop_deals",
+                      "clip_marks", "daily_quests", "salutes",
+                      "scheduled_sessions", "sticky_state",
+                      "user_cosmetics", "voice_pairs"):
             try:
                 _db.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild.id,))
             except Exception:
@@ -10414,7 +10725,7 @@ async def stats_task():
                            if v.name.startswith("👥・الأعضاء")), None)
                 if ch is not None:
                     cfg_update(guild.id,
-                               lambda d: d.__setitem__("stats_channel_id", ch.id))
+                               lambda d, _cid=ch.id: d.__setitem__("stats_channel_id", _cid))
             if ch is None:
                 continue
             online = sum(1 for m in guild.members
@@ -10500,8 +10811,8 @@ async def _track_invite(member: discord.Member):
         fresh = await guild.invites()
     except Exception:
         return
-    cached = {c: u for c, u in _db.execute(
-        "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,))}
+    cached = dict(_db.execute(
+        "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,)))
     best = None
     for inv in fresh:
         if inv.inviter is None:
