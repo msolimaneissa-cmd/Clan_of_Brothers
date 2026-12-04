@@ -8230,6 +8230,59 @@ async def make_rank_card(member: discord.Member, xp: int, level: int,
         xp, level, rank_num, need, prev, extras)
 
 
+def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_num: int):
+    """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد داخل الدائرة اليمنى."""
+    from PIL import Image, ImageDraw
+    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
+    img = Image.open(bg_path).convert("RGBA")
+    d = ImageDraw.Draw(img)
+
+    # وضع أفاتار العضو داخل الدائرة اليمنى (المركز 842, 150 — القطر الداخلي 216px)
+    acx, acy, diam = 842, 150, 216
+    if av_bytes:
+        try:
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (diam, diam), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
+            img.paste(av, (acx - diam // 2, acy - diam // 2), mask)
+        except Exception:
+            pass
+    # إعادة رسم حلقة ذهبية داخلية ناعمة فوق حافة الأفاتار لدمج احترافي 100%
+    d = ImageDraw.Draw(img)
+    r_in = diam // 2
+    d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=(255, 200, 105, 255), width=4)
+
+    # كتابة اسم العضو الجديد ورقم العضوية في المنتصف تحت خط CLAN OF BROTHERS
+    nm = (display_name or "New Brother").strip()[:22]
+    f_user = _rank_font(34, True)
+    f_sub = _rank_font(20, True)
+    tx_c = 492
+    for ox, oy in ((2, 2), (-1, -1)):
+        d.text((tx_c + ox, 186 + oy), nm, font=f_user, fill=(4, 2, 4, 235), anchor="mm")
+        d.text((tx_c + ox, 228 + oy), f"MEMBER #{member_num}  •  EST. 2027",
+               font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
+    d.text((tx_c, 186), nm, font=f_user, fill=(255, 255, 255, 255), anchor="mm")
+    d.text((tx_c, 228), f"MEMBER #{member_num}  •  EST. 2027",
+           font=f_sub, fill=(255, 195, 95, 255), anchor="mm")
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    buf.seek(0)
+    return buf
+
+
+async def make_welcome_card(member: discord.Member) -> io.BytesIO | None:
+    bg_path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
+    if not os.path.isfile(bg_path):
+        return None
+    av_bytes = None
+    try:
+        av_bytes = await member.display_avatar.with_size(256).read()
+    except Exception:
+        av_bytes = None
+    mnum = member.guild.member_count or len(member.guild.members)
+    return await asyncio.to_thread(_render_welcome_card_sync, member.display_name, av_bytes, mnum)
+
+
 # ══════════════════════ الأوامر السلاش ══════════════════════
 # (تُسجَّل في setup_hook)
 
@@ -8437,6 +8490,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         (C.CH_VERIFY, "verify", C.verify_embed, GateView, "verify"),
         (C.CH_TICKETS, "tickets", C.ticket_panel_embed, TicketPanelView, "tickets"),
         (C.CH_SHOP, "shop", C.shop_panel_embed, ShopPanelView, "shop"),
+        (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
     ):
         tch = find_text_channel(guild, ch_name)
         if tch is not None:
@@ -8446,6 +8500,17 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 stats["panels_refreshed"] += 1
             except Exception:
                 pass
+    w_ch = find_text_channel(guild, C.CH_WELCOME)
+    if w_ch is not None:
+        try:
+            w_emb = discord.Embed(
+                title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
+                description=C.welcome_text("@everyone"), color=0xFF8C2A)
+            await upsert_panel(guild, w_ch, "welcome_card",
+                               await _panel_sender(w_ch, w_emb, None, image_name="welcome"))
+            stats["panels_refreshed"] += 1
+        except Exception:
+            pass
     try:
         stats["stickies"] = await F.deploy_all_sticky_guides(guild)
     except Exception:
@@ -8692,6 +8757,26 @@ async def selfupdate_cmd(interaction: discord.Interaction):
         asyncio.create_task(_trigger_clean_restart(summary))
     else:
         await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
+
+
+@bot.tree.command(name="testwelcome",
+                  description="معاينة بطاقة الترحيب السينمائية الجديدة بصورتك واسمك فورًا (للإدارة)")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+@need_level(4)
+async def testwelcome_cmd(interaction: discord.Interaction):
+    if not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    wbuf = await make_welcome_card(interaction.user)
+    if wbuf is None:
+        return await interaction.followup.send("❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.", ephemeral=True)
+    e = discord.Embed(
+        title="🎉 معاينة بطاقة الترحيب | Welcome Card Preview",
+        description=f"كده بالظبط هيظهر الترحيب لكل عضو جديد يدخل **{C.SERVER_NAME}**!",
+        color=0xFF8C2A)
+    e.set_image(url="attachment://welcome_card.png")
+    await interaction.followup.send(embed=e, file=discord.File(wbuf, "welcome_card.png"), ephemeral=True)
 
 
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
@@ -10626,24 +10711,30 @@ async def on_member_join(member: discord.Member):
         return
     # تحديد رابط الدعوة اللي جاب العضو
     await _track_invite(member)
-    # الترحيب
+    # الترحيب — بطاقة سينمائية مخصّصة بصورة واسم العضو الجديد ولوجو CB الرسمي
     ch = find_text_channel(member.guild, C.CH_WELCOME)
     if ch:
         e = discord.Embed(
-            title="🎉 عضو جديد في البيت | New Member",
+            title="🎉 عضو جديد في البيت | New Brother Joined",
             description=(f"{C.welcome_text(member.mention)}\n"
                          "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                         "📖 اقرأ القوانين أول حاجة — وادخل شات الترحيب 👋\n"
-                         "*Read the rules first — then say hi in the chat.*"),
-            color=0x2ECC71, timestamp=discord.utils.utcnow())
-        e.set_thumbnail(url=member.display_avatar.url)
-        e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Clan of Brothers — your home")
-        img = _attach_image(e, "welcome")
+                         "📖 اقرأ القوانين أول حاجة — وادخل عرّف نفسك للإخوة 👋\n"
+                         "-# Read the rules first — then introduce yourself to the clan."),
+            color=0xFF8C2A, timestamp=discord.utils.utcnow())
+        e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Member #{member.guild.member_count or ''}")
         try:
-            if img:
-                await ch.send(embed=e, file=discord.File(img, "welcome.gif"))
+            wbuf = await make_welcome_card(member)
+            if wbuf is not None:
+                e.set_image(url="attachment://welcome_card.png")
+                await ch.send(content=member.mention, embed=e,
+                              file=discord.File(wbuf, "welcome_card.png"),
+                              allowed_mentions=discord.AllowedMentions(users=True))
             else:
-                await ch.send(embed=e)
+                img = _attach_image(e, "welcome")
+                if img:
+                    await ch.send(embed=e, file=discord.File(img, "welcome.gif"))
+                else:
+                    await ch.send(embed=e)
         except Exception:
             pass
     await _send_server_log(member.guild, "📥 دخول عضو | Join",
