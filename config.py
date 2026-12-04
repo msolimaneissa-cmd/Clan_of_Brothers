@@ -53,6 +53,16 @@ BACKUP_KEEP = 7                                      # الاحتفاظ بآخر
 # ── التوقيت: توقيت مصر (Africa/Cairo) + توقيت ديسكورد الديناميكي لكل عضو ببلده ──
 TIMEZONE = os.environ.get("BOT_TIMEZONE", "Africa/Cairo")
 
+# ── التحديث الذاتي المباشر من مستودع GitHub (حتى لو Private ومجانًا 100%) ──
+AUTO_UPDATE_REPO = os.environ.get("AUTO_UPDATE_REPO", "msolimaneissa-cmd/Clan_of_Brothers").strip()
+AUTO_UPDATE_BRANCH = os.environ.get("AUTO_UPDATE_BRANCH", "main").strip()
+AUTO_UPDATE_TOKEN = (
+    os.environ.get("AUTO_UPDATE_TOKEN")
+    or os.environ.get("GH_TOKEN")
+    or os.environ.get("GIT_TOKEN", "")
+).strip()
+AUTO_UPDATE_INTERVAL = max(60, int(os.environ.get("AUTO_UPDATE_INTERVAL", "120") or 120))
+
 
 def _resolve_tz(name: str):
     if ZoneInfo is not None:
@@ -960,6 +970,7 @@ HELP_SECTIONS = [
         ("/raidmode", "وضع الطوارئ يدويًا ｜ Manual Lockdown"),
         ("/backup", "نسخة احتياطية يدوية لقاعدة البيانات ｜ Manual DB Backup"),
         ("/setup • /update • /fixperms", "بناء وتحديث وإصلاح السيرفر ｜ Build, Live Update & Repair"),
+        ("/selfupdate", "تحديث البوت تلقائيًا من GitHub فورًا ｜ Pull & Restart from GitHub"),
     ]),
     (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
         ("/wipe", "مسح كل شيء (خطر) ｜ Nuclear Wipe"),

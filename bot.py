@@ -10,9 +10,13 @@
 # ════════════════════════════════════════════════════════════════
 
 import asyncio
+import base64
+import hashlib
 import io
 import json
 import ssl
+import subprocess
+import sys
 import urllib.parse
 import urllib.request
 import math
@@ -23,6 +27,7 @@ import sqlite3
 import time
 from datetime import timedelta, datetime, timezone
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -1828,6 +1833,8 @@ class SamBot(commands.Bot):
         auto_slow_task.start()
         stream_watch_task.start()
         memory_janitor_task.start()
+        if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
+            auto_update_task.start()
 
     async def close(self):
         try:
@@ -8370,6 +8377,218 @@ async def update_cmd(interaction: discord.Interaction):
     await interaction.followup.send(msg, ephemeral=True)
 
 
+# ══════════════════════ التحديث الذاتي المباشر من GitHub (حتى لو Private) ══════════════════════
+_RESTART_AFTER_CLOSE = False
+_UPDATER_LOCK = asyncio.Lock()
+_LAST_UPDATE_ETAG = None
+_UPDATER_STATE_FILE = ".last_commit_sha"
+_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "requirements.txt"}
+
+
+def _git_blob_sha1(data: bytes) -> str:
+    """يحسب SHA-1 بنفس صيغة Git blob لمقارنة الملفات المحلية مع GitHub بدون تحميل غير ضروري."""
+    hdr = f"blob {len(data)}\0".encode("utf-8")
+    return hashlib.sha1(hdr + data).hexdigest()
+
+
+def _is_safe_update_path(rel_path: str) -> bool:
+    """يسمح فقط بتحديث ملفات الكود والأصول ولا يمس أبدًا قاعدة البيانات أو .env."""
+    if not rel_path or rel_path.startswith("/") or ".." in rel_path.split("/"):
+        return False
+    if rel_path in _UPDATER_ALLOWED_FILES:
+        return True
+    if rel_path.startswith("assets/") and not rel_path.endswith("/"):
+        return True
+    return False
+
+
+def _read_saved_sha() -> str:
+    try:
+        with open(_UPDATER_STATE_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except Exception:
+        return ""
+
+
+def _write_saved_sha(sha: str):
+    tmp = f"{_UPDATER_STATE_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(sha.strip() + "\n")
+    os.replace(tmp, _UPDATER_STATE_FILE)
+
+
+async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str]:
+    """يفحص مستودع GitHub (حتى لو Private باستخدام AUTO_UPDATE_TOKEN).
+    يرجع (updated: bool, summary: str). يتحقق من صحة الكود قبل الكتابة ولا يلمس DB أبدًا."""
+    global _LAST_UPDATE_ETAG
+    if not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
+        return False, "لم يتم ضبط AUTO_UPDATE_TOKEN."
+    if _UPDATER_LOCK.locked():
+        return False, "جاري فحص التحديث بالفعل..."
+
+    async with _UPDATER_LOCK:
+        headers = {
+            "Authorization": f"Bearer {C.AUTO_UPDATE_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "ClanOfBrothers-AutoUpdater",
+        }
+        if _LAST_UPDATE_ETAG and not force:
+            headers["If-None-Match"] = _LAST_UPDATE_ETAG
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        timeout = aiohttp.ClientTimeout(total=25)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as sess:
+                commit_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
+                              f"/commits/{C.AUTO_UPDATE_BRANCH}")
+                async with sess.get(commit_url, headers=headers) as resp:
+                    if resp.status == 304:
+                        return False, "لا يوجد تحديث جديد."
+                    if resp.status != 200:
+                        return False, f"خطأ GitHub API ({resp.status}) — تأكد من صحة AUTO_UPDATE_TOKEN."
+                    if resp.headers.get("ETag"):
+                        _LAST_UPDATE_ETAG = resp.headers["ETag"]
+                    cdata = await resp.json()
+
+                remote_sha = str(cdata.get("sha") or "").strip()
+                if not remote_sha:
+                    return False, "استجابة GitHub غير مكتملة."
+                saved_sha = _read_saved_sha()
+                if not force and saved_sha == remote_sha:
+                    return False, f"البوت على أحدث نسخة بالفعل (`{remote_sha[:7]}`)."
+
+                # جلب شجرة الملفات لمقارنة الـ blob sha1 وتحميل المتغيّر فقط
+                tree_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
+                            f"/git/trees/{remote_sha}?recursive=1")
+                tree_headers = {k: v for k, v in headers.items() if k != "If-None-Match"}
+                async with sess.get(tree_url, headers=tree_headers) as tresp:
+                    if tresp.status != 200:
+                        return False, f"تعذّر قراءة شجرة الملفات ({tresp.status})."
+                    tdata = await tresp.json()
+
+                to_download = []
+                for item in tdata.get("tree", []):
+                    if item.get("type") != "blob":
+                        continue
+                    rel = item.get("path", "")
+                    if not _is_safe_update_path(rel):
+                        continue
+                    remote_blob_sha = item.get("sha", "")
+                    local_path = os.path.join(base_dir, rel)
+                    local_sha = ""
+                    if os.path.isfile(local_path):
+                        try:
+                            with open(local_path, "rb") as fh:
+                                local_sha = _git_blob_sha1(fh.read())
+                        except Exception:
+                            local_sha = ""
+                    if local_sha != remote_blob_sha:
+                        to_download.append((rel, item.get("url", "")))
+
+                if not to_download:
+                    _write_saved_sha(remote_sha)
+                    return False, f"كل الملفات مطابقة لأحدث نسخة (`{remote_sha[:7]}`)."
+
+                # تحميل وفحص كل ملف قبل الكتابة (Atomic safety)
+                staged = {}
+                for rel, blob_url in to_download:
+                    async with sess.get(blob_url, headers=tree_headers) as bresp:
+                        if bresp.status != 200:
+                            return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
+                        bdata = await bresp.json()
+                    if bdata.get("encoding") == "base64":
+                        raw = base64.b64decode(bdata.get("content", ""))
+                    else:
+                        raw = (bdata.get("content") or "").encode("utf-8")
+                    if rel.endswith(".py"):
+                        try:
+                            compile(raw.decode("utf-8"), rel, "exec")
+                        except Exception as ex:
+                            return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
+                    staged[rel] = raw
+
+                # كتابة ذرية آمنة لكل الملفات المتغيّرة فقط
+                req_changed = "requirements.txt" in staged
+                for rel, raw in staged.items():
+                    dst = os.path.join(base_dir, rel)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    tmp = f"{dst}.upd.tmp"
+                    with open(tmp, "wb") as fh:
+                        fh.write(raw)
+                    os.replace(tmp, dst)
+
+                if req_changed:
+                    try:
+                        deps_dir = os.path.join(base_dir, ".python-deps")
+                        req_file = os.path.join(base_dir, "requirements.txt")
+                        cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "-r", req_file]
+                        if os.path.isdir(deps_dir):
+                            cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade",
+                                   "--target", deps_dir, "-r", req_file]
+                        await asyncio.to_thread(subprocess.run, cmd, check=False, timeout=90)
+                    except Exception:
+                        pass
+
+                _write_saved_sha(remote_sha)
+                commit_msg = (cdata.get("commit", {}).get("message") or "").splitlines()[0][:80]
+                files_list = ", ".join(sorted(staged.keys())[:6])
+                return True, (f"تم التحديث إلى `{remote_sha[:7]}` ({files_list})"
+                              + (f" — {commit_msg}" if commit_msg else ""))
+        except Exception as ex:
+            return False, f"تعذّر الاتصال بـ GitHub: {ex}"
+
+
+async def _trigger_clean_restart(summary: str):
+    """يسجّل إشعار التحديث ثم يقفل البوت بنظافة ليعيد التشغيل بالنسخة الجديدة فورًا."""
+    global _RESTART_AFTER_CLOSE
+    print(f"🔄 [Auto-Updater] {summary} — جاري إعادة التشغيل...", flush=True)
+    for g in bot.guilds:
+        log_ch = find_text_channel(g, C.CH_SERVER_LOG)
+        if log_ch:
+            try:
+                await log_ch.send(f"🔄 **تحديث تلقائي للبوت:** {summary}\n⏳ جاري إعادة التشغيل خلال ثوانٍ...")
+            except Exception:
+                pass
+    _RESTART_AFTER_CLOSE = True
+    await asyncio.sleep(1.5)
+    await bot.close()
+
+
+@tasks.loop(seconds=C.AUTO_UPDATE_INTERVAL)
+async def auto_update_task():
+    try:
+        updated, summary = await _check_and_apply_github_update(force=False)
+        if updated:
+            await _trigger_clean_restart(summary)
+    except Exception as ex:
+        print(f"[auto-updater] {ex}", flush=True)
+
+
+@auto_update_task.before_loop
+async def _wait_auto_update():
+    await bot.wait_until_ready()
+    await asyncio.sleep(15)
+
+
+@bot.tree.command(name="selfupdate",
+                  description="فحص وتحديث البوت تلقائيًا من مستودع GitHub فورًا (للمالك فقط)")
+@app_commands.guild_only()
+@need_level(5)
+async def selfupdate_cmd(interaction: discord.Interaction):
+    if not C.AUTO_UPDATE_TOKEN:
+        return await interaction.response.send_message(
+            "⚠️ حط التوكن في متغير **`AUTO_UPDATE_TOKEN`** في لوحة الاستضافة عشان يشتغل التحديث التلقائي.",
+            ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    updated, summary = await _check_and_apply_github_update(force=True)
+    if updated:
+        await interaction.followup.send(f"✅ **{summary}**\n🔄 جاري إعادة تشغيل البوت الآن...", ephemeral=True)
+        asyncio.create_task(_trigger_clean_restart(summary))
+    else:
+        await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
+
+
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
 @need_level(4)
 async def fixperms_cmd(interaction: discord.Interaction):
@@ -10487,7 +10706,10 @@ async def on_ready():
     print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
-          "أوائل الشهر + نسخ احتياطي يومي")
+          "أوائل الشهر + نسخ احتياطي يومي", flush=True)
+    if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
+        print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
+              f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
     for g in bot.guilds:
         await _refresh_invites(g)
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
@@ -10512,8 +10734,11 @@ def start_bot():
     if not C.TOKEN:
         print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)", flush=True)
         print("   discord.com/developers/applications → Bot → Reset Token", flush=True)
-    else:
-        bot.run(C.TOKEN)
+        return
+    bot.run(C.TOKEN)
+    if _RESTART_AFTER_CLOSE:
+        print("🔄 إعادة تشغيل العملية بالنسخة الجديدة الآن...", flush=True)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 if __name__ == "__main__":
