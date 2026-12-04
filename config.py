@@ -43,7 +43,7 @@ def _load_dotenv(path: str = None):
 _load_dotenv()
 
 # ── التوكن والمعرّفات ──────────────────────────────────────────
-TOKEN = os.environ.get("DISCORD_TOKEN", "")          # التوكن في .env (DISCORD_TOKEN=...) — مش في الكود أبدًا
+TOKEN = os.environ.get("DISCORD_TOKEN") or os.environ.get("BOT_TOKEN", "")  # يدعم DISCORD_TOKEN أو BOT_TOKEN تلقائيًا
 GUILD_ID = int(os.environ.get("GUILD_ID", "0") or 0)  # (اختياري) ID السيرفر = أوامر سلاش فورية
 DB_FILE = os.environ.get("DB_FILE", "clan_brothers.db")
 ASSETS_DIR = "assets"                                # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
