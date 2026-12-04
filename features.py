@@ -1,0 +1,1358 @@
+# -*- coding: utf-8 -*-
+# ════════════════════════════════════════════════════════════════
+#   features.py — الأنظمة الإبداعية العملية + دليل الرومات الذكي الثابت
+#   (Sticky Smart Guides + Honor/Salute + Duo + /when + Wildcard/Spy
+#    + After-Action GG + Clip Vault + Quests + Cosmetics + Gift + Time)
+# ════════════════════════════════════════════════════════════════
+
+import asyncio
+import json
+import random
+import re
+import time
+from datetime import datetime, timedelta
+
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+import config as C
+
+# مراجع تُربط من bot.py عند التشغيل عبر register_features(...)
+_bot = None
+_db = None
+_hooks: dict = {}
+
+# ذاكرة مؤقتة خفيفة جدًا (تُنظف تلقائيًا)
+_STICKY_MSG_IDS: dict[int, int] = {}         # channel_id -> last sticky message_id
+_STICKY_COUNTERS: dict[int, int] = {}        # channel_id -> messages since last sticky
+_STICKY_TASKS: dict[int, asyncio.Task] = {}  # channel_id -> pending debounce task
+_CLIP_CD: dict[tuple[int, int], float] = {}  # (guild_id, user_id) -> last clip mark ts
+_GIFT_DAILY: dict[tuple[int, int, str], int] = {}
+_SPY_ROUNDS: dict[int, dict] = {}            # message_id -> {word, cat, spy_id, players}
+_WILDCARD_VOTES: dict[int, dict] = {}        # message_id -> {voters: set, done: bool, title: str, guild_id: int}
+_GG_CLICKED: dict[int, set] = {}             # message_id -> set(user_id)
+_GG_PARTICIPANTS: dict[int, list] = {}       # message_id -> list(user_id)
+
+
+def init_feature_tables(db):
+    """إنشاء الجداول الإضافية الخفيفة داخل نفس قاعدة SQLite WAL."""
+    db.execute("""CREATE TABLE IF NOT EXISTS voice_pairs (
+        guild_id INTEGER NOT NULL,
+        user_a INTEGER NOT NULL,
+        user_b INTEGER NOT NULL,
+        minutes INTEGER NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY (guild_id, user_a, user_b))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS salutes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id INTEGER NOT NULL,
+        from_id INTEGER NOT NULL,
+        to_id INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        created_at REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS user_cosmetics (
+        guild_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        streak_shield INTEGER NOT NULL DEFAULT 0,
+        frame_style TEXT NOT NULL DEFAULT 'gold',
+        owned_frames TEXT NOT NULL DEFAULT '["gold"]',
+        custom_title TEXT NOT NULL DEFAULT '',
+        gg_points INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (guild_id, user_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS daily_quests (
+        guild_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        q1_done INTEGER NOT NULL DEFAULT 0,
+        q2_done INTEGER NOT NULL DEFAULT 0,
+        q3_done INTEGER NOT NULL DEFAULT 0,
+        bonus_claimed INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (guild_id, user_id, day_key))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS scheduled_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id INTEGER NOT NULL,
+        channel_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        host_id INTEGER NOT NULL,
+        game TEXT NOT NULL,
+        start_ts REAL NOT NULL,
+        reminded INTEGER NOT NULL DEFAULT 0,
+        opened INTEGER NOT NULL DEFAULT 0,
+        going_json TEXT NOT NULL DEFAULT '[]',
+        maybe_json TEXT NOT NULL DEFAULT '[]')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS clip_marks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        guild_id INTEGER NOT NULL,
+        streamer_id INTEGER NOT NULL,
+        channel_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        offset_sec INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS sticky_state (
+        channel_id INTEGER PRIMARY KEY,
+        guild_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        message_id INTEGER NOT NULL DEFAULT 0)""")
+    for ddl in (
+        "CREATE INDEX IF NOT EXISTS idx_salutes_to ON salutes(guild_id, to_id)",
+        "CREATE INDEX IF NOT EXISTS idx_salutes_from ON salutes(guild_id, from_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_vpairs_a ON voice_pairs(guild_id, user_a, minutes DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_vpairs_b ON voice_pairs(guild_id, user_b, minutes DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_due ON scheduled_sessions(opened, start_ts)",
+        "CREATE INDEX IF NOT EXISTS idx_clips_streamer ON clip_marks(guild_id, streamer_id, created_at DESC)",
+    ):
+        db.execute(ddl)
+    db.commit()
+
+
+# ══════════════════════ أدوات مساعدة للبيانات ══════════════════════
+def _today_key() -> str:
+    return C.now_cairo().strftime("%Y-%m-%d")
+
+
+def _ensure_cosmetics_row(guild_id: int, user_id: int) -> dict:
+    row = _db.execute(
+        "SELECT streak_shield, frame_style, owned_frames, custom_title, gg_points "
+        "FROM user_cosmetics WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id)).fetchone()
+    if row is None:
+        _db.execute(
+            "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) VALUES (?,?)",
+            (guild_id, user_id))
+        _db.commit()
+        return {"streak_shield": 0, "frame_style": "gold", "owned_frames": ["gold"],
+                "custom_title": "", "gg_points": 0}
+    try:
+        owned = json.loads(row[2] or '["gold"]')
+    except Exception:
+        owned = ["gold"]
+    return {
+        "streak_shield": int(row[0] or 0),
+        "frame_style": row[1] or "gold",
+        "owned_frames": owned if isinstance(owned, list) else ["gold"],
+        "custom_title": row[3] or "",
+        "gg_points": int(row[4] or 0),
+    }
+
+
+def get_user_profile_extras(guild_id: int, user_id: int, member: discord.Member | None = None) -> dict:
+    """يرجع بيانات الشرف واللقب والإطار وشرائط الخدمة ونقاط GG لعرضها على كارت /profile."""
+    c = _ensure_cosmetics_row(guild_id, user_id)
+    honor = _db.execute(
+        "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND to_id=?",
+        (guild_id, user_id)).fetchone()[0]
+    auto_title = ""
+    for req, ttl in C.HONOR_TITLES:
+        if honor >= req:
+            auto_title = ttl
+            break
+    title = c["custom_title"] or auto_title
+    service_bars = 0
+    if member and getattr(member, "joined_at", None):
+        try:
+            days = max(0, (discord.utils.utcnow() - member.joined_at).days)
+            service_bars = min(days // 90, 8)
+        except Exception:
+            service_bars = 0
+    return {
+        "honor": honor,
+        "title": title,
+        "frame_style": c["frame_style"],
+        "streak_shield": c["streak_shield"],
+        "gg_points": c["gg_points"],
+        "service_bars": service_bars,
+    }
+
+
+def consume_streak_shield(guild_id: int, user_id: int) -> bool:
+    """يستهلك حرس ستريك واحد تلقائيًا لو غاب العضو يومًا واحدًا عن /daily."""
+    c = _ensure_cosmetics_row(guild_id, user_id)
+    if c["streak_shield"] <= 0:
+        return False
+    _db.execute(
+        "UPDATE user_cosmetics SET streak_shield = streak_shield - 1 "
+        "WHERE guild_id=? AND user_id=? AND streak_shield > 0",
+        (guild_id, user_id))
+    _db.commit()
+    return True
+
+
+def record_voice_pairs(guild_id: int, member_ids: list[int]):
+    """يسجل دقائق اللعب المشترك (لـ /salute و /squad) ويكمل مهمة الفويس اليومية."""
+    if len(member_ids) < 2:
+        return
+    now = time.time()
+    ids = sorted(set(member_ids))[:12]  # سقف 12 لمنع أي حمل في الرومات الكبيرة
+    for i in range(len(ids)):
+        mark_quest_done(guild_id, ids[i], 2)
+        for j in range(i + 1, len(ids)):
+            a, b = ids[i], ids[j]
+            _db.execute(
+                "INSERT INTO voice_pairs (guild_id, user_a, user_b, minutes, updated_at) "
+                "VALUES (?,?,?,1,?) ON CONFLICT(guild_id, user_a, user_b) DO UPDATE SET "
+                "minutes = minutes + 1, updated_at = excluded.updated_at",
+                (guild_id, a, b, now))
+    _db.commit()
+
+
+def shared_voice_minutes(guild_id: int, uid1: int, uid2: int) -> int:
+    a, b = (uid1, uid2) if uid1 < uid2 else (uid2, uid1)
+    row = _db.execute(
+        "SELECT minutes FROM voice_pairs WHERE guild_id=? AND user_a=? AND user_b=?",
+        (guild_id, a, b)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def mark_quest_done(guild_id: int, user_id: int, slot: int):
+    """slot 1 = مشاركة/شات • slot 2 = فويس مع الإخوة • slot 3 = تزكية/ميعاد/تفاعل."""
+    if slot not in (1, 2, 3):
+        return
+    day = _today_key()
+    col = f"q{slot}_done"
+    _db.execute(
+        f"INSERT INTO daily_quests (guild_id, user_id, day_key, {col}) VALUES (?,?,?,1) "
+        f"ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET {col}=1",
+        (guild_id, user_id, day))
+    _db.commit()
+
+
+def _parse_time_cairo(text: str) -> datetime | None:
+    """يفهم صيغ الوقت الشائعة: 9pm • 21:30 • 9:30pm • 2026-12-05 21:00 بتوقيت مصر."""
+    s = (text or "").strip().lower()
+    now = C.now_cairo()
+    for fmt in ("%Y-%m-%d %H:%M", "%d/%m %H:%M"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if fmt == "%d/%m %H:%M":
+                dt = dt.replace(year=now.year)
+            return dt.replace(tzinfo=C.BOT_TZ)
+        except ValueError:
+            pass
+    m = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm|ص|م)?$", s)
+    if not m:
+        return None
+    hh = int(m.group(1))
+    mm = int(m.group(2) or 0)
+    ap = m.group(3)
+    if ap in ("pm", "م") and hh < 12:
+        hh += 12
+    elif ap in ("am", "ص") and hh == 12:
+        hh = 0
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    dt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if dt <= now:
+        dt += timedelta(days=1)
+    return dt
+
+
+# ══════════════════════ 1) نظام الـ Sticky Smart Guide لكل روم ══════════════════════
+_STICKY_DEFS = {
+    "chat": (
+        "💬 الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹 𝗖𝗵𝗮𝘁",
+        "cyan",
+        ["دردش بحرية واحترام • استخدم الأزرار تحت فورًا بدون ما تحفظ أوامر!",
+         "كل الشروحات بتظهرلك لوحدك (منبثقة) عشان الروم يفضل نضيف دايمًا."],
+        "# 💬 دليل الساحة السريع\n"
+        "- **📊 بروفايلي:** اعرض مستواك وشرفك وشاراتك فورًا.\n"
+        "- **🎁 يومي:** استلم مكافأتك اليومية المتصاعدة + حرس الستريك.\n"
+        "- **📋 مهامي:** شوف الـ 3 مهام اليومية وخد بونص `+150 XP`.\n"
+        "- **🫡 تزكية أخ:** لو لعبت مع أخ 15 دقيقة فويس اكتب `/salute @العضو`.\n"
+        "-# ✦ ممنوع السبام والروابط العشوائية — سياسة صفر إزعاج مفعّلة.",
+    ),
+    "intro": (
+        "👋 عرّف نفسك للإخوة ｜ 𝗜𝗻𝘁𝗿𝗼𝗱𝘂𝗰𝗲 𝗬𝗼𝘂𝗿𝘀𝗲𝗹𝗳",
+        "green",
+        ["اضغط زر «✨ عرّف نفسك الآن» تحت وهيطلعلك نموذج جاهز في 10 ثواني!",
+         "أول تعريف ليك بيدّيك مكافأة فورية +50 XP وبطاقة فخمة باسمك."],
+        "# 👋 إزاي أعرّف نفسي؟\n"
+        "1. اضغط على الزر الأخضر **«✨ عرّف نفسك الآن»** تحت.\n"
+        "2. اكتب اسمك/لقبك، بلدك، ألعابك المفضلة، ونبذة قصيرة.\n"
+        "3. البوت هينزّل بطاقة تعريف فخمة باسمك وصورتك ويدّيك **+50 XP** فورًا!\n"
+        "-# ✦ تقدر برضه تكتب رسالتك مباشرة لو حابب.",
+    ),
+    "suggestions": (
+        "💡 صندوق الاقتراحات ｜ 𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀",
+        "gold",
+        ["عندك فكرة تطوّر Clan of Brothers؟ اضغط «💡 قدّم اقتراح جديد» تحت!",
+         "كل اقتراح بيتحوّل تلقائيًا لبطاقة تصويت (موافق 👍 / معترض 👎)."],
+        "# 💡 إزاي أقدّم اقتراح؟\n"
+        "- اضغط زر **«💡 قدّم اقتراح جديد»** (أو اكتب اقتراحك مباشرة في الشات).\n"
+        "- الأعضاء بيصوّتوا عليه، وأعلى الاقتراحات بتتنفّذ من الإدارة فورًا!\n"
+        "-# ✦ خلّي فكرتك واضحة ومختصرة عشان تاخد أعلى تصويت.",
+    ),
+    "media": (
+        "🖼️ صور وفيديو ولقطات ｜ 𝗠𝗲𝗱𝗶𝗮",
+        "purple",
+        ["المكان ده للصور، الفيديوهات، ولقطات اليوتيوب/تيك توك/تويتش فقط!",
+         "الرسائل النصية أو الروابط الغريبة بتتحذف تلقائيًا حفاظًا على نظافة الروم."],
+        "# 🖼️ شروط روم الميديا\n"
+        "- مسموح: رفع صور/فيديوهات مباشرة + روابط YouTube / TikTok / Twitch / Kick / Medal.\n"
+        "- ممنوع: روابط مجهولة أو دعوات سيرفرات أو كلام بدون ميديا.\n"
+        "-# ✦ كل الميديا خاضعة لقوانين الاحترام في السيرفر.",
+    ),
+    "clan": (
+        "⚔️ شات الكلان السري ｜ 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝘀",
+        "gold",
+        ["ملتقى أخوة الكلان والإدارة فقط — نسّقوا سهراتكم وزكّوا الإخوة من الأزرار!",
+         "تقدر تعمل ميعاد سهرة بدون إزعاج بـ /when أو تشوف الدوو الذهبي بـ /squad."],
+        "# ⚔️ أدوات أخوة الكلان\n"
+        "- **🫡 تزكية شرف (`/salute @عضو`):** امنح شرف لأخ لعبت معاه 15+ دقيقة فويس.\n"
+        "- **🧬 الدوو الذهبي (`/squad`):** اعرف أكتر إخوة بتلعب معاهم بالساعات.\n"
+        "- **🕘 ميعاد سهرة (`/when`):** حدّد لعبة وساعة والمهتمين يضغطوا «جاي ✅».\n"
+        "-# ✦ الروم سرّي لأخوة الكلان والإدارة فقط.",
+    ),
+    "gaming": (
+        "🎮 ساحة الألعاب والسهرات ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯",
+        "blue",
+        ["ادخل ➕ ادخل للعب لفتح رومك الفوري، أو اضغط «🕘 ميعاد سهرة» تحت!",
+         "جوه أي روم ألعاب هتلاقي تحدّيات السكواد 🎲 ولعبة مين الجاسوس 🕵️ ونداء اللاعبين!"],
+        "# 🎮 دليل ساحة الألعاب\n"
+        "1. **فتح روم فوري:** ادخل فويس `➕ ادخل للعب` — البوت بيفتحلك روم باسم لعبتك تلقائيًا.\n"
+        "2. **التحكم جوه الروم:** اكتب `/gameroom` أو استخدم أزرار اللوحة (قفل/تبديل وضع/تحدي 🎲/الجاسوس 🕵️).\n"
+        "3. **تنظيم سهرة بدون منشن:** اضغط **«🕘 اعمل ميعاد سهرة»** تحت أو `/when`.\n"
+        "-# ✦ أي روم فاضي بيتقفل ويتنظّف تلقائيًا بعد 10 ثواني مع ملخص سهرة GG ❤️.",
+    ),
+    "streams": (
+        "📺 البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀",
+        "red",
+        ["تابع بثوث صنّاع محتوى الكلان أول بأول — واختار ستريمرك المفضل من روم الرتب!",
+         "صانع محتوى؟ اضغط «🎥 قدّم كستريمر» لفتح تذكرة انضمام لقنوات البث."],
+        "# 📺 دليل قسم البثوث\n"
+        "- لو عايز يجيلك تنبيه لما ستريمر معين يفتح لايف، اختار رتبته من روم **🎭 الرتب**.\n"
+        "- أثناء البث في قناة الستريمر الخاصة تقدر تضغط زر **«🎬 لحظة»** عشان تحفظله أفضل دقائق المونتاج!\n"
+        "-# ✦ لو عندك قناة وعايز تنضم لصنّاع المحتوى، افتح تذكرة ستريمر من روم الدعم والتذاكر.",
+    ),
+}
+
+
+def _sticky_kind_for_channel(ch: discord.TextChannel) -> str | None:
+    nm = ch.name
+    if nm == C.CH_CHAT:
+        return "chat"
+    if nm == C.CH_INTRO:
+        return "intro"
+    if nm == C.CH_SUGGESTIONS:
+        return "suggestions"
+    if nm == C.CH_MEDIA:
+        return "media"
+    if nm == C.CH_CLAN_CHAT:
+        return "clan"
+    if nm in (C.GAM_CHAT, C.CH_GAME_PLAY):
+        return "gaming"
+    if nm in C.STREAM_PLATFORM_CHANNELS:
+        return "streams"
+    return None
+
+
+def _build_sticky_embed(kind: str) -> discord.Embed:
+    title, ansi_col, ansi_lines, _ = _STICKY_DEFS[kind]
+    colors = {
+        "cyan": 0x00D4FF, "green": 0x2ECC71, "gold": 0xF1C40F,
+        "purple": 0x9B59B6, "blue": 0x5865F2, "red": 0xFF325F,
+    }
+    e = discord.Embed(
+        description=(
+            f"### {title}\n"
+            f"{C.ansi_box('دليل الروم السريع • Quick Room Bar', ansi_lines, ansi_col)}"
+            "-# ✦ اضغط أي زر تحت — كل الشروحات تظهرلك لوحدك فقط بدون إزعاج (Ephemeral)"
+        ),
+        color=colors.get(ansi_col, 0x00D4FF))
+    return e
+
+
+class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | Introduce Yourself"):
+    name_in = discord.ui.TextInput(label="اسمك أو لقبك | Name / Nickname",
+                                   placeholder="مثال: سام / Sam", max_length=50)
+    country_in = discord.ui.TextInput(label="بلدك | Country",
+                                      placeholder="مثال: مصر 🇪🇬", max_length=40)
+    games_in = discord.ui.TextInput(label="ألعابك المفضلة | Favorite Games",
+                                    placeholder="مثال: Valorant, CS2, Minecraft, FC", max_length=120)
+    bio_in = discord.ui.TextInput(label="نبذة سريعة عنك | Short Bio",
+                                  style=discord.TextStyle.paragraph,
+                                  placeholder="قول كلمة حلوة للإخوة...", max_length=300)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        member = interaction.user
+        ch = interaction.channel
+        if guild is None or not isinstance(member, discord.Member) or not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        e = discord.Embed(
+            description=(
+                f"# 👋 أهلاً بـ {member.mention} في **Clan of Brothers**!\n"
+                f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {self.name_in.value}', f'البلد: {self.country_in.value}'], 'green')}"
+                f"🎮 **الألعاب:** {self.games_in.value}\n"
+                f"💬 **نبذة:** {self.bio_in.value}\n"
+                "-# ✦ رحّبوا بأخوكم الجديد بـ ❤️"
+            ),
+            color=0x1ABC9C, timestamp=discord.utils.utcnow())
+        e.set_thumbnail(url=member.display_avatar.url)
+        msg = await ch.send(embed=e)
+        try:
+            await msg.add_reaction("❤️")
+            await msg.add_reaction("🔥")
+        except Exception:
+            pass
+        # مكافأة التعريف مرة واحدة
+        got_bonus = ""
+        row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
+                          (guild.id, member.id)).fetchone()
+        if not row:
+            _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id) VALUES (?,?)",
+                        (guild.id, member.id))
+            _db.commit()
+            add_xp = _hooks.get("db_add_xp")
+            if add_xp:
+                add_xp(guild.id, member.id, C.INTRO_XP)
+            got_bonus = f" واخدت **+{C.INTRO_XP} XP** مكافأة التعريف!"
+        mark_quest_done(guild.id, member.id, 1)
+        schedule_sticky_refresh(ch, immediate=True)
+        await interaction.followup.send(f"✅ نزّلت بطاقة تعريفك بنجاح{got_bonus}", ephemeral=True)
+
+
+class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد | New Suggestion"):
+    title_in = discord.ui.TextInput(label="عنوان الفكرة | Idea Title",
+                                    placeholder="مثال: إضافة روم للعبة جديدة", max_length=90)
+    body_in = discord.ui.TextInput(label="تفاصيل الاقتراح | Details",
+                                   style=discord.TextStyle.paragraph,
+                                   placeholder="اشرح فكرتك ببساطة...", max_length=600)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        ch = interaction.channel
+        if guild is None or not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        e = discord.Embed(
+            description=(
+                f"## 💡 {self.title_in.value}\n"
+                f"> {self.body_in.value}\n\n"
+                f"👤 **مقترح من:** {interaction.user.mention}\n"
+                "-# ✦ صوّت تحت — أعلى الاقتراحات بتتنفّذ من الإدارة"
+            ),
+            color=0xF1C40F, timestamp=discord.utils.utcnow())
+        e.set_thumbnail(url=interaction.user.display_avatar.url)
+        view_cls = _hooks.get("SuggestionView")
+        sent = await ch.send(embed=e, view=view_cls() if view_cls else None)
+        try:
+            _db.execute(
+                "INSERT OR IGNORE INTO suggestions (guild_id, message_id, author_id, text, up, down) "
+                "VALUES (?,?,?,?,0,0)",
+                (guild.id, sent.id, interaction.user.id, f"{self.title_in.value}: {self.body_in.value}"))
+            _db.commit()
+        except Exception:
+            pass
+        mark_quest_done(guild.id, interaction.user.id, 1)
+        schedule_sticky_refresh(ch, immediate=True)
+        await interaction.followup.send("✅ تم نشر اقتراحك للتصويت!", ephemeral=True)
+
+
+class QuickWhenModal(discord.ui.Modal, title="🕘 اعمل ميعاد سهرة | Schedule Gaming Session"):
+    game_in = discord.ui.TextInput(label="اسم اللعبة | Game Name",
+                                   placeholder="مثال: Valorant أو PUBG أو Minecraft", max_length=50)
+    time_in = discord.ui.TextInput(label="الساعة بتوقيت مصر | Time (Cairo)",
+                                   placeholder="مثال: 10pm أو 22:30", max_length=30)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await _create_scheduled_session(interaction, self.game_in.value, self.time_in.value)
+
+
+class StickyGuideView(discord.ui.View):
+    """أزرار تفاعلية ثابتة أسفل كل روم — كل الشروح منبثقة (Ephemeral) للعضو وحده."""
+    def __init__(self, kind: str = "chat"):
+        super().__init__(timeout=None)
+        self.kind = kind
+        if kind == "intro":
+            self._add_btn("✨ عرّف نفسك الآن", discord.ButtonStyle.success, "sg_intro_open")
+            self._add_btn("❓ إزاي أعرّف نفسي؟", discord.ButtonStyle.secondary, "sg_help_intro")
+        elif kind == "suggestions":
+            self._add_btn("💡 قدّم اقتراح جديد", discord.ButtonStyle.success, "sg_sugg_open")
+            self._add_btn("❓ كيف تعمل الاقتراحات؟", discord.ButtonStyle.secondary, "sg_help_suggestions")
+        elif kind == "media":
+            self._add_btn("📌 شروط الميديا والروابط", discord.ButtonStyle.primary, "sg_help_media")
+        elif kind == "clan":
+            self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
+            self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
+            self._add_btn("❓ دليل الكلان", discord.ButtonStyle.secondary, "sg_help_clan")
+        elif kind == "gaming":
+            self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
+            self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
+            self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.secondary, "sg_quests")
+            self._add_btn("❓ دليل الألعاب", discord.ButtonStyle.secondary, "sg_help_gaming")
+        elif kind == "streams":
+            self._add_btn("❓ كيف أتابع وأقدّم كستريمر؟", discord.ButtonStyle.primary, "sg_help_streams")
+        else:
+            # chat (الساحة العامة)
+            self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.success, "sg_quests")
+            self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
+            self._add_btn("🛡️ زينة وحرس الستريك", discord.ButtonStyle.secondary, "sg_cosmetics")
+            self._add_btn("❓ دليل الروم", discord.ButtonStyle.secondary, "sg_help_chat")
+
+    def _add_btn(self, label: str, style: discord.ButtonStyle, cid: str):
+        btn = discord.ui.Button(label=label, style=style, custom_id=cid)
+        btn.callback = self._dispatch
+        self.add_item(btn)
+
+    async def _dispatch(self, interaction: discord.Interaction):
+        cid = interaction.data.get("custom_id", "") if isinstance(interaction.data, dict) else ""
+        if cid == "sg_intro_open":
+            return await interaction.response.send_modal(IntroModal())
+        if cid == "sg_sugg_open":
+            return await interaction.response.send_modal(SuggestModal())
+        if cid == "sg_when_open":
+            return await interaction.response.send_modal(QuickWhenModal())
+        if cid == "sg_quests":
+            return await _send_quests_response(interaction)
+        if cid == "sg_squad":
+            return await _send_squad_response(interaction, interaction.user)
+        if cid == "sg_cosmetics":
+            return await _send_cosmetics_response(interaction)
+        if cid.startswith("sg_help_"):
+            k = cid.replace("sg_help_", "")
+            if k in _STICKY_DEFS:
+                e = discord.Embed(description=_STICKY_DEFS[k][3], color=0x00D4FF)
+                e.set_footer(text="الشرح ده ظاهر لك أنت فقط • Only visible to you")
+                return await interaction.response.send_message(embed=e, ephemeral=True)
+        await interaction.response.send_message("ℹ️ استخدم `/help` لعرض دليل البوت الكامل.", ephemeral=True)
+
+
+async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str):
+    """يحذف رسالة الـ Sticky السابقة ويعيد وضعها نظيفة في أسفل الشات."""
+    guild = ch.guild
+    old_id = _STICKY_MSG_IDS.get(ch.id)
+    if not old_id:
+        row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
+        old_id = row[0] if row else 0
+    if old_id:
+        try:
+            old_m = await ch.fetch_message(old_id)
+            await old_m.delete()
+        except Exception:
+            pass
+    try:
+        sent = await ch.send(embed=_build_sticky_embed(kind), view=StickyGuideView(kind))
+        _STICKY_MSG_IDS[ch.id] = sent.id
+        _STICKY_COUNTERS[ch.id] = 0
+        _db.execute(
+            "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
+            "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
+            (ch.id, guild.id, kind, sent.id))
+        _db.commit()
+    except Exception:
+        pass
+
+
+def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
+    """Debounce ذكي: يجدّد الـ Sticky تحت آخر رسالة بدون أي سبام أو Rate Limit."""
+    kind = _sticky_kind_for_channel(ch)
+    if kind is None:
+        return
+    cnt = _STICKY_COUNTERS.get(ch.id, 0) + 1
+    _STICKY_COUNTERS[ch.id] = cnt
+    if not immediate and cnt < 4:
+        # لو أول رسالة بعد فترة، نجدول تحديث هادئ بعد 22 ثانية
+        if ch.id not in _STICKY_TASKS or _STICKY_TASKS[ch.id].done():
+            async def _delayed():
+                try:
+                    await asyncio.sleep(22)
+                    if _STICKY_COUNTERS.get(ch.id, 0) > 0:
+                        await _post_or_refresh_sticky(ch, kind)
+                except asyncio.CancelledError:
+                    pass
+            _STICKY_TASKS[ch.id] = asyncio.create_task(_delayed())
+        return
+    # وصل 4 رسايل أو طلب فوري → نلغي المؤقت المؤجل ونحدّث بعد ثانية ونصف
+    t = _STICKY_TASKS.get(ch.id)
+    if t and not t.done():
+        t.cancel()
+
+    async def _quick():
+        try:
+            await asyncio.sleep(1.5)
+            await _post_or_refresh_sticky(ch, kind)
+        except asyncio.CancelledError:
+            pass
+    _STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
+
+
+async def deploy_all_sticky_guides(guild: discord.Guild) -> int:
+    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update."""
+    done = 0
+    for ch in guild.text_channels:
+        kind = _sticky_kind_for_channel(ch)
+        if kind:
+            await _post_or_refresh_sticky(ch, kind)
+            done += 1
+            await asyncio.sleep(0.35)
+    return done
+
+
+# ══════════════════════ 2) التزكية الموثّقة (/salute) + دفتر الدوو (/squad) ══════════════════════
+class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّقة | Verified Salute"):
+    reason_in = discord.ui.TextInput(
+        label="سبب التزكية (سطر واحد) | Reason",
+        placeholder="مثال: أحلى قائد سكواد ومش بيسيب صحابه!",
+        max_length=160)
+
+    def __init__(self, target: discord.Member):
+        super().__init__()
+        self.target = target
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        now = time.time()
+        _db.execute(
+            "INSERT INTO salutes (guild_id, from_id, to_id, reason, created_at) VALUES (?,?,?,?,?)",
+            (guild.id, interaction.user.id, self.target.id, self.reason_in.value.strip(), now))
+        _db.commit()
+        mark_quest_done(guild.id, interaction.user.id, 3)
+        total = _db.execute(
+            "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND to_id=?",
+            (guild.id, self.target.id)).fetchone()[0]
+        new_title = next((t for req, t in C.HONOR_TITLES if total == req), None)
+        unlock_txt = f"\n🏆 **فتح لقب جديد:** {new_title}!" if new_title else ""
+        e = discord.Embed(
+            description=(
+                f"## 🫡 تزكية شرف موثّقة!\n"
+                f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {self.reason_in.value.strip()}'], 'gold')}"
+                f"🎖️ إجمالي شرف **{self.target.display_name}**: **`{total}`**{unlock_txt}"
+            ),
+            color=0xF1C40F, timestamp=discord.utils.utcnow())
+        await interaction.response.send_message(
+            embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def _send_squad_response(interaction: discord.Interaction, target: discord.Member | discord.User):
+    guild = interaction.guild
+    if guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    rows = _db.execute(
+        "SELECT CASE WHEN user_a=? THEN user_b ELSE user_a END AS partner, minutes "
+        "FROM voice_pairs WHERE guild_id=? AND (user_a=? OR user_b=?) "
+        "ORDER BY minutes DESC LIMIT 5",
+        (target.id, guild.id, target.id, target.id)).fetchall()
+    top_duo = _db.execute(
+        "SELECT user_a, user_b, minutes FROM voice_pairs WHERE guild_id=? "
+        "ORDER BY minutes DESC LIMIT 1", (guild.id,)).fetchone()
+    if rows:
+        lines = []
+        for idx, (pid, mins) in enumerate(rows, 1):
+            pm = guild.get_member(pid)
+            nm = pm.display_name if pm else f"عضو #{pid}"
+            hrs = f"{mins // 60} س {mins % 60} د" if mins >= 60 else f"{mins} دقيقة"
+            lines.append(f"`{idx}.` **{nm}** — ⏱️ `{hrs}` سوا")
+        body = "\n".join(lines)
+    else:
+        body = "لسه مفيش دقائق فويس مسجّلة سوا — ادخل أي روم صوتي مع الإخوة وهتبدأ تتحسب تلقائيًا!"
+    duo_line = ""
+    if top_duo and top_duo[2] >= 5:
+        m1 = guild.get_member(top_duo[0])
+        m2 = guild.get_member(top_duo[1])
+        n1 = m1.display_name if m1 else f"#{top_duo[0]}"
+        n2 = m2.display_name if m2 else f"#{top_duo[1]}"
+        duo_line = f"\n\n👑 **ثنائي السيرفر الذهبي:** `{n1}` × `{n2}` (`{top_duo[2]}` دقيقة)"
+    e = discord.Embed(
+        description=(
+            f"## 🧬 دفتر الدوو الذهبي — {target.display_name}\n"
+            f"{body}{duo_line}\n"
+            "-# ✦ 15 دقيقة فويس سوا تفتحلك تزكية الشرف `/salute`"
+        ),
+        color=0x00D4FF)
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+# ══════════════════════ 3) الميعاد (/when) — بدون منشن مزعج! ══════════════════════
+def _session_embed(guild: discord.Guild, host_id: int, game: str, start_ts: float,
+                   going: list[int], maybe: list[int], closed: bool = False) -> discord.Embed:
+    dt = datetime.fromtimestamp(start_ts, tz=C.BOT_TZ)
+    g_names = ", ".join((guild.get_member(u).display_name if guild.get_member(u) else f"#{u}") for u in going) or "لا أحد بعد"
+    m_names = ", ".join((guild.get_member(u).display_name if guild.get_member(u) else f"#{u}") for u in maybe) or "—"
+    status_line = "🟢 **الروم اتفتحت!**" if closed else "⏳ التذكير هيوصل للمسجلين فقط قبل الميعاد بـ 10 دقايق"
+    return discord.Embed(
+        description=(
+            f"## 🕘 ميعاد سهرة: {game}\n"
+            f"{C.ansi_box('تنظيم سهرة بدون إزعاج • Zero-Noise Session', [f'اللعبة: {game}', f'المسجلين: {len(going)} جاي | {len(maybe)} يمكن'], 'green')}\n"
+            f"👑 **المنظّم:** <@{host_id}>\n"
+            f"🕒 **الميعاد بتوقيتك:** {C.discord_ts_full(dt)}\n"
+            f"✅ **جاي ({len(going)}):** {g_names}\n"
+            f"🤔 **يمكن ({len(maybe)}):** {m_names}\n"
+            f"-# ✦ {status_line}"
+        ),
+        color=0x2ECC71 if not closed else 0x95A5A6)
+
+
+class SessionRSVPView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _toggle(self, interaction: discord.Interaction, mode: str):
+        row = _db.execute(
+            "SELECT id, host_id, game, start_ts, going_json, maybe_json, opened "
+            "FROM scheduled_sessions WHERE message_id=?",
+            (interaction.message.id,)).fetchone()
+        if not row:
+            return await interaction.response.send_message("❌ الميعاد ده انتهى.", ephemeral=True)
+        sid, host_id, game, start_ts, gj, mj, opened = row
+        if opened:
+            return await interaction.response.send_message("ℹ️ السهرة بدأت بالفعل!", ephemeral=True)
+        going = json.loads(gj or "[]")
+        maybe = json.loads(mj or "[]")
+        uid = interaction.user.id
+        if mode == "cancel":
+            if uid != host_id and _hooks["staff_level"](interaction.user) < 3:
+                return await interaction.response.send_message("❌ الإلغاء لصاحب الميعاد فقط.", ephemeral=True)
+            _db.execute("DELETE FROM scheduled_sessions WHERE id=?", (sid,))
+            _db.commit()
+            try:
+                await interaction.message.edit(content="❌ **تم إلغاء الميعاد.**", embed=None, view=None)
+            except Exception:
+                pass
+            return await interaction.response.send_message("✅ تم إلغاء الميعاد.", ephemeral=True)
+        if mode == "going":
+            if uid in going:
+                going.remove(uid)
+            else:
+                going.append(uid)
+                if uid in maybe:
+                    maybe.remove(uid)
+                mark_quest_done(interaction.guild_id, uid, 3)
+        else:
+            if uid in maybe:
+                maybe.remove(uid)
+            else:
+                maybe.append(uid)
+                if uid in going:
+                    going.remove(uid)
+        _db.execute(
+            "UPDATE scheduled_sessions SET going_json=?, maybe_json=? WHERE id=?",
+            (json.dumps(going), json.dumps(maybe), sid))
+        _db.commit()
+        emb = _session_embed(interaction.guild, host_id, game, start_ts, going, maybe)
+        await interaction.response.edit_message(embed=emb, view=self)
+
+    @discord.ui.button(label="✅ جاي", style=discord.ButtonStyle.success, custom_id="when_going")
+    async def going_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._toggle(interaction, "going")
+
+    @discord.ui.button(label="🤔 يمكن", style=discord.ButtonStyle.secondary, custom_id="when_maybe")
+    async def maybe_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._toggle(interaction, "maybe")
+
+    @discord.ui.button(label="❌ إلغاء", style=discord.ButtonStyle.danger, custom_id="when_cancel")
+    async def cancel_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._toggle(interaction, "cancel")
+
+
+async def _create_scheduled_session(interaction: discord.Interaction, game: str, time_str: str):
+    guild = interaction.guild
+    if guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    dt = _parse_time_cairo(time_str)
+    if dt is None:
+        return await interaction.response.send_message(
+            "❌ صيغة الوقت مش واضحة — اكتب مثلًا: `10pm` أو `22:30` أو `2026-12-05 21:00` (بتوقيت مصر).",
+            ephemeral=True)
+    ch = _hooks["find_text_channel"](guild, C.GAM_CHAT) or interaction.channel
+    if not isinstance(ch, discord.TextChannel):
+        return await interaction.response.send_message("❌ مش لاقي قناة مناسبة لنشر الميعاد.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    going = [interaction.user.id]
+    emb = _session_embed(guild, interaction.user.id, game.strip()[:50], dt.timestamp(), going, [])
+    sent = await ch.send(embed=emb, view=SessionRSVPView(), allowed_mentions=discord.AllowedMentions.none())
+    _db.execute(
+        "INSERT INTO scheduled_sessions (guild_id, channel_id, message_id, host_id, game, start_ts, going_json) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (guild.id, ch.id, sent.id, interaction.user.id, game.strip()[:50], dt.timestamp(), json.dumps(going)))
+    _db.commit()
+    mark_quest_done(guild.id, interaction.user.id, 3)
+    await interaction.followup.send(
+        f"✅ تم نشر ميعاد **{game}** في {ch.mention} ({C.discord_ts_full(dt)}) بدون أي منشن مزعج!",
+        ephemeral=True)
+
+
+@tasks.loop(seconds=45)
+async def session_scheduler_task():
+    """تذكير المسجلين قبل الميعاد بـ 10 دقايق في ثريد + فتح روم اللعبة تلقائيًا وقت الميعاد."""
+    if _bot is None or _db is None:
+        return
+    now = time.time()
+    rows = _db.execute(
+        "SELECT id, guild_id, channel_id, message_id, host_id, game, start_ts, reminded, opened, going_json, maybe_json "
+        "FROM scheduled_sessions WHERE opened=0 AND start_ts <= ?",
+        (now + 620,)).fetchall()
+    for sid, gid, cid, mid, host_id, game, start_ts, reminded, opened, gj, mj in rows:
+        guild = _bot.get_guild(gid)
+        if guild is None:
+            continue
+        ch = guild.get_channel(cid)
+        going = json.loads(gj or "[]")
+        maybe = json.loads(mj or "[]")
+        # 1) تذكير قبل 10 دقايق للمسجلين فقط داخل ثريد الرسالة
+        if not reminded and start_ts - now <= 600 and start_ts > now - 60:
+            _db.execute("UPDATE scheduled_sessions SET reminded=1 WHERE id=?", (sid,))
+            _db.commit()
+            if isinstance(ch, discord.TextChannel) and going:
+                try:
+                    msg = await ch.fetch_message(mid)
+                    th = msg.thread or await msg.create_thread(name=f"🕘 سهرة {game}"[:90])
+                    mentions = " ".join(f"<@{u}>" for u in going[:15])
+                    await th.send(
+                        f"⏰ **فاضل 10 دقايق على سهرة {game}!**\n{mentions}\nجهّزوا نفسكم — الروم هتتفتح أوتوماتيك وقت الميعاد!",
+                        allowed_mentions=discord.AllowedMentions(users=True))
+                except Exception:
+                    pass
+        # 2) فتح gameroom تلقائيًا وقت الميعاد
+        if start_ts <= now:
+            _db.execute("UPDATE scheduled_sessions SET opened=1 WHERE id=?", (sid,))
+            _db.commit()
+            host = guild.get_member(host_id)
+            vc = None
+            creator = _hooks.get("create_game_room")
+            if host and creator:
+                try:
+                    vc, _ = await creator(guild, host, game, "🎮", "squad", move_member=False)
+                except Exception:
+                    vc = None
+            if isinstance(ch, discord.TextChannel):
+                try:
+                    msg = await ch.fetch_message(mid)
+                    await msg.edit(
+                        embed=_session_embed(guild, host_id, game, start_ts, going, maybe, closed=True),
+                        view=None)
+                    th = msg.thread or await msg.create_thread(name=f"🕘 سهرة {game}"[:90])
+                    mentions = " ".join(f"<@{u}>" for u in going[:15])
+                    link = f"🔊 ادخلوا الآن: {vc.mention}" if vc else "🔊 ادخلوا `➕ ادخل للعب` الآن!"
+                    await th.send(
+                        f"🚀 **بدأت سهرة {game} الآن!**\n{mentions}\n{link}",
+                        allowed_mentions=discord.AllowedMentions(users=True))
+                except Exception:
+                    pass
+
+
+@session_scheduler_task.before_loop
+async def _wait_sess_sched():
+    await _bot.wait_until_ready()
+
+
+# ══════════════════════ 4) تحدي السكواد 🎲 + مين الجاسوس 🕵️ + ملخص السهرة GG ❤️ ══════════════════════
+class WildcardDoneView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ نفّذنا التحدي! (+25 XP)", style=discord.ButtonStyle.success, custom_id="wc_done")
+    async def done_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        st = _WILDCARD_VOTES.get(interaction.message.id)
+        if not st or st["done"]:
+            return await interaction.response.send_message("ℹ️ التحدي ده انتهى بالفعل.", ephemeral=True)
+        st["voters"].add(interaction.user.id)
+        vc = interaction.channel
+        need = 2
+        if isinstance(vc, discord.VoiceChannel):
+            humans = [m for m in vc.members if not m.bot]
+            need = max(1, (len(humans) + 1) // 2)
+        if len(st["voters"]) >= need:
+            st["done"] = True
+            add_xp = _hooks.get("db_add_xp")
+            if add_xp:
+                for uid in st["voters"]:
+                    add_xp(st["guild_id"], uid, 25)
+            await interaction.response.edit_message(
+                content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
+                view=None)
+        else:
+            await interaction.response.send_message(
+                f"✅ تم تسجيل تأكيدك (`{len(st['voters'])}/{need}`) — محتاجين تأكيد باقي السكواد!",
+                ephemeral=True)
+
+
+async def launch_squad_wildcard(interaction: discord.Interaction):
+    title, desc = random.choice(C.SQUAD_WILDCARDS)
+    e = discord.Embed(
+        description=(
+            f"## 🎲 تحدي السكواد العشوائي!\n"
+            f"{C.ansi_box(title, [desc], 'purple')}"
+            "-# ✦ بعد ما تنفّذوه اضغطوا «✅ نفّذنا التحدي!» عشان تاخدوا +25 XP"
+        ),
+        color=0x9B59B6)
+    await interaction.response.send_message(embed=e, view=WildcardDoneView())
+    try:
+        msg = await interaction.original_response()
+        _WILDCARD_VOTES[msg.id] = {
+            "voters": set(), "done": False, "title": title, "guild_id": interaction.guild_id
+        }
+    except Exception:
+        pass
+
+
+class SpyGameView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="👁️ اكشف دورك (سري)", style=discord.ButtonStyle.primary, custom_id="spy_reveal")
+    async def reveal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        st = _SPY_ROUNDS.get(interaction.message.id)
+        if not st:
+            return await interaction.response.send_message("ℹ️ الجولة دي انتهت.", ephemeral=True)
+        uid = interaction.user.id
+        if uid not in st["players"]:
+            return await interaction.response.send_message("❌ الجولة دي للاعبين اللي كانوا جوه الفويس وقت البدء.", ephemeral=True)
+        if uid == st["spy_id"]:
+            msg = (
+                "🕵️ **أنت الجاسوس! (You are the SPY)**\n"
+                f"📂 التلميح الوحيد (التصنيف): **`{st['cat']}`**\n"
+                "💡 اسمع أسئلة صحابك وحاول تستنتج الكلمة من غير ما يكشفوك!"
+            )
+        else:
+            msg = (
+                f"✅ **أنت من الإخوة (بريء)** — الكلمة السرية هي:\n"
+                f"# 🔑 `{st['word']}`\n"
+                f"-# التصنيف: {st['cat']} — اسأل أسئلة ذكية تكشف الجاسوس من غير ما تحرق الكلمة!"
+            )
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @discord.ui.button(label="🔓 إنهاء وكشف الجاسوس", style=discord.ButtonStyle.danger, custom_id="spy_end")
+    async def end_round(self, interaction: discord.Interaction, button: discord.ui.Button):
+        st = _SPY_ROUNDS.pop(interaction.message.id, None)
+        if not st:
+            return await interaction.response.send_message("ℹ️ الجولة انتهت بالفعل.", ephemeral=True)
+        await interaction.response.edit_message(
+            embed=discord.Embed(
+                description=(
+                    f"## 🕵️ انتهت جولة مين الجاسوس!\n"
+                    f"🎯 **الجاسوس كان:** <@{st['spy_id']}>\n"
+                    f"🔑 **الكلمة السرية:** **`{st['word']}`** (`{st['cat']}`)"
+                ),
+                color=0xE74C3C),
+            view=None)
+
+
+async def launch_spy_game(interaction: discord.Interaction, vc: discord.VoiceChannel):
+    humans = [m for m in vc.members if not m.bot]
+    if len(humans) < 3:
+        return await interaction.response.send_message(
+            "🕵️ لعبة **مين الجاسوس** محتاجة **3 لاعبين على الأقل** داخل الفويس!", ephemeral=True)
+    word, cat = random.choice(C.SPY_WORDS)
+    spy = random.choice(humans)
+    e = discord.Embed(
+        description=(
+            f"## 🕵️ بدأت لعبة: مين الجاسوس؟!\n"
+            f"{C.ansi_box('جولة سهرة سرية • Who is the Spy', [f'اللاعبين: {len(humans)}', f'التصنيف: {cat}', 'واحد بس منكم الجاسوس ومعندوش الكلمة!'], 'red')}\n"
+            "👇 كل لاعب يضغط **«👁️ اكشف دورك»** (هيظهرله في رسالة سرية له وحده!)"
+        ),
+        color=0xE74C3C)
+    await interaction.response.send_message(embed=e, view=SpyGameView())
+    try:
+        msg = await interaction.original_response()
+        _SPY_ROUNDS[msg.id] = {
+            "word": word, "cat": cat, "spy_id": spy.id,
+            "players": {m.id for m in humans},
+        }
+    except Exception:
+        pass
+
+
+class AfterActionGGView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="❤️ GG للسكواد!", style=discord.ButtonStyle.success, custom_id="aa_gg_btn")
+    async def gg_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        mid = interaction.message.id
+        clicked = _GG_CLICKED.setdefault(mid, set())
+        if interaction.user.id in clicked:
+            return await interaction.response.send_message("❤️ أنت قلت GG للسهرة دي بالفعل!", ephemeral=True)
+        clicked.add(interaction.user.id)
+        parts = _GG_PARTICIPANTS.get(mid) or []
+        for uid in parts:
+            if uid != interaction.user.id:
+                _ensure_cosmetics_row(interaction.guild_id, uid)
+                _db.execute(
+                    "UPDATE user_cosmetics SET gg_points = gg_points + 1 WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, uid))
+        _db.commit()
+        button.label = f"❤️ GG للسكواد! ({len(clicked)})"
+        await interaction.response.edit_message(view=self)
+
+
+async def send_after_action_card(guild: discord.Guild, room: dict, dur_min: int, participant_ids: list[int]):
+    """ملخص السهرة تلقائيًا في شات الألعاب لو السهرة استمرت ≥ 5 دقايق ومع شخصين فأكثر."""
+    if dur_min < 5 or len(participant_ids) < 2:
+        return
+    ch = _hooks["find_text_channel"](guild, C.GAM_CHAT)
+    if ch is None:
+        return
+    names = "، ".join(
+        (guild.get_member(u).display_name if guild.get_member(u) else f"#{u}")
+        for u in participant_ids[:8])
+    peak_n = room.get("peak", len(participant_ids))
+    e = discord.Embed(
+        description=(
+            f"### 📜 ملخص سهرة {room['emoji']} {room['game']}\n"
+            f"{C.ansi_box('After-Action Report', [f'المدة: {dur_min} دقيقة | الذروة: {peak_n} لاعبين', f'الإخوة: {names}'], 'gold')}"
+            "-# ✦ اضغط ❤️ GG تحت لإضافة نقطة GG لبروفايل إخوتك في السهرة"
+        ),
+        color=0xF1C40F, timestamp=discord.utils.utcnow())
+    try:
+        sent = await ch.send(embed=e, view=AfterActionGGView())
+        _GG_PARTICIPANTS[sent.id] = list(participant_ids)
+        _GG_CLICKED[sent.id] = set()
+    except Exception:
+        pass
+
+
+# ══════════════════════ 5) لحظة البث (Clip Vault 🎬) للستريمرز ══════════════════════
+async def handle_clip_mark(interaction: discord.Interaction):
+    guild = interaction.guild
+    ch = interaction.channel
+    if guild is None or ch is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    row = _db.execute(
+        "SELECT user_id, last_live_ts FROM streamers WHERE guild_id=? AND (chat_ch_id=? OR announce_ch_id=?)",
+        (guild.id, ch.id, ch.id)).fetchone()
+    if not row:
+        return await interaction.response.send_message("❌ الزر ده خاص بقنوات الستريمرز فقط.", ephemeral=True)
+    streamer_id, last_live_ts = row[0], float(row[1] or 0)
+    now = time.time()
+    cd_key = (guild.id, interaction.user.id)
+    if now - _CLIP_CD.get(cd_key, 0) < 30:
+        return await interaction.response.send_message("⏳ استنى 30 ثانية قبل تسجيل لحظة جديدة!", ephemeral=True)
+    _CLIP_CD[cd_key] = now
+    offset = int(now - last_live_ts) if (last_live_ts and now - last_live_ts < 8 * 3600) else 0
+    _db.execute(
+        "INSERT INTO clip_marks (guild_id, streamer_id, channel_id, user_id, offset_sec, created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (guild.id, streamer_id, ch.id, interaction.user.id, offset, now))
+    _db.commit()
+    if offset > 0:
+        h, rem = divmod(offset, 3600)
+        m, s = divmod(rem, 60)
+        ts_txt = f"`{h:02d}:{m:02d}:{s:02d}` من بداية البث"
+    else:
+        ts_txt = f"الساعة `{C.now_cairo().strftime('%H:%M:%S')}` بتوقيت مصر"
+    await interaction.response.send_message(
+        f"🎬 **تم حفظ اللحظة!** ({ts_txt})\nالستريمر هيشوف أكتر الدقائق اللي الجمهور ضغط فيها عشان المونتاج!",
+        ephemeral=True)
+
+
+async def handle_clip_summary(interaction: discord.Interaction):
+    guild = interaction.guild
+    ch = interaction.channel
+    if guild is None or ch is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    row = _db.execute(
+        "SELECT user_id FROM streamers WHERE guild_id=? AND (chat_ch_id=? OR announce_ch_id=?)",
+        (guild.id, ch.id, ch.id)).fetchone()
+    if not row:
+        return await interaction.response.send_message("❌ مش لاقي بيانات ستريمر للقناة دي.", ephemeral=True)
+    streamer_id = row[0]
+    if interaction.user.id != streamer_id and _hooks["staff_level"](interaction.user) < 3:
+        return await interaction.response.send_message("❌ قائمة لحظات المونتاج لصاحب القناة فقط.", ephemeral=True)
+    since = time.time() - 24 * 3600
+    rows = _db.execute(
+        "SELECT offset_sec, created_at FROM clip_marks WHERE guild_id=? AND streamer_id=? AND created_at >= ? "
+        "ORDER BY created_at DESC LIMIT 200",
+        (guild.id, streamer_id, since)).fetchall()
+    if not rows:
+        return await interaction.response.send_message(
+            "📭 مفيش لحظات مسجّلة في آخر 24 ساعة — خلّي جمهورك يضغط «🎬 لحظة» وقت البث!", ephemeral=True)
+    # تجميع الدقائق الساخنة (كل نافذة دقيقتين)
+    buckets: dict[str, int] = {}
+    for off, ts in rows:
+        if off > 0:
+            bm = (off // 120) * 2
+            lbl = f"الدقيقة {bm:02d}:00 – {bm + 2:02d}:00 من البث"
+        else:
+            dt = datetime.fromtimestamp(ts, tz=C.BOT_TZ)
+            lbl = f"الساعة {dt.strftime('%H:%M')} (مصر)"
+        buckets[lbl] = buckets.get(lbl, 0) + 1
+    top = sorted(buckets.items(), key=lambda x: x[1], reverse=True)[:8]
+    lines = [f"`{i}.` 🔥 **{lbl}** — `{cnt}` ضغطة جمهور" for i, (lbl, cnt) in enumerate(top, 1)]
+    e = discord.Embed(
+        title="🎬 أفضل لحظات البث للمونتاج (آخر 24 ساعة)",
+        description="\n".join(lines),
+        color=0xFF325F)
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+# ══════════════════════ 6) المهام اليومية (/quests) + الزينة وحرس الستريك (/cosmetics) ══════════════════════
+class QuestsClaimView(discord.ui.View):
+    def __init__(self, can_claim: bool):
+        super().__init__(timeout=180)
+        btn = discord.ui.Button(
+            label="🎁 استلم بونص المهام (+150 XP)" if can_claim else "🔒 أكمل المهام الـ 3 أولًا",
+            style=discord.ButtonStyle.success if can_claim else discord.ButtonStyle.secondary,
+            disabled=not can_claim)
+        btn.callback = self._claim
+        self.add_item(btn)
+
+    async def _claim(self, interaction: discord.Interaction):
+        day = _today_key()
+        row = _db.execute(
+            "SELECT q1_done, q2_done, q3_done, bonus_claimed FROM daily_quests "
+            "WHERE guild_id=? AND user_id=? AND day_key=?",
+            (interaction.guild_id, interaction.user.id, day)).fetchone()
+        if not row or not (row[0] and row[1] and row[2]):
+            return await interaction.response.send_message("❌ لسه ما كمّلتش الـ 3 مهام!", ephemeral=True)
+        if row[3]:
+            return await interaction.response.send_message("ℹ️ استلمت بونص النهارده بالفعل!", ephemeral=True)
+        _db.execute(
+            "UPDATE daily_quests SET bonus_claimed=1 WHERE guild_id=? AND user_id=? AND day_key=?",
+            (interaction.guild_id, interaction.user.id, day))
+        _db.commit()
+        _hooks["db_add_xp"](interaction.guild_id, interaction.user.id, 150)
+        await interaction.response.edit_message(
+            content="🎉 **مبروك!** أكملت مهامك الـ 3 واستلمت **+150 XP** بونص يومي!",
+            embed=None, view=None)
+
+
+async def _send_quests_response(interaction: discord.Interaction):
+    day = _today_key()
+    row = _db.execute(
+        "SELECT q1_done, q2_done, q3_done, bonus_claimed FROM daily_quests "
+        "WHERE guild_id=? AND user_id=? AND day_key=?",
+        (interaction.guild_id, interaction.user.id, day)).fetchone()
+    q1, q2, q3, claimed = row if row else (0, 0, 0, 0)
+    done_cnt = int(bool(q1)) + int(bool(q2)) + int(bool(q3))
+    e = discord.Embed(
+        description=(
+            f"## 📋 مهامك اليومية ({done_cnt}/3)\n"
+            f"{'✅' if q1 else '⬜'} **1. شارك في السيرفر:** اكتب رسالة أو اقتراح أو عرّف نفسك\n"
+            f"{'✅' if q2 else '⬜'} **2. سهرة مع الإخوة:** اقعد في أي فويس مع أخ ليك\n"
+            f"{'✅' if q3 else '⬜'} **3. روح الكلان:** اعمل `/salute` أو اضغط `✅ جاي` على ميعاد `/when`\n\n"
+            f"🎁 **مكافأة الإكمال:** **`+150 XP`**"
+            + (" (✅ تم الاستلام اليوم!)" if claimed else "")
+        ),
+        color=0x2ECC71 if done_cnt == 3 else 0x00D4FF)
+    await interaction.response.send_message(
+        embed=e, view=QuestsClaimView(done_cnt == 3 and not claimed), ephemeral=True)
+
+
+class CustomTitleModal(discord.ui.Modal, title="🏷️ لقبك الخاص على البروفايل"):
+    title_in = discord.ui.TextInput(
+        label="اكتب لقبك الجديد (حد 22 حرف)",
+        placeholder="مثال: أسطورة السكواد 🔥", max_length=22)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        gid, uid = interaction.guild_id, interaction.user.id
+        xp = _hooks["get_xp"](gid, uid)
+        if xp < C.CUSTOM_TITLE_PRICE:
+            return await interaction.response.send_message(
+                f"❌ رصيدك `{xp:,} XP` — اللقب الخاص تمنه **`{C.CUSTOM_TITLE_PRICE} XP`**.", ephemeral=True)
+        _hooks["db_add_xp"](gid, uid, -C.CUSTOM_TITLE_PRICE)
+        _ensure_cosmetics_row(gid, uid)
+        _db.execute("UPDATE user_cosmetics SET custom_title=? WHERE guild_id=? AND user_id=?",
+                    (self.title_in.value.strip(), gid, uid))
+        _db.commit()
+        await interaction.response.send_message(
+            f"✅ تم شراء وتفعيل لقبك الخاص: **`{self.title_in.value.strip()}`**! شوفه الآن بـ `/profile`.",
+            ephemeral=True)
+
+
+class CosmeticsView(discord.ui.View):
+    def __init__(self, owned: list[str], current_frame: str):
+        super().__init__(timeout=180)
+        opts = []
+        for key, (label, price, _) in C.PROFILE_FRAMES.items():
+            tag = "✅ مُفعّل" if key == current_frame else ("مملوك — اضغط للتفعيل" if key in owned else f"{price} XP")
+            opts.append(discord.SelectOption(label=label, value=key, description=tag))
+        sel = discord.ui.Select(placeholder="🎨 اشتري أو بدّل إطار كارت /profile", options=opts, row=0)
+        sel.callback = self._pick_frame
+        self.add_item(sel)
+
+    @discord.ui.button(label=f"🛡️ اشتري حرس الستريك ({C.STREAK_SHIELD_PRICE} XP)",
+                       style=discord.ButtonStyle.success, row=1)
+    async def buy_shield(self, interaction: discord.Interaction, button: discord.ui.Button):
+        gid, uid = interaction.guild_id, interaction.user.id
+        xp = _hooks["get_xp"](gid, uid)
+        if xp < C.STREAK_SHIELD_PRICE:
+            return await interaction.response.send_message(
+                f"❌ رصيدك `{xp:,} XP` — حرس الستريك تمنه **`{C.STREAK_SHIELD_PRICE} XP`**.", ephemeral=True)
+        _hooks["db_add_xp"](gid, uid, -C.STREAK_SHIELD_PRICE)
+        _ensure_cosmetics_row(gid, uid)
+        _db.execute("UPDATE user_cosmetics SET streak_shield = streak_shield + 1 WHERE guild_id=? AND user_id=?",
+                    (gid, uid))
+        _db.commit()
+        c = _ensure_cosmetics_row(gid, uid)
+        await interaction.response.send_message(
+            f"🛡️ **تم شراء حرس الستريك!** معاك دلوقتي **`{c['streak_shield']}`** درع — هيحمي ستريك `/daily` أوتوماتيك لو غبت يوم!",
+            ephemeral=True)
+
+    @discord.ui.button(label=f"🏷️ لقب مخصّص ({C.CUSTOM_TITLE_PRICE} XP)",
+                       style=discord.ButtonStyle.primary, row=1)
+    async def buy_title(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(CustomTitleModal())
+
+    async def _pick_frame(self, interaction: discord.Interaction):
+        gid, uid = interaction.guild_id, interaction.user.id
+        key = interaction.data["values"][0]
+        label, price, _ = C.PROFILE_FRAMES[key]
+        c = _ensure_cosmetics_row(gid, uid)
+        owned = list(c["owned_frames"])
+        if key not in owned:
+            xp = _hooks["get_xp"](gid, uid)
+            if xp < price:
+                return await interaction.response.send_message(
+                    f"❌ رصيدك `{xp:,} XP` — الإطار **{label}** تمنه **`{price} XP`**.", ephemeral=True)
+            _hooks["db_add_xp"](gid, uid, -price)
+            owned.append(key)
+        _db.execute(
+            "UPDATE user_cosmetics SET frame_style=?, owned_frames=? WHERE guild_id=? AND user_id=?",
+            (key, json.dumps(owned), gid, uid))
+        _db.commit()
+        await interaction.response.send_message(
+            f"🎨 تم تفعيل إطار **{label}** على كارتك! جرّب `/profile` دلوقتي وشوف الفخامة!", ephemeral=True)
+
+
+async def _send_cosmetics_response(interaction: discord.Interaction):
+    gid, uid = interaction.guild_id, interaction.user.id
+    xp = _hooks["get_xp"](gid, uid)
+    c = _ensure_cosmetics_row(gid, uid)
+    fr_lbl = C.PROFILE_FRAMES.get(c["frame_style"], C.PROFILE_FRAMES["gold"])[0]
+    shields = c["streak_shield"]
+    e = discord.Embed(
+        description=(
+            f"## 🛡️ متجر الزينة وحرس الستريك\n"
+            f"{C.ansi_box('رصيدك ومقتنياتك • Your Cosmetics', [f'رصيدك: {xp:,} XP', f'درع حرس الستريك: {shields}', f'الإطار الحالي: {fr_lbl}'], 'purple')}\n"
+            f"- **🛡️ حرس الستريك (`{C.STREAK_SHIELD_PRICE} XP`):** يحمي ستريك `/daily` تلقائيًا لو غبت يوم!\n"
+            f"- **🎨 إطارات `/profile` (`400–500 XP`):** نيون RGB، ناري، سماوي، بنفسجي ملكي.\n"
+            f"- **🏷️ لقب مخصّص (`{C.CUSTOM_TITLE_PRICE} XP`):** يظهر مباشرة على كارت بروفايلك!"
+        ),
+        color=0x9B59B6)
+    await interaction.response.send_message(
+        embed=e, view=CosmeticsView(c["owned_frames"], c["frame_style"]), ephemeral=True)
+
+
+# ══════════════════════ تسجيل كل الأوامر والـ Views على البوت ══════════════════════
+def register_features(bot, db, hooks: dict):
+    """يربط كل الأوامر السلاش والـ Context Menu والـ Persistent Views بـ bot.py."""
+    global _bot, _db
+    _bot = bot
+    _db = db
+    _hooks.update(hooks)
+    init_feature_tables(db)
+
+    @bot.tree.command(name="salute", description="🫡 تزكية شرف موثّقة لأخ لعبت معاه 15+ دقيقة فويس")
+    @app_commands.guild_only()
+    @app_commands.describe(member="الأخ اللي عايز تزكّيه")
+    async def salute_cmd(interaction: discord.Interaction, member: discord.Member):
+        if member.bot or member.id == interaction.user.id:
+            return await interaction.response.send_message("❌ مش ينفع تزكّي نفسك أو بوت!", ephemeral=True)
+        mins = shared_voice_minutes(interaction.guild_id, interaction.user.id, member.id)
+        if mins < 15:
+            return await interaction.response.send_message(
+                f"🛡️ **التزكية موثّقة لمنع الفارمنج:** لازم تكونوا قعدتوا في نفس الفويس سوا **15 دقيقة** على الأقل.\n"
+                f"⏱️ وقتكم المسجّل سوا حاليًا: **`{mins}` دقيقة** (فاضل `{15 - mins}` دقيقة).",
+                ephemeral=True)
+        now = time.time()
+        week_cnt = _db.execute(
+            "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND from_id=? AND created_at >= ?",
+            (interaction.guild_id, interaction.user.id, now - 7 * 86400)).fetchone()[0]
+        if week_cnt >= 3:
+            return await interaction.response.send_message("⏳ وصلت للحد الأسبوعي (3 تزكيات في الأسبوع).", ephemeral=True)
+        month_same = _db.execute(
+            "SELECT 1 FROM salutes WHERE guild_id=? AND from_id=? AND to_id=? AND created_at >= ?",
+            (interaction.guild_id, interaction.user.id, member.id, now - 30 * 86400)).fetchone()
+        if month_same:
+            return await interaction.response.send_message(
+                f"⏳ زكّيت **{member.display_name}** خلال آخر 30 يوم — تقدر تزكّي أخ تاني!", ephemeral=True)
+        await interaction.response.send_modal(SaluteReasonModal(member))
+
+    @bot.tree.command(name="squad", description="🧬 دفتر الدوو الذهبي: أقرب إخوة لعبت معاهم وثنائي السيرفر")
+    @app_commands.guild_only()
+    @app_commands.describe(member="(اختياري) شوف فريق عضو معيّن")
+    async def squad_cmd(interaction: discord.Interaction, member: discord.Member = None):
+        await _send_squad_response(interaction, member or interaction.user)
+
+    @bot.tree.command(name="when", description="🕘 اعمل ميعاد سهرة ألعاب بدون منشن — ويفتح الروم تلقائيًا وقت الميعاد")
+    @app_commands.guild_only()
+    @app_commands.describe(game="اسم اللعبة", time_cairo="الساعة بتوقيت مصر (مثل 10pm أو 22:30)")
+    async def when_cmd(interaction: discord.Interaction, game: str, time_cairo: str):
+        await _create_scheduled_session(interaction, game, time_cairo)
+
+    @bot.tree.command(name="quests", description="📋 مهامك اليومية الـ 3 وبونص +150 XP")
+    @app_commands.guild_only()
+    async def quests_cmd(interaction: discord.Interaction):
+        await _send_quests_response(interaction)
+
+    @bot.tree.command(name="cosmetics", description="🛡️ متجر الزينة: حرس الستريك وإطارات RGB وألقاب البروفايل")
+    @app_commands.guild_only()
+    async def cosmetics_cmd(interaction: discord.Interaction):
+        await _send_cosmetics_response(interaction)
+
+    @bot.tree.command(name="gift", description="🎁 إهداء نقاط XP لأخ في السيرفر (بضريبة 5% لحماية الاقتصاد)")
+    @app_commands.guild_only()
+    @app_commands.describe(member="الأخ المستلم", amount="الكمية (من 50 إلى 2000)")
+    async def gift_cmd(interaction: discord.Interaction, member: discord.Member, amount: int):
+        if member.bot or member.id == interaction.user.id:
+            return await interaction.response.send_message("❌ اختار عضو حقيقي غيرك!", ephemeral=True)
+        if amount < 50 or amount > C.GIFT_DAILY_LIMIT:
+            return await interaction.response.send_message(
+                f"❌ الكمية لازم تكون بين `50` و `{C.GIFT_DAILY_LIMIT}` XP.", ephemeral=True)
+        gid, uid = interaction.guild_id, interaction.user.id
+        day = _today_key()
+        sent_today = _GIFT_DAILY.get((gid, uid, day), 0)
+        if sent_today + amount > C.GIFT_DAILY_LIMIT:
+            return await interaction.response.send_message(
+                f"⏳ الحد اليومي للإهداء `{C.GIFT_DAILY_LIMIT} XP` — فاضلك اليوم `{C.GIFT_DAILY_LIMIT - sent_today} XP`.",
+                ephemeral=True)
+        bal = _hooks["get_xp"](gid, uid)
+        if bal < amount:
+            return await interaction.response.send_message(
+                f"❌ رصيدك الحالي `{bal:,} XP` أقل من المبلغ المطلوب.", ephemeral=True)
+        tax = max(1, int(round(amount * C.GIFT_TAX_RATE)))
+        net = amount - tax
+        _hooks["db_add_xp"](gid, uid, -amount)
+        _hooks["db_add_xp"](gid, member.id, net)
+        _GIFT_DAILY[(gid, uid, day)] = sent_today + amount
+        e = discord.Embed(
+            description=(
+                f"🎁 **{interaction.user.display_name}** أهدى **`{net:,} XP`** إلى **{member.display_name}**!\n"
+                f"-# 🔥 ضريبة حماية الاقتصاد (5%): `{tax:,} XP` تم حرقها تلقائيًا"
+            ),
+            color=0x2ECC71)
+        await interaction.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+
+    @bot.tree.command(name="whenis", description="⏰ حوّل أي وقت بتوقيت مصر لتوقيت ديسكورد يظهر لكل عضو بتوقيت بلده")
+    @app_commands.describe(time_cairo="الوقت بتوقيت مصر (مثال: 9pm أو 21:30)")
+    async def whenis_cmd(interaction: discord.Interaction, time_cairo: str):
+        dt = _parse_time_cairo(time_cairo)
+        if dt is None:
+            return await interaction.response.send_message(
+                "❌ صيغة غير مفهومة — اكتب مثلًا: `9pm` أو `21:30` أو `2026-12-05 21:00`.", ephemeral=True)
+        ts = int(dt.timestamp())
+        await interaction.response.send_message(
+            f"⏰ **التوقيت بتوقيتك المحلي:** <t:{ts}:F> (<t:{ts}:R>)\n"
+            f"📋 **انسخ الكود ده لأي رسالة:** ``<t:{ts}:F> (<t:{ts}:R>)``",
+            ephemeral=True)
+
+    @bot.tree.context_menu(name="🔖 احفظ في الخاص")
+    async def bookmark_ctx(interaction: discord.Interaction, message: discord.Message):
+        e = discord.Embed(
+            title=f"🔖 رسالة محفوظة من {interaction.guild.name if interaction.guild else 'السيرفر'}",
+            description=(message.content or "*رسالة تحتوي على مرفق/إيمبد*")[:3500],
+            color=0x00D4FF, timestamp=message.created_at)
+        e.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+        e.add_field(name="🔗 رابط الرسالة الأصلية", value=f"[اضغط للانتقال للرسالة]({message.jump_url})", inline=False)
+        try:
+            await interaction.user.send(embed=e)
+            await interaction.response.send_message("✅ بعتلك نسخة من الرسالة في الخاص (DM)!", ephemeral=True)
+        except Exception:
+            await interaction.response.send_message("❌ مقدرتش أبعتلك رسالة خاصة — افتح الـ DM من إعدادات السيرفر.", ephemeral=True)
+
+
+def register_persistent_views(bot):
+    """تسجيل كل الـ Persistent Views الخاصة بـ features.py داخل setup_hook."""
+    for kind in _STICKY_DEFS:
+        bot.add_view(StickyGuideView(kind))
+    bot.add_view(SessionRSVPView())
+    bot.add_view(WildcardDoneView())
+    bot.add_view(SpyGameView())
+    bot.add_view(AfterActionGGView())
+    if not session_scheduler_task.is_running():
+        session_scheduler_task.start()

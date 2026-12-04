@@ -33,6 +33,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import features as F
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
 _db = sqlite3.connect(C.DB_FILE, timeout=15.0, check_same_thread=False)
@@ -1193,6 +1194,18 @@ class StreamerLiveButtonView(_SafeView):
                 "❌ الزر ده لصاحب قسم الستريمر فقط.", ephemeral=True)
         await interaction.response.send_modal(StreamerLiveModal())
 
+    @discord.ui.button(label="🎬 لحظة",
+                       style=discord.ButtonStyle.primary,
+                       custom_id="streamer_clip_mark_btn")
+    async def clip_mark(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await F.handle_clip_mark(interaction)
+
+    @discord.ui.button(label="📋 لحظات البث",
+                       style=discord.ButtonStyle.secondary,
+                       custom_id="streamer_clip_list_btn")
+    async def clip_list(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await F.handle_clip_summary(interaction)
+
 
 class StreamerTicketCloseView(TicketCloseView):
     """تذكرة ستريمر: زر إغلاق + زر قبول وإنشاء القسم."""
@@ -1807,6 +1820,7 @@ class SamBot(commands.Bot):
         self.add_view(GameRoomPanelView())
         self.add_view(GameKnockApproveView())
         self.add_view(AdminRoomManagerView())
+        F.register_persistent_views(self)
         # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
             gobj = discord.Object(id=C.GUILD_ID)
@@ -3684,6 +3698,10 @@ async def run_setup(guild: discord.Guild, progress=None):
             await upsert_panel(guild, welcome_ch, "welcome_card",
                                await _panel_sender(welcome_ch, w_embed, None,
                                                    image_name="welcome"))
+    except Exception:
+        pass
+    try:
+        await F.deploy_all_sticky_guides(guild)
     except Exception:
         pass
 
@@ -5988,6 +6006,7 @@ async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ث�
     _GR_DELETING.add(cid)
     try:
         guild = bot.get_guild(room["guild_id"])
+        participants = list(dict.fromkeys([room["owner_id"]] + list(_GR_JOIN_ORDER.get(cid, []))))
         _gr_delete_db(cid)
         _GR_JOIN_ORDER.pop(cid, None)
         _GR_RENAME_TS.pop(cid, None)
@@ -6011,6 +6030,10 @@ async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ث�
             except Exception:
                 pass
         dur = max(int((time.time() - room["created_at"]) / 60), 1)
+        try:
+            await F.send_after_action_card(guild, room, dur, participants)
+        except Exception:
+            pass
         await _send_server_log(
             guild, "🧹 إغلاق روم لعبة ذكية | Game Room Closed",
             f"**{room['emoji']} {room['game']}** ({room['mode']}) — "
@@ -6781,6 +6804,8 @@ class GameRoomPanelView(_SafeView):
             discord.SelectOption(label="حظر عضو من الروم | Block", value="block", emoji="🚫"),
             discord.SelectOption(label="تسليم الملكية | Transfer Owner", value="transfer", emoji="👑"),
             discord.SelectOption(label="إطلاق نشاط جماعي | Voice Activity", value="activity", emoji="🎬"),
+            discord.SelectOption(label="تحدي السكواد العشوائي | Squad Wildcard", value="wildcard", emoji="🎲"),
+            discord.SelectOption(label="لعبة مين الجاسوس | Who's the Spy", value="spy", emoji="🕵️"),
         ])
     async def more_menu(self, interaction: discord.Interaction, select: discord.ui.Select):
         vc, room = await self._check_owner(interaction)
@@ -6824,6 +6849,10 @@ class GameRoomPanelView(_SafeView):
             return await interaction.response.send_message(
                 "🎬 اختار نشاط جماعي يشتغل فورًا داخل الفويس:",
                 view=GameActivitySelectView(vc.id), ephemeral=True)
+        if choice == "wildcard":
+            return await F.launch_squad_wildcard(interaction)
+        if choice == "spy":
+            return await F.launch_spy_game(interaction, vc)
 
 
 class GameModeSwitchView(_SafeView):
@@ -7387,6 +7416,10 @@ async def voice_xp_task():
                         eligible.append(m)
                     if len(eligible) < 2:
                         continue
+                    try:
+                        F.record_voice_pairs(guild.id, [m.id for m in eligible])
+                    except Exception:
+                        pass
                     for m in eligible:
                         key = (guild.id, m.id)
                         if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
@@ -7450,6 +7483,7 @@ async def daily_cmd(interaction: discord.Interaction):
     now = C.now_cairo()
     today = now.strftime("%Y-%m-%d")
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    two_days_ago = (now - timedelta(days=2)).strftime("%Y-%m-%d")
     next_mid = datetime.combine(now.date() + timedelta(days=1),
                                 datetime.min.time(),
                                 tzinfo=C.BOT_TZ)
@@ -7464,7 +7498,14 @@ async def daily_cmd(interaction: discord.Interaction):
                          "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
             color=0xF1C40F)
         return await interaction.response.send_message(embed=e, ephemeral=True)
-    streak = (row[1] + 1) if (row and row[0] == yesterday) else 1
+    shield_used = False
+    if row and row[0] == yesterday:
+        streak = row[1] + 1
+    elif row and row[0] == two_days_ago and row[1] > 0 and F.consume_streak_shield(interaction.guild.id, interaction.user.id):
+        streak = row[1] + 1
+        shield_used = True
+    else:
+        streak = 1
     xp = min(C.DAILY_BASE_XP + (streak - 1) * C.DAILY_STEP_XP, C.DAILY_MAX_XP)
     old, new = db_add_xp(interaction.guild.id, interaction.user.id, xp)
     _db.execute(
@@ -7475,7 +7516,9 @@ async def daily_cmd(interaction: discord.Interaction):
          (row[2] if row else 0) + xp))
     _db.commit()
     await grant_level_roles(interaction.user, level_of(new))
-    keep = f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"
+    keep = ("🛡️ **حرس الستريك أنقذ ستريكك تلقائيًا!** استمر!"
+            if shield_used else
+            (f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"))
     e = discord.Embed(
         title=f"🎁 المكافأة اليومية — يوم {streak} متواصل!",
         description=(
@@ -7933,6 +7976,7 @@ class AdminRoomManagerView(_SafeView):
 @bot.tree.command(name="managerooms",
                   description="🛠️ لوحة الإدارة لإنشاء أو تعديل أو تنسيق رومات السيرفر")
 @app_commands.guild_only()
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def manage_rooms_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
@@ -8081,24 +8125,33 @@ def _rank_font(size: int, bold: bool = False):
 
 def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
                            xp: int, level: int, rank_num: int,
-                           need: int, prev: int):
-    """رسم كارت الخبرة بـ Pillow داخل thread منفصل لعدم تجميد event loop."""
+                           need: int, prev: int, extras: dict | None = None):
+    """رسم كارت الخبرة بـ Pillow مع إطار الزينة (بما فيه RGB) وشارات الخدمة والشرف."""
+    import colorsys
     from PIL import Image, ImageDraw
-    W, H = 800, 260
-    img = Image.new("RGB", (W, H), (16, 16, 32))
+    ex = extras or {}
+    frame_key = ex.get("frame_style", "gold")
+    accent = C.PROFILE_FRAMES.get(frame_key, C.PROFILE_FRAMES["gold"])[2]
+    honor = int(ex.get("honor", 0))
+    gg = int(ex.get("gg_points", 0))
+    bars = int(ex.get("service_bars", 0))
+    W, H = 800, 270
+    img = Image.new("RGB", (W, H), (14, 15, 28))
     d = ImageDraw.Draw(img)
-    # خلفية متدرجة (كحلي → بنفسجي غامق)
     for y in range(H):
         t = y / H
         d.line([(0, y), (W, y)],
-               fill=(int(16 + 26 * t), int(16 + 10 * t), int(32 + 66 * t)))
-    # نجوم زخرفية خفيفة
-    for sx, sy in ((620, 40), (700, 90), (750, 45), (660, 130)):
-        d.ellipse([sx, sy, sx + 4, sy + 4], fill=(241, 196, 15, 90))
-    # إطار ذهبي
-    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24,
-                        outline=(241, 196, 15), width=3)
-    # الأفاتار بحلقة ذهبية
+               fill=(int(14 + accent[0] * 0.12 * t),
+                     int(15 + accent[1] * 0.10 * t),
+                     int(28 + accent[2] * 0.18 * t)))
+    # شريط RGB علوي وسفلي لو الإطار نيون RGB، أو إطار ملوّن حسب اختيار العضو
+    if frame_key == "rgb":
+        for x in range(10, W - 10, 4):
+            r, g, b = colorsys.hsv_to_rgb(x / W, 0.88, 1.0)
+            col = (int(r * 255), int(g * 255), int(b * 255))
+            d.rectangle([x, 4, x + 4, 10], fill=col)
+            d.rectangle([x, H - 10, x + 4, H - 4], fill=col)
+    d.rounded_rectangle([6, 6, W - 6, H - 6], radius=24, outline=accent, width=3)
     pasted = False
     if av_bytes:
         try:
@@ -8111,35 +8164,35 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
             pass
     if not pasted:
         d.ellipse([36, 55, 186, 205], fill=(52, 52, 84))
-    d.ellipse([30, 49, 192, 211], outline=(241, 196, 15), width=5)
-    # النصوص
-    f_name = _rank_font(40, True)
-    f_sub = _rank_font(26, True)
-    f_small = _rank_font(21)
-    d.text((222, 42), display_name[:26], font=f_name,
-           fill=(255, 255, 255))
-    d.text((222, 100), f"المستوى {level} | Level {level}", font=f_sub,
-           fill=(241, 196, 15))
-    d.text((222, 140), f"الترتيب #{rank_num} | Rank #{rank_num}", font=f_sub,
-           fill=(120, 200, 255))
-    # شريط الخبرة
+    d.ellipse([30, 49, 192, 211], outline=accent, width=5)
+    # شرائط الخدمة تحت الأفاتار (شريط ذهبي لكل 3 شهور في السيرفر)
+    if bars > 0:
+        bx_start = 42
+        for bi in range(min(bars, 8)):
+            d.rounded_rectangle([bx_start + bi * 18, 224, bx_start + bi * 18 + 12, 236],
+                                radius=3, fill=accent)
+    f_name = _rank_font(38, True)
+    f_sub = _rank_font(24, True)
+    f_small = _rank_font(20)
+    d.text((222, 34), display_name[:26], font=f_name, fill=(255, 255, 255))
+    d.text((222, 92), f"Level {level}  |  Rank #{rank_num}", font=f_sub, fill=accent)
+    d.text((222, 130), f"Honor: {honor}   |   GG: {gg}   |   Service: {bars * 3}m+",
+           font=f_small, fill=(180, 220, 255))
     progress = max(0.0, min(1.0, (xp - prev) / max(need - prev, 1)))
-    bx0, by0, bx1, by1 = 222, 188, 762, 218
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=15, fill=(38, 38, 62))
+    bx0, by0, bx1, by1 = 222, 178, 762, 208
+    d.rounded_rectangle([bx0, by0, bx1, by1], radius=15, fill=(34, 36, 58))
     fillw = int((bx1 - bx0 - 8) * progress)
     if fillw > 14:
         d.rounded_rectangle([bx0 + 4, by0 + 4, bx0 + 4 + fillw, by1 - 4],
-                            radius=11, fill=(46, 204, 113))
-    d.text((222, 226), f"XP {xp:,} / {need:,}", font=f_small,
-           fill=(205, 205, 220))
-    d.text((770, 226), C.SERVER_NAME_PLAIN, font=f_small, fill=(130, 130, 165),
-           anchor="rm")
+                            radius=11, fill=accent)
+    d.text((222, 222), f"XP {xp:,} / {need:,}", font=f_small, fill=(215, 218, 235))
+    d.text((765, 222), C.SERVER_NAME_PLAIN, font=f_small, fill=(140, 145, 180), anchor="rm")
     return img
 
 
 async def make_rank_card(member: discord.Member, xp: int, level: int,
-                         rank_num: int, need: int, prev: int):
-    """كارت خبرة صورة — عربي/إنجليزي بخط Tajawal + أفاتار مقصوص دائريًا (بدون حظر event loop)."""
+                         rank_num: int, need: int, prev: int, extras: dict | None = None):
+    """كارت خبرة صورة — مع إطار الزينة وشارات الخدمة والشرف (بدون حظر event loop)."""
     av_bytes = None
     try:
         av_bytes = await member.display_avatar.with_size(256).read()
@@ -8147,13 +8200,14 @@ async def make_rank_card(member: discord.Member, xp: int, level: int,
         av_bytes = None
     return await asyncio.to_thread(
         _render_rank_card_sync, member.display_name, av_bytes,
-        xp, level, rank_num, need, prev)
+        xp, level, rank_num, need, prev, extras)
 
 
 # ══════════════════════ الأوامر السلاش ══════════════════════
 # (تُسجَّل في setup_hook)
 
 @bot.tree.command(name="setup", description="بناء السيرفر بالكامل: الرتب والرومات والألواح")
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def setup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -8350,12 +8404,32 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 stats["panels_refreshed"] += 1
             except Exception:
                 pass
+    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF الفخمة الجديدة + نشر شريط الدليل الذكي الثابت بكل روم
+    for ch_name, key, emb_fn, vw_fn, img_nm in (
+        (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
+        (C.CH_VERIFY, "verify", C.verify_embed, GateView, "verify"),
+        (C.CH_TICKETS, "tickets", C.ticket_panel_embed, TicketPanelView, "tickets"),
+        (C.CH_SHOP, "shop", C.shop_panel_embed, ShopPanelView, "shop"),
+    ):
+        tch = find_text_channel(guild, ch_name)
+        if tch is not None:
+            try:
+                await upsert_panel(guild, tch, key,
+                                   await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm))
+                stats["panels_refreshed"] += 1
+            except Exception:
+                pass
+    try:
+        stats["stickies"] = await F.deploy_all_sticky_guides(guild)
+    except Exception:
+        stats["stickies"] = 0
     return stats, errors
 
 
 @bot.tree.command(name="update",
                   description="تحديث السيرفر الحالي فورًا بدون مسح (أسماء الرتب + ترتيب البثوث والقنوات + البوتات)")
 @app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def update_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
@@ -8370,7 +8444,8 @@ async def update_cmd(interaction: discord.Interaction):
         f"📂 أقسام اتعاد ترتيبها (البثوث في القمة): **{st['cats_ordered']}**\n"
         f"💬 قنوات اتظبط ترتيبها/نقلها: **{st['channels_ordered']}**\n"
         f"🧹 بقايا بطولات قديمة اتمسحت: **{st['cleaned_legacy']}**\n"
-        f"🖼️ لوحات اتحدّثت في مكانها: **{st['panels_refreshed']}**"
+        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}**\n"
+        f"📌 أشرطة دليل ذكي ثابتة (Sticky Guides): **{st.get('stickies', 0)}**"
     )
     if errors:
         msg += "\n⚠️ ملاحظات: " + " | ".join(errors[:5])
@@ -8382,7 +8457,7 @@ _RESTART_AFTER_CLOSE = False
 _UPDATER_LOCK = asyncio.Lock()
 _LAST_UPDATE_ETAG = None
 _UPDATER_STATE_FILE = ".last_commit_sha"
-_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "requirements.txt"}
+_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "features.py", "requirements.txt"}
 
 
 def _git_blob_sha1(data: bytes) -> str:
@@ -8574,6 +8649,7 @@ async def _wait_auto_update():
 @bot.tree.command(name="selfupdate",
                   description="فحص وتحديث البوت تلقائيًا من مستودع GitHub فورًا (للمالك فقط)")
 @app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
 @need_level(5)
 async def selfupdate_cmd(interaction: discord.Interaction):
     if not C.AUTO_UPDATE_TOKEN:
@@ -8590,6 +8666,7 @@ async def selfupdate_cmd(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def fixperms_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -8606,6 +8683,7 @@ async def fixperms_cmd(interaction: discord.Interaction):
     app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
     app_commands.Choice(name="🔓 إنهاء الطوارئ | Release", value="off"),
 ])
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def raidmode_cmd(interaction: discord.Interaction,
                        mode: app_commands.Choice[str]):
@@ -8626,6 +8704,7 @@ async def raidmode_cmd(interaction: discord.Interaction,
 @app_commands.describe(
     text="نص الإعلان",
     event_time="وقت الإيفنت بصيغة 2026-12-05 21:00 (بتوقيت مصر — يظهر لكل عضو بتوقيت بلده)")
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def announce_cmd(interaction: discord.Interaction, text: str,
                        event_time: str = None):
@@ -8694,6 +8773,7 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
 
 
 @bot.tree.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
+@app_commands.default_permissions(administrator=True)
 @need_level(5)
 async def wipe_cmd(interaction: discord.Interaction):
     v = WipeConfirmView(interaction.user.id)
@@ -8903,6 +8983,7 @@ class WipeConfirmView(_SafeView):
 # ── الإشراف ──
 @bot.tree.command(name="warn", description="إنذار لعضو")
 @app_commands.describe(member="العضو", reason="السبب")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
                    reason: str = "بدون سبب"):
@@ -8930,6 +9011,7 @@ async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="warnings", description="عرض إنذارات عضو")
 @app_commands.describe(member="العضو")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def warnings_cmd(interaction: discord.Interaction, member: discord.Member):
     rows = _db.execute("SELECT id, reason, by_id FROM warnings WHERE guild_id=? "
@@ -8946,6 +9028,7 @@ async def warnings_cmd(interaction: discord.Interaction, member: discord.Member)
 
 @bot.tree.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")
 @app_commands.describe(member="العضو", warn_id="رقم الإنذار (اتركه فارغًا لحذف الكل)")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
                         warn_id: int = 0):
@@ -8967,6 +9050,7 @@ async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member
 
 @bot.tree.command(name="mute", description="كتم عضو مؤقت")
 @app_commands.describe(member="العضو", minutes="بالدقايق (1-40320)", reason="السبب")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
                    minutes: app_commands.Range[int, 1, 40320] = 10,
@@ -8991,6 +9075,7 @@ async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="unmute", description="فك الكتم")
 @app_commands.describe(member="العضو")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
     try:
@@ -9005,6 +9090,7 @@ async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
 
 @bot.tree.command(name="kick", description="طرد عضو")
 @app_commands.describe(member="العضو", reason="السبب")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
                    reason: str = "بدون سبب"):
@@ -9027,6 +9113,7 @@ async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="ban", description="حظر نهائي")
 @app_commands.describe(member="العضو", reason="السبب")
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
                   reason: str = "بدون سبب"):
@@ -9049,6 +9136,7 @@ async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="clear", description="مسح رسايل")
 @app_commands.describe(count="العدد (1-100)")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def clear_cmd(interaction: discord.Interaction,
                     count: app_commands.Range[int, 1, 100] = 10):
@@ -9061,6 +9149,7 @@ async def clear_cmd(interaction: discord.Interaction,
 
 @bot.tree.command(name="lock", description="قفل الروم الحالي")
 @app_commands.guild_only()
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def lock_cmd(interaction: discord.Interaction):
     ch = interaction.channel
@@ -9085,6 +9174,7 @@ async def lock_cmd(interaction: discord.Interaction):
 
 @bot.tree.command(name="unlock", description="فتح الروم الحالي")
 @app_commands.guild_only()
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def unlock_cmd(interaction: discord.Interaction):
     ch = interaction.channel
@@ -9118,6 +9208,7 @@ async def unlock_cmd(interaction: discord.Interaction):
 @bot.tree.command(name="slowmode", description="تحديد السلو مود")
 @app_commands.guild_only()
 @app_commands.describe(seconds="الثواني (0-21600)")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def slowmode_cmd(interaction: discord.Interaction,
                        seconds: app_commands.Range[int, 0, 21600] = 0):
@@ -9141,6 +9232,7 @@ GRANTABLE = [C.CLAN_ROLE, C.VIP_ROLE, C.STREAMER_ROLE, C.PRINCESS_ROLE,
 @bot.tree.command(name="giverank", description="منح رتبة مميزة")
 @app_commands.describe(member="العضو", rank="الرتبة")
 @app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
                        rank: app_commands.Choice[str]):
@@ -9175,6 +9267,7 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
 @bot.tree.command(name="takerank", description="سحب رتبة مميزة")
 @app_commands.describe(member="العضو", rank="الرتبة")
 @app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
                        rank: app_commands.Choice[str]):
@@ -9208,11 +9301,13 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
 
 # ── الستريمرز ──
 streamer_cmd = app_commands.Group(
-    name="streamer", description="إدارة الستريمرز وأقسامهم")
+    name="streamer",
+    default_permissions=discord.Permissions(manage_channels=True), description="إدارة الستريمرز وأقسامهم")
 
 
 @streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات)")
 @app_commands.describe(member="الستريمر")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -9222,6 +9317,7 @@ async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Mem
 
 @streamer_cmd.command(name="remove", description="حذف قسم ستريمر بالكامل")
 @app_commands.describe(member="الستريمر")
+@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -9462,19 +9558,24 @@ async def profile_cmd(interaction: discord.Interaction):
                            (gid, xp)).fetchone()[0] + 1
     warns = _db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
                         (gid, uid)).fetchone()[0]
-    e = discord.Embed(title=f"📈 بروفايل {interaction.user.display_name}",
-                      color=0x2ECC71, timestamp=discord.utils.utcnow())
+    ex = F.get_user_profile_extras(gid, uid, interaction.user if isinstance(interaction.user, discord.Member) else None)
+    ttl_line = f"🏷️ **اللقب:** {ex['title']}\n" if ex["title"] else ""
+    bars_txt = ("🎖️ " + "▰" * ex["service_bars"]) if ex["service_bars"] > 0 else "🌱 عضو جديد"
+    e = discord.Embed(
+        title=f"📈 بروفايل {interaction.user.display_name}",
+        description=f"{ttl_line}-# شرائط الخدمة: {bars_txt} • درع الستريك: 🛡️ `{ex['streak_shield']}`",
+        color=0x2ECC71, timestamp=discord.utils.utcnow())
     e.set_thumbnail(url=interaction.user.display_avatar.url)
     e.add_field(name="🌟 المستوى | Level", value=f"**{lvl}**", inline=True)
     e.add_field(name="✨ الخبرة | XP", value=f"**{xp:,}**", inline=True)
     e.add_field(name="🏁 الترتيب | Rank", value=f"**#{rank_num}**", inline=True)
-    e.add_field(name="➡️ المتبقي للمستوى التالي",
-                value=f"**{max(need - xp, 0):,}** XP", inline=True)
+    e.add_field(name="🫡 الشرف | Honor", value=f"**{ex['honor']}**", inline=True)
+    e.add_field(name="❤️ GG | سهرات", value=f"**{ex['gg_points']}**", inline=True)
     e.add_field(name="⚠️ الإنذارات | Warnings", value=str(warns), inline=True)
-    e.set_footer(text="كمّل تتكلم وتلعب مع أصحابك — الترقية جاية | Keep chatting & playing")
+    e.set_footer(text="كمّل تتكلم وتلعب مع الإخوة • /cosmetics لتخصيص إطارك ولقبك")
     try:
         card = await make_rank_card(interaction.user, xp, lvl, rank_num,
-                                    need, prev)
+                                    need, prev, extras=ex)
 
         def _encode_png(im):
             b = io.BytesIO()
@@ -9980,6 +10081,7 @@ async def _before_stream_watch():
 
 @bot.tree.command(name="backup", description="نسخة احتياطية يدوية من قاعدة البيانات")
 @app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
 @need_level(4)
 async def backup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -10469,8 +10571,14 @@ async def on_message(message: discord.Message):
         return
     # 8) روم كسر الجليد — مكافأة أول تعريف (مرة واحدة)
     await handle_intro_xp(message, member)
-    # 9) خبرة الشات
+    # 9) خبرة الشات + مهمة اليوم + تحديث شريط الدليل الذكي الثابت أسفل الروم
     await give_chat_xp(message, member)
+    try:
+        F.mark_quest_done(message.guild.id, member.id, 1)
+        if isinstance(message.channel, discord.TextChannel):
+            F.schedule_sticky_refresh(message.channel)
+    except Exception:
+        pass
 
 
 @bot.event
@@ -10728,6 +10836,22 @@ async def on_ready():
     await bot.change_presence(
         activity=discord.Activity(type=discord.ActivityType.watching,
                                   name=f"/help — {C.SERVER_NAME}"))
+
+
+def _get_xp_sync(guild_id: int, user_id: int) -> int:
+    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()
+    return int(row[0]) if row else 0
+
+
+# تسجيل أوامر وميزات features.py على نفس شجرة الأوامر وقاعدة البيانات
+F.register_features(bot, _db, {
+    "db_add_xp": db_add_xp,
+    "get_xp": _get_xp_sync,
+    "staff_level": staff_level,
+    "find_text_channel": find_text_channel,
+    "SuggestionView": SuggestionView,
+    "create_game_room": create_game_room,
+})
 
 
 def start_bot():
