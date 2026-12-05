@@ -126,6 +126,21 @@ _db.execute("""CREATE TABLE IF NOT EXISTS invite_cache (
 _db.execute("""CREATE TABLE IF NOT EXISTS invite_stats (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, uses INTEGER DEFAULT 0,
     PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS personal_invites (
+    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+    code TEXT NOT NULL, message_id INTEGER NOT NULL DEFAULT 0,
+    channel_id INTEGER NOT NULL DEFAULT 0, tier TEXT NOT NULL DEFAULT 'member',
+    total_joins INTEGER NOT NULL DEFAULT 0, real_joins INTEGER NOT NULL DEFAULT 0,
+    left_joins INTEGER NOT NULL DEFAULT 0, fake_joins INTEGER NOT NULL DEFAULT 0,
+    milestone_awarded INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS invite_members (
+    guild_id INTEGER NOT NULL, member_id INTEGER NOT NULL,
+    inviter_id INTEGER NOT NULL, code TEXT NOT NULL DEFAULT '',
+    joined_at REAL NOT NULL DEFAULT 0,
+    is_left INTEGER NOT NULL DEFAULT 0, is_fake INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, member_id))""")
 _db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
     xp INTEGER NOT NULL DEFAULT 0,
@@ -2244,6 +2259,7 @@ class SamBot(commands.Bot):
         self.add_view(MemberQuickGuideView())
         self.add_view(LevelUpQuickView())
         self.add_view(StaffOpsGuideView())
+        self.add_view(InviteHubView())
         F.register_persistent_views(self)
         # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
@@ -4059,15 +4075,17 @@ async def run_setup(guild: discord.Guild, progress=None):
         stream_chs.append(sc)
     await _order_channels(stream_chs)
 
-    # ── 6) الساحة العامة (الشات العام ← روم الأوامر ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
+    # ── 6) الساحة العامة (الشات العام ← روم الأوامر ← بوابة الدعوات ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
     gen = cats[C.CAT_GENERAL]
     ch_chat = await ensure_text(guild, gen, C.CH_CHAT, errors)
     ch_cmds = await ensure_text(guild, gen, C.CH_COMMANDS, errors)
+    ch_inv = await ensure_text(guild, gen, C.CH_INVITES, errors,
+                               overwrites={**verified_ows(guild, send=False), **psows})
     ch_intro = await ensure_text(guild, gen, C.CH_INTRO, errors)
     ch_media = await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
     ch_sugg = await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
     ch_clan = await ensure_text(guild, gen, C.CH_CLAN_CHAT, errors, overwrites=clan_chat_ows(guild))
-    await _order_channels([ch_chat, ch_cmds, ch_intro, ch_media, ch_sugg, ch_clan])
+    await _order_channels([ch_chat, ch_cmds, ch_inv, ch_intro, ch_media, ch_sugg, ch_clan])
 
     # ── 8) الصوت الموحّد داخل قسم «الألعاب والصوت» (بدون أي تكرار لـ Temp Voice أو Smart Rooms) ──
     vcat = cats[C.CAT_GAMING]
@@ -4275,6 +4293,11 @@ async def run_setup(guild: discord.Guild, progress=None):
                            await _panel_sender(shop_ch, shop_panel_embed(),
                                                ShopPanelView(),
                                                image_name="shop"))
+        if ch_inv:
+            await upsert_panel(guild, ch_inv, "invites_hub",
+                               await _panel_sender(ch_inv, invite_hub_panel_embed(),
+                                                   InviteHubView(),
+                                                   image_name="invites"))
     except Exception as e:
         errors.append(f"الألواح: {e}")
 
@@ -4404,6 +4427,15 @@ async def run_fixperms(guild: discord.Guild):
                 elif spec_name == C.CH_CLAN_CHAT:
                     await ch.edit(**rename_kw, overwrites=clan_chat_ows(guild),
                                   reason="/fixperms secret clan chat")
+                    fixed += 1
+                elif spec_name == C.CH_INVITES and isinstance(ch, discord.TextChannel):
+                    topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                    edits = {**rename_kw, "overwrites": {**verified_ows(guild, send=False), **psows}}
+                    if topic and ch.topic != topic:
+                        edits["topic"] = topic
+                    if slow is not None and ch.slowmode_delay != slow:
+                        edits["slowmode_delay"] = slow
+                    await ch.edit(**edits, reason="/fixperms invites readonly hub")
                     fixed += 1
                 elif spec_name in C.MEDIA_ONLY_CHANNELS and isinstance(ch, discord.TextChannel):
                     topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
@@ -9347,8 +9379,15 @@ def _render_welcome_card_sync(display_name: str, av_bytes: bytes | None, member_
 
     theme_styles = {
         "normal":   ((255, 200, 105, 255), None, None),
-        "founder":  ((255, 215, 0, 255),   (255, 215, 0, 120),   "♛ FOUNDER VIP INVITE"),
+        "member":   ((255, 165, 65, 255),  (255, 138, 43, 110),  "✦ PERSONAL INVITE"),
+        "founder":  ((255, 215, 0, 255),   (255, 215, 0, 135),   "♛ ROYAL FOUNDER INVITE"),
+        "staff":    ((239, 68, 68, 255),   (239, 68, 68, 130),   "✦ OFFICIAL STAFF INVITE"),
         "streamer": ((192, 110, 255, 255), (168, 85, 247, 130),  "✦ STREAMER VIP INVITE"),
+        "vip":      ((0, 229, 255, 255),   (0, 229, 255, 130),   "✦ EXCLUSIVE VIP INVITE"),
+        "ladies":   ((255, 105, 180, 255), (255, 105, 180, 135), "✦ ROYAL ROSE INVITE"),
+        "clan":     ((255, 77, 46, 255),   (255, 77, 46, 125),   "✦ CLAN WARRIOR INVITE"),
+        "legend":   ((245, 158, 11, 255),  (245, 158, 11, 130),  "✦ SERVER LEGEND INVITE"),
+        "brother":  ((56, 189, 248, 255),  (56, 189, 248, 120),  "✦ BROTHERHOOD INVITE"),
     }
     ring_col, glow_col, vip_badge = theme_styles.get(theme, theme_styles["normal"])
 
@@ -9414,6 +9453,121 @@ async def make_welcome_card(member: discord.Member,
     return await asyncio.to_thread(
         _render_welcome_card_sync, member.display_name, av_bytes, mnum,
         inviter_name, returning, theme, member.name)
+
+
+def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
+                             tier_key: str, code: str,
+                             real_joins: int = 0, total_joins: int = 0,
+                             fallback_name: str = "Clan Member"):
+    """يرسم بطاقة دعوة شخصية فخمة (920×320 PNG) مصممة خصيصًا حسب رتبة العضو الداعي."""
+    from PIL import Image, ImageDraw
+    meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    accent = meta["rgb"]
+    accent2 = meta["accent2"]
+    W, H = 920, 320
+
+    # خلفية سينمائية ملونة بدرجة الرتبة
+    img = _make_fire_backdrop(W, H, tint=accent, darken=0.52, logo_watermark=False)
+    d = ImageDraw.Draw(img)
+
+    # شرائط نيون علوية وسفلية + إطار مزدوج فاخر بلون الرتبة
+    d.rounded_rectangle([26, 6, W - 26, 12], radius=3, fill=(*accent, 250))
+    d.rounded_rectangle([26, H - 12, W - 26, H - 6], radius=3, fill=(*accent2, 240))
+    d.rounded_rectangle([8, 8, W - 8, H - 8], radius=24, outline=(*accent, 220), width=3)
+    d.rounded_rectangle([16, 16, W - 16, H - 16], radius=18, outline=(*accent2, 85), width=1)
+
+    # لوحة زجاجية داكنة للنصوص على اليسار/المنتصف
+    d.rounded_rectangle([28, 28, 646, H - 28], radius=18,
+                        fill=(10, 9, 18, 192), outline=(*accent, 130), width=2)
+
+    # شعار CB الرسمي في الزاوية اليسرى العليا
+    lg_src = _get_cached_image("cb_logo")
+    if lg_src is not None:
+        try:
+            lh = 76
+            lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
+            lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
+            img.alpha_composite(lg, (44, 38))
+        except Exception:
+            pass
+
+    # شارة الرتبة العلوية (مثل ROYAL FOUNDER / STREAMER VIP / ROYAL ROSE / EXCLUSIVE VIP)
+    d.rounded_rectangle([136, 46, 624, 88], radius=21,
+                        fill=(24, 20, 36, 238), outline=(*accent, 240), width=2)
+    d.ellipse([152, 60, 166, 74], fill=(*accent, 255))
+    _draw_smart_text(d, meta["badge_en"], 390, 67, max_w=430, base_size=18, min_size=12,
+                     fill=(*accent2, 255), anchor="mm", shadow=False, bold=True)
+
+    # سطر "SPECIAL INVITATION FROM"
+    _draw_smart_text(d, "SPECIAL PERSONAL INVITATION FROM", 338, 114, max_w=580,
+                     base_size=14, min_size=11, fill=(210, 218, 236, 225),
+                     anchor="mm", shadow=False, bold=True)
+
+    # اسم العضو الداعي بخط عريض وواضح
+    clean_name = (display_name or fallback_name or "Clan Member").strip()[:26]
+    _draw_smart_text(d, clean_name, 338, 162, max_w=570,
+                     base_size=42, min_size=22, fill=(255, 255, 255, 255),
+                     anchor="mm", shadow=True, bold=True)
+
+    # شريط فاصل مضيء صغير
+    d.rounded_rectangle([140, 196, 536, 200], radius=2, fill=(*accent, 220))
+
+    # شارة كود الدعوة + عدّاد الدعوات أسفل اللوحة
+    d.rounded_rectangle([46, 214, 412, 266], radius=14,
+                        fill=(18, 16, 28, 235), outline=(*accent, 195), width=2)
+    _draw_smart_text(d, f"discord.gg/{code}", 229, 240, max_w=346,
+                     base_size=19, min_size=13, fill=(*accent2, 255),
+                     anchor="mm", shadow=False, bold=True)
+
+    d.rounded_rectangle([424, 214, 624, 266], radius=14,
+                        fill=(24, 18, 38, 238), outline=(*accent, 240), width=2)
+    _draw_smart_text(d, f"INVITES: {real_joins}", 524, 240, max_w=180,
+                     base_size=19, min_size=13, fill=(255, 255, 255, 255),
+                     anchor="mm", shadow=True, bold=True)
+
+    # أفاتار العضو داخل حلقتين مضيئتين على اليمين
+    acx, acy, diam = 782, 146, 188
+    r = diam // 2
+    d.ellipse([acx - r - 18, acy - r - 18, acx + r + 18, acy + r + 18],
+              outline=(*accent, 80), width=6)
+    d.ellipse([acx - r - 9, acy - r - 9, acx + r + 9, acy + r + 9],
+              outline=(*accent2, 240), width=4)
+    pasted = False
+    if av_bytes:
+        try:
+            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (diam, diam), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
+            img.paste(av, (acx - r, acy - r), mask)
+            pasted = True
+        except Exception:
+            pass
+    if not pasted and lg_src is not None:
+        try:
+            lg2 = lg_src.resize((diam - 14, diam - 14), Image.Resampling.LANCZOS)
+            img.alpha_composite(lg2, (acx - (diam - 14) // 2, acy - (diam - 14) // 2))
+        except Exception:
+            pass
+
+    # بادج الرتبة الإنجليزي أسفل الأفاتار
+    d.rounded_rectangle([684, 254, 880, 290], radius=16,
+                        fill=(14, 12, 24, 240), outline=(*accent, 230), width=2)
+    _draw_smart_text(d, meta["label_en"], 782, 272, max_w=178,
+                     base_size=14, min_size=10, fill=(*accent2, 255),
+                     anchor="mm", shadow=False, bold=True)
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    buf.seek(0)
+    return buf
+
+
+async def make_invite_card(member: discord.Member, tier_key: str, code: str,
+                           real_joins: int = 0, total_joins: int = 0) -> io.BytesIO | None:
+    av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
+    return await asyncio.to_thread(
+        _render_invite_card_sync, member.display_name, av_bytes,
+        tier_key, code, real_joins, total_joins, member.name)
 
 
 def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
@@ -9793,6 +9947,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             errors.append(f"نقل شات الكلان: {ex}")
     if gen_cat is not None:
         await ensure_text(guild, gen_cat, C.CH_COMMANDS, errors)
+        await ensure_text(guild, gen_cat, C.CH_INVITES, errors,
+                          overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)})
 
     # 5.5) دمج قسم الصوت القديم داخل «🎮 ┇ الألعاب والصوت» وإزالة التكرار (بدون مسح رسائل بشرية)
     old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
@@ -9872,7 +10028,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
         [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
         [find_text_channel(guild, n, cat=str_cat) for n in C.STREAM_PLATFORM_CHANNELS] if str_cat else [],
-        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_COMMANDS, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
+        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
         ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
          + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat),
             find_voice_channel(guild, C.CH_VOICE_MAIN, cat=gam_cat),
@@ -9948,6 +10104,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     for ch_name, key, emb_fn, vw_fn, img_nm in (
         (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
         (C.CH_VERIFY, "gate", C.gate_embed, GateView, "verify"),
+        (C.CH_INVITES, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites"),
         (C.CH_TICKETS, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
         (C.CH_SHOP, "shop", shop_panel_embed, ShopPanelView, "shop"),
         (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
@@ -12563,76 +12720,610 @@ async def _before_auto_slow():
     await bot.wait_until_ready()
 
 
+# ══════════════════════ نظام الدعوات الشخصي المخصّص حسب الرتب (🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات) ══════════════════════
+_INV_BTN_CD: dict[tuple[int, int], float] = {}
+
+
+def _invite_btn_cd(guild_id: int, user_id: int, sec: float = 5.0) -> float:
+    now = time.time()
+    key = (guild_id, user_id)
+    last = _INV_BTN_CD.get(key, 0.0)
+    if now - last < sec:
+        return round(sec - (now - last), 1)
+    _INV_BTN_CD[key] = now
+    return 0.0
+
+
+def _invite_tier_for_member(guild: discord.Guild, member: discord.Member | discord.abc.User | None) -> str:
+    """يحدد فئة وتصميم بطاقة الدعوة حسب أعلى رتبة يملكها العضو في السيرفر."""
+    if member is None or getattr(member, "bot", False):
+        return "member"
+    if member.id in C.OWNER_IDS or member.id == guild.owner_id:
+        return "founder"
+    m = member if isinstance(member, discord.Member) else guild.get_member(member.id)
+    if m is None:
+        return "member"
+    fr = get_role(guild, C.FOUNDER_ROLE)
+    if fr and fr in m.roles:
+        return "founder"
+    if staff_level(m) >= 2:
+        return "staff"
+    is_st = _db.execute(
+        "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, m.id)).fetchone()
+    sr = get_role(guild, C.STREAMER_ROLE)
+    if is_st or (sr and sr in m.roles):
+        return "streamer"
+    for r_const, t_key in (
+        (C.VIP_ROLE, "vip"),
+        (C.PRINCESS_ROLE, "ladies"),
+        (C.CLAN_ROLE, "clan"),
+        (C.LEGEND_ROLE, "legend"),
+        (C.BROTHER_ROLE, "brother"),
+        (C.ACTIVE_ROLE, "brother"),
+    ):
+        r = get_role(guild, r_const)
+        if r and r in m.roles:
+            return t_key
+    return "member"
+
+
+def _get_personal_invite_row(guild_id: int, user_id: int) -> dict | None:
+    row = _db.execute(
+        "SELECT guild_id, user_id, code, message_id, channel_id, tier, "
+        "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at "
+        "FROM personal_invites WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id)).fetchone()
+    if not row:
+        return None
+    keys = ("guild_id", "user_id", "code", "message_id", "channel_id", "tier",
+            "total_joins", "real_joins", "left_joins", "fake_joins",
+            "milestone_awarded", "created_at", "updated_at")
+    return dict(zip(keys, row))
+
+
+def _invite_target_channel(guild: discord.Guild) -> discord.TextChannel | None:
+    for nm in (C.CH_WELCOME, C.CH_VERIFY, C.CH_RULES, C.CH_CHAT):
+        ch = find_text_channel(guild, nm)
+        if ch is not None and ch.permissions_for(guild.me).create_instant_invite:
+            return ch
+    for ch in guild.text_channels:
+        if ch.permissions_for(guild.me).create_instant_invite:
+            return ch
+    return None
+
+
+async def _ensure_personal_invite(guild: discord.Guild, member: discord.Member) -> tuple[dict | None, str | None]:
+    """يجلب أو ينشئ رابط دعوة دائم خاص بالعضو ويحفظه في SQLite و invite_cache."""
+    tier = _invite_tier_for_member(guild, member)
+    existing = _get_personal_invite_row(guild.id, member.id)
+    now = time.time()
+
+    # التحقق من صلاحية الرابط المحفوظ حاليًا في ديسكورد
+    active_codes: dict[str, discord.Invite] = {}
+    try:
+        for inv in await guild.invites():
+            active_codes[inv.code] = inv
+    except Exception:
+        pass
+
+    if existing and existing["code"] in active_codes:
+        if existing["tier"] != tier:
+            _db.execute(
+                "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
+                (tier, now, guild.id, member.id))
+            _db.commit()
+            existing["tier"] = tier
+            existing["updated_at"] = now
+        return existing, None
+
+    target = _invite_target_channel(guild)
+    if target is None:
+        return None, "❌ لا توجد قناة متاحة لصلاحية إنشاء رابط الدعوة — تأكد من صلاحية `Create Invite` للبوت."
+    try:
+        inv = await target.create_invite(
+            max_age=0, max_uses=0, temporary=False, unique=True,
+            reason=f"Personal permanent invite for {member} ({member.id})")
+    except Exception as ex:
+        return None, f"❌ تعذر إنشاء رابط الدعوة الشخصي: {ex}"
+
+    old_total = existing["total_joins"] if existing else 0
+    old_real = existing["real_joins"] if existing else 0
+    old_left = existing["left_joins"] if existing else 0
+    old_fake = existing["fake_joins"] if existing else 0
+    old_msg = existing["message_id"] if existing else 0
+    old_ch = existing["channel_id"] if existing else 0
+    old_ms = existing["milestone_awarded"] if existing else 0
+    old_cr = existing["created_at"] if (existing and existing["created_at"]) else now
+
+    # استيراد أي دعوات سابقة مسجلة في invite_stats لأول مرة
+    if existing is None:
+        prev = _db.execute(
+            "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+            (guild.id, member.id)).fetchone()
+        if prev and prev[0] > 0:
+            old_total = old_real = int(prev[0])
+
+    _db.execute(
+        "INSERT OR REPLACE INTO personal_invites "
+        "(guild_id, user_id, code, message_id, channel_id, tier, "
+        "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (guild.id, member.id, inv.code, old_msg, old_ch, tier,
+         old_total, old_real, old_left, old_fake, old_ms, old_cr, now))
+    _db.execute(
+        "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+        (guild.id, inv.code, inv.uses or 0, member.id))
+    _db.commit()
+    return _get_personal_invite_row(guild.id, member.id), None
+
+
+def _invite_share_text(member: discord.Member, code: str, tier_key: str) -> str:
+    """نص دعوة جاهز ومنسّق للمشاركة في ديسكورد أو واتساب أو السوشيال ميديا."""
+    meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    title = meta["title_tpl"].format(name=member.display_name)
+    msg_ar = meta["msg_ar"].format(name=member.display_name)
+    msg_en = meta["msg_en"].format(name=member.display_name)
+    return (
+        f"{title}\n"
+        f"──────────────────\n"
+        f"{msg_ar}\n"
+        f"{msg_en}\n\n"
+        f"🔗 انضم مباشرة من هنا:\n"
+        f"https://discord.gg/{code}"
+    )
+
+
+def _invite_card_embed(member: discord.Member, row: dict, tier_key: str) -> discord.Embed:
+    """إيمبد بطاقة الدعوة الشخصية المحفوظة في روم الدعوات."""
+    meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    code = row["code"]
+    url = f"https://discord.gg/{code}"
+    title = meta["title_tpl"].format(name=member.display_name)[:256]
+    msg_ar = meta["msg_ar"].format(name=member.display_name)
+    msg_en = meta["msg_en"].format(name=member.display_name)
+    fake_part = f" • ⚠️ مشبوه: **`{row['fake_joins']}`**" if row.get("fake_joins", 0) > 0 else ""
+
+    e = discord.Embed(
+        title=title,
+        description=(
+            f"### {meta['emoji']} **بطاقة دعوة شخصية — {meta['label_ar']} (`{meta['label_en']}`)**\n"
+            f"> {msg_ar}\n"
+            f"> *{msg_en}*\n\n"
+            f"🔗 **رابط الدعوة الدائم:** {url}\n"
+            f"📊 **إحصائيات الدعوات:** ✅ فعلي: **`{row['real_joins']}`** • 📥 إجمالي: **`{row['total_joins']}`** • 🚪 غادر: **`{row['left_joins']}`**{fake_part}\n"
+            f"🎁 **مميزات رتبتك:** {meta['perks_ar']}\n"
+            f"👤 **صاحب البطاقة:** {member.mention}"
+        ),
+        color=meta["color"],
+        timestamp=discord.utils.utcnow(),
+    )
+    e.set_footer(text=f"{C.SERVER_NAME} • تُحدّث تلقائيًا مع كل دعوة أو ترقية رتبة")
+    return C.bidi_fix_embed(e)
+
+
+async def _upsert_member_invite_card(guild: discord.Guild, member: discord.Member,
+                                     row: dict, force_image: bool = True) -> discord.Message | None:
+    """ينشر أو يحدّث بطاقة الدعوة الشخصية للعضو في 🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات بدون أي تكرار."""
+    inv_ch = find_text_channel(guild, C.CH_INVITES)
+    if inv_ch is None:
+        return None
+    tier_key = _invite_tier_for_member(guild, member)
+    if tier_key != row.get("tier"):
+        _db.execute(
+            "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
+            (tier_key, time.time(), guild.id, member.id))
+        _db.commit()
+        row["tier"] = tier_key
+
+    emb = _invite_card_embed(member, row, tier_key)
+    fname = f"invite_card_{member.id}.png"
+    buf = await make_invite_card(
+        member, tier_key, row["code"],
+        real_joins=row["real_joins"], total_joins=row["total_joins"]) if force_image else None
+    if buf is not None:
+        emb.set_image(url=f"attachment://{fname}")
+
+    # محاولة تحديث الرسالة المحفوظة في مكانها أولًا
+    if row.get("message_id") and row.get("channel_id") == inv_ch.id:
+        try:
+            old_msg = await inv_ch.fetch_message(row["message_id"])
+            kw = {"attachments": [discord.File(buf, filename=fname)]} if buf is not None else {}
+            await old_msg.edit(embed=emb, **kw)
+            return old_msg
+        except Exception:
+            pass
+
+    # نشر البطاقة لأول مرة (أو بعد حذفها يدويًا) وحفظ معرّفها في القاعدة
+    try:
+        if buf is not None:
+            buf.seek(0)
+            sent = await inv_ch.send(embed=emb, file=discord.File(buf, filename=fname))
+        else:
+            sent = await inv_ch.send(embed=emb)
+        _db.execute(
+            "UPDATE personal_invites SET message_id=?, channel_id=?, updated_at=? WHERE guild_id=? AND user_id=?",
+            (sent.id, inv_ch.id, time.time(), guild.id, member.id))
+        _db.commit()
+        row["message_id"] = sent.id
+        row["channel_id"] = inv_ch.id
+        return sent
+    except Exception:
+        return None
+
+
+def invite_hub_panel_embed() -> discord.Embed:
+    """اللوحة الرئيسية لبوابة الدعوات الشخصية (🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات)."""
+    e = discord.Embed(
+        title="🎟️ بوابة الدعوات والبطاقات الشخصية ｜ 𝗣𝗲𝗿𝘀𝗼𝗻𝗮𝗹 𝗜𝗻𝘃𝗶𝘁𝗲 𝗖𝗮𝗿𝗱𝘀",
+        description=(
+            "### ✦ **استخرج رابط دعوتك الدائم وبطاقتك المصمّمة حسب رتبتك**\n"
+            "> كل عضو في السيرفر ليه **رابط دعوة دائم خاص بيه + بطاقة مصوّرة فخمة محفوظة هنا دايمًا** بتتحدّث تلقائيًا مع كل شخص ينضم من رابطك!\n\n"
+            "**🎨 تصميمات ومميزات مخصّصة لكل رتبة:**\n"
+            "◈ 👑 **المؤسس (`Founder`):** بطاقة ملكية ذهبية + ترحيب ذهبي لضيوفك (`+120 XP`)\n"
+            "◈ 🛡️ **الإدارة (`Staff`):** بطاقة إدارية قرمزية معتمدة (`+100 XP`)\n"
+            "◈ 🎥 **صنّاع المحتوى (`Streamer`):** بطاقة ستريمر بنفسجية نيون + ترحيب ستريمر لمتابعيك (`+100 XP`)\n"
+            "◈ 💎 **النخبة (`VIP`):** بطاقة ألماسية حصرية + ترحيب VIP (`+100 XP`)\n"
+            "◈ 🌸 **أميرات الكلان (`Ladies`):** بطاقة روز-جولد وردية ملكية (`+85 XP`)\n"
+            "◈ 🔥 **الكلان والأساطير (`Clan / Legend`):** بطاقة نارية/ذهبية خاصة (`+80 XP`)\n"
+            "◈ 🦁 **الإخوة والأعضاء (`Brother / Member`):** بطاقة رسمية فخمة باسمك ورابطك الدائم (`+50–65 XP`)\n\n"
+            "**🏆 مكافآت أهداف الدعوات التلقائية:**\n"
+            "◈ **5 دعوات:** `+300 XP` (🌟 سفير الدعوات) • **15 دعوة:** `+900 XP` (🔥 قائد الاستقطاب) • **30 دعوة:** `+2000 XP` (👑 أسطورة الدعوات)\n"
+            "-# ✦ Anti-Cheat Active: Rejoins & Accounts <3 Days Don't Award Bonus XP"
+        ),
+        color=0xFFB830,
+        timestamp=discord.utils.utcnow(),
+    )
+    e.set_footer(text="✦ اضغط الزر الأخضر تحت لإصدار بطاقتك الدائمة وحفظها هنا فورًا")
+    return C.bidi_fix_embed(e)
+
+
+class InviteHubView(_SafeView):
+    """لوحة أزرار بوابة الدعوات الدائمة (4 أزرار نظيفة)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🎟️ بطاقة ورابط دعوتي | My Card",
+                       style=discord.ButtonStyle.success, custom_id="inv_hub_mine")
+    async def my_card_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 6.0)
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
+        if err or row is None:
+            return await interaction.followup.send(err or "❌ تعذر إنشاء رابط الدعوة.", ephemeral=True)
+        msg = await _upsert_member_invite_card(interaction.guild, interaction.user, row, force_image=True)
+        tier = _invite_tier_for_member(interaction.guild, interaction.user)
+        meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
+        jump = f"\n📌 **بطاقتك المحفوظة في الروم:** {msg.jump_url}" if msg else ""
+        share = _invite_share_text(interaction.user, row["code"], tier)
+        await interaction.followup.send(
+            C.bidi_fix(
+                f"✅ **بطاقة دعوتك الدائمة جاهزة ومحفوظة!** ({meta['emoji']} {meta['label_ar']})\n"
+                f"🔗 **رابطك الشخصي:** https://discord.gg/{row['code']}\n"
+                f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
+                f"{jump}\n\n"
+                f"📋 **رسالة جاهزة للنسخ والمشاركة مع أصحابك:**\n```{share}```"
+            ),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="📋 شارك بطاقتي | Share Copy",
+                       style=discord.ButtonStyle.primary, custom_id="inv_hub_copy")
+    async def share_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0)
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
+        if err or row is None:
+            return await interaction.followup.send(err or "❌ تعذر جلب رابط الدعوة.", ephemeral=True)
+        tier = _invite_tier_for_member(interaction.guild, interaction.user)
+        share = _invite_share_text(interaction.user, row["code"], tier)
+        buf = await make_invite_card(
+            interaction.user, tier, row["code"],
+            real_joins=row["real_joins"], total_joins=row["total_joins"])
+        txt = C.bidi_fix(
+            "📋 **احفظ الصورة دي وانسخ الرسالة تحت وابعتهم لصاحبك على ديسكورد أو واتساب أو أي منصة!**\n\n"
+            f"{share}"
+        )
+        if buf is not None:
+            await interaction.followup.send(
+                txt, file=discord.File(buf, filename=f"my_invite_{interaction.user.id}.png"),
+                ephemeral=True)
+        else:
+            await interaction.followup.send(txt, ephemeral=True)
+
+    @discord.ui.button(label="🔄 حدّث رتبتي وعدّادي | Sync",
+                       style=discord.ButtonStyle.secondary, custom_id="inv_hub_refresh")
+    async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 6.0)
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل التحديث مرة أخرى.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
+        if err or row is None:
+            return await interaction.followup.send(err or "❌ تعذر تحديث البطاقة.", ephemeral=True)
+        msg = await _upsert_member_invite_card(interaction.guild, interaction.user, row, force_image=True)
+        tier = _invite_tier_for_member(interaction.guild, interaction.user)
+        meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
+        jump = f" • [اذهب لبطاقتك]({msg.jump_url})" if msg else ""
+        await interaction.followup.send(
+            C.bidi_fix(
+                f"🔄 **تم تحديث بطاقة دعوتك بنجاح!**\n"
+                f"🎨 **الثيم الحالي:** {meta['emoji']} {meta['label_ar']} (`{meta['label_en']}`)\n"
+                f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`{jump}"
+            ),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="🏆 المتصدرون | Leaderboard",
+                       style=discord.ButtonStyle.secondary, custom_id="inv_hub_top")
+    async def top_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        rows = _db.execute(
+            "SELECT user_id, real_joins, total_joins, left_joins, tier "
+            "FROM personal_invites WHERE guild_id=? AND (real_joins > 0 OR total_joins > 0) "
+            "ORDER BY real_joins DESC, total_joins DESC LIMIT 15",
+            (interaction.guild.id,)).fetchall()
+        if not rows:
+            # fallback إلى invite_stats لو لسه مفيش بطاقات شخصية استخدمت
+            old_rows = _db.execute(
+                "SELECT user_id, uses FROM invite_stats WHERE guild_id=? AND uses > 0 "
+                "ORDER BY uses DESC LIMIT 15",
+                (interaction.guild.id,)).fetchall()
+            if not old_rows:
+                return await interaction.response.send_message(
+                    "🏆 لسه مفيش دعوات مسجّلة حاليًا — كن أول من يصدر بطاقته ويدعو أصحابه!",
+                    ephemeral=True)
+            lines = [f"**#{i}** <@{uid}> — ✅ **`{u}`** دعوة" for i, (uid, u) in enumerate(old_rows, 1)]
+        else:
+            medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+            lines = []
+            for i, (uid, rj, tj, lj, tk) in enumerate(rows, 1):
+                em = C.INVITE_TIERS.get(tk, C.INVITE_TIERS["member"])["emoji"]
+                m_ic = medals.get(i, f"`#{i}`")
+                lines.append(
+                    f"{m_ic} {em} <@{uid}> — ✅ **`{rj}`** فعلي *(📥 {tj} إجمالي • 🚪 {lj} غادر)*"
+                )
+        e = C.bidi_fix_embed(discord.Embed(
+            title="🏆 متصدرين الدعوات في السيرفر ｜ 𝗧𝗼𝗽 𝗜𝗻𝘃𝗶𝘁𝗲𝗿𝘀",
+            description="\n".join(lines),
+            color=0xFFD700,
+            timestamp=discord.utils.utcnow(),
+        ))
+        e.set_footer(text=f"{C.SERVER_NAME} • الترتيب حسب الدعوات الحقيقية الفعالة")
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+@bot.tree.command(name="invites", description="🎟️ عرض إحصائيات الدعوات وبطاقة الدعوة الشخصية لعضو")
+@app_commands.describe(member="العضو المراد عرض إحصائيات دعواته (اتركه فارغًا لنفسك)")
+async def invites_cmd(interaction: discord.Interaction, member: discord.Member | None = None):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    target = member or interaction.user
+    if not isinstance(target, discord.Member):
+        return await interaction.response.send_message("العضو غير موجود.", ephemeral=True)
+    row = _get_personal_invite_row(interaction.guild.id, target.id)
+    tier = _invite_tier_for_member(interaction.guild, target)
+    meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
+
+    if row is None:
+        old = _db.execute(
+            "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+            (interaction.guild.id, target.id)).fetchone()
+        cnt = int(old[0]) if old else 0
+        e = C.bidi_fix_embed(discord.Embed(
+            title=f"🎟️ إحصائيات دعوات {target.display_name}",
+            description=(
+                f"🎨 **فئة البطاقة:** {meta['emoji']} {meta['label_ar']} (`{meta['label_en']}`)\n"
+                f"📊 **إجمالي الدعوات المسجّلة:** **`{cnt}`**\n"
+                f"💡 لم يتم إصدار بطاقة دعوة شخصية بعد — اذهب إلى روم **`{C.CH_INVITES}`** واضغط **«🎟️ بطاقة ورابط دعوتي»**!"
+            ),
+            color=meta["color"],
+        ))
+        return await interaction.response.send_message(embed=e, ephemeral=True)
+
+    invited_by = _db.execute(
+        "SELECT inviter_id FROM invite_members WHERE guild_id=? AND member_id=?",
+        (interaction.guild.id, target.id)).fetchone()
+    by_line = f"\n🤝 **دخل السيرفر بدعوة من:** <@{invited_by[0]}>" if invited_by else ""
+    recent = _db.execute(
+        "SELECT member_id, is_left, is_fake FROM invite_members "
+        "WHERE guild_id=? AND inviter_id=? ORDER BY joined_at DESC LIMIT 8",
+        (interaction.guild.id, target.id)).fetchall()
+    rec_txt = ""
+    if recent:
+        parts = []
+        for mid, lf, fk in recent:
+            st = "🚪" if lf else ("⚠️" if fk else "✅")
+            parts.append(f"{st} <@{mid}>")
+        rec_txt = "\n\n**آخر من انضموا عبر رابطه:**\n" + " • ".join(parts)
+
+    e = C.bidi_fix_embed(discord.Embed(
+        title=f"🎟️ سجل دعوات {target.display_name} ({meta['emoji']} {meta['label_ar']})",
+        description=(
+            f"🔗 **رابط الدعوة الدائم:** https://discord.gg/{row['code']}\n"
+            f"📊 **الدعوات:** ✅ فعلي **`{row['real_joins']}`** • 📥 إجمالي **`{row['total_joins']}`** • "
+            f"🚪 غادر **`{row['left_joins']}`** • ⚠️ مشبوه **`{row['fake_joins']}`**\n"
+            f"🎁 **مميزات رتبته:** {meta['perks_ar']}"
+            f"{by_line}{rec_txt}"
+        ),
+        color=meta["color"],
+        timestamp=discord.utils.utcnow(),
+    ))
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
 # ══════════════════════ تتبع الدعوات ══════════════════════
 async def _refresh_invites(guild: discord.Guild):
-    """يخزّن حالة كل الروابط (لحساب الدعوات عند الدخول)."""
+    """يخزّن حالة كل الروابط (لحساب الدعوات عند الدخول) مع الحفاظ على ربط الروابط الشخصية بأصحابها."""
     try:
         invites = await guild.invites()
     except Exception:
         return
+    personal_map = dict(_db.execute(
+        "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
     for inv in invites:
+        owner_uid = personal_map.get(inv.code) or (inv.inviter.id if inv.inviter else 0)
         _db.execute("INSERT OR REPLACE INTO invite_cache "
                     "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                    (guild.id, inv.code, inv.uses,
-                     inv.inviter.id if inv.inviter else 0))
+                    (guild.id, inv.code, inv.uses, owner_uid))
     _db.commit()
 
 
-async def _track_invite(member: discord.Member) -> discord.abc.User | None:
-    """بيحدد أي رابط دعوة اتستخدم في دخول العضو، يزوّد عدّاد الداعي، ويرجع الداعي لو معروف."""
+async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None, str | None]:
+    """يحدد أي رابط دعوة اتستخدم في دخول العضو (بما فيها الروابط الشخصية المنشأة عبر البوت)،
+    يحدّث عدّاد الداعي وبطاقته المحفوظة ويمنح مكافآت الـ XP والـ Milestones مع حماية ضد الغش."""
     guild = member.guild
     try:
         fresh = await guild.invites()
     except Exception:
-        return None
+        return None, None
     cached = dict(_db.execute(
         "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,)))
+    personal_map = dict(_db.execute(
+        "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+
     best = None
     for inv in fresh:
-        if inv.inviter is None:
-            continue
         old = cached.get(inv.code)
         if old is not None and inv.uses > old:
             best = inv
             break
         if old is None and inv.created_at and inv.uses > 0 and \
                 (time.time() - inv.created_at.timestamp()) < 3600:
-            best = inv   # رابط جديد اتعمل وخوش منه حد خلال ساعة
+            best = inv
             break
     for inv in fresh:
+        owner_uid = personal_map.get(inv.code) or (inv.inviter.id if inv.inviter else 0)
         _db.execute("INSERT OR REPLACE INTO invite_cache "
                     "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                    (guild.id, inv.code, inv.uses,
-                     inv.inviter.id if inv.inviter else 0))
+                    (guild.id, inv.code, inv.uses, owner_uid))
     _db.commit()
-    if best is not None and best.inviter:
-        _db.execute("INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
-                    "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
-                    (guild.id, best.inviter.id))
+
+    if best is None:
+        return None, None
+
+    # تحديد صاحب الرابط الحقيقي: أولوية قصوى لجدول الروابط الشخصية personal_invites!
+    owner_uid = personal_map.get(best.code)
+    if not owner_uid and best.inviter and not getattr(best.inviter, "bot", False):
+        owner_uid = best.inviter.id
+    if not owner_uid or owner_uid == member.id:
+        return None, None
+
+    inviter_obj: discord.abc.User | None = guild.get_member(owner_uid) or best.inviter
+    if inviter_obj is None or (getattr(inviter_obj, "bot", False) and owner_uid != getattr(inviter_obj, "id", 0)):
+        try:
+            inviter_obj = await bot.fetch_user(owner_uid)
+        except Exception:
+            inviter_obj = None
+
+    # حماية Anti-Cheat (rejoin / حساب جديد جدًا < 3 أيام)
+    now = time.time()
+    age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 999
+    is_fake = 1 if age_days < C.INVITE_MIN_ACCOUNT_AGE_DAYS else 0
+    prev_join = _db.execute(
+        "SELECT inviter_id, is_left, is_fake FROM invite_members WHERE guild_id=? AND member_id=?",
+        (guild.id, member.id)).fetchone()
+
+    award_bonus = False
+    if prev_join is not None:
+        # عضو عائد: لو كان غادر من قبل، نرجّعه للفعلي بدون تكرار مكافأة XP
+        prev_inv_id, was_left, was_fake = prev_join
+        if was_left:
+            _db.execute(
+                "UPDATE invite_members SET is_left=0, joined_at=? WHERE guild_id=? AND member_id=?",
+                (now, guild.id, member.id))
+            if not was_fake:
+                _db.execute(
+                    "UPDATE personal_invites SET real_joins=real_joins+1, left_joins=MAX(left_joins-1, 0), updated_at=? "
+                    "WHERE guild_id=? AND user_id=?",
+                    (now, guild.id, prev_inv_id))
+            _db.commit()
+    else:
+        _db.execute(
+            "INSERT INTO invite_members (guild_id, member_id, inviter_id, code, joined_at, is_left, is_fake) "
+            "VALUES (?,?,?,?,?,0,?)",
+            (guild.id, member.id, owner_uid, best.code, now, is_fake))
+        _db.execute(
+            "INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
+            (guild.id, owner_uid))
+        if is_fake:
+            _db.execute(
+                "UPDATE personal_invites SET total_joins=total_joins+1, fake_joins=fake_joins+1, updated_at=? "
+                "WHERE guild_id=? AND user_id=?",
+                (now, guild.id, owner_uid))
+        else:
+            _db.execute(
+                "UPDATE personal_invites SET total_joins=total_joins+1, real_joins=real_joins+1, updated_at=? "
+                "WHERE guild_id=? AND user_id=?",
+                (now, guild.id, owner_uid))
+            award_bonus = True
         _db.commit()
-        return best.inviter
-    return None
+
+    # منح مكافأة XP حسب رتبة الداعي + Milestone XP + تحديث بطاقته المحفوظة في روم الدعوات تلقائيًا
+    inv_member = guild.get_member(owner_uid)
+    tier_key = _invite_tier_for_member(guild, inv_member or inviter_obj)
+    if inv_member is not None:
+        if award_bonus:
+            meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+            try:
+                await award_xp_async(guild, inv_member, int(meta.get("xp", 50)))
+            except Exception:
+                pass
+            # فحص أهداف الدعوات (Milestones: 5 / 15 / 30)
+            prow = _get_personal_invite_row(guild.id, owner_uid)
+            if prow is not None:
+                for target_n, bonus_xp, title_lbl in C.INVITE_MILESTONES:
+                    if prow["real_joins"] >= target_n and prow["milestone_awarded"] < target_n:
+                        _db.execute(
+                            "UPDATE personal_invites SET milestone_awarded=? WHERE guild_id=? AND user_id=?",
+                            (target_n, guild.id, owner_uid))
+                        _db.commit()
+                        try:
+                            await award_xp_async(guild, inv_member, bonus_xp)
+                            lvl_ch = find_text_channel(guild, C.CH_LEVELUP)
+                            if lvl_ch:
+                                me_emb = C.bidi_fix_embed(discord.Embed(
+                                    title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
+                                    description=(
+                                        f"🎉 ألف مبروك يا {inv_member.mention}!\n"
+                                        f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"
+                                    ),
+                                    color=meta["color"],
+                                ))
+                                await lvl_ch.send(embed=me_emb)
+                        except Exception:
+                            pass
+        # تحديث البطاقة المحفوظة في 🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات فورًا
+        prow2 = _get_personal_invite_row(guild.id, owner_uid)
+        if prow2 is not None and prow2.get("message_id"):
+            try:
+                await _upsert_member_invite_card(guild, inv_member, prow2, force_image=True)
+            except Exception:
+                pass
+
+    return inviter_obj, tier_key
 
 
 def _welcome_theme_for_inviter(guild: discord.Guild, inviter: discord.abc.User | None) -> str:
-    """يحدد إطار VIP لبطاقة الترحيب لو الداعي هو المؤسس/الإدارة العليا أو ستريمر معتمد."""
+    """يحدد إطار VIP لبطاقة الترحيب حسب رتبة الداعي (مؤسس / إدارة / ستريمر / VIP / بنات / كلان / أسطورة / أخوة)."""
     if inviter is None or getattr(inviter, "bot", False):
         return "normal"
-    if inviter.id in C.OWNER_IDS or inviter.id == guild.owner_id:
-        return "founder"
-    inv_m = guild.get_member(inviter.id)
-    if inv_m is not None and staff_level(inv_m) >= 4:
-        return "founder"
-    is_st = _db.execute(
-        "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, inviter.id)).fetchone()
-    if is_st:
-        return "streamer"
-    if inv_m is not None:
-        st_role = get_role(guild, C.STREAMER_ROLE)
-        if st_role and st_role in inv_m.roles:
-            return "streamer"
-    return "normal"
+    return _invite_tier_for_member(guild, inviter)
 
 
 # ══════════════════════ النسخ الاحتياطي اليومي + الصيانة الأسبوعية (M7 + S4) ══════════════════════
@@ -13018,11 +13709,11 @@ async def on_member_join(member: discord.Member):
     # صد موجات الدخول + حسابات الطوارئ — لو اتحظر نكملش عليه
     if await handle_join_raid(member):
         return
-    # تحديد رابط الدعوة اللي جاب العضو (ميزة #1 + #5)
-    inviter = await _track_invite(member)
+    # تحديد رابط الدعوة الشخصي أو العام اللي جاب العضو + فئة رتبة الداعي
+    inviter, inv_tier = await _track_invite(member)
     inviter_known = inviter if (inviter is not None and not getattr(inviter, "bot", False)) else None
     inviter_name = inviter_known.display_name if inviter_known is not None else None
-    card_theme = _welcome_theme_for_inviter(member.guild, inviter_known)
+    card_theme = inv_tier or _welcome_theme_for_inviter(member.guild, inviter_known)
 
     # سجل العودة والحسابات العريقة (ميزة #2)
     now_ts = time.time()
@@ -13044,7 +13735,7 @@ async def on_member_join(member: discord.Member):
     age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 0
     veteran_badge = f"🏅 حساب عريق (منذ **{member.created_at.year}**)" if age_days >= 365 else ""
 
-    # الترحيب — بطاقة سينمائية مخصّصة بصورة واسم العضو ولوجو CB الرسمي + أزرار بدون سبام
+    # الترحيب — بطاقة سينمائية مخصّصة بصورة واسم العضو ولوجو CB الرسمي + ثيم رتبة الداعي
     ch = find_text_channel(member.guild, C.CH_WELCOME)
     if ch:
         if returning:
@@ -13055,23 +13746,24 @@ async def on_member_join(member: discord.Member):
             w_intro = C.welcome_text(member.mention)
 
         extras_lines = []
+        t_meta = C.INVITE_TIERS.get(card_theme) if inviter_known is not None else None
         if inviter_known is not None:
-            vip_tag = " *(دعوة ملكية 👑)*" if card_theme == "founder" else (
-                " *(دعوة ستريمر 🎬)*" if card_theme == "streamer" else "")
-            extras_lines.append(f"> 🎟️ **بدعوة من:** {inviter_known.mention}{vip_tag}")
+            tier_tag = f" *({t_meta['emoji']} دعوة {t_meta['label_ar']})*" if t_meta else ""
+            inv_row_now = _get_personal_invite_row(member.guild.id, inviter_known.id)
+            cnt_txt = f" — دعواته الفعالة: **`{inv_row_now['real_joins']}`**" if inv_row_now else ""
+            extras_lines.append(f"> 🎟️ **بدعوة خاصة من:** {inviter_known.mention}{tier_tag}{cnt_txt}")
         if veteran_badge:
             extras_lines.append(f"> {veteran_badge}")
         extras_block = ("\n" + "\n".join(extras_lines)) if extras_lines else ""
 
-        embed_col = 0xFFD700 if card_theme == "founder" else (
-            0xA855F7 if card_theme == "streamer" else 0xFF8C2A)
-        e = discord.Embed(
+        embed_col = t_meta["color"] if t_meta else 0xFF8C2A
+        e = C.bidi_fix_embed(discord.Embed(
             title=w_title,
             description=(f"{w_intro}{extras_block}\n"
                          "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
                          "📖 اقرأ القوانين وفعّل حسابك من الأزرار تحت عشان تنفتح لك كل الرومات 👋\n"
                          "-# Read the rules & verify via the buttons below to unlock the server."),
-            color=embed_col, timestamp=discord.utils.utcnow())
+            color=embed_col, timestamp=discord.utils.utcnow()))
         e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Member #{member.guild.member_count or ''}")
         w_view = WelcomeGreetView(guild=member.guild, greet_count=0)
         try:
@@ -13120,14 +13812,42 @@ async def on_member_join(member: discord.Member):
 @bot.event
 async def on_member_remove(member: discord.Member):
     if not member.bot:
+        now = time.time()
         try:
             _db.execute(
                 "INSERT INTO member_history (guild_id, user_id, first_joined_at, join_count, last_left_at) "
                 "VALUES (?,?,?,1,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET last_left_at=excluded.last_left_at",
                 (member.guild.id, member.id,
-                 member.joined_at.timestamp() if member.joined_at else time.time(),
-                 time.time()))
-            _db.commit()
+                 member.joined_at.timestamp() if member.joined_at else now, now))
+            # تحديث إحصائيات الدعوات الحقيقية وبطاقة الداعي عند مغادرة مدعو
+            im_row = _db.execute(
+                "SELECT inviter_id, is_left, is_fake FROM invite_members WHERE guild_id=? AND member_id=?",
+                (member.guild.id, member.id)).fetchone()
+            if im_row and not im_row[1]:
+                inv_uid, _, was_fake = im_row
+                _db.execute(
+                    "UPDATE invite_members SET is_left=1 WHERE guild_id=? AND member_id=?",
+                    (member.guild.id, member.id))
+                if not was_fake:
+                    _db.execute(
+                        "UPDATE personal_invites SET left_joins=left_joins+1, "
+                        "real_joins=MAX(real_joins-1, 0), updated_at=? WHERE guild_id=? AND user_id=?",
+                        (now, member.guild.id, inv_uid))
+                else:
+                    _db.execute(
+                        "UPDATE personal_invites SET left_joins=left_joins+1, updated_at=? "
+                        "WHERE guild_id=? AND user_id=?",
+                        (now, member.guild.id, inv_uid))
+                _db.commit()
+                inv_m = member.guild.get_member(inv_uid)
+                prow = _get_personal_invite_row(member.guild.id, inv_uid)
+                if inv_m is not None and prow is not None and prow.get("message_id"):
+                    try:
+                        await _upsert_member_invite_card(member.guild, inv_m, prow, force_image=True)
+                    except Exception:
+                        pass
+            else:
+                _db.commit()
         except Exception:
             pass
     await _send_server_log(member.guild, "📤 خروج عضو | Leave",
