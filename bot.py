@@ -1378,14 +1378,188 @@ class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go 
             ephemeral=True)
 
 
+def _resolve_channel_streamer_owner(guild_id: int, channel_id: int) -> int | None:
+    """يرجع user_id صاحب قناة الستريمر الحالية إن وُجد في جدول streamers."""
+    row = _db.execute(
+        "SELECT user_id FROM streamers WHERE guild_id=? AND (ch_live=? OR ch_yt=? OR ch_fans=?)",
+        (guild_id, channel_id, channel_id, channel_id)).fetchone()
+    return int(row[0]) if row else None
+
+
+def _build_streamer_status_embed(guild: discord.Guild, target_uid: int,
+                                 fallback_user: discord.abc.User | None = None) -> discord.Embed | None:
+    """يبني إيمبد لوحة منصات وحالة البث الخاصة بستريمر معيّن."""
+    row = _db.execute(
+        "SELECT platforms, is_live, auto_live, live_until, last_video_id, "
+        "category_id, ch_live, ch_yt, followers_role_id "
+        "FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, target_uid)).fetchone()
+    if not row:
+        return None
+    (plats_s, is_live, auto_live, live_until, last_vid,
+     cat_id, ch_live, ch_yt, fr_id) = row
+    plats = json.loads(plats_s or "{}")
+    target_m = guild.get_member(target_uid) or fallback_user
+    e = discord.Embed(
+        title="📺 لوحة منصاتك وحالة البث ｜ Stream Dashboard",
+        color=0x9B59B6, timestamp=discord.utils.utcnow())
+    if target_m:
+        e.set_author(name=target_m.display_name, icon_url=target_m.display_avatar.url)
+    if plats:
+        lines = []
+        for p, k in plats.items():
+            em, nm = C.PLATFORM_META.get(p, ("•", p))
+            lines.append(f"{em} **{nm}** — `{k}`")
+        e.add_field(name="📡 منصاتك المرتبطة حاليًا",
+                    value="\n".join(lines), inline=False)
+    else:
+        e.add_field(name="📡 منصاتك المرتبطة حاليًا",
+                    value="لسه مفيش — اضغط **«🔗 اربط / عدّل منصاتك»** أو استخدم `/streamer connect`",
+                    inline=False)
+    if is_live:
+        kind = "كشف تلقائي" if auto_live else "إعلان يدوي"
+        state = f"🔴 **مباشر الآن** ({kind})"
+        if live_until:
+            state += f"\n⏳ الحالة بتتصفى تلقائيًا <t:{int(live_until)}:R>"
+    else:
+        state = "🟢 مش لايف حاليًا — أول ما تفتح بث هيتم التنبيه تلقائيًا."
+    e.add_field(name="❤️ حالة البث", value=state, inline=False)
+    if last_vid and "youtube" in plats:
+        e.add_field(name="🎬 آخر فيديو يوتيوب اتعلن",
+                    value=f"[شاهد الآن](https://www.youtube.com/watch?v={last_vid})",
+                    inline=True)
+    rooms = []
+    if ch_live and guild.get_channel(ch_live):
+        rooms.append(f"📺 قناتك الخاصة: <#{ch_live}>")
+    if fr_id and guild.get_role(fr_id):
+        rooms.append(f"💖 رتبة متابعينك: <@&{fr_id}>")
+    if rooms:
+        e.add_field(name="🏠 تفاصيل قناتك", value="\n".join(rooms), inline=False)
+    e.set_footer(text="🔒 البيانات دي مخفية ليك فقط • استخدم /streamer disconnect لفصل أي منصة")
+    return e
+
+
+async def _save_streamer_platforms(interaction: discord.Interaction, target_uid: int,
+                                   raw: dict[str, str | None]):
+    """منطق موحّد لربط/تحديث منصات الستريمر (من /streamer connect أو زر اللوحة)
+    مع defer(ephemeral=True) والتحقق الفوري من صلاحية قناة يوتيوب قبل الحفظ."""
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    gid = interaction.guild_id
+    found: dict[str, str] = {}
+    for plat, val in raw.items():
+        if val and val.strip():
+            k = _bare_platform(plat, val.strip())
+            if k:
+                found[plat] = k
+    if not found:
+        return await interaction.followup.send(
+            "❌ اديني رابط أو اسم قناة صحيح على الأقل — مثال: `youtube.com/@اسمك` أو `twitch.tv/اسمك`.",
+            ephemeral=True)
+
+    # التحقق الفوري من قناة يوتيوب قبل الحفظ (يجيب channel_id الحقيقي UC...)
+    yt_verified_cid = None
+    if "youtube" in found:
+        yt_key = found["youtube"]
+        try:
+            yt_verified_cid = await _yt_channel_id(yt_key)
+        except Exception:
+            yt_verified_cid = None
+        if not yt_verified_cid:
+            return await interaction.followup.send(
+                f"❌ **تعذّر التحقق من قناة يوتيوب (`{yt_key}`)**!\n"
+                "> تأكد إن الرابط أو الـ `@handle` صحيح وقناة عامة (مثال: `https://youtube.com/@YourHandle` أو `UC...`).\n"
+                "-# لم يتم حفظ يوتيوب حتى تصحّح الرابط — باقي المنصات يمكنك حفظها بأي وقت.",
+                ephemeral=True)
+
+    row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                      (gid, target_uid)).fetchone()
+    merged = json.loads(row[0] or "{}") if row else {}
+    yt_changed = ("youtube" in found and merged.get("youtube") != found["youtube"])
+    merged.update(found)
+    _db.execute(
+        "INSERT INTO streamers (guild_id, user_id, platforms) VALUES (?,?,?) "
+        "ON CONFLICT(guild_id, user_id) DO UPDATE SET platforms=excluded.platforms",
+        (gid, target_uid, json.dumps(merged, ensure_ascii=False)))
+    if yt_changed:
+        _db.execute("UPDATE streamers SET last_video_id=NULL WHERE guild_id=? AND user_id=?",
+                    (gid, target_uid))
+    _db.commit()
+    # تصفير عدّادات التأخير/الفشل للمنصات المحدّثة ليبدأ الكشف فورًا في الدورة القادمة
+    for plat in found:
+        dkey = (gid, target_uid, plat)
+        STREAM_FAILS.pop(dkey, None)
+        STREAM_DUE.pop(dkey, None)
+
+    lines = []
+    for p, k in merged.items():
+        em, nm = C.PLATFORM_META.get(p, ("•", p))
+        extra_ok = f" ✅ (`{yt_verified_cid}`)" if (p == "youtube" and yt_verified_cid) else ""
+        lines.append(f"{em} **{nm}** — `{k}`{extra_ok}")
+    e = discord.Embed(
+        title="📡 منصاتك اتربطت وتحدثت بنجاح ｜ Platforms Connected",
+        description=(
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            + "\n".join(lines)
+            + "\n\n✅ **الكشف التلقائي شغّال مجانًا:**\n"
+            "• **البث المباشر (LIVE NOW):** ينزل في قناتك الخاصة مع منشن متابعيك + نسخة في قناة المنصة العامة.\n"
+            "• **فيديوهات يوتيوب الجديدة:** تنزل تلقائيًا في قناتك الخاصة فقط بدون إزعاج.\n"
+            "-# ✦ لفصل أي منصة استخدم `/streamer disconnect`"
+        ),
+        color=0x2ECC71, timestamp=discord.utils.utcnow())
+    e.set_footer(text="مجّاني بالكامل — بدون أي مفاتيح API | Auto-Verified")
+    await interaction.followup.send(embed=e, ephemeral=True)
+
+
+class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصات الستريمر"):
+    """فورم ربط وتعديل الـ 5 منصات — كل label أقل من 45 حرفًا لمطابقة Discord API."""
+    def __init__(self, target_uid: int, existing: dict[str, str] | None = None):
+        super().__init__()
+        self.target_uid = target_uid
+        ex = existing or {}
+        self.yt_in = discord.ui.TextInput(
+            label="🔴 يوتيوب (رابط أو @handle)",
+            placeholder="https://youtube.com/@handle",
+            default=ex.get("youtube", ""), required=False, max_length=120)
+        self.tw_in = discord.ui.TextInput(
+            label="🟣 تويتش (رابط أو اسم القناة)",
+            placeholder="twitch.tv/username",
+            default=ex.get("twitch", ""), required=False, max_length=120)
+        self.kk_in = discord.ui.TextInput(
+            label="🟢 كيك Kick (رابط أو اسم القناة)",
+            placeholder="kick.com/username",
+            default=ex.get("kick", ""), required=False, max_length=120)
+        self.tt_in = discord.ui.TextInput(
+            label="⚫ تيك توك (رابط أو @handle)",
+            placeholder="tiktok.com/@username",
+            default=ex.get("tiktok", ""), required=False, max_length=120)
+        self.fb_in = discord.ui.TextInput(
+            label="🔵 فيسبوك (رابط أو اسم الصفحة)",
+            placeholder="facebook.com/pagename",
+            default=ex.get("facebook", ""), required=False, max_length=120)
+        for item in (self.yt_in, self.tw_in, self.kk_in, self.tt_in, self.fb_in):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        raw = {
+            "youtube": self.yt_in.value,
+            "twitch": self.tw_in.value,
+            "kick": self.kk_in.value,
+            "tiktok": self.tt_in.value,
+            "facebook": self.fb_in.value,
+        }
+        await _save_streamer_platforms(interaction, self.target_uid, raw)
+
+
 class StreamerLiveButtonView(_SafeView):
-    """زر إعلان البث المباشر للستريمر — يمنشن رتبة متابعيه فقط عبر البوت بكولداون 4 ساعات."""
+    """لوحة أزرار قناة الستريمر الدائمة (Persistent View): بث مباشر + ربط المنصات + لوحة الحالة + لحظات المونتاج."""
     def __init__(self):
         super().__init__(timeout=None)
 
     @discord.ui.button(label="🔴 إعلان بث مباشر ｜ Go Live Alert",
                        style=discord.ButtonStyle.danger,
-                       custom_id="streamer_go_live_btn")
+                       custom_id="streamer_go_live_btn", row=0)
     async def go_live(self, interaction: discord.Interaction, button: discord.ui.Button):
         row = _db.execute(
             "SELECT user_id FROM streamers WHERE guild_id=? AND user_id=?",
@@ -1395,15 +1569,55 @@ class StreamerLiveButtonView(_SafeView):
                 "❌ الزر ده لصاحب قسم الستريمر فقط.", ephemeral=True)
         await interaction.response.send_modal(StreamerLiveModal())
 
+    @discord.ui.button(label="🔗 اربط / عدّل منصاتك",
+                       style=discord.ButtonStyle.success,
+                       custom_id="streamer_connect_btn", row=0)
+    async def connect_platforms(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or interaction.channel is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        owner_uid = _resolve_channel_streamer_owner(interaction.guild_id, interaction.channel.id)
+        if owner_uid is None:
+            return await interaction.response.send_message(
+                "❌ تعذّر تحديد صاحب قناة الستريمر دي.", ephemeral=True)
+        is_owner = (interaction.user.id == owner_uid)
+        is_mod = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 3
+        if not (is_owner or is_mod):
+            return await interaction.response.send_message(
+                "🔒 الزر ده مخصّص لصاحب قناة الستريمر (أو المشرفين) فقط.", ephemeral=True)
+        row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                          (interaction.guild_id, owner_uid)).fetchone()
+        existing = json.loads(row[0] or "{}") if (row and row[0]) else {}
+        await interaction.response.send_modal(StreamerConnectModal(owner_uid, existing))
+
+    @discord.ui.button(label="📊 لوحة منصاتي",
+                       style=discord.ButtonStyle.secondary,
+                       custom_id="streamer_status_btn", row=0)
+    async def my_dashboard(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None or interaction.channel is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        owner_uid = _resolve_channel_streamer_owner(interaction.guild_id, interaction.channel.id)
+        if owner_uid is None:
+            return await interaction.response.send_message(
+                "❌ تعذّر تحديد صاحب قناة الستريمر دي.", ephemeral=True)
+        is_owner = (interaction.user.id == owner_uid)
+        is_mod = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 3
+        if not (is_owner or is_mod):
+            return await interaction.response.send_message(
+                "🔒 الزر ده مخصّص لصاحب قناة الستريمر (أو المشرفين) فقط.", ephemeral=True)
+        e = _build_streamer_status_embed(interaction.guild, owner_uid, interaction.user)
+        if e is None:
+            return await interaction.response.send_message("❌ مش لاقي بيانات ستريمر للقناة دي.", ephemeral=True)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
     @discord.ui.button(label="🎬 لحظة",
                        style=discord.ButtonStyle.primary,
-                       custom_id="streamer_clip_mark_btn")
+                       custom_id="streamer_clip_mark_btn", row=1)
     async def clip_mark(self, interaction: discord.Interaction, button: discord.ui.Button):
         await F.handle_clip_mark(interaction)
 
     @discord.ui.button(label="📋 لحظات البث",
                        style=discord.ButtonStyle.secondary,
-                       custom_id="streamer_clip_list_btn")
+                       custom_id="streamer_clip_list_btn", row=1)
     async def clip_list(self, interaction: discord.Interaction, button: discord.ui.Button):
         await F.handle_clip_summary(interaction)
 
@@ -4363,7 +4577,15 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         (guild.id, user_id, frole.id, clan_cat.id, ch.id, ch.id, ch.id, ideas_id))
     _db.commit()
 
-    # تثبيت لوحة إعلان البث للستريمر في أول القناة (البوت يمنشن المتابعين فقط بدون @everyone)
+    # منح رتبة صانع المحتوى (STREAMER_ROLE) تلقائيًا عند الإنشاء (/streamer add وقبول التذكرة)
+    st_role = get_role(guild, C.STREAMER_ROLE)
+    if st_role and st_role not in member.roles:
+        try:
+            await member.add_roles(st_role, reason="اعتماد ستريمر تلقائيًا")
+        except Exception:
+            pass
+
+    # تثبيت لوحة إعلان البث وربط المنصات للستريمر في أول القناة (مع حذف رسالة نظام الـ Pin)
     try:
         ideas_line = (f"> 💡 **أفكار المحتوى:** {ideas_thread.mention}\n"
                       if ideas_thread else "")
@@ -4371,15 +4593,18 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             title="🔴 لوحة قناة الستريمر والبث المباشر ｜ 𝗚𝗼 𝗟𝗶𝘃𝗲 𝗣𝗮𝗻𝗲𝗹",
             description=(
                 f"### 📺 **أهلًا {member.display_name}!**\n"
-                f"> 🔔 اضغط الزر تحت (أو استخدم `/live`) لإرسال تنبيه فوري لمتابعينك **{frole.mention}**.\n"
-                "> 🎬 إشعارات البث المباشر وفيديوهات يوتيوب الجديدة بتنزل هنا تلقائيًا مع شات المتابعين (سلو مود 5ث).\n"
+                "> 🔗 اضغط **«🔗 اربط / عدّل منصاتك»** (أو `/streamer connect`) لربط يوتيوب/تويتش/كيك/تيك توك/فيسبوك للكشف التلقائي.\n"
+                f"> 🔔 اضغط **«🔴 إعلان بث مباشر»** (أو `/live`) لإرسال تنبيه فوري لمتابعينك **{frole.mention}**.\n"
+                "> 🎬 فيديوهات يوتيوب الجديدة تنزل هنا تلقائيًا بدون إزعاج — أما البث المباشر (LIVE NOW) فينزل هنا وفي قناة المنصة العامة.\n"
                 + ideas_line
-                + "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone` ولا إزعاج للسيرفر) وبكولداون 4 ساعات.\n"
-                "-# ✦ Single-Channel Streamer Hub • Safe Follower-Only Alerts"),
+                + "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone`) وبكولداون 4 ساعات.\n"
+                "-# ✦ Single-Channel Streamer Hub • Auto-Verified Platforms"),
             color=0xFF0000)
         m = await ch.send(embed=panel_e, view=StreamerLiveButtonView())
         try:
             await m.pin()
+            await asyncio.sleep(0.35)
+            await _clean_pin_system_msgs(ch, limit=8)
         except Exception:
             pass
     except Exception:
@@ -4388,11 +4613,12 @@ async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     # تحديث قايمة اختيار الستريمرز في لوحة الرتب لحظيًا
     await refresh_streamer_select(guild)
     await log_action(guild, "📺 قناة ستريمر",
-                     f"اتنشأت قناة {member.mention}: {ch.mention} + رتبة {frole.mention}",
+                     f"اتنشأت قناة {member.mention}: {ch.mention} + رتبة {frole.mention}"
+                     + (f" + {st_role.mention}" if st_role else ""),
                      0x2ECC71, C.CH_SERVER_LOG)
     return (f"✅ تم إنشاء قناة الستريمر الذكية لـ {member.mention}\n"
             f"📺 القناة: {ch.mention} (تحت {clan_cat.name})\n"
-            f"👥 الرتبة: {frole.mention}"
+            f"🎥 الرتبة: {st_role.mention if st_role else C.STREAMER_ROLE} • 👥 المتابعون: {frole.mention}"
             + (f" • 💡 {ideas_thread.mention}" if ideas_thread else ""))
 
 
@@ -4406,8 +4632,8 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     fr, cat_id, ch_live, ch_yt, ch_fans = row
     clan_cat = find_category(guild, C.CAT_CLAN)
     cat = guild.get_channel(cat_id) if cat_id else None
-    # لو فيه كاتيجوري قديم مستقل خاص بالستريمر فقط (يبدأ بـ 📺 وليس CAT_CLAN) نحذفه؛
-    # أما في النظام الجديد (قناة واحدة تحت CAT_CLAN) فنحذف قناة الستريمر فقط دون لمس CAT_CLAN أبدًا!
+    # لو فيه كاتيجوري قديم مستقل خاص بالستريمر فقط (يبدأ بـ 📺 وليس CAT_CLAN/CAT_STREAMS) نحذفه؛
+    # أما في النظام الحالي فنحذف قناة الستريمر فقط دون لمس قسم البثوث الرئيسي أبدًا!
     if cat and isinstance(cat, discord.CategoryChannel) \
             and (clan_cat is None or cat.id != clan_cat.id) \
             and cat.name.startswith("📺 "):
@@ -4435,11 +4661,28 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
                 await r.delete(reason="streamer remove")
             except Exception:
                 pass
+    # سحب رتبة STREAMER_ROLE تلقائيًا من العضو عند إزالته
+    st_role = get_role(guild, C.STREAMER_ROLE)
+    member = guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except Exception:
+            member = None
+    if member and st_role and st_role in member.roles:
+        try:
+            await member.remove_roles(st_role, reason="إزالة ستريمر تلقائيًا")
+        except Exception:
+            pass
+    # تنظيف عدّادات مراقبة المنصات وحذف السجل بالكامل من قاعدة البيانات
+    for plat in C.PLATFORM_META:
+        STREAM_DUE.pop((guild.id, user_id, plat), None)
+        STREAM_FAILS.pop((guild.id, user_id, plat), None)
     _db.execute("DELETE FROM streamers WHERE guild_id=? AND user_id=?",
                 (guild.id, user_id))
     _db.commit()
     await refresh_streamer_select(guild)
-    return "🗑️ اتشالت قناة الستريمر ورتبة متابعيه بالكامل."
+    return "🗑️ اتشالت قناة الستريمر ورتبة متابعيه ومنصاته واتسحبت رتبة صانع المحتوى بالكامل (دون لمس قسم البثوث الرئيسي)."
 
 
 async def refresh_streamer_select(guild: discord.Guild):
@@ -10869,9 +11112,9 @@ async def streamer_list_cmd(interaction: discord.Interaction):
 
 
 @streamer_cmd.command(name="connect",
-                      description="ربط منصاتك للكشف التلقائي (مجّاني بدون مفاتيح)")
+                      description="ربط أو تعديل منصاتك للكشف التلقائي (مجّاني بدون مفاتيح)")
 @app_commands.guild_only()
-@app_commands.describe(youtube="رابط/اسم قناة يوتيوب",
+@app_commands.describe(youtube="رابط/اسم قناة يوتيوب (يتم التحقق منه فورًا)",
                        twitch="رابط/اسم قناة تويتش",
                        kick="رابط/اسم قناة Kick",
                        tiktok="رابط/اسم حساب تيك توك",
@@ -10889,40 +11132,73 @@ async def streamer_connect_cmd(interaction: discord.Interaction,
             ephemeral=True)
     raw = {"youtube": youtube, "twitch": twitch, "kick": kick,
            "tiktok": tiktok, "facebook": facebook}
-    found = {}
-    for plat, val in raw.items():
-        if val:
-            k = _bare_platform(plat, val)
-            if k:
-                found[plat] = k
-    if not found:
+    await _save_streamer_platforms(interaction, interaction.user.id, raw)
+
+
+@streamer_cmd.command(name="disconnect",
+                      description="فصل منصة (أو كل المنصات) من الكشف التلقائي")
+@app_commands.guild_only()
+@app_commands.describe(platform="اختر المنصة التي تريد فصلها")
+@app_commands.choices(platform=[
+    app_commands.Choice(name="🔴 YouTube — يوتيوب", value="youtube"),
+    app_commands.Choice(name="🟣 Twitch — تويتش", value="twitch"),
+    app_commands.Choice(name="🟢 Kick — كيك", value="kick"),
+    app_commands.Choice(name="⚫ TikTok — تيك توك", value="tiktok"),
+    app_commands.Choice(name="🔵 Facebook — فيسبوك", value="facebook"),
+    app_commands.Choice(name="🗑️ كل المنصات (فصل الكل)", value="all"),
+])
+async def streamer_disconnect_cmd(interaction: discord.Interaction,
+                                  platform: app_commands.Choice[str]):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if isinstance(interaction.user, discord.Member) and not (
+            _is_member_streamer(interaction.user) or staff_level(interaction.user) >= 3):
         return await interaction.response.send_message(
-            "❌ اديني رابط أو اسم قناة صحيح على الأقل — مثال: `twitch.tv/اسمك`",
+            "❌ الأمر ده لصنّاع المحتوى المعتمدين فقط.", ephemeral=True)
+    gid, uid = interaction.guild_id, interaction.user.id
+    row = _db.execute(
+        "SELECT platforms, live_platform FROM streamers WHERE guild_id=? AND user_id=?",
+        (gid, uid)).fetchone()
+    if not row or not row[0]:
+        return await interaction.response.send_message(
+            "ℹ️ مفيش منصات مربوطة عندك حاليًا.", ephemeral=True)
+    plats = json.loads(row[0] or "{}")
+    live_plat = row[1]
+    val = platform.value
+    if val == "all":
+        if not plats:
+            return await interaction.response.send_message(
+                "ℹ️ مفيش منصات مربوطة عندك حاليًا.", ephemeral=True)
+        for p in list(plats):
+            STREAM_DUE.pop((gid, uid, p), None)
+            STREAM_FAILS.pop((gid, uid, p), None)
+        _db.execute(
+            "UPDATE streamers SET platforms='{}', is_live=0, auto_live=0, "
+            "live_platform=NULL, last_video_id=NULL WHERE guild_id=? AND user_id=?",
+            (gid, uid))
+        _db.commit()
+        return await interaction.response.send_message(
+            "🗑️ **تم فصل كل المنصات بنجاح.** يمكنك إعادة ربطها في أي وقت بـ `/streamer connect` أو من زر قناتك.",
             ephemeral=True)
-    row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                      (interaction.guild_id, interaction.user.id)).fetchone()
-    merged = json.loads(row[0] or "{}") if row else {}
-    merged.update(found)
+    if val not in plats:
+        return await interaction.response.send_message(
+            f"ℹ️ منصة **{platform.name}** غير مربوطة عندك أصلًا.", ephemeral=True)
+    old_handle = plats.pop(val)
+    STREAM_DUE.pop((gid, uid, val), None)
+    STREAM_FAILS.pop((gid, uid, val), None)
+    reset_live = (live_plat == val)
     _db.execute(
-        "INSERT INTO streamers (guild_id, user_id, platforms) VALUES (?,?,?) "
-        "ON CONFLICT(guild_id, user_id) DO UPDATE SET platforms=excluded.platforms",
-        (interaction.guild_id, interaction.user.id,
-         json.dumps(merged, ensure_ascii=False)))
+        "UPDATE streamers SET platforms=?, "
+        "last_video_id = CASE WHEN ?='youtube' THEN NULL ELSE last_video_id END, "
+        "is_live = CASE WHEN ? THEN 0 ELSE is_live END, "
+        "auto_live = CASE WHEN ? THEN 0 ELSE auto_live END, "
+        "live_platform = CASE WHEN ? THEN NULL ELSE live_platform END "
+        "WHERE guild_id=? AND user_id=?",
+        (json.dumps(plats, ensure_ascii=False), val,
+         int(reset_live), int(reset_live), int(reset_live), gid, uid))
     _db.commit()
-    lines = []
-    for p, k in merged.items():
-        em, nm = C.PLATFORM_META.get(p, ("•", p))
-        lines.append(f"{em} **{nm}** — `{k}`")
-    e = discord.Embed(
-        title="📡 منصاتك اتربطت | Platforms connected",
-        description=("╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" +
-                     "\n".join(lines) +
-                     "\n\n✅ **الكشف التلقائي شغّال:** أول ما تفتح بث — "
-                     "البوت يعلن في رومك وينبّه رتبة المحبيين تلقائيًا.\n"
-                     "*Auto-detect is on — going live announces itself.*"),
-        color=0x2ECC71, timestamp=discord.utils.utcnow())
-    e.set_footer(text="مجّاني بالكامل — بدون أي مفاتيح API | Completely free")
-    await interaction.response.send_message(embed=e, ephemeral=True)
+    await interaction.response.send_message(
+        f"✅ تم فصل **{platform.name}** (`{old_handle}`) بنجاح.", ephemeral=True)
 
 
 @streamer_cmd.command(name="status",
@@ -10931,62 +11207,11 @@ async def streamer_connect_cmd(interaction: discord.Interaction,
 async def streamer_status_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    row = _db.execute(
-        "SELECT platforms, is_live, auto_live, live_until, last_video_id, "
-        "category_id, ch_live, ch_yt, followers_role_id "
-        "FROM streamers WHERE guild_id=? AND user_id=?",
-        (interaction.guild_id, interaction.user.id)).fetchone()
-    if not row:
+    e = _build_streamer_status_embed(interaction.guild, interaction.user.id, interaction.user)
+    if e is None:
         return await interaction.response.send_message(
             "❌ معندكش قسم ستريمر — قدّم من 🎫 تذاكر الدعم أولًا.",
             ephemeral=True)
-    (plats_s, is_live, auto_live, live_until, last_vid,
-     cat_id, ch_live, ch_yt, fr_id) = row
-    plats = json.loads(plats_s or "{}")
-    e = discord.Embed(
-        title="📺 لوحتك الخاصة | Your Stream Dashboard",
-        color=0x9B59B6, timestamp=discord.utils.utcnow())
-    e.set_author(name=interaction.user.display_name,
-                 icon_url=interaction.user.display_avatar.url)
-    # المنصات
-    if plats:
-        lines = []
-        for p, k in plats.items():
-            em, nm = C.PLATFORM_META.get(p, ("•", p))
-            lines.append(f"{em} **{nm}** — `{k}`")
-        e.add_field(name="📡 منصاتك المرتبطة",
-                    value="\n".join(lines), inline=False)
-    else:
-        e.add_field(name="📡 منصاتك المرتبطة",
-                    value="لسه مفيش — استخدم `/streamer connect`", inline=False)
-    # الحالة
-    if is_live:
-        kind = "كشف تلقائي" if auto_live else "إعلان يدوي"
-        state = f"🔴 **مباشر الآن** ({kind})"
-        if live_until:
-            state += f"\n⏳ الحالة بتتصفى تلقائيًا <t:{int(live_until)}:R>"
-    else:
-        state = "🟢 مش لايف حاليًا — أول ما تفتح هننبشك تلقائيًا."
-    e.add_field(name="❤️ حالة البث", value=state, inline=False)
-    # آخر فيديو
-    if last_vid and "youtube" in plats:
-        e.add_field(name="🎬 آخر فيديو/بث اتعلن",
-                    value=f"[شاهد](https://www.youtube.com/watch?v={last_vid})",
-                    inline=True)
-    # الأقسام
-    rooms = []
-    if cat_id and interaction.guild.get_channel(cat_id):
-        rooms.append(f"📂 قسمك: <#{cat_id}>")
-    if ch_live and interaction.guild.get_channel(ch_live):
-        rooms.append(f"🔴 روم البث: <#{ch_live}>")
-    if ch_yt and interaction.guild.get_channel(ch_yt):
-        rooms.append(f"🎬 روم اليوتيوب: <#{ch_yt}>")
-    if fr_id and interaction.guild.get_role(fr_id):
-        rooms.append(f"💖 رتبة المتابعين: <@&{fr_id}>")
-    if rooms:
-        e.add_field(name="🏠 أقسامك", value="\n".join(rooms), inline=False)
-    e.set_footer(text="🔒 البيانات دي خاصة بيك — محدش يشوفها غيرك | "
-                      "Your private dashboard")
     await interaction.response.send_message(embed=e, ephemeral=True)
 
 
@@ -11532,9 +11757,9 @@ async def _post_video(guild, uid, ch_yt, plat, probe) -> bool:
     if vid:
         e.set_thumbnail(
             url=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
-    e.set_footer(text="وصل أول بأول — من الرابط الرسمي | Posted automatically")
+    e.set_footer(text="وصل أول بأول — في قناة الستريمر فقط بدون إزعاج | Auto-Posted")
     try:
-        await ch.send(embed=e)
+        await ch.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
         return True
     except Exception:
         return False

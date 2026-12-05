@@ -401,26 +401,31 @@ CH_COMMANDS = "⌨️・الأوامر-cmd"
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — البثوث المباشرة (أسماء المنصات بالعربي فقط بدون كلمة «بثوث» — مقفولة للأعضاء العاديين) —
+# — البثوث المباشرة (إنجليزي + عربي متناسق مع السيرفر بدون كلمة «بثوث» — للبوت والإدارة فقط) —
 CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
-CH_STREAM_YOUTUBE  = "🔴・يوتيوب"       # أحمر #FF0000
-CH_STREAM_TWITCH   = "🟣・تويتش"        # بنفسجي #9146FF
-CH_STREAM_KICK     = "🟢・كيك"          # أخضر #53FC18
-CH_STREAM_TIKTOK   = "⚫・تيك-توك"      # أسود #111111
-CH_STREAM_FACEBOOK = "🔵・فيسبوك"       # أزرق #1877F2
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE  # مرجع احتياطي للتوافق
+CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-يوتيوب"      # أحمر #FF0000
+CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-تويتش"        # بنفسجي #9146FF
+CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-كيك"            # أخضر #53FC18
+CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-تيك-توك"      # أسود #111111
+CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-فيسبوك"     # أزرق #1877F2
+CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE          # مرجع احتياطي للتوافق
 STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
 ]
 
-# خريطة ترقية أسماء القنوات القديمة في مكانها عند /update (بدون حذف ولا تكرار)
+# خريطة ترقية أسماء القنوات القديمة في مكانها عند /update و /fixperms (بدون حذف ولا تكرار)
 LEGACY_CHANNEL_RENAMES = {
     "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب": CH_STREAM_YOUTUBE,
     "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش": CH_STREAM_TWITCH,
     "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك": CH_STREAM_KICK,
     "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك": CH_STREAM_TIKTOK,
     "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك": CH_STREAM_FACEBOOK,
+    "🔴・يوتيوب": CH_STREAM_YOUTUBE,
+    "🟣・تويتش": CH_STREAM_TWITCH,
+    "🟢・كيك": CH_STREAM_KICK,
+    "⚫・تيك-توك": CH_STREAM_TIKTOK,
+    "🔵・فيسبوك": CH_STREAM_FACEBOOK,
 }
 # — الصوت —
 CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"
@@ -577,7 +582,7 @@ CHANNEL_SPECS = {
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_STREAM_YOUTUBE:  ("🔴 قناة يوتيوب — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ YouTube Live (Bot & Staff Only)", 0),
+    CH_STREAM_YOUTUBE:  ("🔴 يوتيوب | YouTube — إشعارات البث المباشر (LIVE NOW) فقط للبوت والإدارة (الفيديوهات الجديدة في قنوات الستريمرز الخاصة) ｜ Live Only", 0),
     CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Kick Live (Bot & Staff Only)", 0),
     CH_STREAM_TIKTOK:   ("⚫ قناة تيك توك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ TikTok Live (Bot & Staff Only)", 0),
     CH_STREAM_FACEBOOK: ("🔵 قناة فيسبوك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Facebook Live (Bot & Staff Only)", 0),
