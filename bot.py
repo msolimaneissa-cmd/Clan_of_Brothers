@@ -3564,7 +3564,6 @@ def gateway_unverified_ows(guild, *, hide_for_verified: bool = False):
             send_messages=False,
             send_messages_in_threads=False,
             create_public_threads=False,
-            create_private_threads=False,
             add_reactions=False,
             attach_files=False,
             embed_links=False,
@@ -3600,7 +3599,6 @@ def trap_ows(guild):
             read_message_history=True,
             send_messages_in_threads=False,
             create_public_threads=False,
-            create_private_threads=False,
             **_ZERO_NOISE_MEMBER_LOCK,
         )
     return ows
@@ -10722,10 +10720,31 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
     return f"تم تثبيت بصمات {locked} لوحة ثابتة + لوحات الرتب بصمت (صفر تعديلات على الرسائل)"
 
 
+async def _mig_2026_r45_fix_gateway_trap_perms(guild: discord.Guild) -> str:
+    """PR #45: إصلاح صلاحيات القنوات الثلاث المتأثرة بخطأ bot.ov (القوانين + التفعيل + المصيدة) فقط دون لمس أي رسالة."""
+    fixed_names = []
+    targets = (
+        (C.CH_RULES, gateway_unverified_ows(guild, hide_for_verified=False), "/update r45 — fix Rules perms"),
+        (C.CH_VERIFY, gateway_unverified_ows(guild, hide_for_verified=True), "/update r45 — fix Verify perms"),
+        (C.CH_TRAP, trap_ows(guild), "/update r45 — fix Trap perms"),
+    )
+    for ch_name, ows, rsn in targets:
+        ch = find_text_channel(guild, ch_name)
+        if ch is not None:
+            await ch.edit(overwrites=ows, reason=rsn)
+            fixed_names.append(ch.name)
+    return (
+        f"تم ضبط صلاحيات القنوات الثلاث بنجاح دون لمس أي رسالة: {', '.join(fixed_names)}"
+        if fixed_names
+        else "لم يتم العثور على قنوات البوابة المطلوبة"
+    )
+
+
 # قائمة التحديثات التفاضلية الجديدة — كل إصلاح جديد في المستقبل يُضاف هنا كخطوة واحدة مستقلة فقط!
 LIVE_UPDATE_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("2026_r43_invite_hub_permanent_bidi", "🎟️ تحديث لوحة بوابة الدعوات (الروابط الدائمة + BiDi) وكاش الدعوات (PR #43)", _mig_2026_r43_invite_hub),
     ("2026_r44_delta_panel_fingerprints", "🔒 تفعيل نظام التحديث التفاضلي وتثبيت بصمات اللوحات بصمت (PR #44)", _mig_2026_r44_delta_fingerprints),
+    ("2026_r45_fix_gateway_trap_ov_perms", "🛡️ إصلاح صلاحيات القوانين والتفعيل والمصيدة (إصلاح bot.ov) بدون لمس الرسائل (PR #45)", _mig_2026_r45_fix_gateway_trap_perms),
 )
 
 
