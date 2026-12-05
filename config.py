@@ -473,10 +473,11 @@ CH_TRAP = "🚨・𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲-لا-تكتب"         # م�
 # — الأخبار والإنجازات —
 CH_ANNOUNCE = "📢・𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀-الإعلانات"
 CH_LEVELUP = "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات"
-# — الساحة العامة (شات واحد عام + الأوامر للأعضاء العاديين + التعارف + الميديا + الاقتراحات + الكلان) —
+# — الساحة العامة (شات واحد عام + الأوامر + الدعوات الشخصية + التعارف + الميديا + الاقتراحات + الكلان) —
 CH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
 CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
 CH_COMMANDS = "⌨️・𝗖𝗠𝗗-الأوامر"
+CH_INVITES = "🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات"
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
@@ -656,7 +657,8 @@ CHANNEL_SPECS = {
     CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط ｜ Official News (Read-Only)", 0),
     CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل من القوائم أدناه ｜ Pick Roles & Alerts", 0),
     CH_CHAT:     ("💬 الشات العام للجميع — احترام الجميع أولًا ｜ General Chat", 3),
-    CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
+    CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /invites /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
+    CH_INVITES:  ("🎟️ بوابة الدعوات الشخصية — استخرج رابطك الدائم وبطاقة دعوتك المصممة حسب رتبتك وتابع عدد من دعوتهم تلقائيًا ｜ Personal Invite Links & Rank Cards", 0),
     CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
@@ -702,6 +704,146 @@ READONLY_CHANNELS = [
 
 # رومات عامة لازم صلاحياتها تجي من القسم مباشرة (مفيش channel-level
 # overwrites للأعضاء) — /fixperms بيشيل أي قفل غربي بيقع عليها
+# ══════════════════════ نظام الدعوات الشخصي المخصّص حسب الرتب (🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات) ══════════════════════
+# لكل رتبة ثيم وصورة بطاقة دعوة خاصة وكلام ترحيبي جميل ومميزات ومكافآت خاصة!
+INVITE_TIERS = {
+    "founder": {
+        "emoji": "👑",
+        "label_ar": "المؤسس الملكي",
+        "label_en": "ROYAL FOUNDER",
+        "badge_en": "ROYAL FOUNDER INVITATION",
+        "color": 0xFFD700,
+        "rgb": (255, 215, 0),
+        "accent2": (255, 140, 30),
+        "title_tpl": "👑 دعوة ملكية خاصة من المؤسس {name}",
+        "msg_ar": "تشرّفنا بدعوة ملكية مباشرة من مؤسس العائلة {name} — مكانك محجوز في قلب Clan of Brothers، نوّرت البيت يا أسطورة 👑🔥",
+        "msg_en": "An exclusive Royal Founder invitation from {name} — welcome to the heart of Clan of Brothers!",
+        "perks_ar": "👑 بطاقة دعوة ملكية ذهبية • ترحيب ملكي ذهبي لضيوفك • +120 XP لكل دعوة حقيقية",
+        "xp": 120,
+    },
+    "staff": {
+        "emoji": "🛡️",
+        "label_ar": "طاقم الإدارة",
+        "label_en": "OFFICIAL STAFF",
+        "badge_en": "OFFICIAL STAFF INVITATION",
+        "color": 0xE74C3C,
+        "rgb": (239, 68, 68),
+        "accent2": (255, 148, 130),
+        "title_tpl": "🛡️ دعوة رسمية معتمدة من الإدارة — {name}",
+        "msg_ar": "دعوة رسمية معتمدة من {name} ضمن طاقم إدارة Clan of Brothers — أهلاً بك في مجتمع راقٍ ومنظّم ومحمي بأعلى مستوى 🛡️✨",
+        "msg_en": "An official verified Staff invitation from {name} — welcome to Clan of Brothers!",
+        "perks_ar": "🛡️ بطاقة إدارية قرمزية فاخرة • ترحيب معتمد من الإدارة لضيوفك • +100 XP لكل دعوة حقيقية",
+        "xp": 100,
+    },
+    "streamer": {
+        "emoji": "🎥",
+        "label_ar": "صانع محتوى · ستريمر",
+        "label_en": "OFFICIAL STREAMER",
+        "badge_en": "CREATOR & STREAMER VIP INVITE",
+        "color": 0xA855F7,
+        "rgb": (168, 85, 247),
+        "accent2": (255, 46, 99),
+        "title_tpl": "🎥 دعوة خاصة من الستريمر {name}",
+        "msg_ar": "أهلاً بيك يا بطل! دي دعوة خاصة من صانع المحتوى {name} — انضم لمجتمعنا وشاركنا البثوث المباشرة والفعاليات واللعب سوا 🎥🔥",
+        "msg_en": "A special Creator invitation from {name} — join the streams, squads, and live events!",
+        "perks_ar": "🎥 بطاقة ستريمر بنفسجية نيون • بطاقة ترحيب ستريمر لمتابعيك • +100 XP لكل دعوة حقيقية",
+        "xp": 100,
+    },
+    "vip": {
+        "emoji": "💎",
+        "label_ar": "نخبة VIP",
+        "label_en": "EXCLUSIVE VIP",
+        "badge_en": "EXCLUSIVE VIP INVITATION",
+        "color": 0x00E5FF,
+        "rgb": (0, 229, 255),
+        "accent2": (255, 209, 102),
+        "title_tpl": "💎 دعوة VIP حصرية من {name}",
+        "msg_ar": "دعوة حصرية من أحد نخبة VIP في Clan of Brothers ({name}) — استعد لتجربة مجتمع راقٍ وأجواء استثنائية 💎✨",
+        "msg_en": "An exclusive VIP invitation from {name} — step into the elite Clan of Brothers community!",
+        "perks_ar": "💎 بطاقة VIP ألماسية حصرية • بطاقة ترحيب VIP لضيوفك • +100 XP لكل دعوة حقيقية",
+        "xp": 100,
+    },
+    "ladies": {
+        "emoji": "🌸",
+        "label_ar": "أميرات الكلان",
+        "label_en": "ROYAL LADIES",
+        "badge_en": "SPECIAL ROYAL ROSE INVITE",
+        "color": 0xFF69B4,
+        "rgb": (255, 105, 180),
+        "accent2": (255, 194, 226),
+        "title_tpl": "🌸 دعوة خاصة ولطيفة من {name}",
+        "msg_ar": "أهلاً بكِ بكل ود! دعوة خاصة من {name} للانضمام لمجتمع Clan of Brothers الراقي والآمن — نوّرتِ العائلة 🌸💖",
+        "msg_en": "A warm Royal Rose invitation from {name} — welcome to our friendly Clan of Brothers community!",
+        "perks_ar": "🌸 بطاقة روز-جولد وردية ملكية • ترحيب وردي أنيق لضيوفك • +85 XP لكل دعوة حقيقية",
+        "xp": 85,
+    },
+    "clan": {
+        "emoji": "🔥",
+        "label_ar": "أخوة الكلان",
+        "label_en": "CLAN BROTHER",
+        "badge_en": "CLAN WARRIOR INVITATION",
+        "color": 0xFF4D2E,
+        "rgb": (255, 77, 46),
+        "accent2": (255, 179, 71),
+        "title_tpl": "🔥 دعوة قتالية من أخوة الكلان — {name}",
+        "msg_ar": "دعوة مباشرة من المحارب {name} في Clan of Brothers — جهّز سكوادك وانضم لصفوفنا في الساحة 🔥⚔️",
+        "msg_en": "A Clan Warrior invitation from {name} — squad up and enter the arena!",
+        "perks_ar": "🔥 بطاقة كلان نارية فخمة • ترحيب كلان لضيوفك • +80 XP لكل دعوة حقيقية",
+        "xp": 80,
+    },
+    "legend": {
+        "emoji": "🌟",
+        "label_ar": "أسطورة السيرفر",
+        "label_en": "SERVER LEGEND",
+        "badge_en": "LEGEND TIER INVITATION",
+        "color": 0xF59E0B,
+        "rgb": (245, 158, 11),
+        "accent2": (254, 240, 138),
+        "title_tpl": "🌟 دعوة من أسطورة السيرفر — {name}",
+        "msg_ar": "دعوة خاصة من أحد أساطير Clan of Brothers ({name}) — خطوتك الأولى معنا تبدأ بقوة وتألق 🌟⚡",
+        "msg_en": "A Legend Tier invitation from {name} — your journey starts strong!",
+        "perks_ar": "🌟 بطاقة أسطورية ذهبية • ترحيب مميز لضيوفك • +80 XP لكل دعوة حقيقية",
+        "xp": 80,
+    },
+    "brother": {
+        "emoji": "🦁",
+        "label_ar": "من الإخوة · متفاعل",
+        "label_en": "BROTHERHOOD",
+        "badge_en": "BROTHERHOOD INVITATION",
+        "color": 0x38BDF8,
+        "rgb": (56, 189, 248),
+        "accent2": (255, 138, 43),
+        "title_tpl": "🦁 دعوة أخوية خاصة من {name}",
+        "msg_ar": "أخوك {name} بيدعوك تنضم لعيلة Clan of Brothers — شات، ألعاب، سهرات، وصحبة جدعة 🦁🔥",
+        "msg_en": "A Brotherhood invitation from {name} — come hang out, game, and enjoy the vibes!",
+        "perks_ar": "🦁 بطاقة أخوية نيون أزرق×برتقالي • +65 XP لكل دعوة حقيقية",
+        "xp": 65,
+    },
+    "member": {
+        "emoji": "🎟️",
+        "label_ar": "عضو Clan of Brothers",
+        "label_en": "OFFICIAL MEMBER",
+        "badge_en": "OFFICIAL MEMBER INVITATION",
+        "color": 0xFF8A2B,
+        "rgb": (255, 138, 43),
+        "accent2": (255, 209, 102),
+        "title_tpl": "🎟️ دعوة خاصة من {name}",
+        "msg_ar": "دعوة خاصة من {name} للانضمام إلى سيرفر Clan of Brothers — البيت بيتك، نوّرتنا مقدّمًا 🎮🔥",
+        "msg_en": "A personal invitation from {name} to join Clan of Brothers — welcome home!",
+        "perks_ar": "🎟️ بطاقة دعوة شخصية رسمية باسمك ورابطك الدائم • +50 XP لكل دعوة حقيقية",
+        "xp": 50,
+    },
+}
+
+# مكافآت أهداف الدعوات التلقائية: (عدد الدعوات الحقيقية، مكافأة XP إضافية، اللقب)
+INVITE_MILESTONES = [
+    (5, 300, "🌟 سفير الدعوات"),
+    (15, 900, "🔥 قائد الاستقطاب"),
+    (30, 2000, "👑 أسطورة الدعوات"),
+]
+INVITE_MIN_ACCOUNT_AGE_DAYS = 3   # حماية ضد الحسابات الوهمية الفورية
+
+# خريطة المواصفات لكل روم: (الوصف، السلو مود بالثواني)
 INHERIT_CHANNELS = [CH_CHAT, CH_COMMANDS, CH_INTRO, CH_SUGGESTIONS, GAM_CHAT]
 
 # ══════════════════════ إعدادات المنظومة (Auto-Shield) ══════════════════════
