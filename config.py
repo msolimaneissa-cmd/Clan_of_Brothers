@@ -242,27 +242,29 @@ ROLE_HIERARCHY = [
 MENTIONABLE_ROLES = []
 
 # رتب الإدارة: (الاسم، اللون، hoist، صلاحيات مفتاحية)
-# hoist = الرتبة تظهر في قسم منفصل فوق قايمة الأعضاء — الإدارة كلها ظاهرة للكل
-# لا أحد تحت المؤسس له Administrator (حماية ضد اختراق الحساب)
+# 🔒 تحصين كامل ضد الخيانة والغدر (Zero-Betrayal):
+# لا أحد تحت المؤسس يملك administrator أو manage_guild أو manage_roles أو manage_channels
+# أو manage_webhooks أو mention_everyone — كل العمليات الحساسة تتم عبر أوامر البوت المسجّلة والمراقَبة فقط!
 STAFF_ROLE_DEFS = [
     (FOUNDER_ROLE, 0xF1C40F, True, ["administrator"]),
-    # شريك التأسيس: صلاحيات إدارة عليا شاملة بدون administrator (حماية ضد اختراق الحساب)
+    # النائب: صلاحيات تنفيذية عليا عبر البوت بدون تدمير القنوات/الرتب/إعدادات السيرفر
     (CO_FOUNDER_ROLE, 0xE67E22, True, [
-        "manage_guild", "manage_roles", "manage_channels", "manage_messages",
-        "manage_threads", "manage_nicknames", "kick_members", "ban_members",
-        "moderate_members", "view_audit_log", "move_members", "mute_members",
-        "deafen_members", "mention_everyone", "manage_events"]),
-    # رئيس الإدارة: إدارة كاملة بدون manage_guild (لحماية إعدادات السيرفر العليا)
+        "manage_messages", "manage_threads", "manage_nicknames",
+        "kick_members", "ban_members", "moderate_members",
+        "view_audit_log", "move_members", "mute_members",
+        "deafen_members", "manage_events"]),
+    # رئيس الإدارة: إشراف وتنفيذ كامل بدون manage_roles/manage_channels/manage_guild/mention_everyone
     (HEAD_ADMIN_ROLE, 0xE74C3C, True, [
-        "manage_roles", "manage_channels", "manage_messages", "manage_threads",
-        "manage_nicknames", "kick_members", "ban_members", "moderate_members",
-        "view_audit_log", "move_members", "mute_members", "deafen_members",
-        "mention_everyone", "manage_events"]),
+        "manage_messages", "manage_threads", "manage_nicknames",
+        "kick_members", "ban_members", "moderate_members",
+        "view_audit_log", "move_members", "mute_members",
+        "deafen_members", "manage_events"]),
+    # المشرف: تنظيم الشات والفويس والطرد فقط (بدون حظر نهائي ولا رتب ولا قنوات)
     (MODERATOR_ROLE, 0x3498DB, True, [
         "manage_messages", "manage_threads", "kick_members", "moderate_members",
         "view_audit_log", "manage_nicknames", "move_members", "mute_members",
         "deafen_members"]),
-    # الدعم الفني: مساعدة الأعضاء والتذاكر والنظام بدون مسح عشوائي لرسائل السيرفر
+    # الدعم الفني: مساعدة الأعضاء والتذاكر والنظام بدون مسح جماعي ولا طرد ولا حظر
     (SUPPORT_ROLE, 0x9B59B6, True, [
         "moderate_members", "manage_nicknames", "move_members", "mute_members"]),
 ]
@@ -367,18 +369,20 @@ CAT_NEWS = "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀"
 CAT_STREAMS = "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
 CAT_CLAN = CAT_STREAMS   # مرجع متوافق لبقية الكود (قسم البثوث فقط — بلا كلان في الاسم)
 CAT_GENERAL = "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
-CAT_GAMING = "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯"
-CAT_VOICE = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
+CAT_GAMING = "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
+CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
 CAT_SHOP = "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 CAT_OPS = "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
 LEGACY_CATEGORY_RENAMES = {
     "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+    "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
 }
+LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 
 MAIN_CATEGORIES = [
     CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL,
-    CAT_GAMING, CAT_VOICE, CAT_SHOP, CAT_OPS,
+    CAT_GAMING, CAT_SHOP, CAT_OPS,
 ]
 
 # — البوابة (حروف Bold Unicode تحفظ أول حرف كبير حقيقي داخل ديسكورد!) —
@@ -390,24 +394,34 @@ CH_TRAP = "🚨・𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲-لا-تكتب"         # م�
 # — الأخبار والإنجازات —
 CH_ANNOUNCE = "📢・𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀-الإعلانات"
 CH_LEVELUP = "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات"
-# — الساحة العامة (شات واحد عام متكامل) —
+# — الساحة العامة (شات واحد عام + الأوامر للأعضاء العاديين + التعارف + الميديا + الاقتراحات + الكلان) —
 CH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
 CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
+CH_COMMANDS = "⌨️・الأوامر-cmd"
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — البثوث المباشرة (5 قنوات بثوث ملوّنة بأشهر المنصات + قنوات الستريمرز الخاصة) —
+# — البثوث المباشرة (أسماء المنصات بالعربي فقط بدون كلمة «بثوث» — مقفولة للأعضاء العاديين) —
 CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
-CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب"     # أحمر #FF0000
-CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش"       # بنفسجي #9146FF
-CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك"           # أخضر #53FC18
-CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك"      # أسود #111111
-CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك"    # أزرق #1877F2
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE             # مرجع احتياطي للتوافق
+CH_STREAM_YOUTUBE  = "🔴・يوتيوب"       # أحمر #FF0000
+CH_STREAM_TWITCH   = "🟣・تويتش"        # بنفسجي #9146FF
+CH_STREAM_KICK     = "🟢・كيك"          # أخضر #53FC18
+CH_STREAM_TIKTOK   = "⚫・تيك-توك"      # أسود #111111
+CH_STREAM_FACEBOOK = "🔵・فيسبوك"       # أزرق #1877F2
+CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE  # مرجع احتياطي للتوافق
 STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
 ]
+
+# خريطة ترقية أسماء القنوات القديمة في مكانها عند /update (بدون حذف ولا تكرار)
+LEGACY_CHANNEL_RENAMES = {
+    "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب": CH_STREAM_YOUTUBE,
+    "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش": CH_STREAM_TWITCH,
+    "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك": CH_STREAM_KICK,
+    "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك": CH_STREAM_TIKTOK,
+    "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك": CH_STREAM_FACEBOOK,
+}
 # — الصوت —
 CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"
 CH_AFK = "🔇・𝗔𝗙𝗞-غائب-مؤقتا"
@@ -554,33 +568,33 @@ CHANNEL_SPECS = {
     CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ｜ Read The Rules First", 0),
     CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
     CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
-    CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية (للقراءة فقط) • اختصاراتك: /help (أوامرك حسب رتبتك) • /profile (مستواك) • /leaderboard ｜ Official News & Member Shortcuts", 0),
-    CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل • اختصارك: /help لمعرفة أوامر رتبتك ｜ Pick Roles & Alerts", 0),
-    CH_CHAT:     ("💬 الشات العام للجميع — اختصاراتك: /profile • /daily • /quests • /leaderboard • /when • /help ｜ General Chat & Quick Slash Shortcuts", 3),
-    CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط — اختصاراتك: /profile • /help (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
-    CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت • /help ｜ Ideas Become Vote Cards", 10),
-    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف تحت أو اكتب مباشرة • /profile • /help ｜ Introduce Yourself For Bonus XP", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات (للقراءة فقط) • الرتب: L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة • اختصاراتك: /profile • /leaderboard • /daily • /quests • /cosmetics ｜ Level-Ups & XP Guide", 0),
+    CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط ｜ Official News (Read-Only)", 0),
+    CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل من القوائم أدناه ｜ Pick Roles & Alerts", 0),
+    CH_CHAT:     ("💬 الشات العام للجميع — احترام الجميع أولًا ｜ General Chat", 3),
+    CH_COMMANDS: ("⌨️ روم الأوامر للأعضاء العاديين — استخدم أوامر البوت هنا (/help /profile /daily /quests /leaderboard /cosmetics /when) ｜ Member Commands Room", 3),
+    CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
+    CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
+    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
+    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_STREAM_YOUTUBE:  ("🔴 بثوث YouTube المباشرة — للقراءة فقط ｜ YouTube Live Streams (Red)", 0),
-    CH_STREAM_KICK:     ("🟢 بثوث Kick المباشرة — للقراءة فقط ｜ Kick Live Streams (Green)", 0),
-    CH_STREAM_TIKTOK:   ("⚫ بثوث TikTok المباشرة — للقراءة فقط ｜ TikTok Live Streams (Black)", 0),
-    CH_STREAM_FACEBOOK: ("🔵 بثوث Facebook المباشرة — للقراءة فقط ｜ Facebook Live Streams (Blue)", 0),
-    CH_STREAM_TWITCH:   ("🟣 بثوث Twitch المباشرة — للقراءة فقط ｜ Twitch Live Streams (Purple)", 0),
+    CH_STREAM_YOUTUBE:  ("🔴 قناة يوتيوب — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ YouTube Live (Bot & Streamers Only)", 0),
+    CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Kick Live (Bot & Streamers Only)", 0),
+    CH_STREAM_TIKTOK:   ("⚫ قناة تيك توك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ TikTok Live (Bot & Streamers Only)", 0),
+    CH_STREAM_FACEBOOK: ("🔵 قناة فيسبوك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Facebook Live (Bot & Streamers Only)", 0),
+    CH_STREAM_TWITCH:   ("🟣 قناة تويتش — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Twitch Live (Bot & Streamers Only)", 0),
     CH_VOICE_MAIN: ("🔊 رومات صوتية عامة ｜ Public Voice Rooms", 0),
     CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
-    CH_TEMP_VOICE: ("➕ ادخل وهيتعمل روم فويس بسيط باسمك — قفل/اسم/عدد من لوحة التحكم ｜ Quick Temp Voice Room", 0),
+    CH_TEMP_VOICE: ("➕ روم صوتي مؤقت باسمك ｜ Quick Temp Voice Room", 0),
     CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),
     CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر ｜ Open Support, Application, Or Deal Ticket", 0),
-    CH_SMART_ROOM: ("🏠 اضغط الزر واعمل روم ذكية كاملة: شات + فويسين باسم لعبتك — "
-                    "بتتحذف لوحدها لما تفضى ｜ Press The Button — Full Rooms, Auto-Deleted When Empty", 0),
-    CH_ADMIN:    ("🔐 شات الإدارة — للإدارة فقط ｜ Staff Only", 0),
+    CH_SMART_ROOM: ("🏠 روومات ذكية مؤقتة — مدمجة الآن في ساحة الألعاب والصوت ｜ Smart Rooms", 0),
+    CH_ADMIN:    ("🔐 غرفة العمليات وشات الإدارة — دليل الأوامر الإدارية ومصفوفة الحماية مثبّتان هنا ｜ Staff Operations Room", 0),
     CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا ｜ Staff Room Manager", 0),
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
     CH_ADMIN_VOICE: ("🔊 فويس الإدارة ｜ Staff Voice", 0),
-    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام General / سكواد Squad / تريو Trio / ديو Duo / سولو Solo) — الروم الصوتي بشاته بتتولد فورًا وتختفي بعد 10ث من خروج آخر لاعب", 0),
-    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي باسم اللعبة اللي فاتحها تلقائيًا وتتنقل جواه ｜ Auto-Detect Game & Create Voice Room", 0),
+    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام / سكواد / تريو / ديو / سولو) — يتولد الفويس مع شاته فورًا ويختفي بعد 10ث من خروج آخر لاعب ｜ Smart Game & Voice Builder", 0),
+    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي ذكي تلقائيًا (باسم لعبتك أو باسمك) وتتنقل جواه فورًا ｜ Unified Smart Voice Creator", 0),
     GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
@@ -592,8 +606,9 @@ CHANNEL_SPECS = {
     SCH_IDEAS:   ("📋 اقتراحات وأفكار المتابعين للمحتوى القادم ｜ Content Ideas", 10),
 }
 
-# الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة العليا/أزرار البوت)
+# الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة العليا/أزرار البوت فقط)
 READONLY_CHANNELS = [
+    CH_RULES, CH_WELCOME, CH_ROLES, CH_GAME_PLAY,
     CH_SHOP, CH_TICKETS, CH_SMART_ROOM, CH_ANNOUNCE, CH_LEVELUP,
     GAM_NEWS,
     CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
@@ -602,7 +617,7 @@ READONLY_CHANNELS = [
 
 # رومات عامة لازم صلاحياتها تجي من القسم مباشرة (مفيش channel-level
 # overwrites للأعضاء) — /fixperms بيشيل أي قفل غربي بيقع عليها
-INHERIT_CHANNELS = [CH_CHAT, CH_INTRO, CH_SUGGESTIONS, GAM_CHAT]
+INHERIT_CHANNELS = [CH_CHAT, CH_COMMANDS, CH_INTRO, CH_SUGGESTIONS, GAM_CHAT]
 
 # ══════════════════════ إعدادات المنظومة (Auto-Shield) ══════════════════════
 TRAP_TIMEOUT_DAYS = 7
@@ -641,9 +656,9 @@ JOIN_RAID_COUNT = 6          # 6 حسابات
 JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + حظر المشبوهين
 MIN_ACCOUNT_AGE_DAYS = 7     # حساب أقل من 7 أيام = مشبوه أثناء الطوارئ
 
-ANTINUKE_OPS = 3             # 3 عمليات حذف/طرد/حظر
-ANTINUKE_WINDOW = 60         # خلال دقيقة → سحب كل الرتب + تايم آوت 7 أيام
-NUKE_TIMEOUT_DAYS = 7         # مدة تايم آوت الـ Anti-Nuke
+ANTINUKE_OPS = 2             # عمليتان تخريبيتان (حذف/طرد/حظر/إضافة بوت)
+ANTINUKE_WINDOW = 30         # خلال 30 ثانية → سحب كل الرتب فورًا + تايم آوت 7 أيام + DM للمالك
+NUKE_TIMEOUT_DAYS = 7        # مدة تايم آوت الـ Anti-Nuke
 
 INVITE_REPEAT_WINDOW = 3600  # تكرار رابط دعوة خلال ساعة → تايم آوت 24 ساعة
 INVITE_TIMEOUT_HOURS = 24

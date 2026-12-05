@@ -2028,6 +2028,8 @@ class SamBot(commands.Bot):
         self.add_view(GameKnockApproveView())
         self.add_view(AdminRoomManagerView())
         self.add_view(MemberQuickGuideView())
+        self.add_view(LevelUpQuickView())
+        self.add_view(StaffOpsGuideView())
         F.register_persistent_views(self)
         # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
@@ -2713,13 +2715,14 @@ async def handle_links(message: discord.Message, member: discord.Member) -> bool
     return False
 
 
-# ── الطبقة 5: الحماية ضد التخريب الداخلي (Anti-Nuke) ──
+# ── الطبقة 5: الحماية ضد التخريب الداخلي والخيانة (Anti-Nuke Zero-Betrayal) ──
 DESTRUCTIVE = {
     discord.AuditLogAction.channel_delete,
     discord.AuditLogAction.role_delete,
     discord.AuditLogAction.kick,
     discord.AuditLogAction.ban,
     discord.AuditLogAction.webhook_create,
+    discord.AuditLogAction.bot_add,
 }
 
 
@@ -2730,9 +2733,8 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
     actor = entry.user
     if actor is None or actor.bot:
         return
-    member_obj = (actor if isinstance(actor, discord.Member)
-                  else guild.get_member(actor.id))
-    if _is_exempt(guild, member_obj):
+    # 🔒 Zero-Betrayal: Anti-Nuke يستثني المالك الحقيقي فقط (guild.owner_id / OWNER_IDS) — لا يستثني النائب ولا أي رتبة!
+    if actor.id in C.OWNER_IDS or actor.id == guild.owner_id:
         return
     now = time.time()
     gid = guild.id
@@ -3105,8 +3107,8 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
 
 def staff_ows(guild, *, min_level: int = 2, send: bool = True,
               manage: bool = True, support_manage: bool = False):
-    """صلاحيات فريق الإدارة على القنوات:
-    - mention_everyone مقفول عن المشرف والدعم (level < 4) ومحصور بالإدارة العليا فقط.
+    """صلاحيات فريق الإدارة على القنوات (Zero-Betrayal):
+    - mention_everyone مقفول عن كل الرتب تحت المؤسس (lvl < 5) — الإعلانات تتم عبر /announce المسجّل!
     - support_manage=True يمنح الدعم manage_messages و manage_threads حصريًا داخل التذاكر."""
     ows = {}
     for name, lvl in C.STAFF_LEVELS.items():
@@ -3120,7 +3122,7 @@ def staff_ows(guild, *, min_level: int = 2, send: bool = True,
                 read_message_history=True, connect=True, speak=True,
                 attach_files=send, embed_links=send,
                 manage_messages=can_manage,
-                mention_everyone=(True if lvl >= 4 else False),
+                mention_everyone=(True if lvl >= 5 else False),
             )
             if can_manage:
                 kw["manage_threads"] = True
@@ -3129,23 +3131,30 @@ def staff_ows(guild, *, min_level: int = 2, send: bool = True,
 
 
 def panel_staff_ows(guild):
-    """لقنوات اللوحات الثابتة (القوانين/التفعيل/الرتب/السوق/التذاكر...):
-    كل الإدارة تراها، لكن الإرسال وتعديل الرسائل والمنشن للإدارة العليا (level >= 4) فقط."""
-    ows = {}
+    """لقنوات اللوحات الثابتة والقراءة فقط (القوانين/التفعيل/الرتب/الأخبار/الترقيات/السوق/التذاكر...):
+    البوت يكتب دائمًا، وكل الإدارة تراها، لكن الإرسال وتعديل الرسائل للإدارة العليا (level >= 4) فقط بدون mention_everyone."""
+    ows = {
+        guild.me: ov(view_channel=True, send_messages=True,
+                     read_message_history=True, attach_files=True,
+                     embed_links=True, manage_messages=True),
+    }
     for name, lvl in C.STAFF_LEVELS.items():
         r = get_role(guild, name)
         if r:
             high = lvl >= 4
             ows[r] = ov(view_channel=True, send_messages=high,
+                        send_messages_in_threads=high,
+                        create_public_threads=high,
+                        create_private_threads=high,
                         read_message_history=True, manage_messages=high,
-                        mention_everyone=high)
+                        mention_everyone=(True if lvl >= 5 else False))
     return ows
 
 
 def audit_log_ows(guild):
     """سجلات العقوبات والمراقبة: قراءة فقط للإدارة (منع مسح السجلات لتغطية المخالفات) والكتابة للبوت فقط."""
     ows = {
-        guild.default_role: ov(view_channel=False),
+        guild.default_role: ov(view_channel=False, send_messages=False),
         guild.me: ov(view_channel=True, send_messages=True,
                      read_message_history=True, attach_files=True,
                      embed_links=True),
@@ -3154,6 +3163,7 @@ def audit_log_ows(guild):
         r = get_role(guild, name)
         if r:
             ows[r] = ov(view_channel=True, send_messages=False,
+                        send_messages_in_threads=False,
                         read_message_history=True, manage_messages=False)
     return ows
 
@@ -3170,17 +3180,52 @@ _ZERO_NOISE_MEMBER_LOCK = dict(
 
 
 def verified_ows(guild, send=True, connect=True, attach_files=None):
-    """صلاحيات الموثّقين الآمنة — صفر إزعاج (بلا mention_everyone ولا تطبيقات خارجية ولا Polls ولا TTS ولا Soundboard)."""
-    ows = {guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK)}
+    """صلاحيات الموثّقين الآمنة — قفل محكم في رومات القراءة فقط (يمنع الكتابة والثريدات عن @everyone والموثقين)."""
+    base_lock = dict(_ZERO_NOISE_MEMBER_LOCK)
+    if not send:
+        base_lock.update(
+            send_messages_in_threads=False,
+            create_public_threads=False,
+            create_private_threads=False,
+        )
+    ows = {
+        guild.default_role: ov(view_channel=False, send_messages=False,
+                               send_messages_in_threads=False,
+                               create_public_threads=False,
+                               **_ZERO_NOISE_MEMBER_LOCK),
+        guild.me: ov(view_channel=True, send_messages=True,
+                     read_message_history=True, attach_files=True,
+                     embed_links=True, manage_messages=True),
+    }
     v = get_role(guild, C.VERIFIED_ROLE)
     if v:
         kw = dict(view_channel=True, send_messages=send,
                   read_message_history=True, connect=connect, speak=True,
-                  **_ZERO_NOISE_MEMBER_LOCK)
+                  **base_lock)
         if attach_files is not None:
             kw["attach_files"] = attach_files
             kw["embed_links"] = attach_files
         ows[v] = ov(**kw)
+    return ows
+
+
+def stream_channel_ows(guild):
+    """صلاحيات قنوات البثوث (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك):
+    مقفولة تمامًا على الأعضاء العاديين (قراءة فقط)، ومفتوحة فقط للبوت + الستريمرز + المشرفين والإدارة!"""
+    ows = {
+        **verified_ows(guild, send=False),
+        **panel_staff_ows(guild),
+        **staff_ows(guild, min_level=3, send=True, manage=True),
+    }
+    sr = get_role(guild, C.STREAMER_ROLE)
+    if sr:
+        ows[sr] = ov(
+            view_channel=True, send_messages=True,
+            send_messages_in_threads=True,
+            embed_links=True, attach_files=True,
+            read_message_history=True,
+            **_ZERO_NOISE_MEMBER_LOCK,
+        )
     return ows
 
 
@@ -3471,9 +3516,26 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
     return sender
 
 
+async def _clean_pin_system_msgs(channel, limit: int = 30) -> int:
+    """يحذف رسائل نظام ديسكورد «pinned a message to this channel» فقط (لا يمس أي رسالة بشرية أو لوحة)."""
+    if channel is None:
+        return 0
+    removed = 0
+    try:
+        async for m in channel.history(limit=limit):
+            if m.type == discord.MessageType.pins_add:
+                try:
+                    await m.delete()
+                    removed += 1
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return removed
+
+
 async def _pin_panel(channel, key: str):
-    """تثبيت اللوحة الأساسية فوق — لو مثبتة من قبل مفيش حاجة.
-    بتجيب رقم الرسالة من الـ panels المسجّلة في guild_cfg."""
+    """تثبيت اللوحة الأساسية فوق ثم حذف رسالة النظام «pinned a message to this channel» فورًا."""
     if channel is None:
         return
     try:
@@ -3482,12 +3544,18 @@ async def _pin_panel(channel, key: str):
             m = await channel.fetch_message(p["msg"])
             if not m.pinned:
                 await m.pin(reason="تثبيت اللوحة الأساسية")
+                await asyncio.sleep(0.4)
+            await _clean_pin_system_msgs(channel, limit=12)
     except Exception:
         pass
 
 
 async def harden_guild(guild: discord.Guild, errors: list):
-    """🔒 تقوية أمنية شاملة: @everyone حد أدنى + صفر صلاحيات للرتب العادية + إعدادات السيرفر."""
+    """🔒 تقوية أمنية شاملة (Zero-Betrayal):
+    1) @everyone الحد الأدنى الآمن.
+    2) تحصين رتب الإدارة تحت المؤسس ضد الغدر والخيانة (نزع manage_guild/manage_roles/manage_channels/mention_everyone).
+    3) رتب الأعضاء حسب سلّم المستويات والباقي صفر صلاحيات.
+    4) إعدادات أمان السيرفر + 2FA."""
     # 1) صلاحيات @everyone = الحد الأدنى الآمن فقط
     try:
         perms = discord.Permissions(**{k: True for k in C.EVERYONE_SAFE_PERMS})
@@ -3496,25 +3564,36 @@ async def harden_guild(guild: discord.Guild, errors: list):
                                           reason="harden: @everyone safe perms")
     except Exception as e:
         errors.append(f"🔒 @everyone: {e}")
-    # 2) رتب الأعضاء: رتب المستويات تاخد سلّم صلاحياتها — والباقي صفر
-    #    (attach_files و use_external_emojis و change_nickname و
-    #     create_public_threads بقت مكافأة رتب المستويات مش للكل)
+    # 2) رتب الإدارة + رتب الأعضاء
     staff_names = set(C.STAFF_LEVELS)
+    staff_def_map = {nm: pkeys for nm, _, _, pkeys in C.STAFF_ROLE_DEFS}
+    staff_def_norm = {C.normalize_discord_name(nm): pkeys for nm, _, _, pkeys in C.STAFF_ROLE_DEFS}
     level_perms_norm = {C.normalize_discord_name(k): v for k, v in C.LEVEL_ROLE_PERMS.items()}
+    me_top = guild.me.top_role if guild.me else None
     for r in list(guild.roles):
         if r.is_default() or r.managed:
             continue
-        is_staff_role = (r.name in staff_names
-                         or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM)
+        norm_r = C.normalize_discord_name(r.name)
+        is_staff_role = (r.name in staff_names or norm_r in _STAFF_LEVELS_NORM)
         if is_staff_role:
-            # رتب الإدارة نفسها لازم تبقى mentionable=False لمنع إزعاج الإدارة في الشات العام
-            if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
-                try:
-                    await r.edit(mentionable=False, reason="harden: staff anti-mass-ping")
-                except Exception:
-                    pass
+            # 🔒 تحصين رتب الإدارة تحت المؤسس ضد الغدر والخيانة + منع منشنها عشوائيًا
+            pkeys = staff_def_map.get(r.name) or staff_def_norm.get(norm_r)
+            is_founder = (r.name == C.FOUNDER_ROLE or norm_r == C.normalize_discord_name(C.FOUNDER_ROLE))
+            if me_top and r < me_top:
+                edits = {}
+                if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
+                    edits["mentionable"] = False
+                if pkeys is not None and not is_founder:
+                    want_staff = discord.Permissions(**{k: True for k in pkeys})
+                    if r.permissions.value != want_staff.value:
+                        edits["permissions"] = want_staff
+                if edits:
+                    try:
+                        await r.edit(**edits, reason="harden: zero-betrayal staff perms & anti-mass-ping")
+                    except Exception:
+                        pass
             continue
-        keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(C.normalize_discord_name(r.name))
+        keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(norm_r)
         if keys:
             want = discord.Permissions(**{k: True for k in keys})
         else:
@@ -3646,10 +3725,9 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                read_message_history=True),
                         **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
-        C.CAT_STREAMS: {**verified_ows(guild, send=False), **sows},
+        C.CAT_STREAMS: stream_channel_ows(guild),
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
     }
@@ -3727,46 +3805,34 @@ async def run_setup(guild: discord.Guild, progress=None):
                               overwrites={**verified_ows(guild, send=False), **psows})
     await _order_channels([n_ann, n_lvl])
 
-    # ── 5.5) البثوث المباشرة (في القمة بعد البوابة والأخبار — بثوث المنصات + قنوات الستريمرز الخاصة) ──
+    # ── 5.5) البثوث المباشرة (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك — مقفولة عن الأعضاء العاديين) ──
     streams_cat = cats[C.CAT_STREAMS]
     stream_chs = []
     for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
         sc = await ensure_text(guild, streams_cat, stream_ch_name, errors,
-                               overwrites={**verified_ows(guild, send=False), **psows})
+                               overwrites=stream_channel_ows(guild))
         stream_chs.append(sc)
     await _order_channels(stream_chs)
 
-    # ── 6) الساحة العامة (الشات العام ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
+    # ── 6) الساحة العامة (الشات العام ← روم الأوامر ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
     gen = cats[C.CAT_GENERAL]
     ch_chat = await ensure_text(guild, gen, C.CH_CHAT, errors)
+    ch_cmds = await ensure_text(guild, gen, C.CH_COMMANDS, errors)
     ch_intro = await ensure_text(guild, gen, C.CH_INTRO, errors)
     ch_media = await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
     ch_sugg = await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
     ch_clan = await ensure_text(guild, gen, C.CH_CLAN_CHAT, errors, overwrites=clan_chat_ows(guild))
-    await _order_channels([ch_chat, ch_intro, ch_media, ch_sugg, ch_clan])
+    await _order_channels([ch_chat, ch_cmds, ch_intro, ch_media, ch_sugg, ch_clan])
 
-    # ── 8) الصوت والروومات (صوتي عام ← اصنع صوتك ← روومات ذكية ← AFK ← عدّاد الأعضاء) ──
-    vcat = cats[C.CAT_VOICE]
+    # ── 8) الصوت الموحّد داخل قسم «الألعاب والصوت» (بدون أي تكرار لـ Temp Voice أو Smart Rooms) ──
+    vcat = cats[C.CAT_GAMING]
     v_ows = {**verified_ows(guild, send=False), **sows}
     v_main = await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
-    v_temp = await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
-    # ── 8.5) لوحة الروومات الذكية: شات + فويسين بالضغطة (للقراءة فقط للأعضاء) ──
-    smart_ch = await ensure_text(guild, vcat, C.CH_SMART_ROOM, errors,
-                                 overwrites={**verified_ows(guild, send=False), **psows})
     afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors, afk_voice_ows(guild))
-    try:
-        if smart_ch:
-            await upsert_panel(guild, smart_ch, "smart_room",
-                               await _panel_sender(smart_ch, sr_panel_embed(),
-                                                   SmartRoomCreateView()))
-    except Exception as e:
-        errors.append(f"لوحة الروومات الذكية: {e}")
     # روم الإحصائيات — بيتحدّث لوحده (المهمة stats_task بتلاقيه بالـ ID)
-    # ⚠️ الاسم بيتغير كل تحديث ("الأعضاء: X ┇ متصلين: Y") — فلوبة بحث بالاسم
-    #    الأصلي هتعمل روم مكررة مع كل /setup — عشان كده بنبحث بالبادئة الأول
     stats_v = None
     try:
-        for v in vcat.voice_channels:
+        for v in guild.voice_channels:
             if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS:
                 stats_v = v
                 break
@@ -3778,6 +3844,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 reason="/setup — stats channel")
         else:
             await stats_v.edit(
+                category=vcat,
                 overwrites=stats_ows,
                 reason="/setup — stats overwrites")
         if stats_v:
@@ -3785,7 +3852,6 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                          stats_v.id))
     except Exception:
         pass
-    await _order_channels([smart_ch, v_main, v_temp, afk_v, stats_v])
     try:
         if afk_v and guild.afk_channel != afk_v:
             await guild.edit(afk_channel=afk_v, afk_timeout=900,
@@ -3890,7 +3956,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             guild, gcat, C.GAM_NEWS, errors,
             overwrites={**verified_ows(guild, send=False), **psows})
         g_clips = await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
-        await _order_channels([game_play_ch, g_chat, g_news, g_clips, g_join])
+        await _order_channels([game_play_ch, g_chat, g_news, g_clips, g_join, v_main, afk_v, stats_v])
     if game_play_ch is not None:
         try:
             await upsert_panel(
@@ -3978,17 +4044,17 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                    image_name="welcome"))
     except Exception:
         pass
-    # ── 13.5) لوحات الدليل والاختصارات المثبّتة للأعضاء العاديين في الأخبار والترقيات وأخبار الألعاب ──
-    for g_ch_name, g_key, g_emb_fn in (
-        (C.CH_ANNOUNCE, "announce_guide", _announce_guide_embed),
-        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed),
-        (C.GAM_NEWS, "gaming_news_guide", _gaming_news_guide_embed),
+    # ── 13.5) اللوحات المثبّتة المخصّصة: روم الأوامر للأعضاء + الترقيات + غرفة العمليات للإدارة ──
+    for g_ch_name, g_key, g_emb_fn, g_vw_fn in (
+        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
+        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
     ):
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
             try:
                 await upsert_panel(guild, g_ch, g_key,
-                                   await _panel_sender(g_ch, g_emb_fn(), MemberQuickGuideView()))
+                                   await _panel_sender(g_ch, g_emb_fn(), g_vw_fn()))
                 await _pin_panel(g_ch, g_key)
             except Exception:
                 pass
@@ -4016,20 +4082,24 @@ async def run_fixperms(guild: discord.Guild):
     ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
     ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
     gw_public_ows = {guild.default_role: ov(view_channel=True, send_messages=False,
+                                            send_messages_in_threads=False,
+                                            create_public_threads=False,
+                                            create_private_threads=False,
                                             read_message_history=True), **psows}
     cat_defs = {
         C.CAT_GATEWAY: gw_public_ows,
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
-        C.CAT_VOICE: {**verified_ows(guild, send=False), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_CLAN: {**verified_ows(guild, send=False), **sows},
+        C.CAT_STREAMS: stream_channel_ows(guild),
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: ops_all_ows,
     }
     # خريطة تطبيع لترقية أي اسم قديم تلقائيًا أثناء /fixperms
     canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
     canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
+    for old_nm, new_nm in C.LEGACY_CHANNEL_RENAMES.items():
+        canonical_by_norm[C.normalize_discord_name(old_nm)] = new_nm
     fixed = 0
     for name, ows in cat_defs.items():
         cat = find_category(guild, name)
@@ -4090,6 +4160,15 @@ async def run_fixperms(guild: discord.Guild):
                     if slow is not None and ch.slowmode_delay != slow:
                         edits["slowmode_delay"] = slow
                     await ch.edit(**edits, reason="/fixperms media attach_files")
+                    fixed += 1
+                elif spec_name in C.STREAM_PLATFORM_CHANNELS and isinstance(ch, discord.TextChannel):
+                    topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                    edits = {**rename_kw, "overwrites": stream_channel_ows(guild)}
+                    if topic and ch.topic != topic:
+                        edits["topic"] = topic
+                    if slow is not None and ch.slowmode_delay != slow:
+                        edits["slowmode_delay"] = slow
+                    await ch.edit(**edits, reason="/fixperms stream readonly (bot+streamers+staff)")
                     fixed += 1
                 elif spec_name in C.READONLY_CHANNELS and isinstance(ch, discord.TextChannel):
                     await ch.edit(**rename_kw,
@@ -9207,9 +9286,9 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
 # ══════════════════════ الأوامر السلاش ══════════════════════
 # (تُسجَّل في setup_hook)
 
-@bot.tree.command(name="setup", description="بناء السيرفر بالكامل: الرتب والرومات والألواح")
-@app_commands.default_permissions(manage_guild=True)
-@need_level(4)
+@bot.tree.command(name="setup", description="بناء السيرفر بالكامل: الرتب والرومات والألواح (للمؤسس فقط)")
+@app_commands.default_permissions(administrator=True)
+@need_level(5)
 async def setup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     created, errors, info = await run_setup(interaction.guild)
@@ -9346,21 +9425,38 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 except Exception:
                     pass
 
-    # 4) ترقية قسم «الكلان والبثوث» القديم إلى «البثوث المباشرة» + ترتيب كل الأقسام الـ 8
+    # 4) ترقية أسماء الأقسام القديمة (البثوث + الألعاب والصوت) وإعادة تسمية قنوات البثوث بالعربي بدون كلمة «بثوث»
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
         if find_category(guild, new_cat_nm) is None:
             old_c = find_category(guild, old_cat_nm)
             if old_c is not None:
                 try:
-                    await old_c.edit(name=new_cat_nm, reason="/update — ترقية قسم البثوث")
+                    await old_c.edit(name=new_cat_nm, reason="/update — ترقية اسم القسم")
                 except Exception as ex:
                     errors.append(f"قسم {old_cat_nm}: {ex}")
+
+    for old_ch_nm, new_ch_nm in C.LEGACY_CHANNEL_RENAMES.items():
+        if find_text_channel(guild, new_ch_nm) is None:
+            old_ch = find_text_channel(guild, old_ch_nm)
+            if old_ch is not None:
+                try:
+                    await old_ch.edit(name=new_ch_nm, reason="/update — تسمية قنوات البثوث بالعربي بدون كلمة بثوث")
+                    stats["topics_updated"] += 1
+                except Exception as ex:
+                    errors.append(f"قناة {old_ch_nm}: {ex}")
 
     cats = {nm: find_category(guild, nm) for nm in C.MAIN_CATEGORIES}
     ordered_cats = [cats[nm] for nm in C.MAIN_CATEGORIES if cats.get(nm) is not None]
 
-    # 5) نقل شات الكلان السري إلى الساحة العامة (بدون مسح أي رسايل)
+    gw_cat = cats.get(C.CAT_GATEWAY)
+    news_cat = cats.get(C.CAT_NEWS)
+    str_cat = cats.get(C.CAT_STREAMS)
     gen_cat = cats.get(C.CAT_GENERAL)
+    gam_cat = cats.get(C.CAT_GAMING)
+    shop_cat = cats.get(C.CAT_SHOP)
+    ops_cat = cats.get(C.CAT_OPS)
+
+    # 5) نقل شات الكلان السري + إنشاء روم الأوامر للأعضاء (⌨️・الأوامر-cmd) داخل الساحة العامة
     clan_ch = find_text_channel(guild, C.CH_CLAN_CHAT)
     if gen_cat is not None and clan_ch is not None and clan_ch.category_id != gen_cat.id:
         try:
@@ -9368,8 +9464,74 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                                reason="/update — نقل شات الكلان تحت الساحة العامة")
         except Exception as ex:
             errors.append(f"نقل شات الكلان: {ex}")
+    if gen_cat is not None:
+        await ensure_text(guild, gen_cat, C.CH_COMMANDS, errors)
 
-    # تحديث أوصاف القنوات (channel.topic) بالاختصارات الجديدة للأعضاء العاديين
+    # 5.5) دمج قسم الصوت القديم داخل «🎮 ┇ الألعاب والصوت» وإزالة التكرار (بدون مسح رسائل بشرية)
+    old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
+    if gam_cat is not None:
+        # نقل قنوات الصوت الأساسية (صوتي عام + AFK + عدّاد الأعضاء) إلى الألعاب والصوت
+        v_ows = {**verified_ows(guild, send=False), **staff_ows(guild)}
+        for v_nm, v_ow in (
+            (C.CH_VOICE_MAIN, v_ows),
+            (C.CH_AFK, afk_voice_ows(guild)),
+        ):
+            vch = find_voice_channel(guild, v_nm)
+            if vch is not None and vch.category_id != gam_cat.id:
+                try:
+                    await vch.edit(category=gam_cat, overwrites=v_ow,
+                                   reason="/update — دمج الصوت داخل الألعاب والصوت")
+                except Exception as ex:
+                    errors.append(f"نقل {v_nm}: {ex}")
+        stats_v = next((v for v in guild.voice_channels
+                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
+        if stats_v is not None and stats_v.category_id != gam_cat.id:
+            try:
+                await stats_v.edit(category=gam_cat,
+                                   overwrites={guild.default_role: ov(view_channel=True, connect=False),
+                                               **panel_staff_ows(guild)},
+                                   reason="/update — نقل عداد الأعضاء إلى الألعاب والصوت")
+            except Exception:
+                pass
+        # حذف قنوات التكرار الصوتية (CH_TEMP_VOICE و CH_SMART_ROOM) لأن CH_GAME_PLAY و CH_GAME_JOIN يغنيان عنهما بالكامل
+        dup_temp = find_voice_channel(guild, C.CH_TEMP_VOICE)
+        if dup_temp is not None and not dup_temp.members:
+            try:
+                await dup_temp.delete(reason="/update — إزالة تكرار اصنع صوتك (مدمج في ادخل للعب)")
+                stats["cleaned_legacy"] += 1
+            except Exception:
+                pass
+        dup_smart = find_text_channel(guild, C.CH_SMART_ROOM)
+        if dup_smart is not None:
+            try:
+                await dup_smart.delete(reason="/update — إزالة تكرار الروومات الذكية (مدمجة في اختر لعبتك)")
+                stats["cleaned_legacy"] += 1
+            except Exception:
+                pass
+        # لو قسم الصوت القديم بقى فاضي (أو فيه قنوات مؤقتة منتهية) نمسح القسم الفاضي فقط
+        if old_voice_cat is not None and old_voice_cat.id != gam_cat.id and not old_voice_cat.channels:
+            try:
+                await old_voice_cat.delete(reason="/update — حذف قسم الصوت القديم بعد الدمج")
+                stats["cleaned_legacy"] += 1
+            except Exception:
+                pass
+    else:
+        stats_v = next((v for v in guild.voice_channels
+                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
+
+    # 5.8) فرض التحصين الشامل ضد الغدر + قفل كل قنوات البثوث والقراءة فورًا (Zero-Betrayal & Strict Perms)
+    try:
+        await harden_guild(guild, errors)
+    except Exception as ex:
+        errors.append(f"harden: {ex}")
+    try:
+        fixed_p, fp_errs = await run_fixperms(guild)
+        stats["perms_locked"] = fixed_p
+        errors.extend(fp_errs[:3])
+    except Exception as ex:
+        errors.append(f"fixperms: {ex}")
+
+    # تحديث أوصاف القنوات (channel.topic)
     for ch in guild.text_channels:
         spec = C.CHANNEL_SPECS.get(ch.name)
         if spec:
@@ -9381,33 +9543,18 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 except Exception:
                     pass
 
-    # ترتيب الأقسام الـ 8 وكل القنوات داخلها في طلب PATCH مجمّع واحد (صفر 429 Rate Limit)
-    gw_cat = cats.get(C.CAT_GATEWAY)
-    news_cat = cats.get(C.CAT_NEWS)
-    str_cat = cats.get(C.CAT_STREAMS)
-    gam_cat = cats.get(C.CAT_GAMING)
-    v_cat = cats.get(C.CAT_VOICE)
-    shop_cat = cats.get(C.CAT_SHOP)
-    ops_cat = cats.get(C.CAT_OPS)
-
-    stats_v = None
-    if v_cat:
-        stats_v = next((v for v in v_cat.voice_channels
-                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
-
+    # ترتيب الأقسام الـ 7 وكل القنوات داخلها في طلب PATCH مجمّع واحد (صفر 429 Rate Limit)
     order_plan = [
         ordered_cats,
         [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
         [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
         [find_text_channel(guild, n, cat=str_cat) for n in C.STREAM_PLATFORM_CHANNELS] if str_cat else [],
-        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
+        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_COMMANDS, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
         ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
-         + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat)]) if gam_cat else [],
-        ([find_text_channel(guild, C.CH_SMART_ROOM, cat=v_cat),
-          find_voice_channel(guild, C.CH_VOICE_MAIN, cat=v_cat),
-          find_voice_channel(guild, C.CH_TEMP_VOICE, cat=v_cat),
-          find_voice_channel(guild, C.CH_AFK, cat=v_cat),
-          stats_v]) if v_cat else [],
+         + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat),
+            find_voice_channel(guild, C.CH_VOICE_MAIN, cat=gam_cat),
+            find_voice_channel(guild, C.CH_AFK, cat=gam_cat),
+            stats_v]) if gam_cat else [],
         [find_text_channel(guild, n, cat=shop_cat) for n in (C.CH_TICKETS, C.CH_SHOP)] if shop_cat else [],
         ([find_text_channel(guild, n, cat=ops_cat) for n in (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
          + [find_voice_channel(guild, C.CH_ADMIN_VOICE, cat=ops_cat)]) if ops_cat else [],
@@ -9504,18 +9651,40 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception:
             pass
 
-    # 8) نشر وتثبيت لوحات دليل واختصارات الأعضاء العاديين في الأخبار والترقيات وأخبار الألعاب (بدون تكرار)
-    for g_ch_name, g_key, g_emb_fn in (
-        (C.CH_ANNOUNCE, "announce_guide", _announce_guide_embed),
-        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed),
-        (C.GAM_NEWS, "gaming_news_guide", _gaming_news_guide_embed),
+    # 8) إزالة لوحات الدليل القديمة من الأخبار (للبوت فقط — لا تمس أي إعلان) + نشر اللوحات المخصّصة في أماكنها الصحيحة
+    cfg_p = get_cfg(guild.id).get("panels", {})
+    for old_ch_nm, old_key, old_titles in (
+        (C.CH_ANNOUNCE, "announce_guide", ["📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide"]),
+        (C.GAM_NEWS, "gaming_news_guide", ["📰 دليل روم أخبار الألعاب ｜ Gaming News & Shortcuts"]),
+    ):
+        och = find_text_channel(guild, old_ch_nm)
+        if och is not None:
+            try:
+                old_rec = cfg_p.get(old_key)
+                if old_rec and old_rec.get("msg"):
+                    try:
+                        om = await och.fetch_message(old_rec["msg"])
+                        await om.delete()
+                        stats["duplicates_cleaned"] += 1
+                    except Exception:
+                        pass
+                stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
+                    och, keep_ids=set(), match_titles=old_titles)
+                cfg_update(guild.id, lambda d, k=old_key: d.get("panels", {}).pop(k, None))
+            except Exception:
+                pass
+
+    for g_ch_name, g_key, g_emb_fn, g_vw_fn in (
+        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
+        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
     ):
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
             try:
                 stats["duplicates_cleaned"] += await upsert_panel(
                     guild, g_ch, g_key,
-                    await _panel_sender(g_ch, g_emb_fn(), MemberQuickGuideView()))
+                    await _panel_sender(g_ch, g_emb_fn(), g_vw_fn()))
                 await _pin_panel(g_ch, g_key)
                 stats["member_guides"] += 1
             except Exception as ex:
@@ -9525,13 +9694,22 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         stats["stickies"] = await F.deploy_all_sticky_guides(guild, force_replace=True)
     except Exception:
         stats["stickies"] = 0
+
+    # 9) تنظيف رسائل نظام ديسكورد «pinned a message to this channel» من كل القنوات النصية
+    pins_cleaned = 0
+    for tch in guild.text_channels:
+        try:
+            pins_cleaned += await _clean_pin_system_msgs(tch, limit=25)
+        except Exception:
+            pass
+    stats["pins_cleaned"] = pins_cleaned
     return stats, errors
 
 
 @bot.tree.command(name="update",
-                  description="تحديث ذكي للسيرفر بدون مسح رسائل الأعضاء (حذف المكررات + الرتب + الأدلة + Topics)")
+                  description="تحديث ذكي للسيرفر بدون مسح رسائل الأعضاء (قفل الصلاحيات + البثوث + الأوامر + غرفة العمليات)")
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def update_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
@@ -9539,13 +9717,14 @@ async def update_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     st, errors = await run_live_update(interaction.guild)
     msg = (
-        "✅ **تم التحديث الذكي للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
+        "✅ **تم التحديث الذكي والتحصين الشامل للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
         f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}** | ⚡ البوتات/Pro Bot: **{st['bots_assigned']}** | 👑 المؤسس: **{st['owner_assigned']}**\n"
-        f"📂 أقسام اتظبط ترتيبها: **{st['cats_ordered']}** | 💬 قنوات: **{st['channels_ordered']}** | 📝 Topics اتحدّثت: **{st['topics_updated']}**\n"
-        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}** | 🧹 مكررات/GIF قديمة من البوت اتحذفت: **{st['duplicates_cleaned']}**\n"
-        f"🧭 لوحات دليل واختصارات الأعضاء المثبّتة: **{st['member_guides']}** | 📌 شرائط Sticky: **{st.get('stickies', 0)}**\n"
-        f"🗑️ بقايا قديمة اتحذفت: **{st['cleaned_legacy']}**"
+        f"🔒 صلاحيات محكمة وقنوات مقفولة اتظبطت: **{st.get('perms_locked', 0)}** (بثوث + قراءة + تحصين إدارة ضد الغدر)\n"
+        f"📂 أقسام اتظبط ترتيبها: **{st['cats_ordered']}** | 💬 قنوات: **{st['channels_ordered']}** | 📝 Topics/أسماء بثوث: **{st['topics_updated']}**\n"
+        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}** | 🧹 مكررات/GIF قديمة اتحذفت: **{st['duplicates_cleaned']}**\n"
+        f"⌨️ لوحات (الأوامر + الترقيات + غرفة العمليات): **{st['member_guides']}** | 📌 رسائل Pin نظامية اتحذفت: **{st.get('pins_cleaned', 0)}**\n"
+        f"🗑️ بقايا وتكرارات قديمة اتحذفت: **{st['cleaned_legacy']}** | 📌 شرائط Sticky: **{st.get('stickies', 0)}**"
     )
     if errors:
         msg += "\n⚠️ ملاحظات: " + " | ".join(errors[:5])
@@ -9794,7 +9973,7 @@ async def selfupdate_cmd(interaction: discord.Interaction):
     app_commands.Choice(name="🔄 عضو عائد | Welcome Back", value="returning"),
 ])
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def testwelcome_cmd(interaction: discord.Interaction,
                           member: discord.Member | None = None,
@@ -9834,7 +10013,7 @@ async def testwelcome_cmd(interaction: discord.Interaction,
     app_commands.Choice(name="♛ نجم الشهر | Monthly MVP", value="monthly"),
 ])
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def mvp_cmd(interaction: discord.Interaction,
                   period: app_commands.Choice[str] | None = None,
@@ -9900,7 +10079,7 @@ def _read_rss_mb() -> float:
 
 @bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (RAM / المهام / DB / التحديث) — للإدارة العليا")
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def health_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
@@ -9980,7 +10159,7 @@ async def health_cmd(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def fixperms_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
@@ -9997,7 +10176,7 @@ async def fixperms_cmd(interaction: discord.Interaction):
     app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
     app_commands.Choice(name="🔓 إنهاء الطوارئ | Release", value="off"),
 ])
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def raidmode_cmd(interaction: discord.Interaction,
                        mode: app_commands.Choice[str]):
@@ -10018,7 +10197,7 @@ async def raidmode_cmd(interaction: discord.Interaction,
 @app_commands.describe(
     text="نص الإعلان",
     event_time="وقت الإيفنت بصيغة 2026-12-05 21:00 (بتوقيت مصر — يظهر لكل عضو بتوقيت بلده)")
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def announce_cmd(interaction: discord.Interaction, text: str,
                        event_time: str = None):
@@ -10449,7 +10628,7 @@ async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="ban", description="حظر نهائي")
 @app_commands.describe(member="العضو", reason="السبب")
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
                   reason: str = "بدون سبب"):
@@ -10580,7 +10759,11 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
     top = actor.top_role if isinstance(actor, discord.Member) else None
     if top is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if r.position >= top.position:
+    is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
+    if (rank.value in C.STAFF_LEVELS or r.permissions.administrator) and not is_real_owner:
+        return await interaction.response.send_message(
+            "🔒 حماية ضد الغدر: منح الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
+    if r.position >= top.position and not is_real_owner:
         return await interaction.response.send_message(
             "❌ ثغرة هرمية محظورة: ممنوع منح رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
     if member.id == actor.id:
@@ -10615,7 +10798,11 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
     top = actor.top_role if isinstance(actor, discord.Member) else None
     if top is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if r.position >= top.position:
+    is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
+    if (rank.value in C.STAFF_LEVELS or r.permissions.administrator) and not is_real_owner:
+        return await interaction.response.send_message(
+            "🔒 حماية ضد الغدر: سحب الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
+    if r.position >= top.position and not is_real_owner:
         return await interaction.response.send_message(
             "❌ ثغرة هرمية محظورة: ممنوع سحب رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
     if member.id == actor.id:
@@ -10638,7 +10825,7 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
 # ── الستريمرز ──
 streamer_cmd = app_commands.Group(
     name="streamer",
-    default_permissions=discord.Permissions(manage_channels=True), description="إدارة الستريمرز وأقسامهم")
+    default_permissions=discord.Permissions(kick_members=True), description="إدارة الستريمرز وأقسامهم")
 
 
 @streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات)")
@@ -11451,7 +11638,7 @@ async def _before_stream_watch():
 
 @bot.tree.command(name="backup", description="نسخة احتياطية يدوية من قاعدة البيانات")
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
+@app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def backup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -11740,24 +11927,129 @@ class MemberQuickGuideView(_SafeView):
         await F.send_quests_ephemeral(interaction)
 
 
-def _announce_guide_embed() -> discord.Embed:
-    """لوحة الدليل المثبّتة في روم الأخبار والإعلانات للأعضاء العاديين."""
+class LevelUpQuickView(_SafeView):
+    """أزرار مختصرة ومخصّصة لروم الترقيات فقط (بدون زر أوامري)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="📈 مستواي الآن", style=discord.ButtonStyle.success, custom_id="lvl_my_level")
+    async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await send_quick_level_ephemeral(interaction)
+
+    @discord.ui.button(label="🏆 لوحة الشرف", style=discord.ButtonStyle.secondary, custom_id="lvl_top")
+    async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.send_message(
+            embed=_build_leaderboard_embed(interaction.guild_id, "all"),
+            view=LeaderboardView(interaction.guild_id, active="all"),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+def _commands_guide_embed() -> discord.Embed:
+    """اللوحة المثبّتة في روم الأوامر المخصّص للأعضاء العاديين (⌨️・الأوامر-cmd)."""
     return discord.Embed(
-        title="📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide",
+        title="⌨️ روم الأوامر — دليل أوامر الأعضاء ｜ Member Commands Hub",
         description=(
-            f"{C.ansi_box('دليل الأعضاء السريع • Member Shortcuts', ['هنا تصلك إعلانات الكلان الرسمية، بطاقات نجم الأسبوع والشهر، وأهم التحديثات.', 'لتفعيل الإشعارات: اختر رتبة الأخبار من روم 🎭 الرتب.'], 'gold')}"
-            "### 🧭 اختصارات الأعضاء اليومية\n"
-            "> • `/help` — عرض **كل الأوامر المفتوحة لرتبتك فقط**\n"
-            "> • `/profile` — كارت خبرتك الناري ومستواك ورفيق لعبك\n"
-            "> • `/daily` و `/quests` — مكافأتك اليومية ومهام البونص\n"
+            f"{C.ansi_box('هنا مكان استخدام كل أوامر البوت للأعضاء • All Member Slash Commands', ['استخدم أي أمر سلاش (/) هنا بحرية بدون زحمة في الشات العام!', 'اضغط «🧭 أوامري حسب رتبتي» بالأسفل لعرض كل الأوامر المتاحة لك فقط.'], 'cyan')}"
+            "### 👤 الحساب والخبرة والترتيب\n"
+            "> • `/profile` — كارت مستواك وخبرتك ورفيق لعبك\n"
+            "> • `/daily` — مكافأتك اليومية والستريك\n"
+            "> • `/quests` — مهامك اليومية (+150 XP بونص)\n"
             "> • `/leaderboard` — أوائل الكلان (الكل / الشهر / الأسبوع)\n"
-            "-# ✦ اضغط أي زر تحت لتظهر لك بياناتك وأوامرك أنت فقط (بدون إزعاج الشات)"
+            "> • `/cosmetics` — إطارات `/profile` وحرس الستريك ولقبك الخاص\n"
+            "> • `/gift` — إهداء نقاط XP لأخ في السيرفر\n"
+            "### 🎮 الألعاب والمجتمع والوقت\n"
+            "> • `/when` — عمل ميعاد سهرة ألعاب بدون منشن\n"
+            "> • `/whenis` — تحويل وقت مصر لتوقيت كل عضو\n"
+            "> • `/squad` — دفتر الدوو الذهبي • `/salute` — تزكية شرف لأخ\n"
+            "> • `/gameroom` — تحكم في روم لعبتك • `/team` — ابحث عن فريق\n"
+            "> • `/help` — دليل تفاعلي لكل أوامرك حسب رتبتك\n"
+            "-# ✦ اضغط الأزرار بالأسفل — كل النتائج تظهر لك وحدك بدون إزعاج (Ephemeral)"
+        ),
+        color=0x00D4FF)
+
+
+def _staff_security_matrix_embed() -> discord.Embed:
+    """مصفوفة الحماية ضد الخيانة والغدر (Zero-Betrayal) وصلاحيات كل رتبة إدارية."""
+    return discord.Embed(
+        title="🛡️ مصفوفة صلاحيات الإدارة والحماية ضد الغدر ｜ Zero-Betrayal Matrix",
+        description=(
+            f"{C.ansi_box('نظام الحماية الصارم • Zero-Betrayal Architecture', ['لا أحد تحت المؤسس يملك Administrator أو Manage Server أو Manage Roles أو Manage Channels أو Webhooks أو @everyone!', 'أي عمليتين تخريبيتين خلال 30 ثانية = سحب كل الرتب فورًا + تايم آوت 7 أيام + تنبيه للمالك!'], 'red')}"
+            "### 👑 5. المؤسس (المالك فقط)\n"
+            "> • **كل الصلاحيات العليا:** `/setup` • `/wipe` • `/botupdate` • `/fixperms` • `/backup`\n"
+            "### ⚔️ 4. النائب ورئيس الإدارة (الإدارة العليا عبر البوت فقط)\n"
+            "> • **مسموح عبر أوامر البوت المسجّلة:** `/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n"
+            "> • **ممنوع تمامًا (صفر غدر):** لا يمكن حذف السيرفر أو القنوات أو الرتب أو إنشاء ويب هوك أو عمل `@everyone` عشوائي أو تعديل رتبة أعلى!\n"
+            "### 🛡️ 3. المشرف (تنظيم يومي آمن)\n"
+            "> • **مسموح:** `/kick` • `/mute` • `/warn` • `/clear` • `/lock` • `/unlock` • `/slowmode` • `/giverank` (تحت رتبته فقط) • `/managerooms`\n"
+            "> • **ممنوع:** الحظر النهائي، إدارة القنوات المباشرة، الرتب، أو منشن الجميع.\n"
+            "### 🎧 2. الدعم الفني (مساعدة وتذاكر)\n"
+            "> • **مسموح:** التذاكر • `/warn` • `/warnings` • `/mute` • `/unmute` • نقل الأعضاء الصوتي.\n"
+            "> • **ممنوع:** الطرد، الحظر، مسح رسائل القنوات، أو تعديل أي رتبة/قناة.\n"
+            "### 🚨 درع Anti-Nuke المشدّد\n"
+            f"> • يراقب: حذف قناة/رتبة، طرد، حظر، إنشاء ويب هوك، **وإضافة أي بوت غريب**.\n"
+            f"> • العتبة: **`{C.ANTINUKE_OPS}` عمليات خلال `{C.ANTINUKE_WINDOW}` ثانية** → تجريد فوري من كل الرتب + كتم `{C.NUKE_TIMEOUT_DAYS}` أيام + إشعار فوري للمالك."
+        ),
+        color=0xE74C3C)
+
+
+class StaffOpsGuideView(_SafeView):
+    """لوحة غرفة العمليات الدائمة (مخصّصة للإدارة فقط داخل شات الإدارة)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🧭 أوامري الإدارية", style=discord.ButtonStyle.primary, custom_id="ops_my_cmds")
+    async def btn_ops_cmds(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 2:
+            return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
+        await send_rank_help_ephemeral(interaction)
+
+    @discord.ui.button(label="🛡️ مصفوفة الصلاحيات والحماية", style=discord.ButtonStyle.danger, custom_id="ops_matrix")
+    async def btn_ops_matrix(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 2:
+            return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
+        await interaction.response.send_message(embed=_staff_security_matrix_embed(), ephemeral=True)
+
+    @discord.ui.button(label="📋 دليل رتب الإدارة السريع", style=discord.ButtonStyle.secondary, custom_id="ops_ranks")
+    async def btn_ops_ranks(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if staff_level(interaction.user) < 2:
+            return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
+        e = discord.Embed(
+            title="📋 أوامر كل رتبة إدارية بالتفصيل",
+            description=(
+                "**🎧 الدعم الفني (L2):**\n"
+                "`/warn` • `/warnings` • `/clearwarn` • `/mute` • `/unmute` • `/lock` • `/unlock` • `/slowmode` • `/clear`\n\n"
+                "**🛡️ المشرف (L3):**\n"
+                "كل أوامر الدعم + `/kick` • `/giverank` • `/takerank` • `/streamer add/remove` • `/managerooms`\n\n"
+                "**⚔️ رئيس الإدارة والنائب (L4):**\n"
+                "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/fixperms` • `/health` • `/backup` • `/testwelcome`\n\n"
+                "**👑 المؤسس / المالك (L5):**\n"
+                "كل الأوامر + `/setup` • `/wipe` • `/botupdate`"
+            ),
+            color=0xF1C40F)
+        await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+def _staff_ops_guide_embed() -> discord.Embed:
+    """اللوحة المثبّتة في غرفة العمليات (🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة)."""
+    return discord.Embed(
+        title="🔐 دليل غرفة العمليات والأوامر الإدارية ｜ Staff Operations Guide",
+        description=(
+            f"{C.ansi_box('غرفة العمليات الرسمية • Zero-Betrayal Staff Control', ['كل إداري يرى أوامر رتبته فقط — وكل عملية حساسة مسجّلة تلقائيًا في السجلات!', 'اضغط الأزرار تحت لمعرفة أوامر رتبتك ومصفوفة الحماية ضد الأخطاء والغدر.'], 'gold')}"
+            "### ⚡ ملخص سريع لكل رتبة\n"
+            "> • **🎧 الدعم الفني:** التذاكر + `/warn` `/mute` `/unmute` `/clear` `/lock`\n"
+            "> • **🛡️ المشرف:** + `/kick` `/giverank` `/takerank` `/streamer` `/managerooms`\n"
+            "> • **⚔️ الإدارة العليا (النائب / رئيس الإدارة):** + `/ban` `/announce` `/mvp` `/raidmode` `/update` `/fixperms` `/health` `/backup`\n"
+            "> • **👑 المؤسس فقط:** `/setup` `/wipe` `/botupdate` + التحكم المطلق\n"
+            "-# ✦ اضغط «🧭 أوامري الإدارية» لتظهر لك قائمة أوامر رتبتك وحدك فورًا"
         ),
         color=0xF1C40F)
 
 
 def _levelup_guide_embed() -> discord.Embed:
-    """لوحة الدليل المثبّتة في روم الترقيات لتعريف الأعضاء بنظام المستويات وكيفية معرفة مستواهم."""
+    """لوحة الدليل المثبّتة في روم الترقيات (مخصّصة للترقيات فقط بدون زر أوامري)."""
     return discord.Embed(
         title="⭐ دليل نظام المستويات والترقيات ｜ Level-Ups & XP Guide",
         description=(
@@ -11766,24 +12058,9 @@ def _levelup_guide_embed() -> discord.Embed:
             f"> ⚡ **المستوى 5:** {C.ACTIVE_ROLE} — فتح تغيير الاسم المستعار + عروض المتجر\n"
             f"> 🦁 **المستوى 15:** {C.BROTHER_ROLE} — فتح إرفاق الصور/الملفات + الإيموجي الخارجية\n"
             f"> 👑 **المستوى 30:** {C.LEGEND_ROLE} — فتح إنشاء الثريدات العامة + قمة الكلان\n"
-            "### 🧭 اختصارات سريعة لك\n"
-            "> • `/profile` كارتك البصري • `/leaderboard` الترتيب • `/cosmetics` إطارك ولقبك\n"
-            "-# ✦ اضغط «📈 مستواي الآن» أو «🧭 أوامري حسب رتبتي» تحت — النتيجة تظهر لك وحدك!"
+            f"-# ✦ لمعرفة كل الأوامر توجّه إلى روم {C.CH_COMMANDS} — واضغط الأزرار تحت لمعرفة مستواك والترتيب!"
         ),
         color=0xFF8C2A)
-
-
-def _gaming_news_guide_embed() -> discord.Embed:
-    """لوحة الدليل المثبّتة في روم أخبار الألعاب للأعضاء العاديين."""
-    return discord.Embed(
-        title="📰 دليل روم أخبار الألعاب ｜ Gaming News & Shortcuts",
-        description=(
-            f"{C.ansi_box('اختصارات اللاعبين • Gamers Shortcuts', ['تابع أحدث أخبار الألعاب والتحديثات هنا، وادخل ➕ ادخل للعب لفتح رومك الفوري!'], 'blue')}"
-            "> • `/gameroom` — لوحة تحكم روم لعبتك (تحديات السكواد 🎲 + لعبة الجاسوس 🕵️)\n"
-            "> • `/when` — تنظيم ميعاد سهرة بدون منشن • `/squad` — دفتر الدوو الذهبي\n"
-            "-# ✦ اضغط الأزرار تحت لمعرفة أوامر رتبتك أو مستواك فورًا!"
-        ),
-        color=0x5865F2)
 
 
 @bot.tree.command(name="help", description="🧭 دليل أوامرك الذكي — يعرض فقط الأوامر والاختصارات المتاحة لرتبتك")
