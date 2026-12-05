@@ -431,30 +431,37 @@ async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNIS
 
 def roles_panel_embeds():
     e1 = discord.Embed(
-        title="🌍 الجنسيات ｜ 𝗡𝗮𝘁𝗶𝗼𝗻𝘀",
+        title="🌍 الجنسيات ｜ 𝗡𝗮𝘁𝗶𝗼𝗻𝘀 & 𝗖𝗼𝘂𝗻𝘁𝗿𝗶𝗲𝘀",
         description=(
             "### 🏳️ **اختر دولتك من القائمة تحت**\n"
-            "> 🏴 **عربي؟** اختر من القائمة العربية.\n"
-            "> 🌐 **أجنبي أو دول أخرى؟** اختر من القائمة العالمية أو **"
-            f"{C.INTERNATIONAL_ROLE}**.\n"
+            "> 🏴 **لو عربي:** اختر دولتك من القائمة الأولى (الدول العربية).\n"
+            f"> 🌍 **لغير العرب / دول أخرى:** اختر دولتك من القائمة الثانية أو **{C.INTERNATIONAL_ROLE}**.\n\n"
+            "### 🌍 **𝗡𝗼𝘁 𝗔𝗿𝗮𝗯? 𝗣𝗶𝗰𝗸 𝗬𝗼𝘂𝗿 𝗖𝗼𝘂𝗻𝘁𝗿𝘆 𝗕𝗲𝗹𝗼𝘄!**\n"
+            "> 🏴 **Arab Countries:** Use the first dropdown menu.\n"
+            f"> 🌐 **Non-Arab / International:** Use the second dropdown menu (English country names) or choose **{C.INTERNATIONAL_ROLE}**.\n"
             "-# ✦ Nations Panel • Pick Your Country To Display Your Flag"),
         color=0x3498DB)
     e2 = discord.Embed(
-        title="🎮 نوع العضو والتقديمات ｜ 𝗚𝗮𝗺𝗲𝗿 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
+        title="🎮 سلّم رتب اللاعبين والتقديمات ｜ 𝗥𝗮𝗻𝗸 𝗟𝗮𝗱𝗱𝗲𝗿 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
         description=(
-            "### ✦ **الرتب المنظمة — بدون فوضى**\n"
-            f"> 🎮 **{C.GAMER_ROLE}** — اضغط الزر تحت لأخذها أو إزالتها في أي وقت.\n"
-            f"> 📺 **{C.STREAMER_ROLE}** — **تُمنح يدويًا بعد المراجعة فقط** (اضغط زر التقديم).\n"
-            f"> 🌸 **{C.PRINCESS_ROLE}** — **تُمنح يدويًا بعد التقديم والتأكد فقط** (اضغط زر التقديم).\n"
+            "### ✦ **سلّم الترقي التلقائي (بالمستوى + الاستمرارية في السيرفر)**\n"
+            f"> 🎮 **{C.GAMER_ROLE}** — رتبة البداية التلقائية فور التفعيل (`Level 0+`)\n"
+            f"> ⚡ **{C.ACTIVE_ROLE}** — `Level 5+` *(أو `L3` مع استمرارية 7 أيام / ستريك 5)*\n"
+            f"> 🔥 **{C.VETERAN_ROLE}** — `Level 10+` *(أو `L8` مع استمرارية 14 يوم / ستريك 10)*\n"
+            f"> 🦁 **{C.BROTHER_ROLE}** — `Level 18+` *(أو `L15` مع استمرارية 30 يوم / ستريك 15)*\n"
+            f"> 👑 **{C.LEGEND_ROLE}** — `Level 30+` *(أو `L25` مع استمرارية 60 يوم / ستريك 25)*\n\n"
+            "### ✦ **الرتب الخاصة (بالتقديم والمراجعة اليدوية فقط)**\n"
+            f"> 📺 **{C.STREAMER_ROLE}** • 🌸 **{C.PRINCESS_ROLE}** — اضغط زر التقديم أدناه.\n"
             "> 🔐 **رتب الإدارة والمسؤولين** — تُمنح يدويًا من المؤسس فقط.\n"
-            "-# ✦ Controlled Roles • Special & Staff Roles Are Granted Manually Only"),
+            "-# ✦ Auto-Progression: Start as Gamer & climb to Legend by staying active!"),
         color=0x5865F2)
     e3 = discord.Embed(
         title="📺 متابعة الستريمرز والتنبيهات ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀 & 𝗔𝗹𝗲𝗿𝘁𝘀",
         description=(
-            "### 🔔 **خصّص إشعاراتك بضغطة**\n"
+            "### 🔔 **خصّص إشعاراتك بضغطة | Customize Your Alerts**\n"
             "> 📺 تابع الستريمر المفضل عندك ليصلك تنبيه فور دخوله بث مباشر.\n"
             "> 📢 أزرار التنبيهات تحت: **الأخبار • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
+            "> 🔔 Follow your favorite streamer or toggle News / Alerts below.\n"
             "-# ✦ Streamers & Alerts • Click Once To Subscribe, Again To Unsubscribe"),
         color=0xE74C3C)
     return [e1, e2, e3]
@@ -584,6 +591,14 @@ class CaptchaModal(_SafeModal):
                 return await interaction.followup.send(
                     f"⚠️ تعذّر منح رتبة التفعيل — تأكد إن رتبة البوت أعلى من `{C.VERIFIED_ROLE}` ({ex})",
                     ephemeral=True)
+        # منح رتبة البداية 🎮 Gamer تلقائيًا (أو أعلى رتبة مستحقة في السلّم لو كان عضوًا عائدًا!)
+        try:
+            xrow = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                               (guild.id, member.id)).fetchone()
+            cur_lvl = level_of(int(xrow[0])) if xrow else 0
+            await grant_level_roles(member, cur_lvl)
+        except Exception:
+            pass
         # إخفاء روم التفعيل بيتم برتبة VERIFIED_ROLE على مستوى الروم نفسه
         # (بدون per-member overwrites عشان ما نوصلش لحد ديسكورد ولا نمنع إعادة التفعيل)
         verify_ch = find_text_channel(guild, C.CH_VERIFY)
@@ -594,26 +609,28 @@ class CaptchaModal(_SafeModal):
             except Exception:
                 pass
         await reply_with_asset(interaction, C.verify_success_embed(), "verify")
-        # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية + اختصارات القنوات المفتوحة بعد الكابتشا
+        # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية (عربي + إنجليزي كامل للأجانب)
         try:
             n = guild.member_count or len(guild.members)
             steps = discord.Embed(
-                title=f"🎉 أهلاً بيك في البيت — أنت العضو رقم **{n}**!",
+                title=f"🎉 أهلاً بيك في البيت — العضو #{n} | Welcome Member #{n}!",
                 description=(
-                    "خطواتك في 3 دقايق:\n"
-                    f"1️⃣ {C.CH_ROLES} — اختار جنسيتك وألعابك وستريمرزك.\n"
+                    "### 🇸🇦 خطواتك السريعة\n"
+                    f"1️⃣ {C.CH_ROLES} — اختار دولتك وإشعاراتك (رتبة البداية **{C.GAMER_ROLE}** اتضافت لك تلقائيًا!).\n"
                     f"2️⃣ {C.CH_INTRO} — عرّف نفسك وخد **+{C.INTRO_XP_BONUS} XP** هدية.\n"
-                    f"3️⃣ {C.CH_CHAT} — انزل سلام على الجماعة.\n"
-                    f"4️⃣ {C.CH_GAME_PLAY} — عايز تلعب؟ اعمل روم لعبة بشاتها بضغطة!\n"
-                    "───────────────\n"
-                    f"You're member **#{n}** — roles → intro (+XP bonus) → "
-                    "say hi → game rooms."),
+                    f"3️⃣ {C.CH_CHAT} — انزل سلام على الإخوة — وتفاعلك واستمراريتك هيرقّوك تلقائيًا حتى **{C.LEGEND_ROLE}**!\n"
+                    f"4️⃣ {C.CH_GAME_PLAY} — اعمل روم لعبة صوتية بشاتها بضغطة!\n\n"
+                    "### 🇬🇧 Quick Start (English)\n"
+                    f"1️⃣ {C.CH_ROLES} — Pick your country from the **Non-Arab / International** menu (you already got **{C.GAMER_ROLE}**!).\n"
+                    f"2️⃣ {C.CH_INTRO} — Introduce yourself for **+{C.INTRO_XP_BONUS} XP**.\n"
+                    f"3️⃣ {C.CH_CHAT} — Say hi! Stay active to rank up automatically from **Gamer** up to **Legend**.\n"
+                    f"4️⃣ {C.CH_GAME_PLAY} — Create your own smart voice & game room in one click!"),
                 color=0x2ECC71)
             post_view = discord.ui.View(timeout=180)
             for lbl, ch_nm in (
-                ("🎭 الرتب والألعاب", C.CH_ROLES),
-                ("✨ عرّف بنفسك (+XP)", C.CH_INTRO),
-                ("🎮 رومات اللعب", C.CH_GAME_PLAY),
+                ("🎭 الرتب والدول | Roles", C.CH_ROLES),
+                ("✨ عرّف بنفسك | Intro (+XP)", C.CH_INTRO),
+                ("🎮 رومات اللعب | Gaming", C.CH_GAME_PLAY),
             ):
                 tch = find_text_channel(guild, ch_nm)
                 if tch is not None:
@@ -792,10 +809,16 @@ async def _set_nation(interaction, chosen: str):
             await member.add_roles(*to_add, reason="تحديث الجنسية")
         except Exception as e:
             return await interaction.followup.send(f"❌ {e}", ephemeral=True)
-    msg = f"🌍 جنسيتك دلوقتي: **{added.name}**"
-    if removed:
-        msg += "\n🗑️ اتشالت: " + ", ".join(removed)
-    msg += "\n" + (C.NATION_TIP_EN if is_foreign else C.NATION_TIP_AR)
+    if is_foreign:
+        msg = f"🌍 Your country role is now: **{added.name}**"
+        if removed:
+            msg += "\n🗑️ Removed previous: " + ", ".join(removed)
+        msg += "\n" + C.NATION_TIP_EN
+    else:
+        msg = f"🌍 جنسيتك دلوقتي: **{added.name}**"
+        if removed:
+            msg += "\n🗑️ اتشالت: " + ", ".join(removed)
+        msg += "\n" + C.NATION_TIP_AR
     await interaction.followup.send(msg, ephemeral=True)
 
 
@@ -851,13 +874,13 @@ async def _set_games(interaction, values):
     await interaction.followup.send(msg, ephemeral=True)
 
 
-# ── اختيار الجنسيات ──
+# ── اختيار الجنسيات (ثنائي اللغة كامل AR + EN عشان الأجانب يفهموا فورًا) ──
 class ArabNationSelect(discord.ui.Select):
     def __init__(self):
         opts = [discord.SelectOption(label=c, emoji=e,
                                      value=nation_role_name_safe(e, c))
                 for e, c in C.ARAB_NATIONS]
-        super().__init__(placeholder="🏴 لو عربي — اختار دولتك العربية",
+        super().__init__(placeholder="🏴 Arab Countries — لو عربي اختر دولتك العربية",
                          options=opts, min_values=1, max_values=1,
                          custom_id="sel_nation_ar")
 
@@ -875,10 +898,10 @@ class ForeignNationSelect(discord.ui.Select):
                                      value=nation_role_name_safe(e, c))
                 for e, c in C.FOREIGN_NATIONS]
         opts.append(discord.SelectOption(
-            label="International — دولتي غير موجودة", emoji="🌐",
+            label="International / Other Country · دولتي غير موجودة", emoji="🌐",
             value=C.INTERNATIONAL_ROLE,
-            description="اخترها لو بلدك مش موجودة في القايمة"))
-        super().__init__(placeholder="🌐 لو مش عربي — اختار دولتك",
+            description="Not listed above? Choose International | لو دولتك غير موجودة"))
+        super().__init__(placeholder="🌍 Not Arab? Pick your country | لغير العرب: اختر دولتك",
                          options=opts, min_values=1, max_values=1,
                          custom_id="sel_nation_fr")
 
@@ -961,15 +984,31 @@ class NationPanelView(_SafeView):
 
 
 class GamesPanelView(_SafeView):
-    """لوحة نوع العضو والتقديمات الذكية: جيمر ذاتي + تقديم يدوي فقط للستريمرز والبنات."""
+    """لوحة سلّم رتب اللاعبين والتقديمات: مزامنة رتبة المستوى (بداية Gamer ← حتى Legend) + تقديم يدوي للستريمرز والبنات."""
     def __init__(self, guild: discord.Guild = None):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🎮 جيمر | Gamer", style=discord.ButtonStyle.primary,
+    @discord.ui.button(label="🎮 تحديث رتبة مستواي | Sync Gamer Rank", style=discord.ButtonStyle.primary,
                        custom_id="role_gamer_toggle", row=0)
     async def toggle_gamer(self, interaction: discord.Interaction,
                            button: discord.ui.Button):
-        await _toggle_alert_role(interaction, C.GAMER_ROLE)
+        guild = interaction.guild
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        if guild is None or member is None:
+            return await interaction.response.send_message("للسيرفرات فقط | Servers only.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        xrow = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                           (guild.id, member.id)).fetchone()
+        cur_lvl = level_of(int(xrow[0])) if xrow else 0
+        granted = await grant_level_roles(member, cur_lvl)
+        tier_name, days_in, streak_n = _compute_progression_rank(member, cur_lvl)
+        msg = (
+            f"🎮 **رتبتك الحالية في السلّم:** {tier_name}\n"
+            f"> ⭐ مستواك: **`Level {cur_lvl}`** • 📅 استمراريتك: **`{days_in}` يوم** • 🔥 ستريك `/daily`: **`{streak_n}` يوم**\n"
+            f"> {'✅ تم تحديث رتبتك بنجاح!' if granted else '✅ رتبتك محدّثة بالفعل بأعلى درجة مستحقة!'}\n"
+            f"-# Your progression rank: {tier_name} (Level {cur_lvl} • {days_in}d tenure • {streak_n}d streak)"
+        )
+        await interaction.followup.send(msg, ephemeral=True)
 
     @discord.ui.button(label="📺 تقديم ستريمر | Apply Streamer",
                        style=discord.ButtonStyle.secondary,
@@ -2234,6 +2273,37 @@ class SamBot(commands.Bot):
         )
 
     async def setup_hook(self):
+        # 🔒 حارس التحقق العام على جميع أوامر السلاش:
+        # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
+        async def _verified_slash_guard(interaction: discord.Interaction) -> bool:
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return True
+            member = interaction.user
+            if member.bot or _is_exempt(interaction.guild, member) or staff_level(member) >= 2:
+                return True
+            cmd_name = getattr(getattr(interaction, "command", None), "name", "") or ""
+            if cmd_name in ("help",):
+                return True
+            vr = get_role(interaction.guild, C.VERIFIED_ROLE)
+            if vr is None or vr in member.roles:
+                return True
+            vch = find_text_channel(interaction.guild, C.CH_VERIFY)
+            vref = vch.mention if vch else f"`{C.CH_VERIFY}`"
+            try:
+                if not interaction.response.is_done():
+                    await interaction.response.send_message(
+                        f"🔒 **لازم تفعّل حسابك الأول عشان تستخدم أوامر السيرفر!**\n"
+                        f"> توجّه إلى {vref} واضغط زر التفعيل في 5 ثوانٍ.\n"
+                        f"───────────────\n"
+                        f"🔒 **Please verify your account first to use server commands!**\n"
+                        f"> Head to {vref} and click **Verify**.",
+                        ephemeral=True)
+            except Exception:
+                pass
+            return False
+
+        self.tree.interaction_check = _verified_slash_guard
+
         # تسجيل جميع الألواح الثابتة (Persistent Views)
         self.add_view(GateView())
         self.add_view(WelcomeGreetView())
@@ -2313,6 +2383,7 @@ bot = SamBot()
 # 4) صائد الروابط والاحتيال  5) الحماية ضد التخريب الداخلي (Anti-Nuke)
 
 SPAM_BUF = {}       # guild -> user -> [(ts, content), ...]
+_CROSS_CH_SPAM = {} # guild -> user -> [(ts, ch_id, msg_id, norm_txt), ...]
 SPAM_MARKS = {}     # guild -> user -> last_offense_ts (لлогика 24 ساعة)
 RAID_BUF = {}       # guild -> [(join_ts, member_id), ...]
 LOCKDOWN_ATTACKERS = {}  # guild -> [(ts, user_id), ...] لمهاجمي السبام
@@ -2440,7 +2511,7 @@ async def handle_profanity(message: discord.Message, member: discord.Member) -> 
     """فلتر الشتائم المتدرج:
     مسح فوري + تحذير مسجّل + طرد من الفويس + كتم متصاعد (دقايق → ساعة → أيام)
     + سحب رتبة Verified مع التكرار. شات الإدارة والرتب العليا مستثنون."""
-    if message.channel.name == C.CH_ADMIN:
+    if C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_ADMIN):
         return False
     if _is_exempt(message.guild, member) or staff_level(member) >= 2:
         return False
@@ -2554,7 +2625,7 @@ async def handle_profanity(message: discord.Message, member: discord.Member) -> 
 async def handle_trap(message: discord.Message, member: discord.Member) -> bool:
     """يرجع True لو الرسالة اتعالجت كمصيدة (وعشان كده ما تتعالجش تاني)."""
     guild = message.guild
-    if message.channel.name != C.CH_TRAP:
+    if C.normalize_discord_name(message.channel.name) != C.normalize_discord_name(C.CH_TRAP):
         return False
     if _is_exempt(guild, member) or staff_level(member) >= 2:
         return False
@@ -2693,22 +2764,62 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
         return False
     now = time.time()
 
-    # ── فلاتر السبام الثلاثة ──
+    # ── فلاتر السبام الخمسة: معدل الإرسال + التكرار + سبام القنوات المتعددة + المنشن + إغراق السطور ──
+    raw_content = message.content or ""
+    norm_txt = re.sub(r"\s+", " ", raw_content.strip().lower())
+
+    # 1) منع جدران النص وإغراق السطور الفارغة (Wall-of-Text / Newline Flood)
+    if (raw_content.count("\n") >= C.SPAM_MAX_LINES or len(raw_content) > C.SPAM_MAX_CHARS) and staff_level(member) < 2:
+        try:
+            await message.delete(reason="إغراق الشات بسطور/نص طويل جدًا")
+        except Exception:
+            pass
+        try:
+            await message.channel.send(
+                f"⚠️ {member.mention} ممنوع إغراق الشات برسائل طويلة جدًا أو سطور فارغة كثيرة.\n"
+                "-# Please avoid walls of text or excessive empty lines.",
+                delete_after=6,
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
+        except Exception:
+            pass
+        return True
+
     buf = SPAM_BUF.setdefault(gid, {}).setdefault(uid, [])
     buf[:] = [x for x in buf if now - x[0] < C.SPAM_RATE_WINDOW]
-    buf.append((now, message.content or ""))
+    buf.append((now, raw_content))
+
+    # 2) صائد السبام العابر للقنوات (حساب مخترق يبعت نفس الإعلان/الرسالة في 3 رومات مختلفة خلال 20 ثانية!)
+    is_cross_ch = False
+    if len(norm_txt) >= 12:
+        cbuf = _CROSS_CH_SPAM.setdefault(gid, {}).setdefault(uid, [])
+        cbuf[:] = [x for x in cbuf if now - x[0] < C.CROSS_CH_SPAM_WINDOW]
+        cbuf.append((now, message.channel.id, message.id, norm_txt))
+        same_chs = {cid for _, cid, _, txt in cbuf if txt == norm_txt}
+        if len(same_chs) >= C.CROSS_CH_SPAM_COUNT:
+            is_cross_ch = True
+            # مسح الرسائل المكررة من القنوات الأخرى فورًا
+            for _, cid, mid, txt in list(cbuf):
+                if txt == norm_txt and cid != message.channel.id:
+                    other_ch = guild.get_channel(cid)
+                    if other_ch is not None:
+                        try:
+                            om = await other_ch.fetch_message(mid)
+                            await om.delete(reason="سبام عابر للقنوات")
+                        except Exception:
+                            pass
+            _CROSS_CH_SPAM.get(gid, {}).pop(uid, None)
 
     is_rate = len(buf) >= C.SPAM_RATE_COUNT                       # 5 في 4 ثوانٍ
-    same = [c for _, c in buf if c and c == (message.content or "")]
+    same = [c for _, c in buf if c and c == raw_content]
     is_dup = len(same) >= C.SPAM_DUP_COUNT                        # نفس الرسالة ×3
-    raw_mentions = len(re.findall(r"<@[!&]?\d+>", message.content or ""))
+    raw_mentions = len(re.findall(r"<@[!&]?\d+>", raw_content))
     mentions = max(
         len(message.mentions) + len(message.role_mentions),
         raw_mentions,
     ) + (2 if message.mention_everyone else 0)
     is_mention = mentions >= C.SPAM_MENTION_COUNT                 # أكثر من 3 منشن (4+) = سبام
 
-    if not (is_rate or is_dup or is_mention):
+    if not (is_rate or is_dup or is_mention or is_cross_ch):
         return False
 
     # ── مسح رسايل السبامر في الروم ده ──
@@ -2855,7 +2966,9 @@ URL_RX = re.compile(r"https?://|www\.|\.gg/|\.com/|\.net/|\.ru/|\.xyz/", re.I)
 # دومينات مزيّفة معروفة تكفي وحدها من غير ما نشوف رابط كامل
 # (بدون steamcommunity.com الحقيقي عشان ما يحظرش روابط ستيم السليمة!)
 STRONG_SCAM_RX = [re.compile(p, re.I) for p in
-                  (r"dlscord", r"discorcl", r"dicsord", r"disc0rd",
+                  (r"dlscord", r"discorcl", r"dicsord", r"disc0rd", r"discrod", r"discorb",
+                   r"discordgift\.", r"discord-gift\.", r"nitro-drop\.",
+                   r"grabify\.link", r"iplogger\.(?:org|com|co|ru)", r"2no\.co/", r"yip\.su/",
                    r"steamcommun(?!ity\.com\b)[a-z0-9\-]*\.(?:com|net|ru|xyz|org)",
                    r"steamcomnunity", r"stearncommun")]
 
@@ -3045,8 +3158,8 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
             try:
                 await owner.send(
                     f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
-                    f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات حذف/طرد/حظر في دقيقة.\n"
-                    "اتسحبت رتبه بالكامل واتتايم-آوت 7 أيام.")
+                    f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية.\n"
+                    f"اتسحبت رتبه بالكامل واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام.")
             except Exception:
                 pass
 
@@ -3432,6 +3545,59 @@ _ZERO_NOISE_MEMBER_LOCK = dict(
     use_external_apps=False,
     send_polls=False,
 )
+
+
+def gateway_unverified_ows(guild, *, hide_for_verified: bool = False):
+    """🔒 صلاحيات القناتين الوحيدتين الظاهرتين للغريب قبل التفعيل (القوانين + التفعيل فقط):
+    قراءة فقط بدون كتابة ولا تفاعلات ولا ثريدات ولا أي إزعاج.
+    عند hide_for_verified=True (قناة التفعيل) تختفي تلقائيًا بعد حصول العضو على Verified."""
+    ows = {
+        guild.default_role: ov(
+            view_channel=True,
+            read_message_history=True,
+            send_messages=False,
+            send_messages_in_threads=False,
+            create_public_threads=False,
+            create_private_threads=False,
+            add_reactions=False,
+            attach_files=False,
+            embed_links=False,
+            use_external_emojis=False,
+            **_ZERO_NOISE_MEMBER_LOCK,
+        ),
+        **panel_staff_ows(guild),
+    }
+    if hide_for_verified:
+        vr = get_role(guild, C.VERIFIED_ROLE)
+        if vr:
+            ows[vr] = ov(view_channel=False)
+    return ows
+
+
+def trap_ows(guild):
+    """🚨 صلاحيات المصيدة الأمنية: مخفية 100% عن الغرباء قبل التفعيل، وتظهر للموثّقين فقط
+    مفتوحة الإرسال لاصطياد الحسابات المخترقة وبوتات السبام."""
+    ows = {
+        guild.default_role: ov(
+            view_channel=False,
+            send_messages=False,
+            read_message_history=False,
+            **_ZERO_NOISE_MEMBER_LOCK,
+        ),
+        **panel_staff_ows(guild),
+    }
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    if vr:
+        ows[vr] = ov(
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            send_messages_in_threads=False,
+            create_public_threads=False,
+            create_private_threads=False,
+            **_ZERO_NOISE_MEMBER_LOCK,
+        )
+    return ows
 
 
 def verified_ows(guild, send=True, connect=True, attach_files=None):
@@ -3982,11 +4148,9 @@ async def run_setup(guild: discord.Guild, progress=None):
     psows = panel_staff_ows(guild)
     cats = {}
     cat_defs = {
-        # البوابة: القوانين والترحيب ظاهرين للزائر (قراءة بس) — التفعيل بعدهم
-        C.CAT_GATEWAY: {guild.default_role: ov(view_channel=True,
-                                               send_messages=False,
-                                               read_message_history=True),
-                        **psows},
+        # 🔒 البوابة مقفولة افتراضيًا عن الغرباء (@everyone: view_channel=False) —
+        # الغريب قبل التفعيل يرى قناتي القوانين والتفعيل فقط لا غير عبر overwrites صريحة!
+        C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
         C.CAT_STREAMS: stream_channel_ows(guild),
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
@@ -4005,39 +4169,22 @@ async def run_setup(guild: discord.Guild, progress=None):
         pass
 
     # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
-    # (المصيدة في آخر البوابة عشان مستخدمي الموبايل الجدد ما يقعوش فيها بالغلط)
+    # 🔒 الغريب قبل التفعيل يرى القوانين + التفعيل فقط! الترحيب والرتب والمصيدة مخفية عنه تمامًا حتى يتفعّل.
     gw = cats[C.CAT_GATEWAY]
-    gw_public_ows = {
-        guild.default_role: ov(view_channel=True, send_messages=False,
-                               read_message_history=True),
-        **psows,
-    }
     rules_ch = await ensure_text(guild, gw, C.CH_RULES, errors,
-                                 overwrites=gw_public_ows)
-    v_role = get_role(guild, C.VERIFIED_ROLE)
-    verify_ows = {
-        guild.default_role: ov(view_channel=True, send_messages=False,
-                               read_message_history=True),
-        **psows,
-    }
-    if v_role:
-        verify_ows[v_role] = ov(view_channel=False)
+                                 overwrites=gateway_unverified_ows(guild, hide_for_verified=False))
     verify_ch = await ensure_text(guild, gw, C.CH_VERIFY, errors,
-                                  overwrites=verify_ows)
+                                  overwrites=gateway_unverified_ows(guild, hide_for_verified=True))
     welcome_ch = await ensure_text(guild, gw, C.CH_WELCOME, errors,
-                                   overwrites=gw_public_ows)
+                                   overwrites={**verified_ows(guild, send=False), **psows})
     roles_ch = await ensure_text(guild, gw, C.CH_ROLES, errors,
-                                 overwrites={**verified_ows(guild, send=False),
-                                             **psows})
-    trap = await ensure_text(guild, gw, C.CH_TRAP, errors)
-    # ⚠️ حرج: المصيدة لازم يبقى الإرسال فيها مفتوح للجميع (علشان تمسك المخالفين)
+                                 overwrites={**verified_ows(guild, send=False), **psows})
+    trap = await ensure_text(guild, gw, C.CH_TRAP, errors, overwrites=trap_ows(guild))
+    # ⚠️ حرج: المصيدة مخفية عن الغرباء ومفتوحة الإرسال للموثّقين فقط (لاصطياد الحسابات المخترقة)
     if trap:
         try:
-            await trap.edit(overwrites={
-                **psows,
-                guild.default_role: ov(view_channel=True, send_messages=True,
-                                       read_message_history=True)},
-                reason="trap channel must accept messages")
+            await trap.edit(overwrites=trap_ows(guild),
+                            reason="trap channel: verified-only honeypot")
         except Exception:
             pass
         try:   # المصيدة آخر روم في البوابة
@@ -4101,7 +4248,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS:
                 stats_v = v
                 break
-        stats_ows = {guild.default_role: ov(view_channel=True, connect=False), **psows}
+        stats_ows = {**verified_ows(guild, send=False, connect=False), **psows}
         if stats_v is None:
             stats_v = await guild.create_voice_channel(
                 C.CH_STATS, category=vcat,
@@ -4196,6 +4343,21 @@ async def run_setup(guild: discord.Guild, progress=None):
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
                 enabled=True, reason="/setup — AutoMod backstop")
+        if "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites" not in existing_rules:
+            await guild.create_automod_rule(
+                name="🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites",
+                event_type=discord.AutoModRuleEventType.message_send,
+                trigger=discord.AutoModTrigger(
+                    type=discord.AutoModRuleTriggerType.keyword,
+                    keyword_filter=[
+                        "*discord.gg/*", "*discordapp.com/invite/*", "*dsc.gg/*",
+                        "*dlscord*", "*discorcl*", "*grabify.link*", "*iplogger.*",
+                        "*free-nitro*", "*discordgift*",
+                    ]),
+                actions=[discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.block_message)],
+                exempt_roles=staff_ids, enabled=True,
+                reason="/setup — AutoMod scam & external invite backstop")
     except Exception as ex:
         errors.append(f"AutoMod: {ex}")
 
@@ -4351,13 +4513,9 @@ async def run_fixperms(guild: discord.Guild):
     psows = panel_staff_ows(guild)
     ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
     ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
-    gw_public_ows = {guild.default_role: ov(view_channel=True, send_messages=False,
-                                            send_messages_in_threads=False,
-                                            create_public_threads=False,
-                                            create_private_threads=False,
-                                            read_message_history=True), **psows}
     cat_defs = {
-        C.CAT_GATEWAY: gw_public_ows,
+        # 🔒 البوابة مقفولة افتراضيًا عن الغرباء — القوانين والتفعيل فقط مفتوحان لهم صراحةً!
+        C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
@@ -4401,14 +4559,16 @@ async def run_fixperms(guild: discord.Guild):
                 if spec_name == C.CH_TRAP:
                     await ch.edit(
                         **rename_kw,
-                        overwrites={**psows, guild.default_role: ov(
-                            view_channel=True, send_messages=True,
-                            read_message_history=True)},
-                        reason="/fixperms trap")
+                        overwrites=trap_ows(guild),
+                        reason="/fixperms trap (verified-only honeypot)")
                     fixed += 1
-                elif spec_name in (C.CH_RULES, C.CH_WELCOME) and isinstance(ch, discord.TextChannel):
-                    await ch.edit(**rename_kw, overwrites=gw_public_ows,
-                                  reason="/fixperms gateway readonly")
+                elif spec_name == C.CH_RULES and isinstance(ch, discord.TextChannel):
+                    await ch.edit(**rename_kw, overwrites=gateway_unverified_ows(guild, hide_for_verified=False),
+                                  reason="/fixperms rules (unverified+verified readonly)")
+                    fixed += 1
+                elif spec_name == C.CH_WELCOME and isinstance(ch, discord.TextChannel):
+                    await ch.edit(**rename_kw, overwrites={**verified_ows(guild, send=False), **psows},
+                                  reason="/fixperms welcome (verified-only readonly)")
                     fixed += 1
                 elif spec_name == C.CH_ADMIN:
                     await ch.edit(**rename_kw, overwrites=ops_all_ows,
@@ -4463,15 +4623,9 @@ async def run_fixperms(guild: discord.Guild):
                                   reason="/fixperms readonly")
                     fixed += 1
                 elif spec_name == C.CH_VERIFY and isinstance(ch, discord.TextChannel):
-                    vr = get_role(guild, C.VERIFIED_ROLE)
-                    v_ows = {
-                        guild.default_role: ov(view_channel=True, send_messages=False,
-                                               read_message_history=True),
-                        **psows,
-                    }
-                    if vr:
-                        v_ows[vr] = ov(view_channel=False)
-                    await ch.edit(**rename_kw, overwrites=v_ows, reason="/fixperms verify gate")
+                    await ch.edit(**rename_kw,
+                                  overwrites=gateway_unverified_ows(guild, hide_for_verified=True),
+                                  reason="/fixperms verify gate (unverified-only)")
                     fixed += 1
                 elif spec_name == C.CH_ROLES and isinstance(ch, discord.TextChannel):
                     await ch.edit(**rename_kw,
@@ -4490,9 +4644,8 @@ async def run_fixperms(guild: discord.Guild):
                 elif isinstance(ch, discord.VoiceChannel) and (
                         ch.name.startswith("👥・الأعضاء") or spec_name == C.CH_STATS):
                     await ch.edit(
-                        overwrites={guild.default_role: ov(view_channel=True, connect=False),
-                                    **psows},
-                        reason="/fixperms stats")
+                        overwrites={**verified_ows(guild, send=False, connect=False), **psows},
+                        reason="/fixperms stats (verified-only)")
                     fixed += 1
                 elif spec_name in (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN) and isinstance(ch, discord.VoiceChannel):
                     await ch.edit(**rename_kw,
@@ -4864,11 +5017,6 @@ def _tv_build_overwrites(guild: discord.Guild, ch: discord.VoiceChannel,
                      connect=not locked, speak=True, stream=True,
                      send_messages=not chat_restricted,
                      **_ZERO_NOISE_MEMBER_LOCK)
-    else:
-        ows[guild.default_role] = ov(view_channel=True, read_message_history=True,
-                                     connect=not locked, speak=True, stream=True,
-                                     send_messages=not chat_restricted,
-                                     **_ZERO_NOISE_MEMBER_LOCK)
     # المالك + الأعضاء الموجودين فعليًا جوه الروم يقدروا يكتبوا في شات الفويس حتى لو مقفولة أو ممتلئة
     allowed_members = list(humans) if chat_restricted else []
     owner = guild.get_member(owner_id) if owner_id else None
@@ -8097,18 +8245,71 @@ async def award_xp_async(guild: discord.Guild, member: discord.Member, amount: i
     return old, new
 
 
+def _compute_progression_rank(member: discord.Member, cur_level: int) -> tuple[str, int, int]:
+    """يحسب أعلى رتبة مستحقة في سلّم الترقي بناءً على المستوى + الاستمرارية (أيام التواجد أو ستريك /daily).
+    يرجع: (اسم الرتبة المستحقة، عدد أيام التواجد بالسيرفر، ستريك /daily)."""
+    days_in = 0
+    if getattr(member, "joined_at", None) is not None:
+        try:
+            days_in = max(0, (discord.utils.utcnow() - member.joined_at).days)
+        except Exception:
+            days_in = 0
+    streak_n = 0
+    try:
+        st = _db.execute(
+            "SELECT streak FROM daily_streak WHERE guild_id=? AND user_id=?",
+            (member.guild.id, member.id)).fetchone()
+        if st:
+            streak_n = int(st[0] or 0)
+    except Exception:
+        pass
+    chosen = C.GAMER_ROLE
+    for req_lvl, fast_lvl, min_days, min_streak, role_name in C.LEVEL_PROGRESSION:
+        qualifies_normal = (cur_level >= req_lvl)
+        qualifies_consistent = (
+            cur_level >= fast_lvl
+            and (min_days > 0 or min_streak > 0)
+            and (days_in >= min_days or streak_n >= min_streak)
+        )
+        if qualifies_normal or qualifies_consistent:
+            chosen = role_name
+    return chosen, days_in, streak_n
+
+
 async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]:
-    """الرتب التلقائية التراكمية: Active 5+ / Brother 15+ / Legend 30+."""
+    """سلّم الترقي التلقائي الذكي بالمستويات + الاستمرارية:
+    🎮 Gamer (البداية عند التفعيل) ← ⚡ Active (L5 أو L3+استمرارية) ← 🔥 Veteran (L10 أو L8+استمرارية)
+    ← 🦁 Brotherhood (L18 أو L15+استمرارية) ← 👑 Legend (L30 أو L25+استمرارية).
+    يمنح أعلى رتبة مستحقة ويزيل رتب السلّم الأقل للحفاظ على نظافة الرتب وإبراز اللون الأعلى."""
+    if member.bot or member.guild is None:
+        return []
+    target_name, _days_in, _streak_n = _compute_progression_rank(member, new_level)
+    target_role = get_role(member.guild, target_name)
+    if target_role is None:
+        return []
+    me_top = member.guild.me.top_role if member.guild.me else None
+    if me_top and target_role >= me_top:
+        return []
     granted = []
-    for min_lvl, role_name in reversed(C.LEVEL_ROLE_RULES):
-        if new_level >= min_lvl:
-            r = get_role(member.guild, role_name)
-            if r and r not in member.roles:
-                try:
-                    await member.add_roles(r, reason=f"مستوى {new_level}")
-                    granted.append(role_name)
-                except Exception:
-                    pass
+    if target_role not in member.roles:
+        try:
+            await member.add_roles(target_role, reason=f"سلّم الترقي التلقائي — مستوى {new_level}")
+            granted.append(target_name)
+        except Exception:
+            pass
+    # إزالة رتب السلّم الأقل فقط (كل رتبة أعلى تحمل صلاحيات المراحل السابقة كاملة!)
+    lower_to_remove = []
+    for rname in C.PROGRESSION_ROLE_NAMES:
+        if rname == target_name:
+            continue
+        rr = get_role(member.guild, rname)
+        if rr and rr in member.roles and (not me_top or rr < me_top):
+            lower_to_remove.append(rr)
+    if lower_to_remove:
+        try:
+            await member.remove_roles(*lower_to_remove, reason=f"ترقية سلّم المستوى إلى {target_name}")
+        except Exception:
+            pass
     return granted
 
 
@@ -8201,7 +8402,7 @@ async def _before_vxp():
 # ── 1) روم كسر الجليد: مكافأة XP مرة واحدة لأول تعريف حقيقي ──
 async def handle_intro_xp(message: discord.Message, member: discord.Member):
     """أول رسالة تعريف حقيقية في روم التعارف = +XP مرة واحدة بس."""
-    if message.channel.name != C.CH_INTRO:
+    if C.normalize_discord_name(message.channel.name) != C.normalize_discord_name(C.CH_INTRO):
         return
     content = (message.content or "").strip()
     if len(content) < 10:          # تعريف حقيقي مش "hi" أو كلمة واحدة
@@ -8264,6 +8465,14 @@ async def daily_cmd(interaction: discord.Interaction):
         (interaction.guild.id, interaction.user.id, today, streak,
          (row[2] if row else 0) + xp))
     _db.commit()
+    # فحص ترقية الاستمرارية بعد تحديث الستريك (قد يرقّي العضو فورًا في سلّم Gamer → Legend!)
+    promo_line = ""
+    try:
+        promoted = await grant_level_roles(interaction.user, level_of(new))
+        if promoted:
+            promo_line = f"\n🎉 **ترقية استمرارية!** حصلت تلقائيًا على رتبة **{promoted[0]}**!"
+    except Exception:
+        pass
     keep = ("🛡️ **حرس الستريك أنقذ ستريكك تلقائيًا!** استمر!"
             if shield_used else
             (f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"))
@@ -8274,7 +8483,7 @@ async def daily_cmd(interaction: discord.Interaction):
             f"📈 كل يوم تشيك فيه = +{C.DAILY_STEP_XP} زيادة "
             f"(بحد أقصى {C.DAILY_MAX_XP})\n"
             f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
-            f"{keep}\n"
+            f"{keep}{promo_line}\n"
             "───────────────\n"
             f"Daily streak: day **{streak}** — come back tomorrow!"),
         color=0x2ECC71)
@@ -9860,20 +10069,27 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception:
             pass
 
-    # 3) ضمان وجود رتبة البوت الفخمة على اليمين (PRO_BOT_ROLE) ورتبة باقي البوتات (BOTS_ROLE) + المؤسس + ترتيب الهرم
+    # 3) ضمان وجود كل الرتب الأساسية الجديدة (بما فيها 🔥 Veteran و 🎮 Gamer و PRO_BOT و BOTS والدول) + ترتيب الهرم
+    for name, color, hoist in C.SPECIAL_ROLE_DEFS:
+        if get_role(guild, name) is None:
+            r = await _ensure_role(guild, name, color, hoist, None, errors,
+                                   mentionable=(name in C.MENTIONABLE_ROLES))
+            if r is not None:
+                stats["roles_renamed"] += 1
+    for e_fl, cn in C.ARAB_NATIONS + C.FOREIGN_NATIONS:
+        nm = C.nation_role_name(e_fl, cn)
+        if get_role(guild, nm) is None:
+            await _ensure_role(guild, nm, None, False, None, errors, mentionable=False)
+
     pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
-    if pro_bot_r is None:
-        pro_bot_r = await _ensure_role(guild, C.PRO_BOT_ROLE, 0xFF8C2A, True, None, errors, mentionable=False)
-    elif pro_bot_r < me.top_role and (pro_bot_r.color.value != 0xFF8C2A or not pro_bot_r.hoist):
+    if pro_bot_r is not None and pro_bot_r < me.top_role and (pro_bot_r.color.value != 0xFF8C2A or not pro_bot_r.hoist):
         try:
             await pro_bot_r.edit(color=discord.Color(0xFF8C2A), hoist=True, reason="/update — إبراز رتبة CB Pro Bot على اليمين")
         except Exception:
             pass
 
     bots_r = get_role(guild, C.BOTS_ROLE)
-    if bots_r is None:
-        bots_r = await _ensure_role(guild, C.BOTS_ROLE, 0x00D4FF, True, None, errors, mentionable=False)
-    elif bots_r < me.top_role and (bots_r.color.value != 0x00D4FF or not bots_r.hoist):
+    if bots_r is not None and bots_r < me.top_role and (bots_r.color.value != 0x00D4FF or not bots_r.hoist):
         try:
             await bots_r.edit(color=discord.Color(0x00D4FF), hoist=True, reason="/update — ترقية لون وإبراز رتبة البوتات")
         except Exception:
@@ -9970,12 +10186,12 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                     errors.append(f"نقل {v_nm}: {ex}")
         stats_v = next((v for v in guild.voice_channels
                         if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
-        if stats_v is not None and stats_v.category_id != gam_cat.id:
+        if stats_v is not None:
             try:
                 await stats_v.edit(category=gam_cat,
-                                   overwrites={guild.default_role: ov(view_channel=True, connect=False),
+                                   overwrites={**verified_ows(guild, send=False, connect=False),
                                                **panel_staff_ows(guild)},
-                                   reason="/update — نقل عداد الأعضاء إلى الألعاب والصوت")
+                                   reason="/update — عزل عداد الأعضاء للموثّقين فقط داخل الألعاب والصوت")
             except Exception:
                 pass
         # حذف قنوات التكرار الصوتية (CH_TEMP_VOICE و CH_SMART_ROOM) لأن CH_GAME_PLAY و CH_GAME_JOIN يغنيان عنهما بالكامل
@@ -10004,13 +10220,50 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         stats_v = next((v for v in guild.voice_channels
                         if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
 
-    # 5.8) فرض التحصين الشامل ضد الغدر + قفل كل قنوات البثوث والقراءة فورًا (run_fixperms يشمل harden_guild)
+    # 5.8) فرض التحصين الشامل ضد الغدر + عزل الغرباء (القوانين والتفعيل فقط!) + AutoMod + مزامنة سلّم رتب الموثّقين
     try:
         fixed_p, fp_errs = await run_fixperms(guild)
         stats["perms_locked"] = fixed_p
         errors.extend(fp_errs[:3])
     except Exception as ex:
         errors.append(f"fixperms: {ex}")
+    # ضمان وجود قاعدة AutoMod لحجب روابط الاحتيال والدعوات الخارجية
+    try:
+        existing_am = {r.name for r in await guild.fetch_automod_rules()}
+        if "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites" not in existing_am:
+            staff_ids = [r.id for r in guild.roles
+                         if r.name in C.STAFF_LEVELS
+                         or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM]
+            await guild.create_automod_rule(
+                name="🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites",
+                event_type=discord.AutoModRuleEventType.message_send,
+                trigger=discord.AutoModTrigger(
+                    type=discord.AutoModRuleTriggerType.keyword,
+                    keyword_filter=[
+                        "*discord.gg/*", "*discordapp.com/invite/*", "*dsc.gg/*",
+                        "*dlscord*", "*discorcl*", "*grabify.link*", "*iplogger.*",
+                        "*free-nitro*", "*discordgift*",
+                    ]),
+                actions=[discord.AutoModRuleAction(
+                    type=discord.AutoModRuleActionType.block_message)],
+                exempt_roles=staff_ids, enabled=True,
+                reason="/update — AutoMod scam & external invite backstop")
+    except Exception:
+        pass
+    # مزامنة سلّم الترقي (🎮 Gamer ← ⚡ Active ← 🔥 Veteran ← 🦁 Brotherhood ← 👑 Legend) للموثّقين الحاليين
+    vr_sync = get_role(guild, C.VERIFIED_ROLE)
+    if vr_sync is not None:
+        xp_map = {
+            int(r[0]): int(r[1])
+            for r in _db.execute("SELECT user_id, xp FROM xp WHERE guild_id=?", (guild.id,)).fetchall()
+        }
+        for m_sync in list(guild.members):
+            if m_sync.bot or vr_sync not in m_sync.roles:
+                continue
+            try:
+                await grant_level_roles(m_sync, level_of(xp_map.get(m_sync.id, 0)))
+            except Exception:
+                pass
 
     # تحديث أوصاف القنوات (channel.topic)
     for ch in guild.text_channels:
@@ -12248,9 +12501,14 @@ def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> di
     ex = F.get_user_profile_extras(gid, uid, member)
 
     next_role_txt = "👑 وصلت لأعلى رتبة تفاعل (**أسطورة**)!"
-    for min_l, rname in C.LEVEL_ROLE_RULES:
+    for min_l, fast_l, min_d, min_st, rname in C.LEVEL_PROGRESSION:
+        if min_l == 0:
+            continue
         if lvl < min_l:
-            next_role_txt = f"المستوى **{min_l}** ← {rname} (متبقي `{min_l - lvl}` مستويات)"
+            next_role_txt = (
+                f"المستوى **{min_l}** ← {rname} (متبقي `{min_l - lvl}` مستويات"
+                f" — أو **`L{fast_l}`** مع استمرارية `{min_d}` يوم / ستريك `{min_st}`)"
+            )
             break
 
     e = discord.Embed(
@@ -12519,10 +12777,12 @@ def _levelup_guide_embed() -> discord.Embed:
         title="⭐ دليل نظام المستويات والترقيات ｜ Level-Ups & XP Guide",
         description=(
             f"{C.ansi_box('كيف تصعد مستواك وتفتح الصلاحيات؟ • XP Roadmap', ['المحادثة في الشات + التواجد في الفويس + /daily + /quests ترفع خبرتك تلقائيًا!', 'كل مستوى جديد يُعلن هنا ويفتح لك رتب ومزايا إضافية!'], 'cyan')}"
-            "### 🏅 سلّم رتب التفاعل التلقائية\n"
-            f"> ⚡ **المستوى 5:** {C.ACTIVE_ROLE} — فتح تغيير الاسم المستعار + عروض المتجر\n"
-            f"> 🦁 **المستوى 15:** {C.BROTHER_ROLE} — فتح إرفاق الصور/الملفات + الإيموجي الخارجية\n"
-            f"> 👑 **المستوى 30:** {C.LEGEND_ROLE} — فتح إنشاء الثريدات العامة + قمة الكلان\n"
+            "### 🏅 سلّم رتب التفاعل والاستمرارية التلقائي\n"
+            f"> 🎮 **البداية (فور التفعيل):** {C.GAMER_ROLE} — نقطة انطلاق كل لاعب بالسيرفر\n"
+            f"> ⚡ **المستوى 5** *(أو L3 + 7 أيام/ستريك 5)*: {C.ACTIVE_ROLE} — فتح تغيير الاسم المستعار + عروض المتجر\n"
+            f"> 🔥 **المستوى 10** *(أو L8 + 14 يوم/ستريك 10)*: {C.VETERAN_ROLE} — فتح الإيموجي الخارجية\n"
+            f"> 🦁 **المستوى 18** *(أو L15 + 30 يوم/ستريك 15)*: {C.BROTHER_ROLE} — فتح إرفاق الصور/الملفات والروابط\n"
+            f"> 👑 **المستوى 30** *(أو L25 + 60 يوم/ستريك 25)*: {C.LEGEND_ROLE} — فتح إنشاء الثريدات العامة + قمة الكلان\n"
             f"-# ✦ لمعرفة كل الأوامر توجّه إلى روم {C.CH_COMMANDS} — واضغط الأزرار تحت لمعرفة مستواك والترتيب!"
         ),
         color=0xFF8C2A)
@@ -12562,7 +12822,7 @@ def _is_allowed_media_url(content: str) -> bool:
 
 async def handle_suggestions(message: discord.Message) -> bool:
     """أي رسالة في الاقتراحات → كارت تصويت + ثريد نقاش تلقائي."""
-    if message.channel.name != C.SUGGESTIONS_CHANNEL:
+    if C.normalize_discord_name(message.channel.name) != C.normalize_discord_name(C.SUGGESTIONS_CHANNEL):
         return False
     if not message.content or message.author.bot:
         return True  # متجاهَلة
@@ -12766,6 +13026,7 @@ def _invite_tier_for_member(guild: discord.Guild, member: discord.Member | disco
         (C.CLAN_ROLE, "clan"),
         (C.LEGEND_ROLE, "legend"),
         (C.BROTHER_ROLE, "brother"),
+        (C.VETERAN_ROLE, "brother"),
         (C.ACTIVE_ROLE, "brother"),
     ):
         r = get_role(guild, r_const)
@@ -12789,7 +13050,8 @@ def _get_personal_invite_row(guild_id: int, user_id: int) -> dict | None:
 
 
 def _invite_target_channel(guild: discord.Guild) -> discord.TextChannel | None:
-    for nm in (C.CH_WELCOME, C.CH_VERIFY, C.CH_RULES, C.CH_CHAT):
+    # توجيه الداخلين من رابط الدعوة مباشرة إلى القوانين/التفعيل (القناتين الوحيدتين الظاهرتين للغرباء!)
+    for nm in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_CHAT):
         ch = find_text_channel(guild, nm)
         if ch is not None and ch.permissions_for(guild.me).create_instant_invite:
             return ch
@@ -13557,6 +13819,14 @@ def prune_memory_caches(now: float = None) -> int:
                 removed += 1
         if not users:
             SPAM_BUF.pop(gid, None)
+    for gid, users in list(_CROSS_CH_SPAM.items()):
+        for uid, lst in list(users.items()):
+            lst[:] = [x for x in lst if now - x[0] < C.CROSS_CH_SPAM_WINDOW * 2]
+            if not lst:
+                users.pop(uid, None)
+                removed += 1
+        if not users:
+            _CROSS_CH_SPAM.pop(gid, None)
     for gid, marks in list(SPAM_MARKS.items()):
         for uid, ts in list(marks.items()):
             if now - ts > C.SPAM_REPEAT_HOURS * 3600:
@@ -13640,7 +13910,22 @@ async def _before_janitor():
 # ══════════════════════ أحداث الرسايل (كل الطبقات) ══════════════════════
 @bot.event
 async def on_message(message: discord.Message):
-    if message.author is None or message.author.bot or message.guild is None:
+    if message.author is None or message.guild is None:
+        return
+    # 🔒 حماية ضد اختراق/سبام الويب هوك (Webhooks): حذف فوري لأي رسالة Webhook تحمل @everyone/@here أو رابط احتيالي
+    if message.webhook_id is not None and (bot.user is None or message.author.id != bot.user.id):
+        wh_txt = message.content or ""
+        if message.mention_everyone or _EVERYONE_HERE_RX.search(wh_txt) or _has_blocked_link(wh_txt):
+            try:
+                await message.delete(reason="حماية الويب هوك: منع @everyone أو رابط احتيالي")
+            except Exception:
+                pass
+            await log_action(
+                message.guild, "🛡️ حظر سبام Webhook",
+                f"تم حذف رسالة Webhook مشبوهة في {message.channel.mention} (`webhook_id={message.webhook_id}`):\n`{wh_txt[:120]}`",
+                0xE74C3C)
+        return
+    if message.author.bot:
         return
     await bot.process_commands(message)
     member = message.author if isinstance(message.author, discord.Member) else None
@@ -13655,7 +13940,7 @@ async def on_message(message: discord.Message):
         return
     # 1.8) روم الأوامر (⌨️・الأوامر-cmd): مفتوح لأوامر السلاش (/) والأزرار فقط — مسح الدردشة النصية العادية تلقائيًا
     if (isinstance(message.channel, discord.TextChannel)
-            and message.channel.name == C.CH_COMMANDS
+            and C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_COMMANDS)
             and staff_level(member) < 2):
         try:
             await message.delete()
@@ -13941,7 +14226,7 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
         return
     if after.channel.name == C.CH_TRAP:
         return
-    # سد ثغرة تجاوز الفلاتر بالتعديل: فحص @everyone/@here والشتائم والروابط على النص المعدّل
+    # سد ثغرة تجاوز الفلاتر بالتعديل: فحص @everyone/@here والشتائم والروابط والمنشن الفيضاني والفلاتر اللطيفة
     member = author if isinstance(author, discord.Member) else after.guild.get_member(author.id)
     if member is not None:
         if await handle_everyone_here_guard(after, member):
@@ -13949,6 +14234,17 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
         if await handle_profanity(after, member):
             return
         if await handle_links(after, member):
+            return
+        if staff_level(member) < 3 and not _is_exempt(after.guild, member):
+            raw_m = len(re.findall(r"<@[!&]?\d+>", after.content or ""))
+            tot_m = max(len(after.mentions) + len(after.role_mentions), raw_m)
+            if tot_m >= C.SPAM_MENTION_COUNT:
+                try:
+                    await after.delete(reason="تجاوز حد المنشن عبر تعديل الرسالة")
+                except Exception:
+                    pass
+                return
+        if await handle_gentle_filters(after):
             return
     await _send_server_log(
         after.guild, "✏️ تعديل رسالة | Edit",
