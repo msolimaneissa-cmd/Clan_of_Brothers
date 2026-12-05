@@ -2,8 +2,8 @@
 # ════════════════════════════════════════════════════════════════
 #   config.py — كل الإعدادات والنصوص (عدّل أي نص من هنا من غير
 #   ما تلمس منطق البوت في bot.py إطلاقًا)
-#   السياسة: العناوين AR│EN • مصطلحات الجيمرز إنجليزي • الباقي
-#   ثنائي اللغة عشان الأجنبي والعربي يفهموا كل حاجة
+#   السياسة: العربي والإنجليزي في أسطر/أقسام منفصلة قدر الإمكان
+#   وكل الرسائل الصادرة تمر عبر محرك RTL/LTR لتجنّب خلط الاتجاهات
 # ════════════════════════════════════════════════════════════════
 
 import os
@@ -58,21 +58,21 @@ ASSETS_DIR = "assets"                                # ملفات GIF المحل
 BACKUP_DIR = "backups"                               # نسخ احتياطية تلقائية يومية
 BACKUP_KEEP = 7                                      # الاحتفاظ بآخر 7 نسخ
 
-# ── ألوان ANSI الحقيقية وتجميل النصوص داخل ديسكورد ──
-_ANSI_COLORS = {
-    "red": "1;31", "green": "1;32", "gold": "1;33",
-    "blue": "1;34", "purple": "1;35", "cyan": "1;36", "white": "1;37",
-}
-
+# ── تنسيق النصوص ومراعاة اتجاه العربية والإنجليزية داخل ديسكورد ──
 # ── محرّك تصحيح اتجاه العربي (RTL) والإنجليزي (LTR) داخل ديسكورد (Dominant-Language Unicode BiDi UAX #9) ──
-_BIDI_AR_RX = re.compile(r"[\u0600-\u06FF]")
-_BIDI_LATIN_RX = re.compile(r"[A-Za-z]")
-_BIDI_AR_RUN_RX = re.compile(r"[\u0600-\u06FF]+(?:[ \t]+[\u0600-\u06FF]+)*")
+_BIDI_AR = r"\u0600-\u06FF\u0750-\u077F\u0870-\u089F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\U0001EE00-\U0001EEFF"
+_BIDI_AR_RX = re.compile(rf"[{_BIDI_AR}]")
+# تشمل الحروف اللاتينية العادية والمزخرفة رياضيًا؛ لا تشمل الأرقام المزخرفة.
+_BIDI_LATIN_RX = re.compile(r"[A-Za-z\u00C0-\u024F\U0001D400-\U0001D6A3]")
+_BIDI_LATIN_EXT_RX = re.compile(r"[A-Za-z\u00C0-\u024F\U0001D400-\U0001D7FF]")
+_BIDI_AR_RUN_RX = re.compile(rf"[{_BIDI_AR}]+(?:[ \t]+[{_BIDI_AR}]+)*")
 _BIDI_MD_PREFIX_RX = re.compile(r"^(\s*(?:(?:-\#\s+)|(?:#{1,3}\s+)|(?:>\s+)|(?:-\s+))*)")
 # يحمي الروابط ومنشنات ديسكورد وأكواد السطر الواحد ويفصل المقاطع اللاتينية بـ LRI/PDI
+# تضمين الحروف اللاتينية المزخرفة رياضيًا (مثل 𝗥𝗨𝗟𝗘𝗦) حتى لا تكسر اتجاه السطر العربي.
+_BIDI_LATIN = r"A-Za-z\u00C0-\u024F0-9\U0001D400-\U0001D7FF"
 _BIDI_TOKEN_RX = re.compile(
-    r"(https?://\S+|```[\s\S]*?```|`[^`\n]+`|<[@#&:a-zA-Z0-9_]+>|"
-    r"/?[A-Za-z][A-Za-z0-9_./+\-:#]*(?:[ \t]+/?[A-Za-z0-9][A-Za-z0-9_./+\-:#]*)*)"
+    rf"(https?://\S+|```[\s\S]*?```|`[^`\n]+`|<[@#&:{_BIDI_LATIN}_]+>|"
+    rf"/?[{_BIDI_LATIN}][{_BIDI_LATIN}_./+\-:#]*(?:[ \t]+/?[{_BIDI_LATIN}_][{_BIDI_LATIN}_./+\-:#]*)*)"
 )
 _RLM = "\u200f"   # Right-to-Left Mark (تثبيت اتجاه السطر العربي RTL)
 _LRM = "\u200e"   # Left-to-Right Mark (تثبيت اتجاه السطر الإنجليزي/الروابط LTR)
@@ -81,7 +81,25 @@ _RLI = "\u2067"   # Right-to-Left Isolate (عزل مقطع عربي داخل س�
 _PDI = "\u2069"   # Pop Directional Isolate
 
 
-_BIDI_CLEAN_RX = re.compile(r"[\u200e\u200f\u2066\u2067\u2069]")
+# يزيل حتى محارف التحكم الاتجاهي القوية التي قد تُستخدم لإخفاء/قلب ترتيب النص.
+_BIDI_CLEAN_RX = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def _english_first_if_bilingual(line: str) -> str:
+    """إذا كان النص العربي ثم فاصل ثم إنجليزي فقط، يعرض الإنجليزي أولًا والعربي أخيرًا."""
+    if line.count("|") + line.count("｜") != 1 or any(mark in line for mark in ("`", "http://", "https://")):
+        return line
+    parts = re.split(r"\s*[|｜]\s*", line, maxsplit=1)
+    if len(parts) != 2:
+        return line
+    left, right = parts
+    left_has_ar = bool(_BIDI_AR_RX.search(left))
+    right_has_ar = bool(_BIDI_AR_RX.search(right))
+    left_has_en = bool(_BIDI_LATIN_EXT_RX.search(left))
+    right_has_en = bool(_BIDI_LATIN_EXT_RX.search(right))
+    if left_has_ar and right_has_en and not left_has_en and not right_has_ar:
+        return f"{right.strip()} | {left.strip()}"
+    return line
 
 
 def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
@@ -89,7 +107,7 @@ def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
     - سطر تغلب عليه العربية (ar >= en) أو force_dir='rtl': يثبّت RTL بعلامة RLM ويعزل المقاطع اللاتينية بـ LRI...PDI.
     - سطر تغلب عليه الإنجليزية (en > ar) أو force_dir='ltr': يثبّت LTR بعلامة LRM ويعزل أي مقطع عربي داخله بـ RLI...PDI.
     - سطر رابط مستقل: يثبّت بعلامة LRM فقط لكي يظهر Invite/Link Preview بشكل سليم في ديسكورد وواتساب.
-    - Idempotent بالكامل (لا يكرّر علامات العزل عند استدعائه أكثر من مرة) ويترك كتل الكود (```...```) كما هي."""
+    - Idempotent بالكامل، ويحافظ على كتل الكود دون تنسيقها مع إزالة محارف التحكم الاتجاهي الخطرة."""
     if not text or not isinstance(text, str):
         return text or ""
     out_lines = []
@@ -98,9 +116,12 @@ def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
         stripped = line.strip()
         if stripped.startswith("```"):
             in_fence = not in_fence
-            out_lines.append(line)
+            out_lines.append(_BIDI_CLEAN_RX.sub("", line))
             continue
-        if in_fence or not stripped:
+        if in_fence:
+            out_lines.append(_BIDI_CLEAN_RX.sub("", line))
+            continue
+        if not stripped:
             out_lines.append(line)
             continue
 
@@ -108,6 +129,7 @@ def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
         prefix = m_pre.group(1) if m_pre else ""
         # تنظيف أي علامات BiDi سابقة لضمان Idempotency 100% ومنع التداخل المزدوج
         body = _BIDI_CLEAN_RX.sub("", line[len(prefix):])
+        body = _english_first_if_bilingual(body)
         body_s = body.strip()
 
         # رابط مستقل في سطر لوحده: LTR نظيف بدون عوازل إضافية للحفاظ على معاينة الرابط
@@ -151,22 +173,39 @@ def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
     return "\n".join(out_lines)
 
 
+def _bidi_fit(text: str, limit: int) -> str:
+    """يضيف علامات الاتجاه ما دام ذلك لا يقطع نصًا صالحًا تحت حد Discord."""
+    fixed = bidi_fix(text)
+    if len(fixed) <= limit:
+        return fixed
+    if len(text) <= limit:
+        return text
+    # إذا كان النص الأصلي أطول من الحد أصلًا، نقصّه قبل أي عزل لتجنّب قطع علامة اتجاه.
+    return _BIDI_CLEAN_RX.sub("", text[:limit])
+
+
 def bidi_fix_embed(embed):
-    """يطبّق bidi_fix تلقائيًا على العنوان والوصف والحقول والتذييل لأي discord.Embed."""
+    """يطبّق bidi_fix على كل النصوص المرئية في الإيمبد، بما فيها اسم الكاتب."""
     if embed is None:
         return embed
     try:
         if embed.title:
-            embed.title = bidi_fix(embed.title)[:256]
+            embed.title = _bidi_fit(embed.title, 256)
         if embed.description:
-            embed.description = bidi_fix(embed.description)[:4096]
+            embed.description = _bidi_fit(embed.description, 4096)
+        if getattr(embed, "author", None) and embed.author.name:
+            embed.set_author(
+                name=_bidi_fit(embed.author.name, 256),
+                url=embed.author.url or None,
+                icon_url=embed.author.icon_url or None,
+            )
         if getattr(embed, "footer", None) and embed.footer.text:
-            embed.set_footer(text=bidi_fix(embed.footer.text)[:2048], icon_url=embed.footer.icon_url)
+            embed.set_footer(text=_bidi_fit(embed.footer.text, 2048), icon_url=embed.footer.icon_url)
         for idx, f in enumerate(list(embed.fields)):
             embed.set_field_at(
                 idx,
-                name=bidi_fix(f.name)[:256],
-                value=bidi_fix(f.value)[:1024],
+                name=_bidi_fit(f.name, 256),
+                value=_bidi_fit(f.value, 1024),
                 inline=f.inline,
             )
     except Exception:
@@ -175,12 +214,14 @@ def bidi_fix_embed(embed):
 
 
 def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
-    """يبني بلوك ANSI ملوّن فخم داخل ديسكورد (أحمر/ذهبي/أخضر/سماوي/بنفسجي)."""
-    c = _ANSI_COLORS.get(color, "1;36")
-    out = [f"\x1b[{c}m✦ {title}\x1b[0m"]
-    for ln in lines:
-        out.append(f"\x1b[0;37m{ln}\x1b[0m")
-    return "```ansi\n" + "\n".join(out) + "\n```"
+    """شريط توضيحي Markdown بسيط بدل كتل ANSI التي تربك RTL على الهاتف.
+
+    نحافظ على اسم الدالة للتوافق مع كل الشروحات الحالية، لكن نعرض العنوان
+    والنقاط كنص عادي قابل للقراءة والنسخ، ثم نثبّت اتجاه كل سطر."""
+    del color  # اللون لم يعد يُستخدم؛ قابلية القراءة أهم من ANSI في واجهة الهاتف.
+    out = [f"**✦ {bidi_fix(title)}**"]
+    out.extend(f"> • {bidi_fix(line)}" for line in lines)
+    return "\n".join(out)
 
 
 # ── ألقاب الشرف (التزكية الموثّقة /salute) وإطارات البروفايل (/cosmetics) ──
@@ -705,7 +746,7 @@ SCH_IDEAS = "📋・𝗜𝗱𝗲𝗮𝘀-أفكار-المتابعين"
 
 # ══════════════════════ المواصفات (Topic + Slowmode) — بكتابة إنجليزية سليمة ومجمّلة ══════════════════════
 CHANNEL_SPECS = {
-    CH_TRAP:     ("⚠️ لا تكتب هنا أبدًا ｜ Do Not Type — أي رسالة = تايم آوت 7 أيام تلقائيًا\nكتابة هنا = هتخسر حسابك. دي مصيدة للمخترقين — والتحذير مثبت فوق", 0),
+    CH_TRAP:     ("🚨 قناة تنبيه أمني: لا تكتب هنا. الرسالة تُحذف ويُطبّق كتم تلقائي لمدة 7 أيام. إذا دخلت بالخطأ، غادر القناة. ｜ Security alert channel: do not post. Messages are deleted and trigger an automatic 7-day timeout. Leave if you entered by mistake.", 0),
     CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ｜ Read The Rules First", 0),
     CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
     CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
@@ -717,7 +758,7 @@ CHANNEL_SPECS = {
     CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L0🎮 لاعب ← L5⚡ متفاعل ← L10🔥 محترف ← L18🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
+    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
     CH_STREAM_YOUTUBE:  ("🔴 يوتيوب | YouTube — إشعارات البث المباشر (LIVE NOW) فقط للبوت والإدارة (الفيديوهات الجديدة في قنوات الستريمرز الخاصة) ｜ Live Only", 0),
     CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Kick Live (Bot & Staff Only)", 0),
@@ -746,6 +787,24 @@ CHANNEL_SPECS = {
     SCH_YT:      ("🎬 فيديوهات يوتيوب الجديدة — للستريمر فقط ｜ New YouTube Videos", 0),
     SCH_FANS:    ("💬 شات المتابعين — احترام الجميع مطلوب ｜ Fans Chat", 5),
     SCH_IDEAS:   ("📋 اقتراحات وأفكار المتابعين للمحتوى القادم ｜ Content Ideas", 10),
+}
+
+
+def format_channel_topic(topic: str | None) -> str | None:
+    """يفصل وصف القناة العربي عن الإنجليزي ثم يضبط اتجاه كل سطر."""
+    if not topic:
+        return topic
+    parts = re.split(r"\s*[｜|]\s*", topic, maxsplit=1)
+    if len(parts) == 2:
+        ar_text, en_text = (part.strip() for part in parts)
+        topic = f"العربية:\n{ar_text}\n\nEnglish:\n{en_text}"
+    return bidi_fix(topic)
+
+
+# كل إعدادات القنوات تستخدم وصفًا ثنائي اللغة واضحًا باتجاه مضبوط، في /setup وأي إصلاح لاحق.
+CHANNEL_SPECS = {
+    name: (format_channel_topic(topic), slowmode)
+    for name, (topic, slowmode) in CHANNEL_SPECS.items()
 }
 
 # الرومات اللي الأعضاء العاديين بيقراوها بس (الكتابة للإدارة العليا/أزرار البوت فقط)
@@ -1139,157 +1198,160 @@ SUGGESTIONS_CHANNEL = CH_SUGGESTIONS
 
 # ══════════════════════ نصوص ثنائية اللغة (AR | EN) ══════════════════════
 DM_TRAP_TEXT = (
-    "🚨 **تنبيه أمني عاجل / Security Alert**\n\n"
-    "عندك رسالة في روم `لا-تكتب` — ده **مصيدة للمخترقين**. أي حد يكتب هناك حسابه بيتسرق.\n"
-    "اتصرف دلوقتي:\n"
-    "1️⃣ غيّر باسورد حسابك فورًا من Settings → Devices → Log out all sessions.\n"
-    "2️⃣ فعّل التحقق بخطوتين (2FA) من الإعدادات.\n"
-    "3️⃣ متصورش QR codes ولا تفتح روابط غريبة.\n\n"
-    "───────────────\n"
-    "You typed in the **decoy channel** — that channel is a **hacker trap**.\n"
-    "Do this NOW:\n"
-    "1️⃣ Change your password immediately and log out all sessions.\n"
-    "2️⃣ Enable Two-Factor Authentication (2FA).\n"
-    "3️⃣ Never scan unknown QR codes or open suspicious links.\n\n"
-    "⏱️ You received a 7-day timeout for your own protection."
+    "🚨 **تنبيه أمني**\n\n"
+    "كتبتَ في قناة المصيدة الأمنية. قد يعني ذلك أن حسابك تعرّض للاختراق.\n"
+    "اتخذ هذه الخطوات الآن:\n"
+    "1. غيّر كلمة مرور Discord، ثم سجّل الخروج من كل الأجهزة.\n"
+    "2. فعّل المصادقة الثنائية من إعدادات الحساب.\n"
+    "3. لا تمسح رموز QR ولا تفتح روابط مجهولة.\n"
+    "4. إذا كنت دخلت القناة بالخطأ، غادرها واستخدم قناة الشات العام.\n\n"
+    "### English\n"
+    "You posted in the security trap. Your account may be compromised. Change your Discord password, log out of all sessions, enable two-factor authentication, and avoid unknown QR codes or links.\n"
+    "A 7-day timeout was applied automatically. If you opened the channel by mistake, leave it and use General Chat."
 )
 
 VERIFY_SUCCESS = (
-    "### ✅ **تم التحقق بنجاح — أهلاً بيك في بيت الإخوة!**\n"
-    f"> 🎮 حصلت تلقائيًا على رتبة البداية: **{GAMER_ROLE}** (ومع التفاعل والاستمرارية تترقى تلقائيًا حتى **{LEGEND_ROLE}**!)\n"
-    f"> 💬 الشات العام مفتوح ليك: `{CH_CHAT}`\n"
-    f"> 🎭 اختار دولتك وإشعاراتك من `{CH_ROLES}`.\n\n"
-    "### ✅ **Verified — Welcome to Clan of Brothers!**\n"
-    f"> 🎮 You automatically received the starter role **{GAMER_ROLE}** — stay active & level up to unlock higher ranks up to **{LEGEND_ROLE}**!\n"
-    f"> 💬 General Chat is now unlocked: `{CH_CHAT}`\n"
-    f"> 🌍 Pick your country & alerts in `{CH_ROLES}` (English & Arabic supported)."
+    "### ✅ تم التحقق بنجاح\n"
+    "أهلًا بك في بيت الإخوة!\n"
+    "• رتبة البداية أُضيفت تلقائيًا.\n"
+    "• اختار دولتك وإشعاراتك من قناة الرتب.\n"
+    "• ابدأ التعارف في الشات العام.\n\n"
+    "### English\n"
+    "Verification complete. Your starter role was added automatically. Choose your country and alerts in Roles, then say hello in General Chat."
 )
 
 
 def trap_warning_embed():
-    """التحذير الثابت جوه روم المصيدة — صريح وواضح بالعربي والإنجليزي + صورة warning.gif."""
+    """تحذير المصيدة الأمنية بنص قصير واضح بالعربية والإنجليزية."""
     import discord
     e = discord.Embed(
-        title="🚨 مصيدة أمنية — لا تكتب هنا نهائيًا ｜ 𝗦𝗘𝗖𝗨𝗥𝗜𝗧𝗬 𝗧𝗥𝗔𝗣 — 𝗗𝗢 𝗡𝗢𝗧 𝗧𝗬𝗣𝗘",
+        title="🚨 تنبيه أمني: ممنوع الكتابة في هذه القناة",
         description=(
-            "### ⛔ **تنبيه هام جدًا (عربي)**\n"
-            "> 🛡️ الروم دي عبارة عن **مصيدة أمنية** لحماية السيرفر واكتشاف **الحسابات المخترقة وبوتات السبام**.\n"
-            "> 🚫 **ممنوع أي عضو يكتب هنا نهائيًا** — أي رسالة هتتكتب هتتحذف فورًا وهتاخد **كتم (Timeout) 7 أيام تلقائيًا**.\n"
-            f"> 👉 لو دخلت هنا بالغلط، **اخرج فورًا بدون ما تكتب حاجة** — كلامك كله في **`{CH_CHAT}`**.\n\n"
-            "### ⛔ **𝗜𝗺𝗽𝗼𝗿𝘁𝗮𝗻𝘁 𝗪𝗮𝗿𝗻𝗶𝗻𝗴 (𝗘𝗻𝗴𝗹𝗶𝘀𝗵)**\n"
-            "> 🛡️ This channel is a **security honeypot** designed to protect the server and catch **hacked accounts & spam bots**.\n"
-            "> 🚫 **No member is allowed to type here** — any message is instantly deleted with an **automatic 7-day timeout**.\n"
-            f"> 👉 If you opened this channel by mistake, **simply leave without typing anything** and head to **`{CH_CHAT}`**.\n"
-            "-# 🔒 Staff Only • المصيدة مفعّلة 24/7 لحماية الجميع"),
+            "### مهم\n"
+            "هذه القناة مخصّصة لاكتشاف الحسابات المخترقة. لا تكتب فيها.\n"
+            f"أي رسالة من عضو غير إداري تُحذف، ويُطبّق عليه كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.\n"
+            "إذا فتحتها بالخطأ، غادرها واستخدم قناة الشات العام.\n\n"
+            "### English\n"
+            "This channel detects compromised accounts. Do not post here.\n"
+            f"Messages from non-staff members are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
+            "If you opened it by mistake, leave and use General Chat."),
         color=0xE74C3C)
-    e.set_footer(text="لو دخلت بالغلط اخرج بدون كتابة • Leave without typing if you entered by mistake")
+    e.set_footer(text="هذه القناة مخصّصة للتنبيه الأمني.")
     return e
 
-NATION_TIP_AR = f"💬 روح `{CH_CHAT}` — السيرفر كله هناك!"
-NATION_TIP_EN = f"💬 Welcome! Head to `{CH_CHAT}` — our unified general chat!"
+NATION_TIP_AR = "💬 تقدر تلاقي الجميع في قناة الشات العام."
+NATION_TIP_EN = "💬 Everyone meets in General Chat."
 
 def gate_embed():
     import discord
     e = discord.Embed(
-        title="🚪 بوابة التحقق الذكية | 𝗩𝗘𝗥𝗜𝗙𝗜𝗖𝗔𝗧𝗜𝗢𝗡 𝗚𝗔𝗧𝗘",
+        title="🚪 تفعيل العضوية",
         description=(
-            "### ✅ **تفعيل عضويتك في 5 ثوانٍ**\n"
-            "> اضغط **تفعيل عضويتي** واكتب كود الـ `CAPTCHA` المكوّن من **4 أرقام**.\n"
-            "> للحماية من البوتات المخترقة — بعد التفعيل هتظهر لك كل رومات السيرفر.\n\n"
-            "### ✅ **𝗘𝗻𝗴𝗹𝗶𝘀𝗵**\n"
-            "> Press **Verify** and enter the 4-digit `CAPTCHA` code to unlock the server.\n"
-            "-# Auto-Shield Active • حماية تلقائية ضد الروابط والسبام"),
+            "### خطوات التفعيل\n"
+            "1. اضغط زر **تفعيل عضويتي**.\n"
+            "2. اكتب رمز التحقق المكوّن من 4 أرقام.\n"
+            "3. بعد نجاح التحقق، ستظهر لك قنوات السيرفر.\n\n"
+            "### English\n"
+            "1. Press **Verify**.\n"
+            "2. Enter the 4-digit verification code.\n"
+            "3. The server channels will unlock after verification."),
         color=0x2ECC71)
-    e.set_footer(text="ممنوع الروابط الاحتيالية ودعوات السيرفرات التانية — "
-                      "البوت بيمسحها وبيحظر صاحبها تلقائيًا | "
-                      "Scam links & invites are auto-deleted + banned")
+    e.set_footer(text="تنبيه: الروابط الاحتيالية ودعوات السيرفرات الأخرى تُحذف تلقائيًا.")
     return e
 
 
 def rules_embed():
+    """لوحة القوانين: فقرات قصيرة، لغة منفصلة، ومن دون أسهم ملتبسة في RTL."""
     import discord
     e = discord.Embed(
-        title="📜 دستور السيرفر | 𝗦𝗘𝗥𝗩𝗘𝗥 𝗖𝗛𝗔𝗥𝗧𝗘𝗥",
+        title="📜 قوانين السيرفر",
         color=0xF1C40F)
-    e.set_author(name=f"{SERVER_NAME} — قوانين البيت | House Rules")
+    e.set_author(name=SERVER_NAME_PLAIN)
     e.description = (
-        "### ✦ **البيت ليه أصول… وأصوله هنا واضحة.**\n"
-        "> قراءة واحدة = **30 ثانية** تحفظ حقك وحق غيرك.\n"
-        "-# A home has rules — one quick read keeps everyone safe.")
+        "### أهلًا بك في بيت الإخوة\n"
+        "اقرأ القوانين قبل المشاركة. نحافظ معًا على سيرفر آمن ومحترم.\n\n"
+        "### English\n"
+        "Please read these rules before participating. Help keep the server safe and respectful."
+    )
     e.add_field(
-        name="1️⃣ الاحترام مقدّم على الكل | Respect Above All",
+        name="1️⃣ الاحترام المتبادل",
         value=(
-            "• ممنوع سب أو تنمر أو تجريح — **لأي دين ولا جنسية ولا شكل ولا صوت ولا لون**\n"
-            "• الاختلاف مباح… **الإهانة ممنوعة**\n"
-            "• ↳ الجزاء: `تنبيه ➜ كتم ➜ حظر` حسب التكرار\n"
-            "*No hate speech of any kind — warn ➜ mute ➜ ban.*"),
+            "• يُمنع السبّ أو التنمّر أو الإساءة بسبب الدين أو الجنسية أو الشكل أو الصوت أو اللون.\n"
+            "• الاختلاف مسموح؛ الإهانة غير مقبولة.\n"
+            "• تتدرج العقوبة حسب الحالة من تنبيه إلى كتم، وقد تصل إلى الحظر.\n\n"
+            "**English:** No hate, bullying, or personal attacks. Disagree respectfully. Penalties may escalate from a warning to a mute or ban."
+        ),
         inline=False)
     e.add_field(
-        name="2️⃣ الكلام النظيف | Clean Talk",
+        name="2️⃣ الألفاظ واحترام الآخرين",
         value=(
-            "• الفلتر المتدرج بيمسح الشتيمة فورًا + **تحذير + طرد من الفويس** + كتم متصاعد\n"
-            f"• التصعيد: `{PROFANITY_TIMEOUT_MIN} دقيقة ➜ 15 دقيقة ➜ ساعة ➜ يوم ➜ 3 أيام ➜ 7 أيام`\n"
-            f"• مع التكرار (من المخالفة {PROFANITY_STRIP_VERIFIED_STRIKE}): **سحب رتبة {VERIFIED_ROLE}**\n"
-            "*Progressive auto-filter: delete + warn + voice kick + escalating timeout + Verified removal.*"),
+            "• يحذف الفلتر الألفاظ المسيئة تلقائيًا. وقد يتبع ذلك تحذير أو إخراج من القناة الصوتية وكتم متصاعد.\n"
+            f"• عند تكرار المخالفة، قد تُسحب رتبة التفعيل ابتداءً من المخالفة رقم {PROFANITY_STRIP_VERIFIED_STRIKE}.\n\n"
+            "**English:** Offensive language is removed automatically. Repeated violations may lead to a warning, voice-channel removal, escalating timeouts, or loss of the Verified role."
+        ),
         inline=False)
     e.add_field(
-        name="3️⃣ لا سبام ولا نشر | No Spam, No Ads",
+        name="3️⃣ منع السبام والإعلانات",
         value=(
-            "• ممنوع تكرار الرسايل أو النشر أو الدعوات **بدون إذن الإدارة**\n"
-            "• الروابط الاحتيالية والدعاوات = `مسح + حظر تلقائي`\n"
-            "• الرومات الخاصة بالصور (ميديا/لقطات): **صورة أو فيديو بس** — النص الفاضي بيتمسح\n"
-            "*No spam/invites — scam links are auto-banned.*"),
+            "• يُمنع تكرار الرسائل أو نشر الإعلانات والدعوات دون إذن الإدارة.\n"
+            "• تُحذف الروابط الاحتيالية ودعوات السيرفرات الأخرى، وقد تؤدي إلى الحظر.\n"
+            "• قنوات الصور واللقطات مخصّصة للصور والفيديو فقط.\n\n"
+            "**English:** No spam, unauthorized ads, or server invites. Scam links may result in a ban. Media channels are for images and videos only."
+        ),
         inline=False)
     e.add_field(
-        name="4️⃣ السوق: حماية مزدوجة | Dual-Protected Market",
+        name="4️⃣ البيع والشراء الآمن",
         value=(
-            f"• **حماية مزدوجة:** عرض الخدمات للمستوى **{SHOP_MIN_LEVEL}+** فقط + كل عملية تتم عبر **🤝 تذكرة صفقة**\n"
-            "• خدمة حقيقية بسعر واضح — **النصب = حظر دائم + سحب كل الرتب**\n"
-            "• فتح تذاكر للعب = `كتم مؤقت`\n"
-            f"*Dual protection: Level {SHOP_MIN_LEVEL}+ to list + Deal Ticket for every trade. Scam = permanent ban.*"),
+            f"• نشر الخدمات متاح للأعضاء من المستوى {SHOP_MIN_LEVEL} فأعلى، وبحد أقصى {MAX_SERVICES_PER_SELLER} خدمات لكل بائع.\n"
+            "• استخدم تذكرة الصفقة لإتمام البيع أو الشراء بإشراف الإدارة.\n"
+            "• الاحتيال يؤدي إلى حظر دائم. إساءة استخدام التذاكر قد تؤدي إلى كتم مؤقت.\n\n"
+            f"**English:** Members at level {SHOP_MIN_LEVEL}+ may list up to {MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
+        ),
         inline=False)
     e.add_field(
-        name="5️⃣ الرومات والصوت | Rooms & Voice",
+        name="5️⃣ قنوات الألعاب والصوت",
         value=(
-            f"• **اصنع رومك الصوتي الذكي**: ادخل `{CH_GAME_JOIN}` أو اختار لعبتك من `{CH_GAME_PLAY}` فيتعمل روم خاص بيك — قفله، سمّيه، وانقل اللي تحب بـ `/gameroom`\n"
-            "• في الصوت: ممنوع الصوت المزعج أو تقطيع الرومات\n"
-            f"• اقتراحك في `{CH_SUGGESTIONS}` = كارت تصويت تلقائي + ثريد نقاش\n"
-            "*Your smart voice room, your rules — no voice trolling.*"),
+            "• استخدم قنوات الألعاب لإنشاء روم صوتي أو للانضمام إلى روم مناسب.\n"
+            "• يُمنع إزعاج الأعضاء أو تعطيل الرومات الصوتية.\n"
+            "• قدّم أفكارك في قناة الاقتراحات؛ ستظهر للأعضاء للتصويت عليها.\n\n"
+            "**English:** Use the gaming channels to create or join a voice room. Do not disrupt voice chats. Suggestions are posted for community voting."
+        ),
         inline=False)
     e.add_field(
-        name="6️⃣ رتبك بتحكي قصتك | Your Roles Tell Your Story",
+        name="6️⃣ الرتب والتدرّج",
         value=(
-            f"• البداية تلقائيًا بعد التفعيل: {GAMER_ROLE} **(0)**\n"
-            f"• الترقية التلقائية بالمستوى + الاستمرارية: {ACTIVE_ROLE} **(5)** ➜ "
-            f"{VETERAN_ROLE} **(10)** ➜ {BROTHER_ROLE} **(18)** ➜ {LEGEND_ROLE} **(30)**\n"
-            f"• بالتقديم في `{CH_TICKETS}`: {CLAN_ROLE} • {PRINCESS_ROLE} • {STREAMER_ROLE}\n"
-            f"• {VIP_ROLE} بالمنح الإداري فقط\n"
-            "• **رتب الإدارة لا تُمنح بالطلب أبدًا — تُكسب بالمسؤولية**\n"
-            "*Start as Gamer automatically after verification — level up & stay consistent to climb up to Legend!*"),
+            "• تحصل على رتبة البداية بعد إتمام التحقق.\n"
+            "• الترقيات التلقائية: متفاعل عند المستوى 5، محترف عند 10، أخ عند 18، وأسطورة عند 30.\n"
+            "• التقديم على رتب صانع المحتوى والرتب الخاصة يكون عبر التذاكر، بعد مراجعة الإدارة.\n"
+            "• رتب الإدارة يمنحها المؤسس حسب المسؤولية، ولا تُمنح بطلب مباشر.\n\n"
+            "**English:** Activity unlocks ranks at levels 5, 10, 18, and 30. Special roles require a reviewed application. Staff roles are assigned by the founder."
+        ),
         inline=False)
     e.add_field(
-        name="7️⃣ حقك في الاستئناف | Your Right to Appeal",
+        name="7️⃣ الاستئناف والتواصل مع الإدارة",
         value=(
-            f"• أي عقوبة تقدر تعتراض عليها من `{CH_TICKETS}` → زر `⚖️ استئناف عقوبة`\n"
-            "• قرارات الإدارة نهائية **بعد المراجعة** — والاحترام شرط الحوار\n"
-            "*Appeal any punishment via tickets — staff decisions are final after review.*"),
+            "• إذا كنت تعترض على عقوبة، افتح تذكرة استئناف من قناة الدعم والتذاكر.\n"
+            "• تُراجع الإدارة الاعتراض، ثم يكون قرارها نهائيًا. التزم بالاحترام أثناء الحوار.\n\n"
+            "**English:** Appeal a punishment through a support ticket. Staff review the appeal and make the final decision."
+        ),
         inline=False)
-    e.set_footer(text=(
-        "🇬🇧 English digest: Respect first • No spam/scams/gambling • "
-        "Auto-mute 2 min for swearing • Market = real services only • "
-        "Levels 5/15/30 • Appeals via tickets • Staff decisions final."))
+    e.set_footer(text="شكرًا لمساعدتنا في الحفاظ على مجتمع آمن.")
     return e
 
 def welcome_text(member_mention):
     return (
-        f"🎉 أهلاً {member_mention} في سيرفر {SERVER_NAME}! | Welcome!\n"
-        f"➡️ ابدأ من `{CH_VERIFY}` عشان تفعّل عضويتك | Start at `{CH_VERIFY}` to verify"
+        f"🎉 أهلًا {member_mention} في بيت الإخوة!\n"
+        "ابدأ من قناة التفعيل، ثم اختر دولتك من قناة الرتب.\n\n"
+        f"**English:** Welcome to Clan of Brothers! Start in Verification, then choose your country in Roles."
     )
 
 def verify_success_embed():
     import discord
-    return discord.Embed(title="✅ تم التحقق بنجاح | Verified",
-                         description=VERIFY_SUCCESS, color=0x2ECC71)
+    embed = discord.Embed(
+        title="✅ تم التحقق بنجاح",
+        description=VERIFY_SUCCESS,
+        color=0x2ECC71)
+    return bidi_fix_embed(embed)
 
 def lockdown_alert(title, desc, color=0xE74C3C):
     import discord

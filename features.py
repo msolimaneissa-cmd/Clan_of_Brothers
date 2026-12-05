@@ -321,79 +321,79 @@ def _parse_time_cairo(text: str) -> datetime | None:
 # ══════════════════════ 1) نظام الـ Sticky Smart Guide لكل روم ══════════════════════
 _STICKY_DEFS = {
     "chat": (
-        "💬 الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹 𝗖𝗵𝗮𝘁",
+        "💬 الساحة العامة",
         "cyan",
-        ["دردش بحرية واحترام • استخدم الأزرار تحت فورًا بدون ما تحفظ أوامر!",
-         "كل الشروحات بتظهرلك لوحدك (منبثقة) عشان الروم يفضل نضيف دايمًا."],
-        "# 💬 دليل الساحة السريع\n"
-        "- **📊 بروفايلي:** اعرض مستواك وشرفك وشاراتك فورًا.\n"
-        "- **🎁 يومي:** استلم مكافأتك اليومية المتصاعدة + حرس الستريك.\n"
-        "- **📋 مهامي:** شوف الـ 3 مهام اليومية وخد بونص `+150 XP`.\n"
-        "- **🫡 تزكية أخ:** لو لعبت مع أخ 15 دقيقة فويس اكتب `/salute @العضو`.\n"
-        "-# ✦ ممنوع السبام والروابط العشوائية — سياسة صفر إزعاج مفعّلة.",
+        ["تحدّث باحترام، واستخدم الأزرار لمعرفة مستواك ومهامك.",
+         "الشرح يظهر لك وحدك ولا يزدحم به الشات."],
+        "# 💬 دليل الساحة العامة\n"
+        "- **📊 ملفي:** اعرض مستواك وخبرتك وشاراتك.\n"
+        "- **🎁 المكافأة اليومية:** استلم مكافأتك وتابع سلسلة الحضور.\n"
+        "- **📋 المهام:** أكمل المهام اليومية واحصل على مكافأة الإنجاز.\n"
+        "- **🫡 تزكية زميل:** استخدم `/salute @عضو` بعد اللعب معه 15 دقيقة على الأقل.\n"
+        "-# يُمنع السبام والروابط غير الموثوقة.",
     ),
     "intro": (
-        "👋 عرّف نفسك للإخوة ｜ 𝗜𝗻𝘁𝗿𝗼𝗱𝘂𝗰𝗲 𝗬𝗼𝘂𝗿𝘀𝗲𝗹𝗳",
+        "👋 عرّف نفسك",
         "green",
-        ["اضغط زر «✨ عرّف نفسك الآن» تحت وهيطلعلك نموذج جاهز في 10 ثواني!",
-         "أول تعريف ليك بيدّيك مكافأة فورية +50 XP وبطاقة فخمة باسمك."],
-        "# 👋 إزاي أعرّف نفسي؟\n"
-        "1. اضغط على الزر الأخضر **«✨ عرّف نفسك الآن»** تحت.\n"
-        "2. اكتب اسمك/لقبك، بلدك، ألعابك المفضلة، ونبذة قصيرة.\n"
-        "3. البوت هينزّل بطاقة تعريف فخمة باسمك وصورتك ويدّيك **+50 XP** فورًا!\n"
-        "-# ✦ تقدر برضه تكتب رسالتك مباشرة لو حابب.",
+        ["اضغط زر التعريف لفتح النموذج.",
+         "أول تعريف يمنحك +50 XP وبطاقة باسمك."],
+        "# 👋 طريقة التعريف\n"
+        "1. اضغط **عرّف نفسك الآن**.\n"
+        "2. اكتب اسمك وبلدك وألعابك المفضلة ونبذة قصيرة.\n"
+        "3. ينشر البوت بطاقة تعريفك ويمنحك **+50 XP** لأول تعريف.\n"
+        "يمكنك أيضًا كتابة تعريفك مباشرة في القناة.",
     ),
     "suggestions": (
-        "💡 صندوق الاقتراحات ｜ 𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀",
+        "💡 الاقتراحات",
         "gold",
-        ["عندك فكرة تطوّر Clan of Brothers؟ اضغط «💡 قدّم اقتراح جديد» تحت!",
-         "كل اقتراح بيتحوّل تلقائيًا لبطاقة تصويت (موافق 👍 / معترض 👎)."],
-        "# 💡 إزاي أقدّم اقتراح؟\n"
-        "- اضغط زر **«💡 قدّم اقتراح جديد»** (أو اكتب اقتراحك مباشرة في الشات).\n"
-        "- الأعضاء بيصوّتوا عليه، وأعلى الاقتراحات بتتنفّذ من الإدارة فورًا!\n"
-        "-# ✦ خلّي فكرتك واضحة ومختصرة عشان تاخد أعلى تصويت.",
+        ["أرسل اقتراحًا واضحًا ومختصرًا.",
+         "يتحوّل الاقتراح إلى بطاقة تصويت للأعضاء."],
+        "# 💡 طريقة تقديم اقتراح\n"
+        "- اضغط **قدّم اقتراحًا** أو اكتب فكرتك مباشرة.\n"
+        "- يصوّت الأعضاء على الاقتراح، وتراجعه الإدارة.\n"
+        "- اذكر المشكلة والحل المقترح باختصار.",
     ),
     "media": (
-        "🖼️ صور وفيديو ولقطات ｜ 𝗠𝗲𝗱𝗶𝗮",
+        "🖼️ الصور والفيديو",
         "purple",
-        ["المكان ده للصور، الفيديوهات، ولقطات اليوتيوب/تيك توك/تويتش فقط!",
-         "الرسائل النصية أو الروابط الغريبة بتتحذف تلقائيًا حفاظًا على نظافة الروم."],
-        "# 🖼️ شروط روم الميديا\n"
-        "- مسموح: رفع صور/فيديوهات مباشرة + روابط YouTube / TikTok / Twitch / Kick / Medal.\n"
-        "- ممنوع: روابط مجهولة أو دعوات سيرفرات أو كلام بدون ميديا.\n"
-        "-# ✦ كل الميديا خاضعة لقوانين الاحترام في السيرفر.",
+        ["هذه القناة للصور والفيديو واللقطات فقط.",
+         "تُحذف الرسائل النصية والروابط غير المسموح بها."],
+        "# 🖼️ قواعد قناة الوسائط\n"
+        "- مسموح: الصور والفيديوهات وروابط YouTube وTikTok وTwitch وKick وMedal.\n"
+        "- ممنوع: الروابط المجهولة ودعوات السيرفرات والرسائل بلا وسائط.\n"
+        "- تُطبّق هنا قواعد الاحترام نفسها.",
     ),
     "clan": (
-        "⚔️ شات الكلان السري ｜ 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝘀",
+        "⚔️ شات الكلان",
         "gold",
-        ["ملتقى أخوة الكلان والإدارة فقط — نسّقوا سهراتكم وزكّوا الإخوة من الأزرار!",
-         "تقدر تعمل ميعاد سهرة بدون إزعاج بـ /when أو تشوف الدوو الذهبي بـ /squad."],
-        "# ⚔️ أدوات أخوة الكلان\n"
-        "- **🫡 تزكية شرف (`/salute @عضو`):** امنح شرف لأخ لعبت معاه 15+ دقيقة فويس.\n"
-        "- **🧬 الدوو الذهبي (`/squad`):** اعرف أكتر إخوة بتلعب معاهم بالساعات.\n"
-        "- **🕘 ميعاد سهرة (`/when`):** حدّد لعبة وساعة والمهتمين يضغطوا «جاي ✅».\n"
-        "-# ✦ الروم سرّي لأخوة الكلان والإدارة فقط.",
+        ["هذه القناة لأعضاء الكلان والإدارة.",
+         "نظّم موعد اللعب أو زكِّ زميلك من الأزرار."],
+        "# ⚔️ أدوات الكلان\n"
+        "- **🫡 تزكية زميل (`/salute @عضو`):** زكِّ عضوًا لعبت معه 15 دقيقة على الأقل.\n"
+        "- **🧬 زملاء اللعب (`/squad`):** اعرض أكثر الأعضاء لعبًا معك.\n"
+        "- **🕘 موعد لعب (`/when`):** حدّد اللعبة والوقت ودَع المهتمين يسجّلون حضورهم.\n"
+        "هذه القناة خاصة بأعضاء الكلان والإدارة.",
     ),
     "gaming": (
-        "🎮 ساحة الألعاب والسهرات ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯",
+        "🎮 ساحة الألعاب",
         "blue",
-        ["ادخل ➕ ادخل للعب لفتح رومك الفوري، أو اضغط «🕘 ميعاد سهرة» تحت!",
-         "جوه أي روم ألعاب هتلاقي تحدّيات السكواد 🎲 ولعبة مين الجاسوس 🕵️ ونداء اللاعبين!"],
-        "# 🎮 دليل ساحة الألعاب\n"
-        "1. **فتح روم فوري:** ادخل فويس `➕ ادخل للعب` — البوت بيفتحلك روم باسم لعبتك تلقائيًا.\n"
-        "2. **التحكم جوه الروم:** اكتب `/gameroom` أو استخدم أزرار اللوحة (قفل/تبديل وضع/تحدي 🎲/الجاسوس 🕵️).\n"
-        "3. **تنظيم سهرة بدون منشن:** اضغط **«🕘 اعمل ميعاد سهرة»** تحت أو `/when`.\n"
-        "-# ✦ أي روم فاضي بيتقفل ويتنظّف تلقائيًا بعد 10 ثواني مع ملخص سهرة GG ❤️.",
+        ["أنشئ رومًا من لوحة الألعاب أو نظّم موعدًا.",
+         "تجد أدوات إدارة الروم داخل قناة اللعب الصوتية."],
+        "# 🎮 طريقة اللعب\n"
+        "1. أنشئ رومًا صوتيًا من لوحة الألعاب أو ادخل قناة **ادخل للعب**.\n"
+        "2. استخدم `/gameroom` أو أزرار الروم لتغيير الإعدادات.\n"
+        "3. نظّم موعدًا مسبقًا من زر **موعد لعب** أو الأمر `/when`.\n"
+        "تُحذف الرومات الخالية تلقائيًا بعد انتهاء المهلة المحددة.",
     ),
     "streams": (
-        "📺 البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀",
+        "📺 البث المباشر",
         "red",
-        ["تابع بثوث صنّاع محتوى الكلان أول بأول — واختار ستريمرك المفضل من روم الرتب!",
-         "صانع محتوى؟ اضغط «🎥 قدّم كستريمر» لفتح تذكرة انضمام لقنوات البث."],
-        "# 📺 دليل قسم البثوث\n"
-        "- لو عايز يجيلك تنبيه لما ستريمر معين يفتح لايف، اختار رتبته من روم **🎭 الرتب**.\n"
-        "- أثناء البث في قناة الستريمر الخاصة تقدر تضغط زر **«🎬 لحظة»** عشان تحفظله أفضل دقائق المونتاج!\n"
-        "-# ✦ لو عندك قناة وعايز تنضم لصنّاع المحتوى، افتح تذكرة ستريمر من روم الدعم والتذاكر.",
+        ["تابع صناع محتوى الكلان واختر من تريد متابعته.",
+         "للانضمام كصانع محتوى، قدّم طلبًا عبر قناة الدعم."],
+        "# 📺 دليل البثوث\n"
+        "- اختر صانع المحتوى من لوحة الرتب لتصلك إشعارات البث.\n"
+        "- استخدم زر **لحظة** في قناة البث لحفظ مقطع للمونتاج، إذا كان الزر متاحًا.\n"
+        "- للتقديم، افتح تذكرة صانع محتوى من قناة الدعم والتذاكر.",
     ),
 }
 
@@ -416,7 +416,7 @@ def _sticky_kind_for_channel(ch: discord.TextChannel) -> str | None:
 
 
 def _build_sticky_embed(kind: str) -> discord.Embed:
-    title, ansi_col, ansi_lines, _ = _STICKY_DEFS[kind]
+    title, color_name, quick_lines, _ = _STICKY_DEFS[kind]
     colors = {
         "cyan": 0x00D4FF, "green": 0x2ECC71, "gold": 0xF1C40F,
         "purple": 0x9B59B6, "blue": 0x5865F2, "red": 0xFF325F,
@@ -424,11 +424,11 @@ def _build_sticky_embed(kind: str) -> discord.Embed:
     e = discord.Embed(
         description=(
             f"### {title}\n"
-            f"{C.ansi_box('دليل الروم السريع • Quick Room Bar', ansi_lines, ansi_col)}"
-            "-# ✦ اضغط أي زر تحت — كل الشروحات تظهرلك لوحدك فقط بدون إزعاج (Ephemeral)"
+            f"{C.ansi_box('دليل سريع', quick_lines, color_name)}\n"
+            "اضغط أي زر بالأسفل لفتح الشرح الخاص بك."
         ),
-        color=colors.get(ansi_col, 0x00D4FF))
-    return e
+        color=colors.get(color_name, 0x00D4FF))
+    return C.bidi_fix_embed(e)
 
 
 class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | Introduce Yourself"):
@@ -594,8 +594,9 @@ class StickyGuideView(discord.ui.View):
             k = cid.replace("sg_help_", "")
             if k in _STICKY_DEFS:
                 e = discord.Embed(description=_STICKY_DEFS[k][3], color=0x00D4FF)
-                e.set_footer(text="الشرح ده ظاهر لك أنت فقط • Only visible to you")
-                return await interaction.response.send_message(embed=e, ephemeral=True)
+                e.set_footer(text="هذا الشرح ظاهر لك وحدك.")
+                return await interaction.response.send_message(
+                    embed=C.bidi_fix_embed(e), ephemeral=True)
         await interaction.response.send_message("ℹ️ استخدم `/help` لعرض دليل البوت الكامل.", ephemeral=True)
 
 
@@ -604,7 +605,9 @@ def _is_bot_sticky_msg(msg: discord.Message) -> bool:
     if _bot is None or _bot.user is None or msg.author.id != _bot.user.id:
         return False
     for emb in msg.embeds:
-        if emb.description and "دليل الروم السريع • Quick Room Bar" in emb.description:
+        if emb.description and any(
+                marker in emb.description
+                for marker in ("دليل الروم السريع • Quick Room Bar", "دليل سريع")):
             return True
     return False
 
@@ -711,6 +714,76 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = F
             except Exception:
                 pass
     return done
+
+
+def _sticky_view_matches(msg: discord.Message, kind: str) -> bool:
+    """يقارن مكوّنات شريط الدليل المسجّل بالواجهة المطلوبة دون اعتبار رسالة مختلفة مطابقة."""
+    expected_view = StickyGuideView(kind)
+    formatter = _hooks.get("format_outgoing_view")
+    if formatter:
+        formatter(expected_view)
+    actual = [
+        child for row in (getattr(msg, "components", ()) or ())
+        for child in (getattr(row, "children", ()) or ())
+    ]
+    expected = list(expected_view.children)
+    if len(actual) != len(expected):
+        return False
+    signature = _hooks.get("panel_component_signature")
+    if signature:
+        return [signature(child) for child in actual] == [signature(child) for child in expected]
+    for got, want in zip(actual, expected, strict=False):
+        if (getattr(got, "custom_id", None) != getattr(want, "custom_id", None)
+                or (getattr(got, "label", None) or "") != (getattr(want, "label", None) or "")
+                or str(getattr(got, "style", "")) != str(getattr(want, "style", ""))
+                or bool(getattr(got, "disabled", False)) != bool(getattr(want, "disabled", False))):
+            return False
+    return True
+
+
+async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, list[str]]:
+    """يعدّل أشرطة الدليل المعروفة في مكانها فقط إذا تغيّر نصها أو مكوّناتها؛ لا يعيد نشر الرسائل."""
+    changed = 0
+    unchanged = 0
+    errors: list[str] = []
+    if _db is None:
+        return 0, 0, ["قاعدة بيانات الخصائص غير مهيّأة"]
+
+    for ch in guild.text_channels:
+        kind = _sticky_kind_for_channel(ch)
+        if kind is None:
+            continue
+        row = _db.execute(
+            "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
+            (ch.id, guild.id),
+        ).fetchone()
+        msg_id = int(row[0]) if row and row[0] else _STICKY_MSG_IDS.get(ch.id, 0)
+        if not msg_id:
+            # لا ننشئ شريطًا جديدًا من ترحيل النصوص؛ نعدّل الموجود فقط.
+            continue
+        try:
+            msg = await ch.fetch_message(msg_id)
+            desired = _build_sticky_embed(kind)
+            if len(msg.embeds) == 1:
+                current_payload = msg.embeds[0].to_dict()
+                desired_payload = desired.to_dict()
+                for payload in (current_payload, desired_payload):
+                    payload.pop("type", None)
+                    payload.pop("flags", None)
+                if current_payload == desired_payload and _sticky_view_matches(msg, kind):
+                    unchanged += 1
+                    _STICKY_MSG_IDS[ch.id] = msg.id
+                    continue
+            await msg.edit(embed=desired, view=StickyGuideView(kind))
+            _STICKY_MSG_IDS[ch.id] = msg.id
+            changed += 1
+            await asyncio.sleep(0.25)
+        except discord.NotFound:
+            # الرسالة لم تعد موجودة؛ لا نرسل بديلًا ضمن ترحيل نصوص فقط.
+            continue
+        except Exception as ex:
+            errors.append(f"{ch.name}: {ex}")
+    return changed, unchanged, errors
 
 
 async def send_quests_ephemeral(interaction: discord.Interaction):
