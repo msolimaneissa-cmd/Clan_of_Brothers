@@ -412,8 +412,6 @@ def _sticky_kind_for_channel(ch: discord.TextChannel) -> str | None:
         return "clan"
     if nm == C.GAM_CHAT:
         return "gaming"
-    if nm in C.STREAM_PLATFORM_CHANNELS:
-        return "streams"
     return None
 
 
@@ -536,44 +534,34 @@ class QuickWhenModal(discord.ui.Modal, title="🕘 اعمل ميعاد سهرة 
 
 
 class StickyGuideView(discord.ui.View):
-    """أزرار تفاعلية ثابتة أسفل كل روم — كل الشروح منبثقة (Ephemeral) للعضو وحده."""
+    """أزرار تفاعلية ثابتة أسفل كل روم — كل زر مخصّص لمهمة الروم فقط (الأوامر في روم الأوامر فقط!)."""
     def __init__(self, kind: str = "chat"):
         super().__init__(timeout=None)
         self.kind = kind
         if kind == "intro":
             self._add_btn("✨ عرّف نفسك الآن", discord.ButtonStyle.success, "sg_intro_open")
             self._add_btn("❓ إزاي أعرّف نفسي؟", discord.ButtonStyle.secondary, "sg_help_intro")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.primary, "sg_my_cmds")
         elif kind == "suggestions":
             self._add_btn("💡 قدّم اقتراح جديد", discord.ButtonStyle.success, "sg_sugg_open")
             self._add_btn("❓ كيف تعمل الاقتراحات؟", discord.ButtonStyle.secondary, "sg_help_suggestions")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.primary, "sg_my_cmds")
         elif kind == "media":
             self._add_btn("📌 شروط الميديا والروابط", discord.ButtonStyle.primary, "sg_help_media")
-            self._add_btn("📈 مستواي", discord.ButtonStyle.success, "sg_my_level")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "clan":
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
             self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
             self._add_btn("❓ دليل الكلان", discord.ButtonStyle.secondary, "sg_help_clan")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "gaming":
             self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
-            self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.secondary, "sg_quests")
             self._add_btn("❓ دليل الألعاب", discord.ButtonStyle.secondary, "sg_help_gaming")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "streams":
             self._add_btn("❓ كيف أتابع وأقدّم كستريمر؟", discord.ButtonStyle.primary, "sg_help_streams")
-            self._add_btn("📈 مستواي", discord.ButtonStyle.success, "sg_my_level")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         else:
             # chat (الساحة العامة)
             self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.success, "sg_quests")
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
             self._add_btn("🛡️ زينة وحرس الستريك", discord.ButtonStyle.secondary, "sg_cosmetics")
             self._add_btn("❓ دليل الروم", discord.ButtonStyle.secondary, "sg_help_chat")
-            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
 
     def _add_btn(self, label: str, style: discord.ButtonStyle, cid: str):
         btn = discord.ui.Button(label=label, style=style, custom_id=cid)
@@ -699,7 +687,7 @@ def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
 
 
 async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = True) -> int:
-    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update (مع حذف أي مكرر)."""
+    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update (وينظف البثوث من أي sticky قديمة)."""
     done = 0
     for ch in guild.text_channels:
         kind = _sticky_kind_for_channel(ch)
@@ -707,6 +695,19 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = T
             await _post_or_refresh_sticky(ch, kind, force_replace=force_replace)
             done += 1
             await asyncio.sleep(0.35)
+        elif ch.name in C.STREAM_PLATFORM_CHANNELS or ch.name in C.LEGACY_CHANNEL_RENAMES:
+            # قنوات البثوث للقراءة فقط (للبوت والستريمرز) — نحذف أي sticky قديمة تخص البوت فقط
+            try:
+                async for m in ch.history(limit=25):
+                    if _is_bot_sticky_msg(m):
+                        try:
+                            await m.delete()
+                        except Exception:
+                            pass
+                _db.execute("DELETE FROM sticky_messages WHERE channel_id=?", (ch.id,))
+                _db.commit()
+            except Exception:
+                pass
     return done
 
 
