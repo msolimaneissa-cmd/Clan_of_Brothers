@@ -11,6 +11,7 @@
 
 import asyncio
 import gzip
+import functools
 import hashlib
 import io
 import json
@@ -61,6 +62,141 @@ def _bootstrap_features_module():
 
 _bootstrap_features_module()
 import features as F
+
+
+def _format_outgoing_text(text: str) -> str:
+    """يضبط اتجاه الرسائل الصادرة مع الحفاظ على حد Discord البالغ 2,000 حرف."""
+    fixed = C.bidi_fix(text)
+    return fixed if len(fixed) <= 2000 else text
+
+
+def _format_outgoing_view(view) -> None:
+    """يضبط اتجاه تسميات الأزرار والقوائم دون تجاوز حدود Discord."""
+    if view is None:
+        return
+    try:
+        items = getattr(view, "children", ()) or ()
+    except Exception:
+        return
+    for item in items:
+        for attr, limit in (("label", 80), ("placeholder", 150)):
+            try:
+                value = getattr(item, attr, None)
+            except Exception:
+                continue
+            if isinstance(value, str):
+                fixed = C.bidi_fix(value)
+                if len(fixed) <= limit:
+                    try:
+                        setattr(item, attr, fixed)
+                    except Exception:
+                        pass
+        try:
+            options = getattr(item, "options", ()) or ()
+        except Exception:
+            options = ()
+        for option in options:
+            for attr in ("label", "description"):
+                try:
+                    value = getattr(option, attr, None)
+                except Exception:
+                    continue
+                if isinstance(value, str):
+                    fixed = C.bidi_fix(value)
+                    if len(fixed) <= 100:
+                        try:
+                            setattr(option, attr, fixed)
+                        except Exception:
+                            pass
+
+
+def _format_outgoing_modal(modal) -> None:
+    """يضبط عنوان ونصوص حقول النماذج المنبثقة مع احترام حدود Discord."""
+    if modal is None:
+        return
+    try:
+        title = getattr(modal, "title", None)
+        if isinstance(title, str):
+            fixed = C.bidi_fix(title)
+            if len(fixed) <= 45:
+                modal.title = fixed
+        children = getattr(modal, "children", ()) or ()
+    except Exception:
+        return
+    for item in children:
+        for attr, limit in (("label", 45), ("placeholder", 100)):
+            try:
+                value = getattr(item, attr, None)
+            except Exception:
+                continue
+            if isinstance(value, str):
+                fixed = C.bidi_fix(value)
+                if len(fixed) <= limit:
+                    try:
+                        setattr(item, attr, fixed)
+                    except Exception:
+                        pass
+        try:
+            default = getattr(item, "default", None)
+            max_length = int(getattr(item, "max_length", 4000) or 4000)
+        except Exception:
+            continue
+        if isinstance(default, str):
+            fixed_default = C.bidi_fix(default)
+            if len(fixed_default) <= max_length:
+                try:
+                    item.default = fixed_default
+                except Exception:
+                    pass
+
+
+def _install_outbound_bidi_formatting() -> None:
+    """يطبّق تنسيق RTL/LTR مركزيًا على كل رسالة/إيمبد يرسلها أو يعدّلها البوت."""
+    targets = (
+        (discord.abc.Messageable, "send", 0),
+        (discord.Webhook, "send", 0),
+        (discord.Message, "edit", None),
+        (discord.Webhook, "edit_message", None),
+        (discord.InteractionResponse, "send_message", 0),
+        (discord.InteractionResponse, "send_modal", None),
+        (discord.InteractionResponse, "edit_message", None),
+        (discord.Interaction, "edit_original_response", None),
+    )
+    for owner, method_name, content_pos in targets:
+        original = getattr(owner, method_name, None)
+        if original is None or getattr(original, "_cb_bidi_wrapped", False):
+            continue
+
+        @functools.wraps(original)
+        async def _wrapped(self, *args, _original=original,
+                           _content_pos=content_pos, _method_name=method_name, **kwargs):
+            args = list(args)
+            if (_content_pos is not None and len(args) > _content_pos
+                    and isinstance(args[_content_pos], str)):
+                args[_content_pos] = _format_outgoing_text(args[_content_pos])
+            elif isinstance(kwargs.get("content"), str):
+                kwargs["content"] = _format_outgoing_text(kwargs["content"])
+
+            if _method_name == "send_modal":
+                modal = args[0] if args else kwargs.get("modal")
+                _format_outgoing_modal(modal)
+
+            embed = kwargs.get("embed")
+            if isinstance(embed, discord.Embed):
+                C.bidi_fix_embed(embed)
+            embeds = kwargs.get("embeds")
+            if isinstance(embeds, (list, tuple)):
+                for item in embeds:
+                    if isinstance(item, discord.Embed):
+                        C.bidi_fix_embed(item)
+            _format_outgoing_view(kwargs.get("view"))
+            return await _original(self, *args, **kwargs)
+
+        _wrapped._cb_bidi_wrapped = True
+        setattr(owner, method_name, _wrapped)
+
+
+_install_outbound_bidi_formatting()
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
 _db = sqlite3.connect(C.DB_FILE, timeout=15.0, check_same_thread=False)
@@ -435,69 +571,87 @@ async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNIS
 
 # ══════════════════════ نصوص وألواح ══════════════════════
 
+def _progression_thresholds_text() -> str:
+    """ينشئ شروط الترقية الفعلية من الإعدادات، بصياغة بلا أسهم مختلطة الاتجاه."""
+    rank_labels = {
+        C.ACTIVE_ROLE: "متفاعل",
+        C.VETERAN_ROLE: "محترف",
+        C.BROTHER_ROLE: "أخ",
+        C.LEGEND_ROLE: "أسطورة",
+    }
+    return "\n".join(
+        f"• {rank_labels[role]}: المستوى {required}، أو L{early} مع استمرارية لمدة "
+        f"{days} {'أيام' if days <= 10 else 'يومًا'} في السيرفر أو ستريك {streak}."
+        for required, early, days, streak, role in C.LEVEL_PROGRESSION
+        if required > 0 and role in rank_labels
+    )
+
+
 def roles_panel_embeds():
+    rank_details = _progression_thresholds_text()
     e1 = discord.Embed(
-        title="🌍 الجنسيات ｜ 𝗡𝗮𝘁𝗶𝗼𝗻𝘀 & 𝗖𝗼𝘂𝗻𝘁𝗿𝗶𝗲𝘀",
+        title="🌍 الدول والجنسيات",
         description=(
-            "### 🏳️ **اختر دولتك من القائمة تحت**\n"
-            "> 🏴 **لو عربي:** اختر دولتك من القائمة الأولى (الدول العربية).\n"
-            f"> 🌍 **لغير العرب / دول أخرى:** اختر دولتك من القائمة الثانية أو **{C.INTERNATIONAL_ROLE}**.\n\n"
-            "### 🌍 **𝗡𝗼𝘁 𝗔𝗿𝗮𝗯? 𝗣𝗶𝗰𝗸 𝗬𝗼𝘂𝗿 𝗖𝗼𝘂𝗻𝘁𝗿𝘆 𝗕𝗲𝗹𝗼𝘄!**\n"
-            "> 🏴 **Arab Countries:** Use the first dropdown menu.\n"
-            f"> 🌐 **Non-Arab / International:** Use the second dropdown menu (English country names) or choose **{C.INTERNATIONAL_ROLE}**.\n"
-            "-# ✦ Nations Panel • Pick Your Country To Display Your Flag"),
+            "### اختر دولتك\n"
+            "• اختر دولة عربية من القائمة الأولى.\n"
+            "• اختر دولة أخرى من القائمة الثانية، أو حدّد دوليًا إذا لم تجدها.\n\n"
+            "### English\n"
+            "Choose an Arab country from the first menu. Use the second menu for other countries, or select International if yours is not listed."
+        ),
         color=0x3498DB)
     e2 = discord.Embed(
-        title="🎮 سلّم رتب اللاعبين والتقديمات ｜ 𝗥𝗮𝗻𝗸 𝗟𝗮𝗱𝗱𝗲𝗿 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
+        title="🎮 الرتب والتقديمات",
         description=(
-            "### ✦ **سلّم الترقي التلقائي (بالمستوى + الاستمرارية في السيرفر)**\n"
-            f"> 🎮 **{C.GAMER_ROLE}** — رتبة البداية التلقائية فور التفعيل (`Level 0+`)\n"
-            f"> ⚡ **{C.ACTIVE_ROLE}** — `Level 5+` *(أو `L3` مع استمرارية 7 أيام / ستريك 5)*\n"
-            f"> 🔥 **{C.VETERAN_ROLE}** — `Level 10+` *(أو `L8` مع استمرارية 14 يوم / ستريك 10)*\n"
-            f"> 🦁 **{C.BROTHER_ROLE}** — `Level 18+` *(أو `L15` مع استمرارية 30 يوم / ستريك 15)*\n"
-            f"> 👑 **{C.LEGEND_ROLE}** — `Level 30+` *(أو `L25` مع استمرارية 60 يوم / ستريك 25)*\n\n"
-            "### ✦ **الرتب الخاصة (بالتقديم والمراجعة اليدوية فقط)**\n"
-            f"> 📺 **{C.STREAMER_ROLE}** • 🌸 **{C.PRINCESS_ROLE}** — اضغط زر التقديم أدناه.\n"
-            "> 🔐 **رتب الإدارة والمسؤولين** — تُمنح يدويًا من المؤسس فقط.\n"
-            "-# ✦ Auto-Progression: Start as Gamer & climb to Legend by staying active!"),
+            "### الترقي التلقائي\n"
+            "• تبدأ بعد التحقق برتبة اللاعب.\n"
+            f"{rank_details}\n\n"
+            "### التقديم على الرتب الخاصة\n"
+            "• استخدم أزرار التقديم أسفل اللوحة لصانع المحتوى أو الرتبة الخاصة.\n"
+            "• تراجع الإدارة الطلبات يدويًا. رتب الإدارة يمنحها المؤسس فقط.\n\n"
+            "### English\n"
+            "Ranks progress automatically with activity. Special roles require an application and staff review. The founder assigns staff roles."
+        ),
         color=0x5865F2)
     e3 = discord.Embed(
-        title="📺 متابعة الستريمرز والتنبيهات ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀 & 𝗔𝗹𝗲𝗿𝘁𝘀",
+        title="📺 المتابعة والتنبيهات",
         description=(
-            "### 🔔 **خصّص إشعاراتك بضغطة | Customize Your Alerts**\n"
-            "> 📺 تابع الستريمر المفضل عندك ليصلك تنبيه فور دخوله بث مباشر.\n"
-            "> 📢 أزرار التنبيهات تحت: **الأخبار • تنبيهات عامة** (اضغط للتشغيل أو الإلغاء).\n"
-            "> 🔔 Follow your favorite streamer or toggle News / Alerts below.\n"
-            "-# ✦ Streamers & Alerts • Click Once To Subscribe, Again To Unsubscribe"),
+            "### خصّص التنبيهات\n"
+            "• تابع صانع المحتوى المفضّل لتصلك إشعارات البث.\n"
+            "• استخدم الأزرار أسفل اللوحة لتشغيل تنبيهات الأخبار أو التنبيهات العامة، واضغط مرة أخرى لإيقافها.\n\n"
+            "### English\n"
+            "Follow a creator for live alerts. Use the buttons below to subscribe to news or general alerts; press again to unsubscribe."
+        ),
         color=0xE74C3C)
     return [e1, e2, e3]
 
 
 def ticket_panel_embed():
     return discord.Embed(
-        title="🎫 الدعم والتقديمات والصفقات ｜ 𝗦𝘂𝗽𝗽𝗼𝗿𝘁 & 𝗔𝗽𝗽𝗹𝗶𝗰𝗮𝘁𝗶𝗼𝗻𝘀",
+        title="🎫 الدعم والتذاكر",
         description=(
-            "### ✦ **اختر نوع التذكرة المطلوبة**\n"
-            "> 🛠️ **دعم فني** — أي مشكلة أو استفسار ｜ `Support`\n"
-            "> 📺 **تقديم ستريمر** — قدّم قنواتك للمراجعة ومنح الرتبة يدويًا ｜ `Streamer Application`\n"
-            "> 🌸 **تقديم رتبة بنات (`Girls`)** — تذكرة خاصة مع الإدارة لمنح الرتبة يدويًا ｜ `Girls Application`\n"
-            "> 🤝 **تذكرة صفقة** — توثيق وحماية أي بيع/شراء بإشراف الإدارة ｜ `Deal Ticket`\n"
-            "> ⚖️ **استئناف عقوبة** — مراجعة عادلة لأي عقوبة ｜ `Punishment Appeal`\n"
-            "-# ✦ All Special Roles Are Reviewed & Granted Manually By Staff"),
+            "### اختر نوع التذكرة\n"
+            "• **دعم فني:** مشكلة أو استفسار.\n"
+            "• **تقديم صانع محتوى:** أرسل قنواتك لمراجعة الإدارة.\n"
+            "• **تقديم رتبة خاصة:** طلب يخضع للمراجعة اليدوية.\n"
+            "• **صفقة:** وثّق عملية بيع أو شراء بإشراف الإدارة.\n"
+            "• **استئناف:** اطلب مراجعة عقوبة.\n\n"
+            "### English\n"
+            "Open a support, creator or special-role application, deal, or punishment appeal ticket. Staff review applications and deal tickets."
+        ),
         color=0xE74C3C)
 
 
 def shop_panel_embed():
     return discord.Embed(
-        title="🛒 سوق الخدمات — حماية مزدوجة ｜ 𝗗𝘂𝗮𝗹-𝗣𝗿𝗼𝘁𝗲𝗰𝘁𝗲𝗱 𝗠𝗮𝗿𝗸𝗲𝘁",
+        title="🛒 سوق الخدمات",
         description=(
-            "### 🛡️ **حماية المتجر المزدوجة**\n"
-            f"> 1️⃣ **المستوى `{C.SHOP_MIN_LEVEL}+` فقط** — عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى "
-            f"(حد أقصى `{C.MAX_SERVICES_PER_SELLER}` خدمات).\n"
-            "> 2️⃣ **تذكرة صفقة إلزامية** — اضغط **🤝 تذكرة صفقة** على أي خدمة لفتح روم صفقة خاصة "
-            "مع البائع بإشراف الإدارة وحفظ السجل كاملًا.\n"
-            "> 🚫 أي خدمة مخالفة أو نصب = **حظر دائم**.\n"
-            "-# ✦ Level 5+ & Deal Tickets Only • Scam = Permanent Ban"),
+            "### البيع والشراء بأمان\n"
+            f"• يحق للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
+            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم الصفقة بإشراف الإدارة ويُحفظ سجلها.\n"
+            "• الاحتيال يؤدي إلى حظر دائم.\n\n"
+            "### English\n"
+            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
+        ),
         color=0x2ECC71)
 
 
@@ -2864,7 +3018,7 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
             try:
                 until = discord.utils.utcnow() + timedelta(days=C.NUKE_TIMEOUT_DAYS)
                 await member.edit(timed_out_until=until,
-                                  reason="تكرار السبام (حظر فاشل → 7 أيام)")
+                                  reason="تكرار السبام (فشل الحظر؛ طُبّق كتم 7 أيام)")
             except Exception:
                 pass
         await log_action(guild, "🔨 سبام متكرر",
@@ -3866,6 +4020,54 @@ async def _purge_stale_bot_panels(
 _ASSET_SHA_CACHE: dict[str, tuple[float, str]] = {}
 
 
+def _component_value(value):
+    return getattr(value, "value", value)
+
+
+def _panel_component_signature(component) -> dict:
+    """تمثيل ثابت لكل ما يغيّر سلوك أو نص مكوّنات لوحة ديسكورد."""
+    try:
+        options = getattr(component, "options", ()) or ()
+    except Exception:
+        options = ()
+    option_sig = []
+    for option in options:
+        try:
+            emoji = getattr(option, "emoji", None)
+            option_sig.append({
+                "label": getattr(option, "label", None) or "",
+                "value": getattr(option, "value", None) or "",
+                "description": getattr(option, "description", None) or "",
+                "emoji": str(emoji) if emoji is not None else None,
+                "default": bool(getattr(option, "default", False)),
+            })
+        except Exception:
+            option_sig.append({"invalid": True})
+    try:
+        channel_types = getattr(component, "channel_types", ()) or ()
+    except Exception:
+        channel_types = ()
+    try:
+        emoji = getattr(component, "emoji", None)
+    except Exception:
+        emoji = None
+    signature = {
+        "type": _component_value(getattr(component, "type", None)),
+        "custom_id": getattr(component, "custom_id", None),
+        "label": getattr(component, "label", None) or "",
+        "placeholder": getattr(component, "placeholder", None) or "",
+        "style": _component_value(getattr(component, "style", None)),
+        "url": getattr(component, "url", None),
+        "emoji": str(emoji) if emoji is not None else None,
+        "disabled": bool(getattr(component, "disabled", False)),
+        "min_values": getattr(component, "min_values", None),
+        "max_values": getattr(component, "max_values", None),
+        "channel_types": [_component_value(kind) for kind in channel_types],
+        "options": option_sig,
+    }
+    return signature
+
+
 def _asset_file_sha1(path: str | None) -> str:
     """يحسب SHA-1 لملف صورة/GIF مع كاش حسب mtime لتفادي قراءة القرص كل مرة."""
     if not path or not os.path.isfile(path):
@@ -3892,16 +4094,7 @@ def _panel_fingerprint(content: str | None, embed: discord.Embed | None,
     view_sig = []
     if view is not None:
         for child in getattr(view, "children", ()):
-            view_sig.append({
-                "t": type(child).__name__,
-                "cid": getattr(child, "custom_id", None),
-                "lbl": getattr(child, "label", None),
-                "ph": getattr(child, "placeholder", None),
-                "st": str(getattr(child, "style", "")),
-                "dis": bool(getattr(child, "disabled", False)),
-                "opts": [(o.label, o.value) for o in getattr(child, "options", ())[:25]]
-                if hasattr(child, "options") else None,
-            })
+            view_sig.append(_panel_component_signature(child))
     payload = json.dumps(
         {"c": content or "", "e": ed, "v": view_sig, "i": img_sha or ""},
         sort_keys=True, ensure_ascii=False, default=str,
@@ -3910,26 +4103,58 @@ def _panel_fingerprint(content: str | None, embed: discord.Embed | None,
 
 
 def _message_matches_panel(msg: discord.Message, content: str | None,
-                           embed: discord.Embed | None, image_name: str | None) -> bool:
-    """يقارن رسالة موجودة بالفعل في ديسكورد بالمحتوى المتوقّع (للتحقق الصامت للوحات القديمة قبل وجود hash)."""
+                           embed: discord.Embed | None, image_name: str | None,
+                           view: discord.ui.View | None = None) -> bool:
+    """يقارن رسالة موجودة بالفعل بالمحتوى والواجهة المتوقّعين قبل تثبيت بصمتها."""
     if (msg.content or "") != (content or ""):
         return False
     if embed is None:
-        return len(msg.embeds) == 0
-    if not msg.embeds:
-        return False
-    em0 = msg.embeds[0]
-    if (em0.title or "") != (embed.title or ""):
-        return False
-    if (em0.description or "") != (embed.description or ""):
-        return False
-    if (em0.footer.text if em0.footer else "") != (embed.footer.text if embed.footer else ""):
-        return False
-    if len(em0.fields) != len(embed.fields):
-        return False
-    for f1, f2 in zip(em0.fields, embed.fields, strict=False):
-        if (f1.name or "") != (f2.name or "") or (f1.value or "") != (f2.value or ""):
+        if len(msg.embeds) != 0:
             return False
+    else:
+        if len(msg.embeds) != 1:
+            return False
+        em0 = msg.embeds[0]
+        if (em0.title or "") != (embed.title or ""):
+            return False
+        if (em0.description or "") != (embed.description or ""):
+            return False
+        if (em0.author.name if em0.author else "") != (embed.author.name if embed.author else ""):
+            return False
+        if (em0.author.url if em0.author else "") != (embed.author.url if embed.author else ""):
+            return False
+        if (em0.author.icon_url if em0.author else "") != (embed.author.icon_url if embed.author else ""):
+            return False
+        if (em0.footer.text if em0.footer else "") != (embed.footer.text if embed.footer else ""):
+            return False
+        if (em0.footer.icon_url if em0.footer else "") != (embed.footer.icon_url if embed.footer else ""):
+            return False
+        if (em0.url or "") != (embed.url or ""):
+            return False
+        if (em0.color.value if em0.color else None) != (embed.color.value if embed.color else None):
+            return False
+        if (em0.thumbnail.url if em0.thumbnail else "") != (embed.thumbnail.url if embed.thumbnail else ""):
+            return False
+        if not image_name and (em0.image.url if em0.image else "") != (embed.image.url if embed.image else ""):
+            return False
+        if len(em0.fields) != len(embed.fields):
+            return False
+        for f1, f2 in zip(em0.fields, embed.fields, strict=False):
+            if ((f1.name or "") != (f2.name or "")
+                    or (f1.value or "") != (f2.value or "")
+                    or f1.inline != f2.inline):
+                return False
+    existing_components = [
+        child for row in (getattr(msg, "components", ()) or ())
+        for child in (getattr(row, "children", ()) or ())
+    ]
+    expected_components = list(getattr(view, "children", ()) or ()) if view is not None else []
+    if len(existing_components) != len(expected_components):
+        return False
+    actual_sig = [_panel_component_signature(component) for component in existing_components]
+    expected_sig = [_panel_component_signature(component) for component in expected_components]
+    if actual_sig != expected_sig:
+        return False
     if image_name:
         want_fn = f"{image_name}.gif"
         if not any(a.filename == want_fn for a in msg.attachments):
@@ -3966,7 +4191,9 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
                 return 0
             # 2) لوحة قائمة من قبل نظام البصمات ومحتواها مطابق 100% → نحفظ البصمة بصمت بدون تعديل الرسالة!
             if skip_if_unchanged and fp and not entry.get("hash"):
-                if _message_matches_panel(msg, meta.get("content"), meta.get("embed"), meta.get("image_name")):
+                if _message_matches_panel(
+                        msg, meta.get("content"), meta.get("embed"),
+                        meta.get("image_name"), meta.get("view")):
                     panels[key] = {"ch": channel.id, "msg": msg.id, "hash": fp, "img_sha": img_sha}
                     save_cfg(guild.id, cfg)
                     return 0
@@ -3998,6 +4225,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
         C.bidi_fix_embed(embed)
     if content:
         content = C.bidi_fix(content)
+    _format_outgoing_view(view)
     img_path = asset_path(image_name) if image_name else None
     img_sha = _asset_file_sha1(img_path)
     if img_path and embed is not None:
@@ -4043,6 +4271,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
         "content": content,
         "embed": embed,
         "image_name": image_name,
+        "view": view,
     }
     sender._last_changed = False
     sender._prev_img_sha = ""
@@ -4576,9 +4805,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 13) كارت الترحيب — upsert: يتحدّث في مكانه بدل ما يتكرر مع كل /setup ──
     try:
         if welcome_ch:
-            w_embed = discord.Embed(
-                title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
-                description=C.welcome_text("@everyone"), color=0x2ECC71)
+            w_embed = _welcome_static_panel_embed()
             await upsert_panel(guild, welcome_ch, "welcome_card",
                                await _panel_sender(welcome_ch, w_embed, None,
                                                    image_name="welcome"))
@@ -4599,7 +4826,8 @@ async def run_setup(guild: discord.Guild, progress=None):
             except Exception:
                 pass
     try:
-        await F.deploy_all_sticky_guides(guild)
+        await F.deploy_all_sticky_guides(guild, force_replace=False)
+        await F.refresh_sticky_guides_diff(guild)
     except Exception:
         pass
 
@@ -6747,20 +6975,20 @@ async def _gr_apply_status(vc: discord.VoiceChannel, status_text: str):
 
 
 def game_hub_panel_embed() -> discord.Embed:
-    """لوحة مدخل ساحة الألعاب (🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب) — روم عام لكل الألعاب + سحب تلقائي للعبة المفتوحة."""
+    """لوحة ساحة الألعاب: إنشاء روم عام والتحكم في رومات اللعب."""
     e = discord.Embed(
-        title="🎮 ساحة الألعاب الذكية ｜ 𝗢𝗻-𝗗𝗲𝗺𝗮𝗻𝗱 𝗚𝗮𝗺𝗲 𝗥𝗼𝗼𝗺𝘀",
+        title="🎮 ساحة الألعاب",
         description=(
-            "### ✦ **افتح روم جيمرز عام لأي لعبة في ثانية واستنّى صحابك يدخلوا عليك**\n"
-            f"> اضغط زر الإنشاء تحت أو ادخل **`{C.CH_GAME_JOIN}`** مباشرة:\n"
-            "◈ 🎮 **روم عام (`Gamer`):** يعمل لأي لعبة بدون اختيار مسبق — حدّد عدد السكواد فقط\n"
-            "◈ 🌐 **عام (`General`)** • ⚔️ **سكواد (`Squad - 4`)** • 🔺 **تريو (`Trio - 3`)** • ✌️ **ديو (`Duo - 2`)** • 🧍 **سولو (`Solo - 1`)**\n"
-            "◈ ⚡ **اسحب لعبتي تلقائيًا (`Auto-Detect`):** أول ما تفتح أي لعبة على ديسكورد، اضغط الزر وهيسحب اسم اللعبة ويسمّي بها الروم فورًا\n"
-            "◈ 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
-            f"◈ 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
-            f"-# ✦ Create A General Gamer Room Or Auto-Detect Your Active Game • Auto-Deletes {C.GAME_ROOM_EMPTY_GRACE}s After Everyone Leaves"),
+            "### أنشئ روم لعبك\n"
+            "• اضغط زر الإنشاء أسفل اللوحة لاختيار حجم الروم: عام، سكواد، تريو، ديو، أو سولو.\n"
+            "• إذا كانت حالتك في Discord تعرض لعبة مفتوحة، استخدم زر اكتشاف اللعبة لتسمية الروم تلقائيًا.\n"
+            "• اطلب الإذن من صاحب الروم قبل دخول الرومات المقفولة.\n"
+            f"• تُحذف الروم وشاتها بعد {C.GAME_ROOM_EMPTY_GRACE} ثانية من مغادرة آخر لاعب.\n\n"
+            "### English\n"
+            f"Create a public game room and choose its size. Discord can detect your active game automatically. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds."
+        ),
         color=0x5865F2)
-    e.set_footer(text="✦ 🎮 إنشاء روم عام • ⚡ اسحب لعبتي تلقائيًا • 🔔 استئذان للدخول")
+    e.set_footer(text="إنشاء روم • اكتشاف اللعبة • طلب الإذن للدخول")
     return C.bidi_fix_embed(e)
 
 
@@ -8786,7 +9014,7 @@ class AdminRoomWizardView(_SafeView):
         self.color_key = (interaction.data or {}).get("values", ["blue"])[0]
         await interaction.response.defer()
 
-    @discord.ui.button(label="📝 كتابة الاسم والتفاصيل والمحتوى ←",
+    @discord.ui.button(label="📝 كتابة الاسم والتفاصيل والمحتوى",
                        style=discord.ButtonStyle.success, custom_id="arm_open_modal", row=3)
     async def open_modal(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(
@@ -9019,7 +9247,10 @@ class AdminRoomManagerView(_SafeView):
             return await interaction.response.send_message("❌ للإدارة فقط (مشرف فأعلى).", ephemeral=True)
         await interaction.response.send_message(
             "### 🛠️ **معالج إنشاء روم جديدة**\n"
-            "> 1️⃣ اختار القسم • 2️⃣ اختار النوع • 3️⃣ اختار اللون ← ثم اضغط الزر الأخضر لكتابة التفاصيل والمحتوى:",
+            "1. اختر القسم.\n"
+            "2. اختر نوع الروم.\n"
+            "3. اختر اللون، إذا رغبت.\n"
+            "4. اضغط الزر الأخضر لكتابة الاسم والتفاصيل والمحتوى:",
             view=AdminRoomWizardView(interaction.guild), ephemeral=True)
 
     @discord.ui.button(label="✏️ تعديل روم / محتوى | Edit Room",
@@ -10127,7 +10358,7 @@ async def setup_cmd(interaction: discord.Interaction):
             try:
                 await target.send(
                     f"{interaction.user.mention} {msg}\n"
-                    f"➡️ أول خطوة: `{C.CH_VERIFY}` للتفعيل، وبعدين `{C.CH_ROLES}`.")
+                    f"ابدأ من قناة التفعيل `{C.CH_VERIFY}`، ثم اختر دولتك من قناة الرتب `{C.CH_ROLES}`.")
                 posted = True
             except Exception:
                 posted = False
@@ -10142,6 +10373,12 @@ async def setup_cmd(interaction: discord.Interaction):
                 await ch.delete(reason="setup: cleanup wipe channel")
             except Exception:
                 pass
+
+
+async def _refresh_sticky_guides_in_place(guild: discord.Guild) -> tuple[int, list[str]]:
+    """تحديث أشرطة الدليل المسجّلة في مكانها فقط؛ لا ينشر بديلًا للرسائل المفقودة."""
+    changed, _unchanged, errors = await F.refresh_sticky_guides_diff(guild)
+    return changed, errors
 
 
 async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
@@ -10483,10 +10720,13 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 errors.append(f"دليل {g_key}: {ex}")
 
     try:
-        # force_replace=False حتى لا يحذف أو يعيد إرسال شرائط Sticky السليمة فيعمل إشعارات
-        stats["stickies"] = await F.deploy_all_sticky_guides(guild, force_replace=False)
-    except Exception:
+        # لا ننشر بدائل ولا نغيّر توقيت أشرطة Sticky المسجّلة.
+        sticky_changed, sticky_errors = await _refresh_sticky_guides_in_place(guild)
+        stats["stickies"] = sticky_changed
+        errors.extend(sticky_errors)
+    except Exception as ex:
         stats["stickies"] = 0
+        errors.append(f"تحديث أشرطة Sticky: {ex}")
 
     # 9) تنظيف رسائل نظام ديسكورد «pinned a message to this channel» من كل القنوات النصية
     pins_cleaned = 0
@@ -10522,9 +10762,11 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
 
 # ══════════════════════ محرّك التحديثات التفاضلية الذكي (Delta / Versioned Updates) ══════════════════════
 def _welcome_static_panel_embed() -> discord.Embed:
-    return discord.Embed(
-        title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
-        description=C.welcome_text("@everyone"), color=0xFF8C2A)
+    embed = discord.Embed(
+        title="🎉 أهلًا بك في بيت الإخوة",
+        description=C.welcome_text("@everyone"),
+        color=0xFF8C2A)
+    return C.bidi_fix_embed(embed)
 
 
 def _get_static_panel_specs():
@@ -10562,6 +10804,8 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
     for em in ems:
         C.bidi_fix_embed(em)
     views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
+    for view in views:
+        _format_outgoing_view(view)
     roles_path = asset_path("roles")
     img_sha = _asset_file_sha1(roles_path)
     if roles_path:
@@ -10591,7 +10835,8 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
                     kept_ids.append(mm.id)
                     final_hashes.append(fp)
                     continue
-                if not old_fp and _message_matches_panel(mm, None, emb, "roles" if idx == 0 else None):
+                if not old_fp and _message_matches_panel(
+                        mm, None, emb, "roles" if idx == 0 else None, vw):
                     kept_ids.append(mm.id)
                     final_hashes.append(fp)
                     continue
@@ -10740,11 +10985,49 @@ async def _mig_2026_r45_fix_gateway_trap_perms(guild: discord.Guild) -> str:
     )
 
 
+async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
+    """PR #46: تحديث النصوص الثابتة المتغيّرة فقط، وفصل وصف القنوات AR/EN دون إعادة نشر الرسائل."""
+    panel_stats, panel_errors = await run_panels_diff_update(guild)
+    sticky_changed, sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(guild)
+
+    topic_specs = {
+        C.normalize_discord_name(name): topic
+        for name, (topic, _slowmode) in C.CHANNEL_SPECS.items()
+    }
+    for old_name, new_name in C.LEGACY_CHANNEL_RENAMES.items():
+        topic = C.CHANNEL_SPECS.get(new_name)
+        if topic:
+            topic_specs[C.normalize_discord_name(old_name)] = topic[0]
+
+    topics_changed = 0
+    topic_errors = []
+    for ch in guild.text_channels:
+        wanted_topic = topic_specs.get(C.normalize_discord_name(ch.name))
+        if wanted_topic is None or ch.topic == wanted_topic:
+            continue
+        try:
+            await ch.edit(topic=wanted_topic, reason="/update r46 — تنسيق وصف القناة واتجاهه")
+            topics_changed += 1
+        except Exception as ex:
+            topic_errors.append(f"{ch.name}: {ex}")
+
+    errors = panel_errors + sticky_errors + topic_errors
+    if errors:
+        raise RuntimeError("تعذّر تحديث بعض النصوص: " + " | ".join(errors[:5]))
+
+    return (
+        f"تم تحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي و{topics_changed} وصف قناة. "
+        f"تم تجاوز {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا مطابقًا دون تعديل أو تغيير توقيت، "
+        "وجميع تعديلات الرسائل تمت في مكانها دون إعادة نشر."
+    )
+
+
 # قائمة التحديثات التفاضلية الجديدة — كل إصلاح جديد في المستقبل يُضاف هنا كخطوة واحدة مستقلة فقط!
 LIVE_UPDATE_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("2026_r43_invite_hub_permanent_bidi", "🎟️ تحديث لوحة بوابة الدعوات (الروابط الدائمة + BiDi) وكاش الدعوات (PR #43)", _mig_2026_r43_invite_hub),
     ("2026_r44_delta_panel_fingerprints", "🔒 تفعيل نظام التحديث التفاضلي وتثبيت بصمات اللوحات بصمت (PR #44)", _mig_2026_r44_delta_fingerprints),
     ("2026_r45_fix_gateway_trap_ov_perms", "🛡️ إصلاح صلاحيات القوانين والتفعيل والمصيدة (إصلاح bot.ov) بدون لمس الرسائل (PR #45)", _mig_2026_r45_fix_gateway_trap_perms),
+    ("2026_r46_readable_bidi_copy", "🧭 تحسين وضوح كل اللوحات والأشرطة وأوصاف القنوات مع تصحيح RTL/LTR (PR #46)", _mig_2026_r46_readable_bidi_copy),
 )
 
 
@@ -10917,7 +11200,7 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
         f"📂 أقسام رئيسية: **{st['cats_ordered']}** • 💬 قنوات اتظبط ترتيبها: **{st['channels_ordered']}**\n"
         f"📝 أوصاف القنوات (`Topics`): **{st['topics_updated']}**\n"
         f"🖼️ لوحات تغيّرت واتحدّثت فعلًا: **{st['panels_refreshed']}** • 🧹 مكررات اتحذفت: **{st['duplicates_cleaned']}**\n"
-        f"⌨️ لوحات أدلة تغيّرت: **{st['member_guides']}** • 📌 شرائط `Sticky` ناقصة اتنشرت: **{st.get('stickies', 0)}**\n"
+        f"⌨️ لوحات أدلة تغيّرت: **{st['member_guides']}** • 📌 شرائط `Sticky` تغيّرت وحدّثت في مكانها: **{st.get('stickies', 0)}**\n"
         f"📌 إشعارات `Pin` نظامية اتحذفت: **{st.get('pins_cleaned', 0)}** • 🗑️ بقايا قديمة: **{st['cleaned_legacy']}**"
     )
     if errors:
@@ -11989,7 +12272,7 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
             "❌ البوت مش قادر يضيف الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
     await interaction.response.send_message(f"✅ {member.mention} + **{rank.value}**")
     await log_action(interaction.guild, "🎖️ منح رتبة",
-                     f"{rank.value} → {member.mention} من {interaction.user.mention}",
+                     f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
                      0x2ECC71)
 
 
@@ -12028,7 +12311,7 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
             "❌ البوت مش قادر يسحب الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
     await interaction.response.send_message(f"✅ اتسحبت **{rank.value}**.")
     await log_action(interaction.guild, "🎖️ سحب رتبة",
-                     f"{rank.value} ← {member.mention} من {interaction.user.mention}",
+                     f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
                      0xE67E22)
 
 
@@ -12940,8 +13223,9 @@ def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> di
             continue
         if lvl < min_l:
             next_role_txt = (
-                f"المستوى **{min_l}** ← {rname} (متبقي `{min_l - lvl}` مستويات"
-                f" — أو **`L{fast_l}`** مع استمرارية `{min_d}` يوم / ستريك `{min_st}`)"
+                f"الرتبة التالية: {rname}.\n"
+                f"تتحقق عند المستوى **{min_l}** (باقٍ لك `{min_l - lvl}` مستويات).\n"
+                f"ومسار الاستمرارية: **`L{fast_l}`** مع `{min_d}` يومًا في السيرفر أو ستريك `{min_st}`."
             )
             break
 
@@ -13104,50 +13388,52 @@ class LevelUpQuickView(_SafeView):
 
 
 def _commands_guide_embed() -> discord.Embed:
-    """اللوحة المثبّتة في روم الأوامر المخصّص للأعضاء العاديين (⌨️・الأوامر-cmd)."""
+    """الدليل الثابت لأوامر الأعضاء في قناة الأوامر."""
     return discord.Embed(
-        title="⌨️ روم الأوامر — دليل أوامر الأعضاء ｜ Member Commands Hub",
+        title="⌨️ دليل أوامر الأعضاء",
         description=(
-            f"{C.ansi_box('هنا مكان استخدام كل أوامر البوت للأعضاء • All Member Slash Commands', ['استخدم أي أمر سلاش (/) هنا بحرية بدون زحمة في الشات العام!', 'اضغط «🧭 أوامري حسب رتبتي» بالأسفل لعرض كل الأوامر المتاحة لك فقط.'], 'cyan')}"
-            "### 👤 الحساب والخبرة والترتيب\n"
-            "> • `/profile` — كارت مستواك وخبرتك ورفيق لعبك\n"
-            "> • `/daily` — مكافأتك اليومية والستريك\n"
-            "> • `/quests` — مهامك اليومية (+150 XP بونص)\n"
-            "> • `/leaderboard` — أوائل الكلان (الكل / الشهر / الأسبوع)\n"
-            "> • `/cosmetics` — إطارات `/profile` وحرس الستريك ولقبك الخاص\n"
-            "> • `/gift` — إهداء نقاط XP لأخ في السيرفر\n"
-            "### 🎮 الألعاب والمجتمع والوقت\n"
-            "> • `/when` — عمل ميعاد سهرة ألعاب بدون منشن\n"
-            "> • `/whenis` — تحويل وقت مصر لتوقيت كل عضو\n"
-            "> • `/squad` — دفتر الدوو الذهبي • `/salute` — تزكية شرف لأخ\n"
-            "> • `/gameroom` — تحكم في روم لعبتك • `/team` — ابحث عن فريق\n"
-            "> • `/help` — دليل تفاعلي لكل أوامرك حسب رتبتك\n"
-            "-# ✦ اضغط الأزرار بالأسفل — كل النتائج تظهر لك وحدك بدون إزعاج (Ephemeral)"
+            "### طريقة الاستخدام\n"
+            "استخدم أوامر البوت في هذه القناة. اضغط **أوامري حسب رتبتي** لعرض الأوامر المتاحة لك فقط.\n\n"
+            "### الحساب والتقدّم\n"
+            "• `/profile` — ملفك ومستواك.\n"
+            "• `/daily` — المكافأة اليومية وسلسلة الحضور.\n"
+            "• `/quests` — المهام اليومية ومكافأة الإنجاز.\n"
+            "• `/leaderboard` — ترتيب الأعضاء.\n"
+            "• `/cosmetics` — إطارات الملف الشخصي والألقاب.\n"
+            "• `/gift` — إرسال نقاط الخبرة لعضو آخر.\n\n"
+            "### الألعاب والتواصل\n"
+            "• `/when` — تنظيم موعد لعب.\n"
+            "• `/whenis` — تحويل وقت مصر إلى توقيتك المحلي.\n"
+            "• `/squad` و`/salute` — سجل فريقك وتزكية زميل لعب.\n"
+            "• `/gameroom` و`/team` — إدارة روم اللعب والبحث عن فريق.\n\n"
+            "### English\n"
+            "Use slash commands in this channel. Press the button below to see the commands available to your role. Results are private to you."
         ),
         color=0x00D4FF)
 
 
 def _staff_security_matrix_embed() -> discord.Embed:
-    """مصفوفة الحماية ضد الخيانة والغدر (Zero-Betrayal) وصلاحيات كل رتبة إدارية."""
+    """دليل موجز لصلاحيات الإدارة والحماية، مع فصل الشرح عن أسماء الأوامر."""
     return discord.Embed(
-        title="🛡️ مصفوفة صلاحيات الإدارة والحماية ضد الغدر ｜ Zero-Betrayal Matrix",
+        title="🛡️ صلاحيات الإدارة والحماية",
         description=(
-            f"{C.ansi_box('نظام الحماية الصارم • Zero-Betrayal Architecture', ['لا أحد تحت المؤسس يملك Administrator أو Manage Server أو Manage Roles أو Manage Channels أو Webhooks أو @everyone!', 'أي عمليتين تخريبيتين خلال 30 ثانية = سحب كل الرتب فورًا + تايم آوت 7 أيام + تنبيه للمالك!'], 'red')}"
-            "### 👑 5. المؤسس (المالك فقط)\n"
-            "> • **كل الصلاحيات العليا:** `/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n"
-            "### ⚔️ 4. النائب ورئيس الإدارة (الإدارة العليا عبر البوت فقط)\n"
-            "> • **مسموح عبر أوامر البوت المسجّلة:** `/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n"
-            "> • **ممنوع تمامًا (صفر غدر):** لا يمكن حذف السيرفر أو القنوات أو الرتب أو إنشاء ويب هوك أو عمل `@everyone` عشوائي أو تعديل رتبة أعلى!\n"
-            "### 🛡️ 3. المشرف (تنظيم يومي آمن)\n"
-            "> • **مسموح:** `/kick` • `/mute` • `/warn` • `/clear` • `/lock` • `/unlock` • `/slowmode` • `/giverank` (تحت رتبته فقط) • `/managerooms`\n"
-            "> • **ممنوع:** الحظر النهائي، إدارة القنوات المباشرة، الرتب، أو منشن الجميع.\n"
-            "### 🎧 2. الدعم الفني (مساعدة وتذاكر)\n"
-            "> • **مسموح:** التذاكر • `/warn` • `/warnings` • `/mute` • `/unmute` • نقل الأعضاء الصوتي.\n"
-            "> • **ممنوع:** الطرد، الحظر، مسح رسائل القنوات، أو تعديل أي رتبة/قناة.\n"
-            "### 🚨 درع Anti-Nuke الذكي بعتبتين منفصلتين\n"
-            f"> • **تدمير البنية** (حذف قناة/رتبة، ويب هوك، إضافة بوت غريب): **`{C.ANTINUKE_OPS}` عمليات خلال `{C.ANTINUKE_WINDOW}` ثانية**.\n"
-            f"> • **طرد/حظر يدوي جماعي** (Mass Kick/Ban): **`{C.ANTINUKE_MOD_OPS}` عمليات خلال `{C.ANTINUKE_MOD_WINDOW}` ثانية** (حتى تعمل الإدارة براحة ضد السبامرز دون إنذار كاذب!).\n"
-            f"> • العقوبة التلقائية عند التجاوز: تجريد فوري من كل الرتب + كتم `{C.NUKE_TIMEOUT_DAYS}` أيام + إشعار فوري للمالك."
+            "### المؤسس — المستوى 5\n"
+            "صلاحيات المالك وأوامر الإعداد والصيانة الكاملة.\n"
+            "`/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n\n"
+            "### الإدارة العليا — المستوى 4\n"
+            "أوامر الإدارة المسجّلة فقط؛ لا يمكن حذف السيرفر أو تعديل الرتب الأعلى.\n"
+            "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n\n"
+            "### المشرف — المستوى 3\n"
+            "إدارة يومية محدودة، مثل التحذير والكتم والطرد وإدارة رومات اللعب.\n"
+            "`/kick` • `/mute` • `/warn` • `/clear` • `/lock` • `/slowmode` • `/giverank`\n\n"
+            "### الدعم الفني — المستوى 2\n"
+            "مساعدة الأعضاء وإدارة التذاكر، دون صلاحية الحظر أو تعديل القنوات والرتب.\n\n"
+            "### الحماية التلقائية\n"
+            f"• تغييرات البنية: تنبيه عند {C.ANTINUKE_OPS} عمليات خلال {C.ANTINUKE_WINDOW} ثانية.\n"
+            f"• الطرد أو الحظر الجماعي: تنبيه عند {C.ANTINUKE_MOD_OPS} عمليات خلال {C.ANTINUKE_MOD_WINDOW} ثانية.\n"
+            f"• عند تجاوز الحد، تُسحب رتب الفاعل ويُطبّق كتم {C.NUKE_TIMEOUT_DAYS} أيام ويُنبّه المالك.\n\n"
+            "### English\n"
+            "Staff permissions are limited by rank. The founder has full control; automated anti-nuke protection alerts the owner and removes roles when activity exceeds the configured thresholds."
         ),
         color=0xE74C3C)
 
@@ -13190,34 +13476,37 @@ class StaffOpsGuideView(_SafeView):
 
 
 def _staff_ops_guide_embed() -> discord.Embed:
-    """اللوحة المثبّتة في غرفة العمليات (🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة)."""
+    """لوحة غرفة العمليات: ملخص واضح للأوامر حسب مستوى الصلاحية."""
     return discord.Embed(
-        title="🔐 دليل غرفة العمليات والأوامر الإدارية ｜ Staff Operations Guide",
+        title="🔐 دليل الإدارة",
         description=(
-            f"{C.ansi_box('غرفة العمليات الرسمية • Zero-Betrayal Staff Control', ['كل إداري يرى أوامر رتبته فقط — وكل عملية حساسة مسجّلة تلقائيًا في السجلات!', 'اضغط الأزرار تحت لمعرفة أوامر رتبتك ومصفوفة الحماية ضد الأخطاء والغدر.'], 'gold')}"
-            "### ⚡ ملخص سريع لكل رتبة\n"
-            "> • **🎧 الدعم الفني:** التذاكر + `/warn` `/mute` `/unmute` `/clear` `/lock`\n"
-            "> • **🛡️ المشرف:** + `/kick` `/giverank` `/takerank` `/streamer` `/managerooms`\n"
-            "> • **⚔️ الإدارة العليا (النائب / رئيس الإدارة):** + `/ban` `/announce` `/mvp` `/raidmode` `/update` `/fixperms` `/health` `/backup`\n"
-            "> • **👑 المؤسس فقط:** `/setup` `/wipe` `/selfupdate` + التحكم المطلق\n"
-            "-# ✦ اضغط «🧭 أوامري الإدارية» لتظهر لك قائمة أوامر رتبتك وحدك فورًا"
+            "### الصلاحيات حسب المستوى\n"
+            "• **الدعم الفني:** التذاكر، التحذير، الكتم، ومسح الرسائل.\n"
+            "• **المشرف:** صلاحيات الدعم، إضافة إلى الطرد وإدارة رومات اللعب.\n"
+            "• **الإدارة العليا:** الحظر والإعلانات وأدوات إدارة السيرفر المتاحة عبر البوت.\n"
+            "• **المؤسس:** الإعداد والصيانة الكاملة.\n\n"
+            "### طريقة العرض\n"
+            "اضغط **أوامري الإدارية** لعرض أوامر رتبتك فقط، أو **مصفوفة الصلاحيات** لمراجعة الحدود الأمنية.\n"
+            "كل عملية إدارية حساسة تُسجّل تلقائيًا.\n\n"
+            "### English\n"
+            "Staff commands depend on your rank. Use the buttons below to view your available commands and security limits. Sensitive actions are logged."
         ),
         color=0xF1C40F)
 
 
 def _levelup_guide_embed() -> discord.Embed:
-    """لوحة الدليل المثبّتة في روم الترقيات (مخصّصة للترقيات فقط بدون زر أوامري)."""
+    """دليل ثابت ومختصر للمستويات والترقيات."""
     return discord.Embed(
-        title="⭐ دليل نظام المستويات والترقيات ｜ Level-Ups & XP Guide",
+        title="⭐ المستويات والترقيات",
         description=(
-            f"{C.ansi_box('كيف تصعد مستواك وتفتح الصلاحيات؟ • XP Roadmap', ['المحادثة في الشات + التواجد في الفويس + /daily + /quests ترفع خبرتك تلقائيًا!', 'كل مستوى جديد يُعلن هنا ويفتح لك رتب ومزايا إضافية!'], 'cyan')}"
-            "### 🏅 سلّم رتب التفاعل والاستمرارية التلقائي\n"
-            f"> 🎮 **البداية (فور التفعيل):** {C.GAMER_ROLE} — نقطة انطلاق كل لاعب بالسيرفر\n"
-            f"> ⚡ **المستوى 5** *(أو L3 + 7 أيام/ستريك 5)*: {C.ACTIVE_ROLE} — فتح تغيير الاسم المستعار + عروض المتجر\n"
-            f"> 🔥 **المستوى 10** *(أو L8 + 14 يوم/ستريك 10)*: {C.VETERAN_ROLE} — فتح الإيموجي الخارجية\n"
-            f"> 🦁 **المستوى 18** *(أو L15 + 30 يوم/ستريك 15)*: {C.BROTHER_ROLE} — فتح إرفاق الصور/الملفات والروابط\n"
-            f"> 👑 **المستوى 30** *(أو L25 + 60 يوم/ستريك 25)*: {C.LEGEND_ROLE} — فتح إنشاء الثريدات العامة + قمة الكلان\n"
-            f"-# ✦ لمعرفة كل الأوامر توجّه إلى روم {C.CH_COMMANDS} — واضغط الأزرار تحت لمعرفة مستواك والترتيب!"
+            "### كيف تكسب الخبرة؟\n"
+            "تفاعل في القنوات، شارك في الأنشطة، واستخدم المكافآت والمهام اليومية.\n\n"
+            "### سلّم الترقية\n"
+            "• تبدأ بعد التحقق برتبة اللاعب.\n"
+            f"{_progression_thresholds_text()}\n\n"
+            "### English\n"
+            "Earn XP through participation, activities, daily rewards, and quests. Activity ranks unlock at levels 5, 10, 18, and 30; consistent participation may qualify you earlier.\n\n"
+            "استخدم أزرار اللوحة لمعرفة مستواك وترتيبك. وللأوامر، راجع قناة الأوامر."
         ),
         color=0xFF8C2A)
 
@@ -13734,28 +14023,24 @@ async def _upsert_member_invite_card(guild: discord.Guild, member: discord.Membe
 
 
 def invite_hub_panel_embed() -> discord.Embed:
-    """اللوحة الرئيسية لبوابة الدعوات الشخصية (🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات)."""
+    """لوحة الدعوات الشخصية؛ التعليمات والجوائز مفصولة بوضوح بين اللغتين."""
     e = discord.Embed(
-        title="🎟️ بوابة الدعوات والبطاقات الشخصية ｜ 𝗣𝗲𝗿𝘀𝗼𝗻𝗮𝗹 𝗜𝗻𝘃𝗶𝘁𝗲 𝗖𝗮𝗿𝗱𝘀",
+        title="🎟️ الدعوات والبطاقات الشخصية",
         description=(
-            "### ✦ **استخرج رابط دعوتك الدائم وبطاقتك المصمّمة حسب رتبتك**\n"
-            "> كل عضو في السيرفر ليه **رابط دعوة دائم خاص بيه + بطاقة مصوّرة فخمة محفوظة هنا دايمًا** بتتحدّث تلقائيًا مع كل شخص ينضم من رابطك!\n\n"
-            "**🎨 تصميمات ومميزات مخصّصة لكل رتبة:**\n"
-            "◈ 👑 **المؤسس (`Founder`):** بطاقة ملكية ذهبية + ترحيب ذهبي لضيوفك (`+120 XP`)\n"
-            "◈ 🛡️ **الإدارة (`Staff`):** بطاقة إدارية قرمزية معتمدة (`+100 XP`)\n"
-            "◈ 🎥 **صنّاع المحتوى (`Streamer`):** بطاقة ستريمر بنفسجية نيون + ترحيب ستريمر لمتابعيك (`+100 XP`)\n"
-            "◈ 💎 **النخبة (`VIP`):** بطاقة ألماسية حصرية + ترحيب VIP (`+100 XP`)\n"
-            "◈ 🌸 **أميرات الكلان (`Ladies`):** بطاقة روز-جولد وردية ملكية (`+85 XP`)\n"
-            "◈ 🔥 **الكلان والأساطير (`Clan / Legend`):** بطاقة نارية/ذهبية خاصة (`+80 XP`)\n"
-            "◈ 🦁 **الإخوة والأعضاء (`Brother / Member`):** بطاقة رسمية فخمة باسمك ورابطك الدائم (`+50–65 XP`)\n\n"
-            "**🏆 مكافآت أهداف الدعوات التلقائية:**\n"
-            "◈ **5 دعوات:** `+300 XP` (🌟 سفير الدعوات) • **15 دعوة:** `+900 XP` (🔥 قائد الاستقطاب) • **30 دعوة:** `+2000 XP` (👑 أسطورة الدعوات)\n"
-            "◈ ♾️ **صلاحية الروابط:** كل الروابط الشخصية **دائمة لا تنتهي وبلا حد استخدامات** (مع إمكانية إصدار رابط مؤقت اختياريًا عند الحاجة)!\n"
-            "-# ✦ All Personal Invites Never Expire • Anti-Cheat Active (<3d Accounts & Rejoins Excluded)"
+            "### بطاقتك ورابطك\n"
+            "• أنشئ بطاقة دعوة شخصية؛ تُحفظ البطاقة في هذه القناة وتتحدّث إحصاءاتها تلقائيًا.\n"
+            "• الرابط الافتراضي دائم وبلا حد استخدامات. يمكنك اختيار رابط مؤقت عند الحاجة.\n"
+            "• تختلف مكافأة الانضمام حسب الرتبة، وتُستبعد الحسابات الجديدة جدًا وعمليات إعادة الانضمام من الإحصاء.\n\n"
+            "### مكافآت عدد الدعوات\n"
+            "• 5 دعوات: +300 XP.\n"
+            "• 15 دعوة: +900 XP.\n"
+            "• 30 دعوة: +2000 XP.\n\n"
+            "### English\n"
+            "Create a personal invite card. The card is saved here and its stats update automatically. The default link never expires and has unlimited uses; temporary links are optional. Invite milestones grant 300 XP at 5 invites, 900 XP at 15, and 2,000 XP at 30. New accounts and re-joins are excluded from qualified invite counts."
         ),
         color=0xFFB830,
     )
-    e.set_footer(text="✦ اضغط الزر الأخضر تحت لإصدار بطاقتك الدائمة وحفظها هنا فورًا")
+    e.set_footer(text="اضغط الزر أسفل اللوحة لإنشاء بطاقتك.")
     return C.bidi_fix_embed(e)
 
 
@@ -15210,6 +15495,8 @@ F.register_features(bot, _db, {
     "create_game_room": create_game_room,
     "send_rank_help": send_rank_help_ephemeral,
     "send_quick_level": send_quick_level_ephemeral,
+    "format_outgoing_view": _format_outgoing_view,
+    "panel_component_signature": _panel_component_signature,
 })
 
 
