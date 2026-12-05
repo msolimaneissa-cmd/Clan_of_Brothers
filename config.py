@@ -7,6 +7,7 @@
 # ════════════════════════════════════════════════════════════════
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
 try:
     from zoneinfo import ZoneInfo
@@ -62,6 +63,78 @@ _ANSI_COLORS = {
     "red": "1;31", "green": "1;32", "gold": "1;33",
     "blue": "1;34", "purple": "1;35", "cyan": "1;36", "white": "1;37",
 }
+
+# ── محرّك تصحيح اتجاه العربي (RTL) والإنجليزي (LTR) داخل ديسكورد (Unicode BiDi UAX #9) ──
+_BIDI_AR_RX = re.compile(r"[\u0600-\u06FF]")
+_BIDI_MD_PREFIX_RX = re.compile(r"^(\s*(?:(?:-\#\s+)|(?:#{1,3}\s+)|(?:>\s+)|(?:[-•◈✦]\s+))*)")
+# يحمي الروابط ومنشنات ديسكورد وأكواد السطر الواحد ويفصل المقاطع اللاتينية بـ LRI/PDI
+_BIDI_TOKEN_RX = re.compile(
+    r"(https?://\S+|```[\s\S]*?```|`[^`\n]+`|<[@#&:a-zA-Z0-9_]+>|"
+    r"/?[A-Za-z][A-Za-z0-9_./+\-:#]*(?:[ \t]+/?[A-Za-z0-9][A-Za-z0-9_./+\-:#]*)*)"
+)
+_RLM = "\u200f"
+_LRI = "\u2066"
+_PDI = "\u2069"
+
+
+def bidi_fix(text: str | None) -> str:
+    """يصحّح اتجاه النصوص المختلطة عربي (RTL) + إنجليزي (LTR) داخل ديسكورد:
+    - يثبّت كل سطر عربي بعلامة RLM حتى لا تتشقلب الإيموجي والأرقام.
+    - يعزل كل مقطع إنجليزي/أمر/كود داخل LRI...PDI حتى يُقرأ طبيعيًا من اليسار لليمين دون قلب باقي السطر.
+    - يترك الكود بلوك (```ansi ...```) والسطور الإنجليزية الصرفة كما هي."""
+    if not text or not isinstance(text, str):
+        return text or ""
+    out_lines = []
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            out_lines.append(line)
+            continue
+        if in_fence or not stripped or not _BIDI_AR_RX.search(line):
+            out_lines.append(line)
+            continue
+        m_pre = _BIDI_MD_PREFIX_RX.match(line)
+        prefix = m_pre.group(1) if m_pre else ""
+        body = line[len(prefix):]
+
+        def _iso(m: re.Match) -> str:
+            tok = m.group(0)
+            if tok.startswith(("http://", "https://", "```", "<")):
+                return tok
+            if tok.startswith("`") and tok.endswith("`"):
+                return f"{_LRI}{tok}{_PDI}"
+            return f"{_LRI}{tok}{_PDI}"
+
+        fixed_body = _BIDI_TOKEN_RX.sub(_iso, body)
+        if not fixed_body.startswith(_RLM):
+            fixed_body = _RLM + fixed_body
+        out_lines.append(prefix + fixed_body)
+    return "\n".join(out_lines)
+
+
+def bidi_fix_embed(embed):
+    """يطبّق bidi_fix تلقائيًا على العنوان والوصف والحقول والتذييل لأي discord.Embed."""
+    if embed is None:
+        return embed
+    try:
+        if embed.title:
+            embed.title = bidi_fix(embed.title)[:256]
+        if embed.description:
+            embed.description = bidi_fix(embed.description)[:4096]
+        if getattr(embed, "footer", None) and embed.footer.text:
+            embed.set_footer(text=bidi_fix(embed.footer.text)[:2048], icon_url=embed.footer.icon_url)
+        for idx, f in enumerate(list(embed.fields)):
+            embed.set_field_at(
+                idx,
+                name=bidi_fix(f.name)[:256],
+                value=bidi_fix(f.value)[:1024],
+                inline=f.inline,
+            )
+    except Exception:
+        pass
+    return embed
 
 
 def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
@@ -294,23 +367,25 @@ LEVEL_ROLE_RULES = [
 ]
 
 # ══════════════════════ الأمان 🔒 ══════════════════════
-# صلاحيات @everyone الحد الأدنى — أي صلاحية خارج القائمة = ممنوعة
-# (مقفول عن الأعضاء: mention_everyone / use_external_apps / send_polls /
-#  use_soundboard / send_tts_messages / create_public_threads / create_private_threads)
+# صلاحيات @everyone الحد الأدنى المطلق — أي صلاحية خارج القائمة = ممنوعة
+# (مقفول عن الرتب الضعيفة: mention_everyone / use_external_apps / send_polls /
+#  use_soundboard / use_external_sounds / send_voice_messages / send_tts_messages /
+#  embed_links / attach_files / create_instant_invite / create_events /
+#  create_public_threads / create_private_threads)
 EVERYONE_SAFE_PERMS = [
     "view_channel", "read_message_history", "send_messages",
     "send_messages_in_threads",
-    "embed_links", "add_reactions",
+    "add_reactions",
     "use_application_commands",
     "connect", "speak", "stream",
     "use_voice_activation",
 ]
 # سلّم صلاحيات رتب المستويات — تراكمي: متميز ← إخوة ← أسطورة
-# (attach_files و use_external_emojis و change_nickname و
+# (attach_files و embed_links و use_external_emojis و change_nickname و
 #  create_public_threads اتشالت من @everyone واتنقلت هنا)
 LEVEL_ROLE_PERMS = {
     ACTIVE_ROLE: ["change_nickname"],
-    BROTHER_ROLE: ["attach_files", "use_external_emojis"],
+    BROTHER_ROLE: ["attach_files", "embed_links", "use_external_emojis"],
     LEGEND_ROLE: ["create_public_threads"],
 }
 REQUIRE_2FA = True        # أي حد عنده صلاحيات إشراف لازم يفعّل التحقق بخطوتين
@@ -360,23 +435,27 @@ def game_role_name(emoji, name):
 
 GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 
-# ══════════════════════ التصنيفات والرومات — عناوين مضلّعة 𝗔𝗥｜𝗘𝗡 بأول حرف كبير ══════════════════════
-# ترتيب السيرفر الجديد من فوق لتحت:
-# البوابة ← الأخبار والإنجازات ← البثوث المباشرة (في القمة!) ← الساحة العامة
-# ← ساحة الألعاب ← الصوت والروومات ← السوق والدعم ← غرفة العمليات
-CAT_GATEWAY = "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
-CAT_NEWS = "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀"
-CAT_STREAMS = "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
-CAT_CLAN = CAT_STREAMS   # مرجع متوافق لبقية الكود (قسم البثوث فقط — بلا كلان في الاسم)
-CAT_GENERAL = "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
-CAT_GAMING = "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
+# ══════════════════════ الأقسام الرئيسية (إنجليزي فقط) والرومات الداخلية (إنجليزي + عربي) ══════════════════════
+CAT_GATEWAY = "🚪 ┇ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
+CAT_NEWS = "📣 ┇ 𝗡𝗲𝘄𝘀 & 𝗔𝗰𝗵𝗶𝗲𝘃𝗲𝗺𝗲𝗻𝘁𝘀"
+CAT_STREAMS = "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
+CAT_CLAN = CAT_STREAMS   # مرجع متوافق لبقية الكود
+CAT_GENERAL = "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
+CAT_GAMING = "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
 CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
-CAT_SHOP = "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
-CAT_OPS = "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
+CAT_SHOP = "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
+CAT_OPS = "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
 LEGACY_CATEGORY_RENAMES = {
+    "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
+    "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀": CAT_NEWS,
+    "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
     "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+    "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
+    "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
+    "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
+    "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
 }
 LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 
@@ -397,7 +476,7 @@ CH_LEVELUP = "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات"
 # — الساحة العامة (شات واحد عام + الأوامر للأعضاء العاديين + التعارف + الميديا + الاقتراحات + الكلان) —
 CH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
 CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
-CH_COMMANDS = "⌨️・الأوامر-cmd"
+CH_COMMANDS = "⌨️・𝗖𝗠𝗗-الأوامر"
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
@@ -426,6 +505,7 @@ LEGACY_CHANNEL_RENAMES = {
     "🟢・كيك": CH_STREAM_KICK,
     "⚫・تيك-توك": CH_STREAM_TIKTOK,
     "🔵・فيسبوك": CH_STREAM_FACEBOOK,
+    "⌨️・الأوامر-cmd": CH_COMMANDS,
 }
 # — الصوت —
 CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"
@@ -734,32 +814,70 @@ PROFANITY_LADDER = [
     (10080, True,  "7 أيام",   "7 days"),      # مخالفة 6+: أسبوع + سحب Verified
 ]
 # كلمات ≥4 حروف: تُبحث كجزء من الرسالة بعد توحيد الهمزات وحذف الفراغات
-# (بيمسك الكتابة المفككة: "ك س م ك" ← "كسمك")
-PROFANITY_AR_SUB = ["كسامر", 
-    "كسمك", "كس أمك", "كس اختك", "نيكك", "نيك أمك", "نيك اختك",
-    "متناك", "متناكه", "قحبه", "قحاب", "قحبات", "شرموط", "شرموطه", "شرمايط",
-    "منايك", "معرص", "معرسه", "يبنط", "يبهن",
-    "ابن القحبه", "ابن الكلب", "ابن الوسخه", "خنزير", "خنازير",
-    "زبيله", "يا حيوان",
-    "يلعنك", "يلعن شرفك", "يلعن دينك", "يلعن",
-    "يخرب بيت", "يخرب بيتكم", "تفهك",
+# تغطي كل اللهجات العربية (مصر + الخليج/السعودية + الشام + المغرب العربي + العراق + السودان)
+PROFANITY_AR_SUB = [
+    # مصري + فصحى + شامي + خليجي + عراقي + مغاربي + سوداني
+    "كسامر", "كسمك", "كسمين", "كس امك", "كس اختك", "كس ابوك", "كسمكم",
+    "نيكك", "نيك امك", "نيك اختك", "نيك موك", "نيكمك", "انيكك", "انيجك", "تنيك", "ينيك",
+    "متناك", "متناكه", "متناكين", "منيوك", "منيوكه", "منايك", "منيكه",
+    "قحبه", "قحاب", "قحبات", "كحبه", "كحاب", "كحبات",
+    "شرموط", "شرموطه", "شراميط", "شرمايط",
+    "معرص", "معرصه", "معرسه", "معرصين",
+    "عاهره", "عاهرات", "داعره", "فاجره",
+    "خولنه", "ياخول", "يا خول", "لبوه", "لبوات",
+    "ديوث", "مخنث", "خنيث", "خانثي", "خنثي", "لوطي",
+    "طحان", "طحون", "ميبون", "مابون", "عطاي", "ترمتك", "نحويك", "حويك",
+    "ابن القحبه", "ابن الكحبه", "ابن الشرموطه", "ابن المتناكه", "ابن الكلب", "ابن الوسخه", "ابن الحرام", "ابن الزنا", "ابن العرص", "ابن المره",
+    "خنزير", "خنازير", "زبيله", "يا حيوان", "يا سافل", "يا حقير",
+    "يلعنك", "يلعن شرفك", "يلعن دينك", "يلعن ابوك", "يلعن امك", "يلعن والديك", "ينعن دينك", "ينعن ابوك", "يلعن",
+    "يخرب بيت", "يخرب بيتكم", "تفهك", "امص زبي", "مص زبي", "كل زق", "اكل زق", "كل خرا", "اكل خرا",
+    "يبنط", "يبهن",
 ]
-# كلمات قصيرة: تُقارن ككلمة كاملة بس (عشان مفيش أخطاء زي "أكس بوكس")
-# ✍️ ضيف كلماتك هنا بين علامتي التنصيص مفصولة بفويلة — والبوت يمسكها تلقائيًا
-PROFANITY_AR_WORD = [ "خرا", "خراا", "خرااا", "طيز", "طيزك", "نني", "خانثي", "خنثي", "عاهرة", 
-    "كس", "زب", "زبك", "كسك", "نيك", "منيك", "عرص", "طز", "تف",
-    "كلب", "زبي", "كسم", "خره", "خرة", "اكسك", "فوك",
+# كلمات قصيرة: تُقارن ككلمة كاملة بس (عشان مفيش أخطاء زي "أكس بوكس" أو "حساب")
+PROFANITY_AR_WORD = [
+    "خرا", "خراا", "خرااا", "خره", "خرة", "خراء", "زق", "زقق",
+    "طيز", "طيزك", "طيزه", "ترمه", "نني",
+    "عاهرة", "قحبة", "كحبة", "لبوة", "شرموط", "خول", "عرص", "ديوث",
+    "كس", "كسك", "كسم", "كسه", "زب", "زبك", "زبي", "زبه", "عير", "عيري", "اير", "ايري",
+    "نيك", "نيج", "منيك", "ناك", "طز", "تف", "تفو", "وسخ", "سافل", "حقير",
+    "كلب", "حمار", "اكسك", "فوك", "كواد", "قواد", "زامل", "عطاي", "ميبون",
 ]
-# إنجليزي: حدود كلمة + السماح بدل الرموز (f*ck, f0ck, f u c k)
-PROFANITY_EN = ["fvck", 
-    "fuck", "fucking", "fucked", "fucker", "fuk", "shit", "shitty", "shithead",
-    "bitch", "bitches", "bastard", "cunt", "pussy", "dick", "cock",
-    "whore", "slut", "sluts", "slutty", "ass", "asshole", "arse", "arsehole",
+# شتائم عالمية بالحروف اللاتينية (إنجليزي + فرانكو آراب + فرنسي + إسباني + ألماني + تركي + روسي + إيطالي + برتغالي)
+PROFANITY_EN = [
+    # English
+    "fvck", "fuck", "fucking", "fucked", "fucker", "fuk", "fck", "motherfucker", "mofo",
+    "shit", "shitty", "shithead", "bullshit", "dipshit", "horseshit",
+    "bitch", "bitches", "bitching", "bastard", "cunt", "pussy", "dick", "dickhead", "cock", "cocksucker",
+    "whore", "slut", "sluts", "slutty", "ass", "asshole", "arse", "arsehole", "dumbass", "jackass",
     "nigger", "nigga", "faggot", "fag", "retard", "retarded",
-    "motherfucker", "wanker", "bollocks", "twat", "dipshit", "dumbass",
-    "jackass", "scumbag", "prick", "knobhead", "stfu",
-    # كتابة عربية بالإنجليزي
-    "ksmk", "ksemk", "5ara", "7mar", "7omar", "fok",
+    "wanker", "bollocks", "twat", "scumbag", "prick", "knobhead", "stfu", "kys",
+    "blowjob", "handjob", "cumshot", "porn", "pornhub", "hentai",
+    # Franco-Arab (مصري/خليجي/شامي/مغاربي بالحروف اللاتينية)
+    "ksmk", "ksemk", "kosom", "kosomak", "kosomk", "kosomkom", "kosomek",
+    "sharmota", "sharmouta", "sharmoota", "metnak", "mitnak", "manyak", "manyok", "manyouk",
+    "khawal", "5awal", "labwa", "ma3ras", "m3rs", "3ars", "ars",
+    "zebi", "zbi", "zebak", "teez", "tizak", "tizek",
+    "kahba", "qahba", "9ahba", "zamel", "3atay", "atay", "nikmok", "nikomek", "nayek", "ta7an",
+    "5ara", "khara", "7mar", "7omar", "ibnkalb", "fok",
+    # French (فرنسي)
+    "putain", "merde", "salope", "connard", "connasse", "encule", "enculer", "batard",
+    "pute", "bordel", "nique", "ntm", "fdp", "filsdepute", "couille", "tapette",
+    # Spanish (إسباني)
+    "puta", "puto", "putamadre", "cabron", "pendejo", "pendeja", "gilipollas", "maricon",
+    "mierda", "chinga", "chingar", "chingada", "verga", "culero", "hijodeputa", "joder", "pelotudo", "boludo",
+    # German (ألماني)
+    "scheisse", "arschloch", "hurensohn", "fotze", "wichser", "schlampe", "missgeburt", "vollidiot", "verpiss",
+    # Turkish (تركي)
+    "amk", "orospu", "siktir", "sikim", "sikeyim", "gotveren", "yarrak", "pezevenk", "kahpe", "ananisikeyim",
+    # Russian Latin (روسي لاتيني)
+    "blyat", "blyad", "suka", "cyka", "pizdec", "pizda", "nahui", "nahuy", "ebat", "yebat", "mudak", "pidor", "pidoras",
+    # Italian & Portuguese (إيطالي وبرتغالي)
+    "vaffanculo", "stronzo", "troia", "cazzo", "minchia", "coglione",
+    "porra", "caralho", "buceta", "filhodaputa", "viado", "arrombado",
+]
+# شتائم بالكتابة السيريلية (روسي/أوكراني)
+PROFANITY_CYRILLIC = [
+    "блять", "блядь", "сука", "пиздец", "пизда", "нахуй", "хуй", "ебать", "ебан", "пидор", "мудак", "шлюха", "гандон",
 ]
 
 # ══════════════════════ روابط احتيال/دعوات ══════════════════════
