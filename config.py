@@ -213,14 +213,24 @@ def bidi_fix_embed(embed):
     return embed
 
 
-def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
-    """شريط توضيحي Markdown بسيط بدل كتل ANSI التي تربك RTL على الهاتف.
+def bilingual_text(arabic: str, english: str) -> str:
+    """يعرض كل لغة في قسم مستقل وواضح، مع إبراز هادئ للنص الإنجليزي."""
+    sections = []
+    ar = (arabic or "").strip()
+    en = (english or "").strip()
+    if ar:
+        sections.append(f"### 🇪🇬 العربية\n{ar}")
+    if en:
+        quoted_en = "\n".join(f"> {line}" if line.strip() else ">" for line in en.splitlines())
+        sections.append(f"### 🇬🇧 ENGLISH\n{quoted_en}")
+    return "\n\n".join(sections)
 
-    نحافظ على اسم الدالة للتوافق مع كل الشروحات الحالية، لكن نعرض العنوان
-    والنقاط كنص عادي قابل للقراءة والنسخ، ثم نثبّت اتجاه كل سطر."""
-    del color  # اللون لم يعد يُستخدم؛ قابلية القراءة أهم من ANSI في واجهة الهاتف.
-    out = [f"**✦ {bidi_fix(title)}**"]
-    out.extend(f"> • {bidi_fix(line)}" for line in lines)
+
+def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
+    """بطاقة Markdown خفيفة ذات عنوان وفاصل ونقاط متسقة على الهاتف."""
+    del color  # لون البطاقة يضبطه لون الإيمبد؛ نحافظ على تباين النص وقابليته للنسخ.
+    out = [f"> **✦ {bidi_fix(title)}**", "> ───────────────────────"]
+    out.extend(f"> ◈ {bidi_fix(line)}" for line in lines if line and line.strip())
     return "\n".join(out)
 
 
@@ -1210,31 +1220,29 @@ DM_TRAP_TEXT = (
     "A 7-day timeout was applied automatically. If you opened the channel by mistake, leave it and use General Chat."
 )
 
-VERIFY_SUCCESS = (
-    "### ✅ تم التحقق بنجاح\n"
+VERIFY_SUCCESS = bilingual_text(
+    "✅ تم التحقق بنجاح\n"
     "أهلًا بك في بيت الإخوة!\n"
-    "• رتبة البداية أُضيفت تلقائيًا.\n"
-    "• اختار دولتك وإشعاراتك من قناة الرتب.\n"
-    "• ابدأ التعارف في الشات العام.\n\n"
-    "### English\n"
-    "Verification complete. Your starter role was added automatically. Choose your country and alerts in Roles, then say hello in General Chat."
+    "• أُضيفت رتبة البداية تلقائيًا.\n"
+    "• اختر دولتك وتنبيهاتك من قناة الرتب.\n"
+    "• ابدأ التعارف في الشات العام.",
+    "Verification is complete. Your starter role was added automatically. Choose your country and alerts in Roles, then say hello in General Chat.",
 )
 
 
 def trap_warning_embed():
-    """تحذير المصيدة الأمنية بنص قصير واضح بالعربية والإنجليزية."""
+    """تحذير المصيدة الأمنية بنص موجز ومنفصل الاتجاه لكل لغة."""
     import discord
     e = discord.Embed(
         title="🚨 تنبيه أمني: ممنوع الكتابة في هذه القناة",
-        description=(
-            "### مهم\n"
+        description=bilingual_text(
             "هذه القناة مخصّصة لاكتشاف الحسابات المخترقة. لا تكتب فيها.\n"
-            f"أي رسالة من عضو غير إداري تُحذف، ويُطبّق عليه كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.\n"
-            "إذا فتحتها بالخطأ، غادرها واستخدم قناة الشات العام.\n\n"
-            "### English\n"
+            f"• تُحذف رسائل غير الإداريين، ويُطبّق كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.\n"
+            "• إذا فتحتها بالخطأ، غادرها واستخدم قناة الشات العام.",
             "This channel detects compromised accounts. Do not post here.\n"
-            f"Messages from non-staff members are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
-            "If you opened it by mistake, leave and use General Chat."),
+            f"• Messages from non-staff members are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
+            "• If you opened it by mistake, leave and use General Chat.",
+        ),
         color=0xE74C3C)
     e.set_footer(text="هذه القناة مخصّصة للتنبيه الأمني.")
     return e
@@ -1246,15 +1254,16 @@ def gate_embed():
     import discord
     e = discord.Embed(
         title="🚪 تفعيل العضوية",
-        description=(
-            "### خطوات التفعيل\n"
+        description=bilingual_text(
+            "**خطوات التفعيل**\n"
             "1. اضغط زر **تفعيل عضويتي**.\n"
-            "2. اكتب رمز التحقق المكوّن من 4 أرقام.\n"
-            "3. بعد نجاح التحقق، ستظهر لك قنوات السيرفر.\n\n"
-            "### English\n"
+            "2. أدخل رمز التحقق المكوّن من 4 أرقام.\n"
+            "3. ستظهر قنوات السيرفر بعد نجاح التحقق.",
+            "**Verify in three steps**\n"
             "1. Press **Verify**.\n"
             "2. Enter the 4-digit verification code.\n"
-            "3. The server channels will unlock after verification."),
+            "3. Server channels unlock after verification.",
+        ),
         color=0x2ECC71)
     e.set_footer(text="تنبيه: الروابط الاحتيالية ودعوات السيرفرات الأخرى تُحذف تلقائيًا.")
     return e
@@ -1267,11 +1276,9 @@ def rules_embed():
         title="📜 قوانين السيرفر",
         color=0xF1C40F)
     e.set_author(name=SERVER_NAME_PLAIN)
-    e.description = (
-        "### أهلًا بك في بيت الإخوة\n"
-        "اقرأ القوانين قبل المشاركة. نحافظ معًا على سيرفر آمن ومحترم.\n\n"
-        "### English\n"
-        "Please read these rules before participating. Help keep the server safe and respectful."
+    e.description = bilingual_text(
+        "**أهلًا بك في بيت الإخوة**\nاقرأ القوانين قبل المشاركة. نحافظ معًا على سيرفر آمن ومحترم.",
+        "Please read these rules before participating. Help keep the server safe and respectful.",
     )
     e.add_field(
         name="1️⃣ الاحترام المتبادل",
@@ -1279,7 +1286,7 @@ def rules_embed():
             "• يُمنع السبّ أو التنمّر أو الإساءة بسبب الدين أو الجنسية أو الشكل أو الصوت أو اللون.\n"
             "• الاختلاف مسموح؛ الإهانة غير مقبولة.\n"
             "• تتدرج العقوبة حسب الحالة من تنبيه إلى كتم، وقد تصل إلى الحظر.\n\n"
-            "**English:** No hate, bullying, or personal attacks. Disagree respectfully. Penalties may escalate from a warning to a mute or ban."
+            "**🇬🇧 English**\n> No hate, bullying, or personal attacks. Disagree respectfully. Penalties may escalate from a warning to a mute or ban."
         ),
         inline=False)
     e.add_field(
@@ -1287,7 +1294,7 @@ def rules_embed():
         value=(
             "• يحذف الفلتر الألفاظ المسيئة تلقائيًا. وقد يتبع ذلك تحذير أو إخراج من القناة الصوتية وكتم متصاعد.\n"
             f"• عند تكرار المخالفة، قد تُسحب رتبة التفعيل ابتداءً من المخالفة رقم {PROFANITY_STRIP_VERIFIED_STRIKE}.\n\n"
-            "**English:** Offensive language is removed automatically. Repeated violations may lead to a warning, voice-channel removal, escalating timeouts, or loss of the Verified role."
+            "**🇬🇧 English**\n> Offensive language is removed automatically. Repeated violations may lead to a warning, voice-channel removal, escalating timeouts, or loss of the Verified role."
         ),
         inline=False)
     e.add_field(
@@ -1296,7 +1303,7 @@ def rules_embed():
             "• يُمنع تكرار الرسائل أو نشر الإعلانات والدعوات دون إذن الإدارة.\n"
             "• تُحذف الروابط الاحتيالية ودعوات السيرفرات الأخرى، وقد تؤدي إلى الحظر.\n"
             "• قنوات الصور واللقطات مخصّصة للصور والفيديو فقط.\n\n"
-            "**English:** No spam, unauthorized ads, or server invites. Scam links may result in a ban. Media channels are for images and videos only."
+            "**🇬🇧 English**\n> No spam, unauthorized ads, or server invites. Scam links may result in a ban. Media channels are for images and videos only."
         ),
         inline=False)
     e.add_field(
@@ -1305,7 +1312,7 @@ def rules_embed():
             f"• نشر الخدمات متاح للأعضاء من المستوى {SHOP_MIN_LEVEL} فأعلى، وبحد أقصى {MAX_SERVICES_PER_SELLER} خدمات لكل بائع.\n"
             "• استخدم تذكرة الصفقة لإتمام البيع أو الشراء بإشراف الإدارة.\n"
             "• الاحتيال يؤدي إلى حظر دائم. إساءة استخدام التذاكر قد تؤدي إلى كتم مؤقت.\n\n"
-            f"**English:** Members at level {SHOP_MIN_LEVEL}+ may list up to {MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
+            f"**🇬🇧 English**\n> Members at level {SHOP_MIN_LEVEL}+ may list up to {MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
         ),
         inline=False)
     e.add_field(
@@ -1314,7 +1321,7 @@ def rules_embed():
             "• استخدم قنوات الألعاب لإنشاء روم صوتي أو للانضمام إلى روم مناسب.\n"
             "• يُمنع إزعاج الأعضاء أو تعطيل الرومات الصوتية.\n"
             "• قدّم أفكارك في قناة الاقتراحات؛ ستظهر للأعضاء للتصويت عليها.\n\n"
-            "**English:** Use the gaming channels to create or join a voice room. Do not disrupt voice chats. Suggestions are posted for community voting."
+            "**🇬🇧 English**\n> Use the gaming channels to create or join a voice room. Do not disrupt voice chats. Suggestions are posted for community voting."
         ),
         inline=False)
     e.add_field(
@@ -1324,7 +1331,7 @@ def rules_embed():
             "• الترقيات التلقائية: متفاعل عند المستوى 5، محترف عند 10، أخ عند 18، وأسطورة عند 30.\n"
             "• التقديم على رتب صانع المحتوى والرتب الخاصة يكون عبر التذاكر، بعد مراجعة الإدارة.\n"
             "• رتب الإدارة يمنحها المؤسس حسب المسؤولية، ولا تُمنح بطلب مباشر.\n\n"
-            "**English:** Activity unlocks ranks at levels 5, 10, 18, and 30. Special roles require a reviewed application. Staff roles are assigned by the founder."
+            "**🇬🇧 English**\n> Activity unlocks ranks at levels 5, 10, 18, and 30. Special roles require a reviewed application. Staff roles are assigned by the founder."
         ),
         inline=False)
     e.add_field(
@@ -1332,17 +1339,17 @@ def rules_embed():
         value=(
             "• إذا كنت تعترض على عقوبة، افتح تذكرة استئناف من قناة الدعم والتذاكر.\n"
             "• تُراجع الإدارة الاعتراض، ثم يكون قرارها نهائيًا. التزم بالاحترام أثناء الحوار.\n\n"
-            "**English:** Appeal a punishment through a support ticket. Staff review the appeal and make the final decision."
+            "**🇬🇧 English**\n> Appeal a punishment through a support ticket. Staff review the appeal and make the final decision."
         ),
         inline=False)
     e.set_footer(text="شكرًا لمساعدتنا في الحفاظ على مجتمع آمن.")
     return e
 
 def welcome_text(member_mention):
-    return (
+    return bilingual_text(
         f"🎉 أهلًا {member_mention} في بيت الإخوة!\n"
-        "ابدأ من قناة التفعيل، ثم اختر دولتك من قناة الرتب.\n\n"
-        f"**English:** Welcome to Clan of Brothers! Start in Verification, then choose your country in Roles."
+        "ابدأ من قناة التفعيل، ثم اختر دولتك من قناة الرتب.",
+        "🎉 Welcome to Clan of Brothers! Start in Verification, then choose your country in Roles.",
     )
 
 def verify_success_embed():

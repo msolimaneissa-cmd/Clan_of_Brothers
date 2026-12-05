@@ -71,6 +71,29 @@ class BidiFormattingTests(unittest.TestCase):
         self.assertNotIn("\u202e", fixed)
         self.assertEqual(C.bidi_fix(fixed), fixed)
 
+    def test_bilingual_copy_uses_separate_language_sections_and_a_light_card(self):
+        copy = C.bilingual_text("نص عربي", "English text")
+        self.assertIn("### 🇪🇬 العربية", copy)
+        self.assertIn("### 🇬🇧 ENGLISH", copy)
+        self.assertIn("> English text", copy)
+
+        card = C.ansi_box("دليل سريع", ["خطوة أولى", "", "خطوة ثانية"])
+        self.assertIn("> **✦", card)
+        self.assertIn("> ◈", card)
+        self.assertNotIn("\n> ◈ \n", card)
+
+    def test_static_panels_have_consistent_arabic_and_english_hierarchy(self):
+        embeds = [
+            C.gate_embed(), C.rules_embed(), C.trap_warning_embed(),
+            bot.ticket_panel_embed(), bot.shop_panel_embed(), bot.game_hub_panel_embed(),
+            bot._commands_guide_embed(), bot._staff_ops_guide_embed(),
+            bot._levelup_guide_embed(), bot.invite_hub_panel_embed(),
+        ]
+        for embed in embeds:
+            self.assertIn("🇪🇬 العربية", embed.description)
+            self.assertIn("🇬🇧 ENGLISH", embed.description)
+            self.assertLessEqual(len(embed.description), 4096)
+
     def test_modal_labels_and_title_are_formatted_within_discord_limits(self):
         modal = _SampleModal()
         with warnings.catch_warnings():
@@ -131,16 +154,156 @@ class PanelComponentComparisonTests(unittest.TestCase):
         self.assertNotEqual(before, after)
 
 
+class UpsertPanelCleanupTests(unittest.TestCase):
+    BOT_ID = 70000001
+
+    def setUp(self):
+        self.guild_id = 90000101
+        self.channel_id = 90000102
+        bot._db.execute("DELETE FROM guild_cfg WHERE guild_id=?", (self.guild_id,))
+        bot._db.commit()
+        self.original_bot = bot.bot
+        bot.bot = SimpleNamespace(user=SimpleNamespace(id=self.BOT_ID))
+
+    def tearDown(self):
+        bot.bot = self.original_bot
+        bot._db.execute("DELETE FROM guild_cfg WHERE guild_id=?", (self.guild_id,))
+        bot._db.commit()
+
+    def _view(self):
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(
+            label="Open panel", style=discord.ButtonStyle.primary, custom_id="dedupe_panel_button"))
+        return view
+
+    def _message_components(self, view):
+        return [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
+
+    def test_unchanged_panel_run_still_removes_old_bot_copy_but_not_member_message(self):
+        view = self._view()
+        embed = discord.Embed(title="Current panel")
+        canonical = _FakeMessage(
+            101, embed, author_id=self.BOT_ID,
+            components=self._message_components(view),
+        )
+        duplicate = _FakeMessage(
+            99, discord.Embed(title="Legacy title"), author_id=self.BOT_ID,
+            components=self._message_components(view),
+        )
+        member_copy = _FakeMessage(
+            98, discord.Embed(title="Legacy title"), author_id=12345,
+            components=self._message_components(view),
+        )
+        channel = _FakePanelChannel(self.channel_id, [canonical, duplicate, member_copy])
+        guild = SimpleNamespace(id=self.guild_id)
+        sender = asyncio.run(bot._panel_sender(channel, embed, view))
+        bot.save_cfg(self.guild_id, {"panels": {"sample": {
+            "ch": channel.id,
+            "msg": canonical.id,
+            "hash": sender._meta["fingerprint"],
+            "img_sha": sender._meta["img_sha"],
+        }}})
+
+        cleaned = asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
+
+        self.assertEqual(cleaned, 1)
+        self.assertFalse(sender._last_changed)
+        self.assertEqual(channel.sends, [])
+        self.assertFalse(canonical.deleted)
+        self.assertTrue(duplicate.deleted)
+        self.assertFalse(member_copy.deleted)
+        self.assertEqual(set(channel.messages), {canonical.id, member_copy.id})
+
+    def test_failed_edit_posts_replacement_then_deletes_tracked_old_copy(self):
+        old_message = _FakeMessage(
+            101, discord.Embed(title="Pre-redesign title"),
+            author_id=self.BOT_ID, fail_edit=True,
+        )
+        channel = _FakePanelChannel(self.channel_id, [old_message])
+        guild = SimpleNamespace(id=self.guild_id)
+        view = self._view()
+        sender = asyncio.run(bot._panel_sender(
+            channel, discord.Embed(title="Refreshed panel"), view))
+        bot.save_cfg(self.guild_id, {"panels": {"sample": {
+            "ch": channel.id,
+            "msg": old_message.id,
+            "hash": "stale-fingerprint",
+            "img_sha": "",
+        }}})
+
+        cleaned = asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
+
+        self.assertEqual(cleaned, 1)
+        self.assertTrue(sender._last_changed)
+        self.assertTrue(old_message.deleted)
+        self.assertEqual(len(channel.sends), 1)
+        saved = bot.get_cfg(self.guild_id)["panels"]["sample"]
+        self.assertNotEqual(saved["msg"], old_message.id)
+        self.assertEqual(set(channel.messages), {saved["msg"]})
+
+    def test_roles_sync_cleans_duplicates_even_when_all_three_hashes_match(self):
+        guild = SimpleNamespace(id=self.guild_id, text_channels=[])
+        embeds = bot.roles_panel_embeds()
+        for embed in embeds:
+            C.bidi_fix_embed(embed)
+        views = [bot.NationPanelView(guild), bot.GamesPanelView(guild), bot.StreamerPanelView(guild)]
+        for view in views:
+            bot._format_outgoing_view(view)
+        roles_path = bot.asset_path("roles")
+        image_sha = bot._asset_file_sha1(roles_path)
+        if roles_path:
+            embeds[0].set_image(url="attachment://roles.gif")
+        fingerprints = [
+            bot._panel_fingerprint(None, embed, view, image_sha if index == 0 else "")
+            for index, (embed, view) in enumerate(zip(embeds, views, strict=False))
+        ]
+
+        messages = []
+        tracked_ids = []
+        for index, (embed, view) in enumerate(zip(embeds, views, strict=False)):
+            tracked_id = 200 + index
+            tracked_ids.append(tracked_id)
+            children = [_as_message_component(item) for item in view.children]
+            components = [SimpleNamespace(children=children)] if children else []
+            messages.append(_FakeMessage(
+                tracked_id, embed, author_id=self.BOT_ID, components=components))
+            duplicate_children = [_as_message_component(item) for item in view.children]
+            messages.append(_FakeMessage(
+                100 + index, discord.Embed(title=f"Old roles panel {index}"),
+                author_id=self.BOT_ID,
+                components=[SimpleNamespace(children=duplicate_children)] if duplicate_children else [],
+            ))
+
+        channel = _FakePanelChannel(self.channel_id, messages)
+        channel.name = C.CH_ROLES
+        guild.text_channels = [channel]
+        bot.save_cfg(self.guild_id, {"panels": {"roles_multi": tracked_ids,
+                                                   "roles_multi_hashes": fingerprints,
+                                                   "roles_img_sha": image_sha}})
+
+        changed, cleaned, errors = asyncio.run(bot._sync_roles_panels(guild))
+
+        self.assertEqual((changed, cleaned, errors), (0, 3, []))
+        self.assertEqual(set(channel.messages), set(tracked_ids))
+
+
 class _FakeMessage:
-    def __init__(self, message_id, embed):
+    def __init__(self, message_id, embed, *, author_id=0, components=None, channel=None, fail_edit=False):
         self.id = message_id
         self.content = ""
-        self.embeds = [embed]
-        self.components = []
+        self.embeds = [embed] if embed is not None else []
+        self.components = components or []
+        self.attachments = []
+        self.author = SimpleNamespace(id=author_id)
         self.edits = []
+        self.channel = channel
+        self.fail_edit = fail_edit
+        self.deleted = False
 
     async def edit(self, *, embed=None, view=None, **kwargs):
         self.edits.append({"embed": embed, "view": view, **kwargs})
+        if self.fail_edit:
+            raise RuntimeError("simulated edit failure")
         if embed is not None:
             self.embeds = [embed]
         if view is not None:
@@ -149,22 +312,70 @@ class _FakeMessage:
             self.components = [SimpleNamespace(children=children)] if children else []
         return self
 
+    async def delete(self, **kwargs):
+        self.deleted = True
+        if self.channel is not None:
+            self.channel.messages.pop(self.id, None)
+
 
 class _FakeChannel:
     def __init__(self, channel_id, message):
         self.id = channel_id
         self.name = C.CH_CHAT
         self.message = message
+        self.messages = {message.id: message}
+        message.channel = self
         self.sends = []
 
     async def fetch_message(self, message_id):
-        if message_id != self.message.id:
-            raise AssertionError("unexpected sticky message id")
-        return self.message
+        message = self.messages.get(message_id)
+        if message is None:
+            raise AssertionError("unexpected or deleted message id")
+        return message
+
+    async def history(self, limit=100):
+        for message in sorted(self.messages.values(), key=lambda item: item.id, reverse=True)[:limit]:
+            yield message
 
     async def send(self, **kwargs):
         self.sends.append(kwargs)
         raise AssertionError("a full repair must not repost a tracked sticky")
+
+
+class _FakePanelChannel:
+    def __init__(self, channel_id, messages=()):
+        self.id = channel_id
+        self.name = C.CH_CHAT
+        self.messages = {message.id: message for message in messages}
+        self.sends = []
+        for message in self.messages.values():
+            message.channel = self
+
+    async def fetch_message(self, message_id):
+        message = self.messages.get(message_id)
+        if message is None:
+            raise AssertionError("tracked panel message not found")
+        return message
+
+    async def history(self, limit=100):
+        for message in sorted(self.messages.values(), key=lambda item: item.id, reverse=True)[:limit]:
+            yield message
+
+    async def send(self, **kwargs):
+        self.sends.append(kwargs)
+        message_id = max(self.messages, default=100) + 1
+        view = kwargs.get("view")
+        children = [_as_message_component(item) for item in getattr(view, "children", ())]
+        components = [SimpleNamespace(children=children)] if children else []
+        message = _FakeMessage(
+            message_id,
+            kwargs.get("embed"),
+            author_id=70000001,
+            components=components,
+            channel=self,
+        )
+        self.messages[message.id] = message
+        return message
 
 
 class FullRepairStickySafetyTests(unittest.TestCase):
@@ -219,6 +430,62 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertEqual(channel.sends, [])
         finally:
             F.deploy_all_sticky_guides = old_deploy
+            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F._db.commit()
+            F._STICKY_MSG_IDS.pop(channel_id, None)
+
+    def test_sticky_refresh_keeps_one_bot_copy_and_never_reposts(self):
+        guild_id = 90000011
+        channel_id = 90000012
+        message_id = 90000013
+        bot_id = 70000002
+        old_feature_bot = F._bot
+        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+
+        def _sticky_components():
+            view = F.StickyGuideView("chat")
+            return [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
+
+        canonical = _FakeMessage(
+            message_id, discord.Embed(description="Old sticky copy"),
+            author_id=bot_id, components=_sticky_components(),
+        )
+        duplicate = _FakeMessage(
+            message_id - 1, discord.Embed(description="Older sticky copy"),
+            author_id=bot_id, components=_sticky_components(),
+        )
+        member_message = _FakeMessage(
+            message_id - 2, discord.Embed(description="Member message"),
+            author_id=12345, components=_sticky_components(),
+        )
+        channel = _FakeChannel(channel_id, canonical)
+        channel.messages[duplicate.id] = duplicate
+        channel.messages[member_message.id] = member_message
+        duplicate.channel = channel
+        member_message.channel = channel
+        guild = SimpleNamespace(id=guild_id, text_channels=[channel])
+        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F._db.execute(
+            "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?)",
+            (channel_id, guild_id, "chat", message_id),
+        )
+        F._db.commit()
+        F._STICKY_MSG_IDS.pop(channel_id, None)
+
+        try:
+            changed, unchanged, errors = asyncio.run(F.refresh_sticky_guides_diff(guild))
+            self.assertEqual((changed, unchanged, errors), (1, 0, []))
+            self.assertFalse(canonical.deleted)
+            self.assertTrue(duplicate.deleted)
+            self.assertFalse(member_message.deleted)
+            self.assertEqual(set(channel.messages), {canonical.id, member_message.id})
+            self.assertEqual(channel.sends, [])
+
+            changed, unchanged, errors = asyncio.run(F.refresh_sticky_guides_diff(guild))
+            self.assertEqual((changed, unchanged, errors), (0, 1, []))
+            self.assertEqual(len(canonical.edits), 1)
+        finally:
+            F._bot = old_feature_bot
             F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
             F._db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)

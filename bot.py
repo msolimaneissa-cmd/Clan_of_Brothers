@@ -15,6 +15,7 @@ import functools
 import hashlib
 import io
 import json
+import logging
 import ssl
 import subprocess
 import sys
@@ -34,6 +35,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+
+log = logging.getLogger(__name__)
 
 
 def _bootstrap_features_module():
@@ -591,35 +594,32 @@ def roles_panel_embeds():
     rank_details = _progression_thresholds_text()
     e1 = discord.Embed(
         title="🌍 الدول والجنسيات",
-        description=(
-            "### اختر دولتك\n"
+        description=C.bilingual_text(
+            "**اختر دولتك**\n"
             "• اختر دولة عربية من القائمة الأولى.\n"
-            "• اختر دولة أخرى من القائمة الثانية، أو حدّد دوليًا إذا لم تجدها.\n\n"
-            "### English\n"
-            "Choose an Arab country from the first menu. Use the second menu for other countries, or select International if yours is not listed."
+            "• اختر دولة أخرى من القائمة الثانية، أو حدّد «دولي» إذا لم تجدها.",
+            "Choose an Arab country from the first menu. Use the second menu for other countries, or select International if yours is not listed.",
         ),
         color=0x3498DB)
     e2 = discord.Embed(
         title="🎮 الرتب والتقديمات",
-        description=(
-            "### الترقي التلقائي\n"
+        description=C.bilingual_text(
+            "**الترقي التلقائي**\n"
             "• تبدأ بعد التحقق برتبة اللاعب.\n"
             f"{rank_details}\n\n"
-            "### التقديم على الرتب الخاصة\n"
-            "• استخدم أزرار التقديم أسفل اللوحة لصانع المحتوى أو الرتبة الخاصة.\n"
-            "• تراجع الإدارة الطلبات يدويًا. رتب الإدارة يمنحها المؤسس فقط.\n\n"
-            "### English\n"
-            "Ranks progress automatically with activity. Special roles require an application and staff review. The founder assigns staff roles."
+            "**التقديم على الرتب الخاصة**\n"
+            "• استخدم أزرار التقديم لصانع المحتوى أو الرتبة الخاصة.\n"
+            "• تراجع الإدارة الطلبات يدويًا؛ رتب الإدارة يمنحها المؤسس فقط.",
+            "Activity unlocks ranks automatically. Special roles require an application and staff review. The founder assigns staff roles.",
         ),
         color=0x5865F2)
     e3 = discord.Embed(
         title="📺 المتابعة والتنبيهات",
-        description=(
-            "### خصّص التنبيهات\n"
+        description=C.bilingual_text(
+            "**خصّص التنبيهات**\n"
             "• تابع صانع المحتوى المفضّل لتصلك إشعارات البث.\n"
-            "• استخدم الأزرار أسفل اللوحة لتشغيل تنبيهات الأخبار أو التنبيهات العامة، واضغط مرة أخرى لإيقافها.\n\n"
-            "### English\n"
-            "Follow a creator for live alerts. Use the buttons below to subscribe to news or general alerts; press again to unsubscribe."
+            "• استخدم الأزرار لتشغيل تنبيهات الأخبار أو العامة، واضغط مرة أخرى لإيقافها.",
+            "Follow a creator for live alerts. Use the buttons to subscribe to news or general alerts; press again to unsubscribe.",
         ),
         color=0xE74C3C)
     return [e1, e2, e3]
@@ -628,15 +628,13 @@ def roles_panel_embeds():
 def ticket_panel_embed():
     return discord.Embed(
         title="🎫 الدعم والتذاكر",
-        description=(
-            "### اختر نوع التذكرة\n"
+        description=C.bilingual_text(
+            "**اختر نوع التذكرة**\n"
             "• **دعم فني:** مشكلة أو استفسار.\n"
-            "• **تقديم صانع محتوى:** أرسل قنواتك لمراجعة الإدارة.\n"
-            "• **تقديم رتبة خاصة:** طلب يخضع للمراجعة اليدوية.\n"
-            "• **صفقة:** وثّق عملية بيع أو شراء بإشراف الإدارة.\n"
-            "• **استئناف:** اطلب مراجعة عقوبة.\n\n"
-            "### English\n"
-            "Open a support, creator or special-role application, deal, or punishment appeal ticket. Staff review applications and deal tickets."
+            "• **صانع محتوى / رتبة خاصة:** تقديم للمراجعة.\n"
+            "• **صفقة:** وثّق البيع أو الشراء بإشراف الإدارة.\n"
+            "• **استئناف:** اطلب مراجعة عقوبة.",
+            "Open a support request, creator or special-role application, deal, or punishment appeal. Staff review applications and deal tickets.",
         ),
         color=0xE74C3C)
 
@@ -644,13 +642,12 @@ def ticket_panel_embed():
 def shop_panel_embed():
     return discord.Embed(
         title="🛒 سوق الخدمات",
-        description=(
-            "### البيع والشراء بأمان\n"
-            f"• يحق للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
-            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم الصفقة بإشراف الإدارة ويُحفظ سجلها.\n"
-            "• الاحتيال يؤدي إلى حظر دائم.\n\n"
-            "### English\n"
-            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
+        description=C.bilingual_text(
+            "**البيع والشراء بأمان**\n"
+            f"• للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
+            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم بإشراف الإدارة ويُحفظ سجلها.\n"
+            "• الاحتيال يؤدي إلى حظر دائم.",
+            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban.",
         ),
         color=0x2ECC71)
 
@@ -3978,42 +3975,91 @@ async def _purge_stale_bot_panels(
     keep_ids: set[int] | None = None,
     match_titles: tuple[str, ...] | list[str] | None = None,
     match_filenames: tuple[str, ...] | list[str] | None = None,
-    limit: int = 40,
+    match_component_ids: tuple[str, ...] | list[str] | None = None,
+    limit: int = 100,
 ) -> int:
-    """يحذف فقط رسائل البوت القديمة المكررة لنفس اللوحة أو نفس الـ GIF (لا يلمس رسائل الأعضاء أبدًا)."""
-    if channel is None or bot.user is None:
+    """يحذف النسخ القديمة التابعة للبوت فقط، حتى لو تغيّر عنوان اللوحة أو نصها."""
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if channel is None or own_id is None:
         return 0
+
+    def _normalise_title(value: str) -> str:
+        text = C._BIDI_CLEAN_RX.sub("", str(value or ""))
+        return re.sub(r"\s+", " ", text).strip().casefold()
+
     keep = set(keep_ids or ())
-    titles_norm = [t.strip().lower()[:40] for t in (match_titles or ()) if t and t.strip()]
-    files_norm = {f.strip().lower() for f in (match_filenames or ()) if f and f.strip()}
-    if not titles_norm and not files_norm:
+    titles_norm = [
+        _normalise_title(title) for title in (match_titles or ())
+        if title and _normalise_title(title)
+    ]
+    files_norm = {str(name).strip().casefold() for name in (match_filenames or ()) if name and str(name).strip()}
+    component_ids = {str(custom_id) for custom_id in (match_component_ids or ()) if custom_id}
+    if not titles_norm and not files_norm and not component_ids:
         return 0
+
     removed = 0
+    inspected_ids: set[int] = set()
+
+    async def _inspect(message):
+        nonlocal removed
+        message_id = getattr(message, "id", None)
+        if message_id is not None:
+            if message_id in inspected_ids:
+                return
+            inspected_ids.add(message_id)
+        author_id = getattr(getattr(message, "author", None), "id", None)
+        if message_id in keep or author_id != own_id:
+            return
+
+        filename_match = any(
+            str(getattr(attachment, "filename", "")).strip().casefold() in files_norm
+            for attachment in getattr(message, "attachments", ())
+        )
+        actual_component_ids = {
+            str(getattr(component, "custom_id", ""))
+            for row in (getattr(message, "components", ()) or ())
+            for component in (getattr(row, "children", ()) or ())
+            if getattr(component, "custom_id", None)
+        }
+        component_match = bool(component_ids & actual_component_ids)
+        title_match = False
+        if titles_norm:
+            for embed in getattr(message, "embeds", ()):
+                actual_title = _normalise_title(getattr(embed, "title", ""))
+                if any(
+                    actual_title == wanted
+                    or (len(wanted) >= 16 and (wanted in actual_title or actual_title in wanted))
+                    for wanted in titles_norm
+                ):
+                    title_match = True
+                    break
+
+        if not (filename_match or component_match or title_match):
+            return
+        try:
+            await message.delete()
+            removed += 1
+        except (discord.Forbidden, discord.HTTPException) as ex:
+            log.debug("تعذر حذف لوحة مكررة %s في %s: %s", message_id or "?", channel.id, ex)
+
     try:
-        async for hm in channel.history(limit=limit):
-            if hm.id in keep or hm.author.id != bot.user.id:
-                continue
-            matched = False
-            if files_norm and hm.attachments:
-                for att in hm.attachments:
-                    if (att.filename or "").lower() in files_norm:
-                        matched = True
-                        break
-            if not matched and titles_norm and hm.embeds:
-                for emb in hm.embeds:
-                    et = (emb.title or "").strip().lower()
-                    ed = (emb.description or "").strip().lower()
-                    if any((et and (t in et or et[:24] in t)) or (ed and t in ed[:180]) for t in titles_norm):
-                        matched = True
-                        break
-            if matched:
-                try:
-                    await hm.delete()
-                    removed += 1
-                except Exception:
-                    pass
-    except Exception:
-        pass
+        async for message in channel.history(limit=max(1, min(int(limit), 100))):
+            await _inspect(message)
+    except (discord.Forbidden, discord.HTTPException) as ex:
+        log.warning("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
+    except Exception as ex:
+        log.debug("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
+
+    # قد تبقى نسخة قديمة مثبتة خارج آخر 100 رسالة؛ افحص المثبّتات أيضًا.
+    pins = getattr(channel, "pins", None)
+    if pins is not None:
+        try:
+            for message in await pins():
+                await _inspect(message)
+        except (discord.Forbidden, discord.HTTPException) as ex:
+            log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
+        except Exception as ex:
+            log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
     return removed
 
 
@@ -4022,6 +4068,15 @@ _ASSET_SHA_CACHE: dict[str, tuple[float, str]] = {}
 
 def _component_value(value):
     return getattr(value, "value", value)
+
+
+def _panel_view_custom_ids(view: discord.ui.View | None) -> list[str]:
+    """المعرّفات الثابتة للأزرار والقوائم؛ تصلح لتعقّب نسخة اللوحة بعد تغيّر نصها."""
+    return [
+        str(custom_id)
+        for child in (getattr(view, "children", ()) or ())
+        if (custom_id := getattr(child, "custom_id", None))
+    ]
 
 
 def _panel_component_signature(component) -> dict:
@@ -4165,11 +4220,9 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
 async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
                        *, skip_if_unchanged: bool = True) -> int:
     """
-    تحديث ذكي وتفاضلي بدون أي تكرار وبدون لمس الرسائل الثابتة:
-    - لو اللوحة موجودة ومحتواها وبصمتها (Content Hash) لم تتغيّر → لا يعدّل الرسالة أبدًا ولا يغيّر توقيتها!
-    - لو اللوحة تغيّر محتواها فعلاً → يعدّلها في مكانها (وبدون إعادة رفع الـ GIF إذا لم يتغيّر الملف).
-    - لو غير مسجلة في guild_cfg بيحذف النسخ القديمة المطابقة من البوت أولًا قبل إرسال الجديدة.
-    يرجع عدد الرسائل القديمة المكررة التي تم تنظيفها، ويضبط sender._last_changed (True/False).
+    يحدّث اللوحة في مكانها، ثم ينظّف نسخ البوت المكررة حتى في المسار غير المتغيّر.
+    لا تُحذف النسخة المعتمدة قبل نجاح نشر بديلها، ولا تُلمس رسائل الأعضاء.
+    يرجع عدد الرسائل المكررة التي حُذفت، ويضبط sender._last_changed (True/False).
     """
     sender._last_changed = False
     if channel is None:
@@ -4177,46 +4230,91 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
     meta = getattr(sender, "_meta", {}) or {}
     m_titles = list(meta.get("titles") or ()) + list(extra_titles or ())
     m_files = list(meta.get("files") or ()) + list(extra_files or ())
+    component_ids = list(meta.get("component_ids") or ())
     fp = meta.get("fingerprint", "")
     img_sha = meta.get("img_sha", "")
+
+    async def _clean_duplicates(keep_ids: set[int]) -> int:
+        return await _purge_stale_bot_panels(
+            channel,
+            keep_ids=keep_ids,
+            match_titles=m_titles,
+            match_filenames=m_files,
+            match_component_ids=component_ids,
+            limit=100,
+        )
 
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
     entry = panels.get(key)
+    tracked_msg = None
     if entry and isinstance(entry, dict) and entry.get("msg"):
         try:
-            msg = await channel.fetch_message(entry["msg"])
-            # 1) تطابق مباشر بالبصمة المحفوظة → صفر تعديل، صفر تغيير توقيت!
+            tracked_msg = await channel.fetch_message(entry["msg"])
+            # حتى عندما تكون البصمة مطابقة، نفحص ونحذف أي نسخ بوت قديمة؛ لا نعدّل اللوحة الأساسية.
             if skip_if_unchanged and fp and entry.get("hash") == fp:
-                return 0
-            # 2) لوحة قائمة من قبل نظام البصمات ومحتواها مطابق 100% → نحفظ البصمة بصمت بدون تعديل الرسالة!
+                return await _clean_duplicates({tracked_msg.id})
+
+            # ترقية اللوحات الأقدم بصمت إذا كان محتواها يطابق النسخة المطلوبة أصلًا.
             if skip_if_unchanged and fp and not entry.get("hash"):
                 if _message_matches_panel(
-                        msg, meta.get("content"), meta.get("embed"),
+                        tracked_msg, meta.get("content"), meta.get("embed"),
                         meta.get("image_name"), meta.get("view")):
-                    panels[key] = {"ch": channel.id, "msg": msg.id, "hash": fp, "img_sha": img_sha}
+                    panels[key] = {
+                        "ch": channel.id, "msg": tracked_msg.id,
+                        "hash": fp, "img_sha": img_sha,
+                    }
                     save_cfg(guild.id, cfg)
-                    return 0
-            # 3) المحتوى تغيّر فعلاً → نحدّث الرسالة (ومرر img_sha السابق لتجنّب إعادة رفع GIF غير متغيّر)
+                    return await _clean_duplicates({tracked_msg.id})
+
+            # تغيّر المحتوى: نحدّث الرسالة المعتمدة أولًا، ونترك نسخة احتياطية حتى ينجح التحديث.
             sender._prev_img_sha = entry.get("img_sha", "")
-            res = await sender(msg)
-            if res is not None:
+            replacement = await sender(tracked_msg)
+            if replacement is not None:
                 sender._last_changed = True
-                panels[key] = {"ch": channel.id, "msg": res.id, "hash": fp, "img_sha": img_sha}
+                panels[key] = {
+                    "ch": channel.id, "msg": replacement.id,
+                    "hash": fp, "img_sha": img_sha,
+                }
                 save_cfg(guild.id, cfg)
-                return await _purge_stale_bot_panels(
-                    channel, keep_ids={res.id}, match_titles=m_titles, match_filenames=m_files)
-        except Exception:
+                cleaned = 0
+                if replacement.id != tracked_msg.id:
+                    try:
+                        own_id = getattr(getattr(bot, "user", None), "id", None)
+                        author_id = getattr(getattr(tracked_msg, "author", None), "id", None)
+                        if own_id is not None and author_id == own_id:
+                            await tracked_msg.delete()
+                            cleaned += 1
+                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        pass
+                cleaned += await _clean_duplicates({replacement.id})
+                return cleaned
+        except Exception as ex:
+            log.debug("تعذّر تحديث اللوحة المسجّلة %s في %s: %s", key, channel.id, ex)
+
+    # اللوحة مفقودة/تعذّر تعديلها؛ انشر البديل أولًا كي لا يبقى الروم بلا لوحة.
+    replacement = await sender(None)
+    if replacement is None:
+        return 0
+    sender._last_changed = True
+    panels[key] = {
+        "ch": channel.id, "msg": replacement.id,
+        "hash": fp, "img_sha": img_sha,
+    }
+    save_cfg(guild.id, cfg)
+
+    cleaned = 0
+    if tracked_msg is not None and replacement.id != tracked_msg.id:
+        try:
+            own_id = getattr(getattr(bot, "user", None), "id", None)
+            author_id = getattr(getattr(tracked_msg, "author", None), "id", None)
+            if own_id is not None and author_id == own_id:
+                await tracked_msg.delete()
+                cleaned += 1
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             pass
-    # قبل نشر الجديدة: احذف أي نسخة/GIF قديمة من البوت نفسه في نفس الروم حتى لا تتكرر
-    purged = await _purge_stale_bot_panels(
-        channel, keep_ids=set(), match_titles=m_titles, match_filenames=m_files)
-    msg = await sender(None)
-    if msg:
-        sender._last_changed = True
-        panels[key] = {"ch": channel.id, "msg": msg.id, "hash": fp, "img_sha": img_sha}
-        save_cfg(guild.id, cfg)
-    return purged
+    cleaned += await _clean_duplicates({replacement.id})
+    return cleaned
 
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None, force_repost_gif: bool = False):
@@ -4272,6 +4370,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
         "embed": embed,
         "image_name": image_name,
         "view": view,
+        "component_ids": _panel_view_custom_ids(view),
     }
     sender._last_changed = False
     sender._prev_img_sha = ""
@@ -6978,14 +7077,13 @@ def game_hub_panel_embed() -> discord.Embed:
     """لوحة ساحة الألعاب: إنشاء روم عام والتحكم في رومات اللعب."""
     e = discord.Embed(
         title="🎮 ساحة الألعاب",
-        description=(
-            "### أنشئ روم لعبك\n"
-            "• اضغط زر الإنشاء أسفل اللوحة لاختيار حجم الروم: عام، سكواد، تريو، ديو، أو سولو.\n"
-            "• إذا كانت حالتك في Discord تعرض لعبة مفتوحة، استخدم زر اكتشاف اللعبة لتسمية الروم تلقائيًا.\n"
-            "• اطلب الإذن من صاحب الروم قبل دخول الرومات المقفولة.\n"
-            f"• تُحذف الروم وشاتها بعد {C.GAME_ROOM_EMPTY_GRACE} ثانية من مغادرة آخر لاعب.\n\n"
-            "### English\n"
-            f"Create a public game room and choose its size. Discord can detect your active game automatically. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds."
+        description=C.bilingual_text(
+            "**أنشئ روم لعبك**\n"
+            "• اختر حجم الروم من زر الإنشاء: عام، سكواد، تريو، ديو، أو سولو.\n"
+            "• استخدم اكتشاف اللعبة لتسمية الروم تلقائيًا إذا كانت لعبتك ظاهرة في Discord.\n"
+            "• استأذن المالك قبل دخول الرومات المقفولة.\n"
+            f"• تُحذف الروم وشاتها بعد {C.GAME_ROOM_EMPTY_GRACE} ثانية من مغادرة آخر لاعب.",
+            f"Create a public game room and choose its size. Discord can detect your active game. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds.",
         ),
         color=0x5865F2)
     e.set_footer(text="إنشاء روم • اكتشاف اللعبة • طلب الإذن للدخول")
@@ -10815,6 +10913,8 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
         for idx, (emb, vw) in enumerate(zip(ems, views, strict=False))
     ]
     role_titles = [em.title for em in ems if em.title]
+    role_component_ids = list(dict.fromkeys(
+        custom_id for view in views for custom_id in _panel_view_custom_ids(view)))
 
     if silent_fingerprint_only:
         if len(roles_msgs) == len(ems) and not prev_hashes:
@@ -10855,7 +10955,8 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
 
     if not kept_ids:
         cleaned += await _purge_stale_bot_panels(
-            roles_ch, keep_ids=set(), match_titles=role_titles, match_filenames=["roles.gif"])
+            roles_ch, keep_ids=set(), match_titles=role_titles,
+            match_filenames=["roles.gif"], match_component_ids=role_component_ids)
         for idx, (emb, vw, fp) in enumerate(zip(ems, views, new_hashes, strict=False)):
             try:
                 f_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
@@ -10871,9 +10972,10 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
         panels_ids["roles_multi_hashes"] = final_hashes
         panels_ids["roles_img_sha"] = img_sha
         save_cfg(guild.id, cfg)
-        if changed > 0:
-            cleaned += await _purge_stale_bot_panels(
-                roles_ch, keep_ids=set(kept_ids), match_titles=role_titles, match_filenames=["roles.gif"])
+        # نظّف التكرارات حتى لو لم يتغيّر محتوى أي لوحة في هذا التشغيل.
+        cleaned += await _purge_stale_bot_panels(
+            roles_ch, keep_ids=set(kept_ids), match_titles=role_titles,
+            match_filenames=["roles.gif"], match_component_ids=role_component_ids)
     return changed, cleaned, errs
 
 
@@ -11022,12 +11124,28 @@ async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
     )
 
 
+async def _mig_2026_r47_polish_and_deduplicate_panels(guild: discord.Guild) -> str:
+    """PR #47: يوحّد التنسيق المرئي ويضمن لوحة واحدة من البوت لكل روم، حتى لو لم تتغير البصمة."""
+    panel_stats, panel_errors = await run_panels_diff_update(guild)
+    sticky_changed, sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(guild)
+    errors = panel_errors + sticky_errors
+    if errors:
+        raise RuntimeError("تعذّر إنهاء تنظيف اللوحات: " + " | ".join(errors[:5]))
+    return (
+        f"تم تنسيق وتحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي، "
+        f"وحذف {panel_stats['duplicates_cleaned']} نسخة لوحة مكررة. "
+        f"تم فحص {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا دون إعادة نشر. "
+        "أُبقيت الرسائل الأصلية، وحُذفت النسخ التابعة للبوت فقط."
+    )
+
+
 # قائمة التحديثات التفاضلية الجديدة — كل إصلاح جديد في المستقبل يُضاف هنا كخطوة واحدة مستقلة فقط!
 LIVE_UPDATE_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("2026_r43_invite_hub_permanent_bidi", "🎟️ تحديث لوحة بوابة الدعوات (الروابط الدائمة + BiDi) وكاش الدعوات (PR #43)", _mig_2026_r43_invite_hub),
     ("2026_r44_delta_panel_fingerprints", "🔒 تفعيل نظام التحديث التفاضلي وتثبيت بصمات اللوحات بصمت (PR #44)", _mig_2026_r44_delta_fingerprints),
     ("2026_r45_fix_gateway_trap_ov_perms", "🛡️ إصلاح صلاحيات القوانين والتفعيل والمصيدة (إصلاح bot.ov) بدون لمس الرسائل (PR #45)", _mig_2026_r45_fix_gateway_trap_perms),
     ("2026_r46_readable_bidi_copy", "🧭 تحسين وضوح كل اللوحات والأشرطة وأوصاف القنوات مع تصحيح RTL/LTR (PR #46)", _mig_2026_r46_readable_bidi_copy),
+    ("2026_r47_panel_polish_and_deduplication", "✨ تنسيق بصري أوضح وتنظيف نسخ اللوحات المكررة في كل روم (PR #47)", _mig_2026_r47_polish_and_deduplicate_panels),
 )
 
 
@@ -13391,23 +13509,22 @@ def _commands_guide_embed() -> discord.Embed:
     """الدليل الثابت لأوامر الأعضاء في قناة الأوامر."""
     return discord.Embed(
         title="⌨️ دليل أوامر الأعضاء",
-        description=(
-            "### طريقة الاستخدام\n"
-            "استخدم أوامر البوت في هذه القناة. اضغط **أوامري حسب رتبتي** لعرض الأوامر المتاحة لك فقط.\n\n"
-            "### الحساب والتقدّم\n"
+        description=C.bilingual_text(
+            "**طريقة الاستخدام**\n"
+            "استخدم أوامر البوت في هذه القناة، أو اضغط **أوامري حسب رتبتي** لعرض المتاح لك فقط.\n\n"
+            "**الحساب والتقدّم**\n"
             "• `/profile` — ملفك ومستواك.\n"
             "• `/daily` — المكافأة اليومية وسلسلة الحضور.\n"
             "• `/quests` — المهام اليومية ومكافأة الإنجاز.\n"
             "• `/leaderboard` — ترتيب الأعضاء.\n"
             "• `/cosmetics` — إطارات الملف الشخصي والألقاب.\n"
             "• `/gift` — إرسال نقاط الخبرة لعضو آخر.\n\n"
-            "### الألعاب والتواصل\n"
+            "**الألعاب والتواصل**\n"
             "• `/when` — تنظيم موعد لعب.\n"
             "• `/whenis` — تحويل وقت مصر إلى توقيتك المحلي.\n"
             "• `/squad` و`/salute` — سجل فريقك وتزكية زميل لعب.\n"
-            "• `/gameroom` و`/team` — إدارة روم اللعب والبحث عن فريق.\n\n"
-            "### English\n"
-            "Use slash commands in this channel. Press the button below to see the commands available to your role. Results are private to you."
+            "• `/gameroom` و`/team` — إدارة روم اللعب والبحث عن فريق.",
+            "Use slash commands in this channel. Press the button below to see the commands available to your role; results are private to you.",
         ),
         color=0x00D4FF)
 
@@ -13416,24 +13533,23 @@ def _staff_security_matrix_embed() -> discord.Embed:
     """دليل موجز لصلاحيات الإدارة والحماية، مع فصل الشرح عن أسماء الأوامر."""
     return discord.Embed(
         title="🛡️ صلاحيات الإدارة والحماية",
-        description=(
-            "### المؤسس — المستوى 5\n"
+        description=C.bilingual_text(
+            "**المؤسس — المستوى 5**\n"
             "صلاحيات المالك وأوامر الإعداد والصيانة الكاملة.\n"
             "`/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n\n"
-            "### الإدارة العليا — المستوى 4\n"
+            "**الإدارة العليا — المستوى 4**\n"
             "أوامر الإدارة المسجّلة فقط؛ لا يمكن حذف السيرفر أو تعديل الرتب الأعلى.\n"
             "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n\n"
-            "### المشرف — المستوى 3\n"
+            "**المشرف — المستوى 3**\n"
             "إدارة يومية محدودة، مثل التحذير والكتم والطرد وإدارة رومات اللعب.\n"
             "`/kick` • `/mute` • `/warn` • `/clear` • `/lock` • `/slowmode` • `/giverank`\n\n"
-            "### الدعم الفني — المستوى 2\n"
+            "**الدعم الفني — المستوى 2**\n"
             "مساعدة الأعضاء وإدارة التذاكر، دون صلاحية الحظر أو تعديل القنوات والرتب.\n\n"
-            "### الحماية التلقائية\n"
+            "**الحماية التلقائية**\n"
             f"• تغييرات البنية: تنبيه عند {C.ANTINUKE_OPS} عمليات خلال {C.ANTINUKE_WINDOW} ثانية.\n"
             f"• الطرد أو الحظر الجماعي: تنبيه عند {C.ANTINUKE_MOD_OPS} عمليات خلال {C.ANTINUKE_MOD_WINDOW} ثانية.\n"
-            f"• عند تجاوز الحد، تُسحب رتب الفاعل ويُطبّق كتم {C.NUKE_TIMEOUT_DAYS} أيام ويُنبّه المالك.\n\n"
-            "### English\n"
-            "Staff permissions are limited by rank. The founder has full control; automated anti-nuke protection alerts the owner and removes roles when activity exceeds the configured thresholds."
+            f"• عند تجاوز الحد، تُسحب رتب الفاعل ويُطبّق كتم {C.NUKE_TIMEOUT_DAYS} أيام ويُنبّه المالك.",
+            "Staff permissions are limited by rank. The founder has full control. Automated anti-nuke protection alerts the owner and removes roles when activity exceeds its configured thresholds.",
         ),
         color=0xE74C3C)
 
@@ -13479,17 +13595,16 @@ def _staff_ops_guide_embed() -> discord.Embed:
     """لوحة غرفة العمليات: ملخص واضح للأوامر حسب مستوى الصلاحية."""
     return discord.Embed(
         title="🔐 دليل الإدارة",
-        description=(
-            "### الصلاحيات حسب المستوى\n"
+        description=C.bilingual_text(
+            "**الصلاحيات حسب المستوى**\n"
             "• **الدعم الفني:** التذاكر، التحذير، الكتم، ومسح الرسائل.\n"
             "• **المشرف:** صلاحيات الدعم، إضافة إلى الطرد وإدارة رومات اللعب.\n"
             "• **الإدارة العليا:** الحظر والإعلانات وأدوات إدارة السيرفر المتاحة عبر البوت.\n"
             "• **المؤسس:** الإعداد والصيانة الكاملة.\n\n"
-            "### طريقة العرض\n"
-            "اضغط **أوامري الإدارية** لعرض أوامر رتبتك فقط، أو **مصفوفة الصلاحيات** لمراجعة الحدود الأمنية.\n"
-            "كل عملية إدارية حساسة تُسجّل تلقائيًا.\n\n"
-            "### English\n"
-            "Staff commands depend on your rank. Use the buttons below to view your available commands and security limits. Sensitive actions are logged."
+            "**طريقة العرض**\n"
+            "اضغط **أوامري الإدارية** لعرض أوامر رتبتك، أو **مصفوفة الصلاحيات** لمراجعة الحدود الأمنية.\n"
+            "كل عملية إدارية حساسة تُسجّل تلقائيًا.",
+            "Staff commands depend on your rank. Use the buttons below to view available commands and security limits. Sensitive actions are logged.",
         ),
         color=0xF1C40F)
 
@@ -13498,15 +13613,14 @@ def _levelup_guide_embed() -> discord.Embed:
     """دليل ثابت ومختصر للمستويات والترقيات."""
     return discord.Embed(
         title="⭐ المستويات والترقيات",
-        description=(
-            "### كيف تكسب الخبرة؟\n"
+        description=C.bilingual_text(
+            "**كيف تكسب الخبرة؟**\n"
             "تفاعل في القنوات، شارك في الأنشطة، واستخدم المكافآت والمهام اليومية.\n\n"
-            "### سلّم الترقية\n"
+            "**سلّم الترقية**\n"
             "• تبدأ بعد التحقق برتبة اللاعب.\n"
             f"{_progression_thresholds_text()}\n\n"
-            "### English\n"
-            "Earn XP through participation, activities, daily rewards, and quests. Activity ranks unlock at levels 5, 10, 18, and 30; consistent participation may qualify you earlier.\n\n"
-            "استخدم أزرار اللوحة لمعرفة مستواك وترتيبك. وللأوامر، راجع قناة الأوامر."
+            "استخدم أزرار اللوحة لمعرفة مستواك وترتيبك. وللأوامر، راجع قناة الأوامر.",
+            "Earn XP through participation, activities, daily rewards, and quests. Activity ranks unlock at levels 5, 10, 18, and 30; consistent participation may qualify you earlier.",
         ),
         color=0xFF8C2A)
 
@@ -14026,17 +14140,16 @@ def invite_hub_panel_embed() -> discord.Embed:
     """لوحة الدعوات الشخصية؛ التعليمات والجوائز مفصولة بوضوح بين اللغتين."""
     e = discord.Embed(
         title="🎟️ الدعوات والبطاقات الشخصية",
-        description=(
-            "### بطاقتك ورابطك\n"
-            "• أنشئ بطاقة دعوة شخصية؛ تُحفظ البطاقة في هذه القناة وتتحدّث إحصاءاتها تلقائيًا.\n"
-            "• الرابط الافتراضي دائم وبلا حد استخدامات. يمكنك اختيار رابط مؤقت عند الحاجة.\n"
-            "• تختلف مكافأة الانضمام حسب الرتبة، وتُستبعد الحسابات الجديدة جدًا وعمليات إعادة الانضمام من الإحصاء.\n\n"
-            "### مكافآت عدد الدعوات\n"
+        description=C.bilingual_text(
+            "**بطاقتك ورابطك**\n"
+            "• أنشئ بطاقة دعوة شخصية؛ تُحفظ هنا وتتحدّث إحصاءاتها تلقائيًا.\n"
+            "• الرابط الافتراضي دائم وبلا حد استخدامات؛ ويمكنك اختيار رابط مؤقت.\n"
+            "• تُستبعد الحسابات الجديدة جدًا وعمليات إعادة الانضمام من الإحصاء.\n\n"
+            "**مكافآت الدعوات**\n"
             "• 5 دعوات: +300 XP.\n"
             "• 15 دعوة: +900 XP.\n"
-            "• 30 دعوة: +2000 XP.\n\n"
-            "### English\n"
-            "Create a personal invite card. The card is saved here and its stats update automatically. The default link never expires and has unlimited uses; temporary links are optional. Invite milestones grant 300 XP at 5 invites, 900 XP at 15, and 2,000 XP at 30. New accounts and re-joins are excluded from qualified invite counts."
+            "• 30 دعوة: +2000 XP.",
+            "Create a personal invite card; it is saved here and its statistics update automatically. The default link never expires and has unlimited uses. Milestones grant 300 XP at 5 invites, 900 XP at 15, and 2,000 XP at 30. New accounts and re-joins do not count.",
         ),
         color=0xFFB830,
     )
