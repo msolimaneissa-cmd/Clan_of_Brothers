@@ -251,11 +251,11 @@ CLAN_ROLE = "🔥 ┇ أخوة الكلان · 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁
 VIP_ROLE = "💎 ┇ النخبة · 𝗩𝗜𝗣"
 STREAMER_ROLE = "🎥 ┇ صانع محتوى · 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿"
 PRINCESS_ROLE = "🌸 ┇ أميرات الكلان · 𝗟𝗮𝗱𝗶𝗲𝘀"
-GAMER_ROLE = "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿"
-
-LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # Level 30+ — القمة
-BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 15+ — قلب الكلان
-ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+ — أوائل الخطوة
+LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # Level 30+ (أو L25 + 60 يوم استمرارية) — القمة
+BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 18+ (أو L15 + 30 يوم استمرارية) — قلب الكلان
+VETERAN_ROLE = "🔥 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻"            # Level 10+ (أو L8 + 14 يوم استمرارية) — لاعب متمرّس
+ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+  (أو L3 + 7 أيام استمرارية) — أول ترقية
+GAMER_ROLE = "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿"                  # Level 0+  — رتبة البداية التلقائية فور التفعيل
 VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
 PRO_BOT_ROLE = "⚡ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁"   # رتبة البوت الرسمي الفخمة (تظهر بارزة عاليمين)
 BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"
@@ -303,8 +303,8 @@ ROLE_HIERARCHY = [
     PRO_BOT_ROLE,
     # الكلان والرتب الخاصة (تُمنح يدويًا فقط بعد المراجعة — لا تُختار من لوحة الرتب)
     CLAN_ROLE, VIP_ROLE, STREAMER_ROLE, PRINCESS_ROLE,
-    # التفاعل ونوع العضو والبوتات
-    GAMER_ROLE, LEGEND_ROLE, BROTHER_ROLE, ACTIVE_ROLE, VERIFIED_ROLE,
+    # سلّم الترقي التلقائي بالمستويات والاستمرارية (من القمة للبداية: Legend ← Brotherhood ← Veteran ← Active ← Gamer)
+    LEGEND_ROLE, BROTHER_ROLE, VETERAN_ROLE, ACTIVE_ROLE, GAMER_ROLE, VERIFIED_ROLE,
     BOTS_ROLE, INTERNATIONAL_ROLE,
     # التنبيهات
     NEWS_ROLE, PING_ROLE,
@@ -348,10 +348,11 @@ SPECIAL_ROLE_DEFS = [
     (VIP_ROLE, 0x00D1FF, True),
     (STREAMER_ROLE, 0x9146FF, True),
     (PRINCESS_ROLE, 0xFF69B4, True),
-    (GAMER_ROLE, 0x5865F2, True),
     (LEGEND_ROLE, 0xFFD700, True),
     (BROTHER_ROLE, 0xE74C3C, True),
+    (VETERAN_ROLE, 0xF97316, True),
     (ACTIVE_ROLE, 0x2ECC71, True),
+    (GAMER_ROLE, 0x5865F2, True),
     (VERIFIED_ROLE, 0x2ECC71, False),
     (BOTS_ROLE, 0x00D4FF, True),
     (INTERNATIONAL_ROLE, None, False),
@@ -359,34 +360,39 @@ SPECIAL_ROLE_DEFS = [
     (PING_ROLE, 0xF1C40F, False),
 ]
 
-# رتب المستويات التلقائية: (الحد الأدنى للمستوى، الرتبة)
-LEVEL_ROLE_RULES = [
-    (5, ACTIVE_ROLE),
-    (15, BROTHER_ROLE),
-    (30, LEGEND_ROLE),
+# رتب المستويات والاستمرارية التلقائية:
+# (الحد الأدنى للمستوى العادي، الحد الأدنى للمستوى مع الاستمرارية، أيام التواجد بالسيرفر أو الستريك المكافئ، الرتبة)
+# البداية تلقائيًا فور التفعيل: 🎮 Gamer ثم يصعد تلقائيًا مع المستوى والاستمرارية!
+LEVEL_PROGRESSION = [
+    (0,  0,  0,  0,  GAMER_ROLE),    # البداية فور التفعيل
+    (5,  3,  7,  5,  ACTIVE_ROLE),   # L5 أو (L3 + 7 أيام بالسيرفر / ستريك 5)
+    (10, 8,  14, 10, VETERAN_ROLE),  # L10 أو (L8 + 14 يوم بالسيرفر / ستريك 10)
+    (18, 15, 30, 15, BROTHER_ROLE),  # L18 أو (L15 + 30 يوم بالسيرفر / ستريك 15)
+    (30, 25, 60, 25, LEGEND_ROLE),   # L30 أو (L25 + 60 يوم بالسيرفر / ستريك 25)
 ]
+PROGRESSION_ROLE_NAMES = [r for _, _, _, _, r in LEVEL_PROGRESSION]
+
+# رتب المستويات الأساسية للعرض والتوافق: (الحد الأدنى للمستوى، الرتبة)
+LEVEL_ROLE_RULES = [(lvl, role) for lvl, _, _, _, role in LEVEL_PROGRESSION]
 
 # ══════════════════════ الأمان 🔒 ══════════════════════
-# صلاحيات @everyone الحد الأدنى المطلق — أي صلاحية خارج القائمة = ممنوعة
-# (مقفول عن الرتب الضعيفة: mention_everyone / use_external_apps / send_polls /
-#  use_soundboard / use_external_sounds / send_voice_messages / send_tts_messages /
-#  embed_links / attach_files / create_instant_invite / create_events /
-#  create_public_threads / create_private_threads)
+# 🔒 صلاحيات @everyone الحد الأدنى المطلق — مفيش أي غريب يشوف أو يكتب أو يدخل فويس قبل التفعيل!
+# القناتان الوحيدتان المفتوحتان للزوار قبل التفعيل عبر Channel Overwrites صريحة هما: القوانين + التفعيل فقط!
 EVERYONE_SAFE_PERMS = [
-    "view_channel", "read_message_history", "send_messages",
-    "send_messages_in_threads",
-    "add_reactions",
+    "read_message_history",
     "use_application_commands",
-    "connect", "speak", "stream",
-    "use_voice_activation",
 ]
-# سلّم صلاحيات رتب المستويات — تراكمي: متميز ← إخوة ← أسطورة
-# (attach_files و embed_links و use_external_emojis و change_nickname و
-#  create_public_threads اتشالت من @everyone واتنقلت هنا)
+# سلّم صلاحيات رتب التوثيق والمستويات — تراكمي كامل داخل كل رتبة حتى تبقى الرتب نظيفة بدون تكرار
 LEVEL_ROLE_PERMS = {
+    VERIFIED_ROLE: [
+        "read_message_history", "add_reactions",
+        "use_application_commands", "send_messages_in_threads",
+        "connect", "speak", "stream", "use_voice_activation",
+    ],
     ACTIVE_ROLE: ["change_nickname"],
-    BROTHER_ROLE: ["attach_files", "embed_links", "use_external_emojis"],
-    LEGEND_ROLE: ["create_public_threads"],
+    VETERAN_ROLE: ["change_nickname", "use_external_emojis"],
+    BROTHER_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links"],
+    LEGEND_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links", "create_public_threads"],
 }
 REQUIRE_2FA = True        # أي حد عنده صلاحيات إشراف لازم يفعّل التحقق بخطوتين
 VERIFY_LEVEL = "medium"   # عضو جديد: إيميل مؤكد + حساب قديم شوية (ضد الحسابات الوهمية)
@@ -403,6 +409,16 @@ ARAB_NATIONS = [
 ]
 
 FOREIGN_NATIONS = [
+    ("🇺🇸", "USA · أمريكا"), ("🇬🇧", "UK · بريطانيا"), ("🇫🇷", "France · فرنسا"), ("🇩🇪", "Germany · ألمانيا"),
+    ("🇪🇸", "Spain · إسبانيا"), ("🇮🇹", "Italy · إيطاليا"), ("🇳🇱", "Netherlands · هولندا"), ("🇸🇪", "Sweden · السويد"),
+    ("🇰🇷", "South Korea · كوريا"), ("🇨🇳", "China · الصين"), ("🇹🇷", "Turkey · تركيا"), ("🇮🇷", "Iran · إيران"),
+    ("🇵🇰", "Pakistan · باكستان"), ("🇮🇳", "India · الهند"), ("🇧🇩", "Bangladesh · بنغلاديش"), ("🇮🇩", "Indonesia · إندونيسيا"),
+    ("🇲🇾", "Malaysia · ماليزيا"), ("🇷🇺", "Russia · روسيا"), ("🇺🇦", "Ukraine · أوكرانيا"), ("🇧🇷", "Brazil · البرازيل"),
+    ("🇨🇦", "Canada · كندا"), ("🇦🇺", "Australia · أستراليا"), ("🇯🇵", "Japan · اليابان"), ("🇲🇽", "Mexico · المكسيك"),
+]
+
+# ترقية تلقائية لأسماء رتب الدول الأجنبية القديمة (العربية فقط) للأسماء الثنائية الإنجليزية+العربية بدون تكرار
+_LEGACY_FOREIGN_OLD = [
     ("🇺🇸", "أمريكا"), ("🇬🇧", "بريطانيا"), ("🇫🇷", "فرنسا"), ("🇩🇪", "ألمانيا"),
     ("🇪🇸", "إسبانيا"), ("🇮🇹", "إيطاليا"), ("🇳🇱", "هولندا"), ("🇸🇪", "السويد"),
     ("🇰🇷", "كوريا الجنوبية"), ("🇨🇳", "الصين"), ("🇹🇷", "تركيا"), ("🇮🇷", "إيران"),
@@ -410,6 +426,8 @@ FOREIGN_NATIONS = [
     ("🇲🇾", "ماليزيا"), ("🇷🇺", "روسيا"), ("🇺🇦", "أوكرانيا"), ("🇧🇷", "البرازيل"),
     ("🇨🇦", "كندا"), ("🇦🇺", "أستراليا"), ("🇯🇵", "اليابان"), ("🇲🇽", "المكسيك"),
 ]
+for (_oe, _on), (_ne, _nn) in zip(_LEGACY_FOREIGN_OLD, FOREIGN_NATIONS):
+    LEGACY_ROLE_RENAMES[f"{_oe} {_on}"] = f"{_ne} {_nn}"
 
 def nation_role_name(emoji, country):
     return f"{emoji} {country}"
@@ -662,7 +680,7 @@ CHANNEL_SPECS = {
     CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
+    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L0🎮 لاعب ← L5⚡ متفاعل ← L10🔥 محترف ← L18🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
     CH_STREAM_YOUTUBE:  ("🔴 يوتيوب | YouTube — إشعارات البث المباشر (LIVE NOW) فقط للبوت والإدارة (الفيديوهات الجديدة في قنوات الستريمرز الخاصة) ｜ Live Only", 0),
     CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Kick Live (Bot & Staff Only)", 0),
@@ -852,6 +870,10 @@ TRAP_TIMEOUT_DAYS = 7
 SPAM_RATE_COUNT = 5          # 5 رسايل
 SPAM_RATE_WINDOW = 4.0       # في 4 ثوانٍ
 SPAM_DUP_COUNT = 3           # نفس الرسالة 3 مرات
+CROSS_CH_SPAM_COUNT = 3      # نفس الرسالة في 3 قنوات مختلفة
+CROSS_CH_SPAM_WINDOW = 20.0  # خلال 20 ثانية (حساب مخترق ينشر في كل الرومات)
+SPAM_MAX_LINES = 18          # أقصى عدد سطور في رسالة واحدة للعضو العادي (منع إغراق الشات)
+SPAM_MAX_CHARS = 1400        # أقصى عدد حروف لرسالة عادية (منع جدران النص)
 SPAM_MENTION_MAX_ALLOWED = 3 # أقصى عدد منشن مسموح به في الرسالة الواحدة (3 أشخاص بالكتير)
 SPAM_MENTION_COUNT = 4       # 4 منشن فأكثر (تجاوز الحد 3) = سبام وحذف فوري
 SPAM_FIRST_TIMEOUT_MIN = 60  # أول مخالفة: تايم آوت ساعة
@@ -1025,8 +1047,11 @@ PROFANITY_CYRILLIC = [
 # ══════════════════════ روابط احتيال/دعوات ══════════════════════
 SCAM_PATTERNS = [
     r"free.?nitro", r"\bnitro.?free\b", r"discord.?nitro.?free",
-    r"steamcommunity\.com/gift", r"claim.?your.?nitro", r"gift.?card.?free",
-    r"niter.?discord", r"discorcl", r"dlscord",
+    r"discord.?gift", r"nitro.?drop", r"gift.?discord",
+    r"steamcommunity\.com/gift", r"steam.?gift", r"claim.?your.?nitro",
+    r"gift.?card.?free", r"niter.?discord", r"discorcl", r"dlscord",
+    r"grabify\.link", r"iplogger\.(?:org|com|co|ru)", r"2no\.co",
+    r"yip\.su", r"blasze\.tk", r"ps3cfw\.com",
 ]
 INVITE_PATTERNS = [
     r"discord(?:app)?\.com/invite/", r"discord\.gg/",
@@ -1058,10 +1083,14 @@ DM_TRAP_TEXT = (
 )
 
 VERIFY_SUCCESS = (
-    "### ✅ **تم التحقق — أهلاً بيك في البيت!**\n"
+    "### ✅ **تم التحقق بنجاح — أهلاً بيك في بيت الإخوة!**\n"
+    f"> 🎮 حصلت تلقائيًا على رتبة البداية: **{GAMER_ROLE}** (ومع التفاعل والاستمرارية تترقى تلقائيًا حتى **{LEGEND_ROLE}**!)\n"
     f"> 💬 الشات العام مفتوح ليك: `{CH_CHAT}`\n"
-    f"> 🎭 اختار جنسيتك أو رتبة **جيمر** (أو قدّم للستريمرز/البنات) من `{CH_ROLES}`.\n"
-    "-# Verified — welcome aboard! General chat & roles are now unlocked."
+    f"> 🎭 اختار دولتك وإشعاراتك من `{CH_ROLES}`.\n\n"
+    "### ✅ **Verified — Welcome to Clan of Brothers!**\n"
+    f"> 🎮 You automatically received the starter role **{GAMER_ROLE}** — stay active & level up to unlock higher ranks up to **{LEGEND_ROLE}**!\n"
+    f"> 💬 General Chat is now unlocked: `{CH_CHAT}`\n"
+    f"> 🌍 Pick your country & alerts in `{CH_ROLES}` (English & Arabic supported)."
 )
 
 
@@ -1158,12 +1187,13 @@ def rules_embed():
     e.add_field(
         name="6️⃣ رتبك بتحكي قصتك | Your Roles Tell Your Story",
         value=(
-            f"• الترقية بالخبرة وحدها: {ACTIVE_ROLE} **(5)** ➜ "
-            f"{BROTHER_ROLE} **(15)** ➜ {LEGEND_ROLE} **(30)**\n"
+            f"• البداية تلقائيًا بعد التفعيل: {GAMER_ROLE} **(0)**\n"
+            f"• الترقية التلقائية بالمستوى + الاستمرارية: {ACTIVE_ROLE} **(5)** ➜ "
+            f"{VETERAN_ROLE} **(10)** ➜ {BROTHER_ROLE} **(18)** ➜ {LEGEND_ROLE} **(30)**\n"
             f"• بالتقديم في `{CH_TICKETS}`: {CLAN_ROLE} • {PRINCESS_ROLE} • {STREAMER_ROLE}\n"
             f"• {VIP_ROLE} بالمنح الإداري فقط\n"
             "• **رتب الإدارة لا تُمنح بالطلب أبدًا — تُكسب بالمسؤولية**\n"
-            "*Levels are earned by activity — staff roles are earned by duty.*"),
+            "*Start as Gamer automatically after verification — level up & stay consistent to climb up to Legend!*"),
         inline=False)
     e.add_field(
         name="7️⃣ حقك في الاستئناف | Your Right to Appeal",
