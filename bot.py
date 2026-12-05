@@ -10,7 +10,6 @@
 # ════════════════════════════════════════════════════════════════
 
 import asyncio
-import base64
 import gzip
 import hashlib
 import io
@@ -141,6 +140,9 @@ _db.execute("""CREATE TABLE IF NOT EXISTS invite_members (
     joined_at REAL NOT NULL DEFAULT 0,
     is_left INTEGER NOT NULL DEFAULT 0, is_fake INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, member_id))""")
+_db.execute("CREATE INDEX IF NOT EXISTS idx_personal_invites_code ON personal_invites(guild_id, code)")
+_db.execute("CREATE INDEX IF NOT EXISTS idx_invite_members_inviter ON invite_members(guild_id, inviter_id)")
+_db.execute("CREATE INDEX IF NOT EXISTS idx_warnings_guild_user ON warnings(guild_id, user_id)")
 _db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
     xp INTEGER NOT NULL DEFAULT 0,
@@ -7532,7 +7534,7 @@ class GameRoomPanelView(_SafeView):
             new_name = _gr_channel_name(em, gn, room["mode"], room["slot"])
             try:
                 await vc.edit(name=new_name, reason="auto-detect game rename")
-                _gr_mark_rename(vc.id)
+                _gr_record_rename(vc.id)
             except Exception as ex:
                 return await interaction.followup.send(f"❌ تعذر تحديث اسم الروم: {ex}", ephemeral=True)
             room["status_text"] = _gr_default_status(gn, room["mode"], room["limit_n"])
@@ -10183,6 +10185,25 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception:
             pass
     stats["pins_cleaned"] = pins_cleaned
+
+    # 10) مزامنة أيقونة السيرفر تلقائيًا باللوجو الرسمي الجديد (عند تغيّر assets/cb_logo.png فقط)
+    stats["icon_updated"] = 0
+    if guild.me and guild.me.guild_permissions.manage_guild:
+        try:
+            logo_path = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+            def _read_logo():
+                if not os.path.isfile(logo_path):
+                    return None, ""
+                with open(logo_path, "rb") as fh:
+                    raw = fh.read()
+                return raw, hashlib.sha1(raw).hexdigest()
+            logo_bytes, logo_sha = await asyncio.to_thread(_read_logo)
+            if logo_bytes and get_cfg(guild.id).get("logo_icon_sha") != logo_sha:
+                await guild.edit(icon=logo_bytes, reason="تحديث أيقونة السيرفر بشعار Clan of Brothers الرسمي")
+                cfg_update(guild.id, lambda d, s=logo_sha: d.__setitem__("logo_icon_sha", s))
+                stats["icon_updated"] = 1
+        except Exception:
+            pass
     return stats, errors
 
 
@@ -10196,9 +10217,11 @@ async def update_cmd(interaction: discord.Interaction):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     await interaction.response.defer(ephemeral=True, thinking=True)
     st, errors = await run_live_update(interaction.guild)
+    icon_line = "🛡️ أيقونة السيرفر اتحدّثت بالشعار الرسمي الجديد ✅\n" if st.get("icon_updated") else ""
     msg = C.bidi_fix(
         "✅ **تم التحديث الذكي والتحصين الشامل للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+        f"{icon_line}"
         f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
         f"⚡ البوتات (`Pro Bot`): **{st['bots_assigned']}** • 👑 المؤسس: **{st['owner_assigned']}**\n"
         f"🔒 صلاحيات وقنوات محصّنة اتظبطت: **{st.get('perms_locked', 0)}** (بثوث + قراءة + تحصين إدارة ورتب)\n"
@@ -10278,7 +10301,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
             headers["If-None-Match"] = _LAST_UPDATE_ETAG
 
         base_dir = _UPDATER_BASE_DIR
-        timeout = aiohttp.ClientTimeout(total=25)
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=45)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as sess:
                 commit_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
@@ -10306,6 +10329,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                 tree_headers = {k: v for k, v in headers.items() if k != "If-None-Match"}
                 async with sess.get(tree_url, headers=tree_headers) as tresp:
                     if tresp.status != 200:
+                        _LAST_UPDATE_ETAG = None
                         return False, f"تعذّر قراءة شجرة الملفات ({tresp.status})."
                     tdata = await tresp.json()
 
@@ -10334,21 +10358,21 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                     _write_saved_sha(remote_sha)
                     return False, f"كل الملفات مطابقة لأحدث نسخة (`{remote_sha[:7]}`)."
 
-                # تحميل وفحص كل ملف قبل الكتابة (بدون حظر event loop)
+                # تحميل وفحص كل ملف قبل الكتابة بصيغة raw binary مباشرة (توفير 33% حجم وذاكرة بدون JSON/base64 bloat)
+                raw_headers = dict(tree_headers)
+                raw_headers["Accept"] = "application/vnd.github.raw+json"
                 staged = {}
                 for rel, blob_url in to_download:
-                    async with sess.get(blob_url, headers=tree_headers) as bresp:
+                    async with sess.get(blob_url, headers=raw_headers) as bresp:
                         if bresp.status != 200:
+                            _LAST_UPDATE_ETAG = None
                             return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
-                        bdata = await bresp.json()
-                    if bdata.get("encoding") == "base64":
-                        raw = await asyncio.to_thread(base64.b64decode, bdata.get("content", ""))
-                    else:
-                        raw = (bdata.get("content") or "").encode("utf-8")
+                        raw = await bresp.read()
                     if rel.endswith(".py"):
                         try:
                             await asyncio.to_thread(compile, raw.decode("utf-8"), rel, "exec")
                         except Exception as ex:
+                            _LAST_UPDATE_ETAG = None
                             return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
                     staged[rel] = raw
 
@@ -12144,27 +12168,7 @@ async def backup_cmd(interaction: discord.Interaction):
         await interaction.followup.send(f"❌ {ex}", ephemeral=True)
 
 
-# ══════════════════════ الدعوات ══════════════════════
-@bot.tree.command(name="invites", description="🔗 عدد دعواتك وترتيب الدعاة")
-@app_commands.guild_only()
-async def invites_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    gid = interaction.guild_id
-    mine = _db.execute("SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
-                       (gid, interaction.user.id)).fetchone()
-    top = _db.execute("SELECT user_id, uses FROM invite_stats WHERE guild_id=? "
-                      "ORDER BY uses DESC LIMIT 5", (gid,)).fetchall()
-    e = discord.Embed(title="🔗 الدعوات | Invites", color=0x2ECC71)
-    e.add_field(name="Invite • دعواتك", value=str(mine[0] if mine else 0))
-    if top:
-        lines = [f"{i + 1}. <@{u}> — **{n}** عضو" for i, (u, n) in enumerate(top)]
-        e.add_field(name="🏆 أكتر الدعاة | Top inviters",
-                    value="\n".join(lines), inline=False)
-    else:
-        e.add_field(name="🏆 أكتر الدعاة | Top inviters",
-                    value="لسه مفيش بيانات — ادعُ صحابك!", inline=False)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+# (تم نقل أمر /invites المطوّر إلى نظام الدعوات الشخصية المخصّص بالأسفل لمنع تكرار CommandAlreadyRegistered)
 
 
 # ══════════════════════ نظام الدليل الذكي حسب الرتبة + بطاقة مستواي السريعة ══════════════════════
@@ -12779,7 +12783,7 @@ def _get_personal_invite_row(guild_id: int, user_id: int) -> dict | None:
     keys = ("guild_id", "user_id", "code", "message_id", "channel_id", "tier",
             "total_joins", "real_joins", "left_joins", "fake_joins",
             "milestone_awarded", "created_at", "updated_at")
-    return dict(zip(keys, row))
+    return dict(zip(keys, row, strict=False))
 
 
 def _invite_target_channel(guild: discord.Guild) -> discord.TextChannel | None:
@@ -13108,6 +13112,7 @@ class InviteHubView(_SafeView):
 
 
 @bot.tree.command(name="invites", description="🎟️ عرض إحصائيات الدعوات وبطاقة الدعوة الشخصية لعضو")
+@app_commands.guild_only()
 @app_commands.describe(member="العضو المراد عرض إحصائيات دعواته (اتركه فارغًا لنفسك)")
 async def invites_cmd(interaction: discord.Interaction, member: discord.Member | None = None):
     if interaction.guild is None:
@@ -13521,7 +13526,8 @@ def prune_memory_caches(now: float = None) -> int:
         (SR_CARD_DEBOUNCE, 600),
         (TEMP_VOICE_COOLDOWN, 300),
         (_last_presence_announce, 3600),
-        (_ZERO_NOISE_MEMBER_LOCK, 3600),
+        (_GR_BTN_CD, 120),
+        (_INV_BTN_CD, 120),
     ):
         stale = [k for k, ts in list(cache.items()) if now - ts > ttl]
         for k in stale:
