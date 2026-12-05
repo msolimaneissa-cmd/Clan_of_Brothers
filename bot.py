@@ -10051,6 +10051,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                     if resp.status == 304:
                         return False, "لا يوجد تحديث جديد."
                     if resp.status != 200:
+                        _LAST_UPDATE_ETAG = None
                         return False, f"خطأ GitHub API ({resp.status}) — تأكد من صحة AUTO_UPDATE_TOKEN."
                     if resp.headers.get("ETag"):
                         _LAST_UPDATE_ETAG = resp.headers["ETag"]
@@ -10154,6 +10155,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                               + (f" — {commit_msg}" if commit_msg else "")
                               + assets_hint)
         except Exception as ex:
+            _LAST_UPDATE_ETAG = None
             return False, f"تعذّر الاتصال بـ GitHub: {ex}"
 
 
@@ -10173,12 +10175,23 @@ async def _trigger_clean_restart(summary: str):
     await bot.close()
 
 
+_LAST_UPDATER_ERR = ""
+
+
 @tasks.loop(seconds=C.AUTO_UPDATE_INTERVAL)
 async def auto_update_task():
+    global _LAST_UPDATER_ERR
     try:
         updated, summary = await _check_and_apply_github_update(force=False)
         if updated:
+            _LAST_UPDATER_ERR = ""
             await _trigger_clean_restart(summary)
+        elif summary and not summary.startswith(("لا يوجد تحديث جديد", "البوت على أحدث نسخة", "كل الملفات مطابقة", "جاري فحص")):
+            if summary != _LAST_UPDATER_ERR:
+                _LAST_UPDATER_ERR = summary
+                print(f"⚠️ [Auto-Updater] {summary}", flush=True)
+        else:
+            _LAST_UPDATER_ERR = ""
     except Exception as ex:
         print(f"[auto-updater] {ex}", flush=True)
 
@@ -13340,7 +13353,9 @@ async def on_guild_join(guild: discord.Guild):
 
 @bot.event
 async def on_ready():
-    print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}")
+    ver = (_read_saved_sha() or "")[:7]
+    ver_tag = f" — إصدار: {ver}" if ver else ""
+    print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}{ver_tag}")
     n_tables = len(list(_db.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")))
     print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
