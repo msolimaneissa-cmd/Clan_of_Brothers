@@ -1318,6 +1318,13 @@ async def _publish_live_alert(guild: discord.Guild, member: discord.Member | Non
             pub = None
     else:
         pub = None
+    # إشعار ذكي فوري في حالة البوت على اليمين بأن هناك بثًا مباشرًا الآن
+    push_presence_alert(
+        "live",
+        f"🔴 {sname[:24]} مباشر الآن على {p_nm}!",
+        ttl_seconds=3 * 3600,
+        status=discord.Status.dnd,
+    )
     return True, pub
 
 
@@ -1773,6 +1780,11 @@ class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service")
                      str(self.desc_f.value), str(self.price_f.value),
                      str(self.contact_f.value), m.id, ch.id, now))
         _db.commit()
+        push_presence_alert(
+            "shop",
+            f"🛒 عرض جديد في المتجر: {str(self.title_f.value)[:40]}",
+            ttl_seconds=2 * 3600,
+        )
         await interaction.followup.send(
             f"✅ خدمتك اتنشرت في {ch.mention}", ephemeral=True)
 
@@ -2015,6 +2027,7 @@ class SamBot(commands.Bot):
         self.add_view(GameRoomPanelView())
         self.add_view(GameKnockApproveView())
         self.add_view(AdminRoomManagerView())
+        self.add_view(MemberQuickGuideView())
         F.register_persistent_views(self)
         # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
@@ -2043,6 +2056,7 @@ class SamBot(commands.Bot):
         stream_watch_task.start()
         mvp_spotlight_task.start()
         memory_janitor_task.start()
+        presence_rotator_task.start()
         if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
             auto_update_task.start()
 
@@ -3335,13 +3349,63 @@ async def ensure_voice(guild, cat, name, errors, overwrites=None):
     return ch
 
 
-async def upsert_panel(guild, channel, key, sender):
+async def _purge_stale_bot_panels(
+    channel: discord.TextChannel | None,
+    keep_ids: set[int] | None = None,
+    match_titles: tuple[str, ...] | list[str] | None = None,
+    match_filenames: tuple[str, ...] | list[str] | None = None,
+    limit: int = 40,
+) -> int:
+    """يحذف فقط رسائل البوت القديمة المكررة لنفس اللوحة أو نفس الـ GIF (لا يلمس رسائل الأعضاء أبدًا)."""
+    if channel is None or bot.user is None:
+        return 0
+    keep = set(keep_ids or ())
+    titles_norm = [t.strip().lower()[:40] for t in (match_titles or ()) if t and t.strip()]
+    files_norm = {f.strip().lower() for f in (match_filenames or ()) if f and f.strip()}
+    if not titles_norm and not files_norm:
+        return 0
+    removed = 0
+    try:
+        async for hm in channel.history(limit=limit):
+            if hm.id in keep or hm.author.id != bot.user.id:
+                continue
+            matched = False
+            if files_norm and hm.attachments:
+                for att in hm.attachments:
+                    if (att.filename or "").lower() in files_norm:
+                        matched = True
+                        break
+            if not matched and titles_norm and hm.embeds:
+                for emb in hm.embeds:
+                    et = (emb.title or "").strip().lower()
+                    ed = (emb.description or "").strip().lower()
+                    if any((et and (t in et or et[:24] in t)) or (ed and t in ed[:180]) for t in titles_norm):
+                        matched = True
+                        break
+            if matched:
+                try:
+                    await hm.delete()
+                    removed += 1
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return removed
+
+
+async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None) -> int:
     """
-    تحديث بدون تكرار: لو اللوحة موجودة بيعدّلها في مكانها،
-    لو مش موجودة يبعت جديدة. أرقام اللوحات بتتخزن في guild_cfg.
+    تحديث ذكي بدون أي تكرار:
+    - لو اللوحة موجودة بيعدّلها (أو يستبدلها لو الـ GIF جديد)، ويحذف أي نسخ مكررة قديمة من البوت في نفس الروم.
+    - لو غير مسجلة في guild_cfg بيحذف النسخ القديمة المطابقة من البوت أولًا قبل إرسال الجديدة!
+    يرجع عدد الرسائل القديمة المكررة التي تم تنظيفها.
     """
     if channel is None:
-        return
+        return 0
+    meta = getattr(sender, "_meta", {}) or {}
+    m_titles = list(meta.get("titles") or ()) + list(extra_titles or ())
+    m_files = list(meta.get("files") or ()) + list(extra_files or ())
+
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
     entry = panels.get(key)
@@ -3352,17 +3416,22 @@ async def upsert_panel(guild, channel, key, sender):
             if res is not None:
                 panels[key] = {"ch": channel.id, "msg": res.id}
                 save_cfg(guild.id, cfg)
-                return
+                return await _purge_stale_bot_panels(
+                    channel, keep_ids={res.id}, match_titles=m_titles, match_filenames=m_files)
         except Exception:
             pass
+    # قبل نشر الجديدة: احذف أي نسخة/GIF قديمة من البوت نفسه في نفس الروم حتى لا تتكرر
+    purged = await _purge_stale_bot_panels(
+        channel, keep_ids=set(), match_titles=m_titles, match_filenames=m_files)
     msg = await sender(None)
     if msg:
         panels[key] = {"ch": channel.id, "msg": msg.id}
         save_cfg(guild.id, cfg)
+    return purged
 
 
-async def _panel_sender(channel, embed, view, content=None, image_name=None):
-    """يرجع sender للوحة — مع صورة GIF مرفقة (تتحدّث مع اللوحة القديمة)."""
+async def _panel_sender(channel, embed, view, content=None, image_name=None, force_repost_gif: bool = False):
+    """يرجع sender للوحة — مع صورة GIF مرفقة، وحذف النسخة القديمة عند تبديل الـ GIF."""
     img_path = asset_path(image_name) if image_name else None
     if img_path:
         embed.set_image(url=f"attachment://{image_name}.gif")
@@ -3373,10 +3442,10 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
     async def sender(existing):
         if existing is not None:
             try:
-                if img_path is not None and not existing.attachments:
-                    # لوحة قديمة بدون صورة → نبدلها بنسخة مصوّرة
+                if img_path is not None and (not existing.attachments or force_repost_gif):
+                    # لوحة قديمة بدون صورة أو طلب تحديث GIF جديد → نحذفها وننشر النسخة المحدّثة بنظافة
                     try:
-                        await existing.delete(reason="تحديث اللوحة بصورة")
+                        await existing.delete(reason="تحديث اللوحة/الـ GIF وحذف النسخة القديمة")
                         existing = None
                     except Exception:
                         pass
@@ -3393,6 +3462,12 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
                                       view=view, file=_make_file())
         except Exception:
             return None
+
+    titles = []
+    if embed and embed.title:
+        titles.append(embed.title)
+    files = [f"{image_name}.gif"] if image_name else []
+    sender._meta = {"titles": titles, "files": files}
     return sender
 
 
@@ -3543,10 +3618,16 @@ async def run_setup(guild: discord.Guild, progress=None):
                     await om.add_roles(founder_r, reason="/setup — تعيين رتبة المؤسس للمالك")
                 except Exception:
                     pass
+    pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
+    if pro_bot_r and pro_bot_r < me.top_role and pro_bot_r not in me.roles:
+        try:
+            await me.add_roles(pro_bot_r, reason="/setup — رتبة نظام الكلان البارزة على اليمين")
+        except Exception:
+            pass
     bots_r = get_role(guild, C.BOTS_ROLE)
     if bots_r and bots_r < me.top_role:
         for bm in guild.members:
-            if bm.bot and bots_r not in bm.roles:
+            if bm.bot and bm.id != me.id and bots_r not in bm.roles:
                 try:
                     await bm.add_roles(bots_r, reason="/setup — رتبة البوتات التلقائية")
                 except Exception:
@@ -3897,6 +3978,20 @@ async def run_setup(guild: discord.Guild, progress=None):
                                                    image_name="welcome"))
     except Exception:
         pass
+    # ── 13.5) لوحات الدليل والاختصارات المثبّتة للأعضاء العاديين في الأخبار والترقيات وأخبار الألعاب ──
+    for g_ch_name, g_key, g_emb_fn in (
+        (C.CH_ANNOUNCE, "announce_guide", _announce_guide_embed),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed),
+        (C.GAM_NEWS, "gaming_news_guide", _gaming_news_guide_embed),
+    ):
+        g_ch = find_text_channel(guild, g_ch_name)
+        if g_ch is not None:
+            try:
+                await upsert_panel(guild, g_ch, g_key,
+                                   await _panel_sender(g_ch, g_emb_fn(), MemberQuickGuideView()))
+                await _pin_panel(g_ch, g_key)
+            except Exception:
+                pass
     try:
         await F.deploy_all_sticky_guides(guild)
     except Exception:
@@ -9161,14 +9256,16 @@ async def setup_cmd(interaction: discord.Interaction):
 
 
 async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
-    """تحديث حي ومباشر للسيرفر المبني مسبقًا بدون مسح أي رسائل أو إعادة بناء:
-    يرقّي أسماء الرتب والأقسام، ينشئ ويوزّع رتبة البوتات والمؤسس، يرفع البثوث للقمة،
-    ينقل شات الكلان للساحة العامة، يرتّب القنوات، ينظّف بقايا البطولات، ويحدّث اللوحات."""
+    """تحديث حي وذكي للسيرفر بدون مسح رسائل الأعضاء:
+    يرقّي أسماء وألوان الرتب + رتبة CB Pro Bot على اليمين، يرتّب الأقسام والقنوات،
+    يحدّث أوصاف الرومات (Topics)، يحذف اللوحات والـ GIF القديمة المكررة من البوت فقط
+    قبل نشر الجديدة، ويثبّت أدلة الاختصارات للأعضاء في الأخبار والترقيات."""
     errors = []
     stats = {
         "roles_renamed": 0, "bots_assigned": 0, "owner_assigned": 0,
         "cats_ordered": 0, "channels_ordered": 0, "cleaned_legacy": 0,
-        "panels_refreshed": 0,
+        "panels_refreshed": 0, "duplicates_cleaned": 0,
+        "topics_updated": 0, "member_guides": 0,
     }
     me = guild.me
     if not me.guild_permissions.administrator:
@@ -9201,14 +9298,35 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception:
             pass
 
-    # 3) ضمان وجود رتبة البوتات ومنحها لكل بوت + منح المالك رتبة المؤسس + ترتيب الهرم
+    # 3) ضمان وجود رتبة البوت الفخمة على اليمين (PRO_BOT_ROLE) ورتبة باقي البوتات (BOTS_ROLE) + المؤسس + ترتيب الهرم
+    pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
+    if pro_bot_r is None:
+        pro_bot_r = await _ensure_role(guild, C.PRO_BOT_ROLE, 0xFF8C2A, True, None, errors, mentionable=False)
+    elif pro_bot_r < me.top_role and (pro_bot_r.color.value != 0xFF8C2A or not pro_bot_r.hoist):
+        try:
+            await pro_bot_r.edit(color=discord.Color(0xFF8C2A), hoist=True, reason="/update — إبراز رتبة CB Pro Bot على اليمين")
+        except Exception:
+            pass
+
     bots_r = get_role(guild, C.BOTS_ROLE)
     if bots_r is None:
-        bots_r = await _ensure_role(guild, C.BOTS_ROLE, 0x607D8B, True, None, errors, mentionable=False)
+        bots_r = await _ensure_role(guild, C.BOTS_ROLE, 0x00D4FF, True, None, errors, mentionable=False)
+    elif bots_r < me.top_role and (bots_r.color.value != 0x00D4FF or not bots_r.hoist):
+        try:
+            await bots_r.edit(color=discord.Color(0x00D4FF), hoist=True, reason="/update — ترقية لون وإبراز رتبة البوتات")
+        except Exception:
+            pass
+
     await edit_role_positions(guild, errors)
+    if pro_bot_r and pro_bot_r < me.top_role and pro_bot_r not in me.roles:
+        try:
+            await me.add_roles(pro_bot_r, reason="/update — إبراز البوت الرسمي على اليمين")
+            stats["bots_assigned"] += 1
+        except Exception:
+            pass
     if bots_r and bots_r < me.top_role:
         for bm in guild.members:
-            if bm.bot and bots_r not in bm.roles:
+            if bm.bot and bm.id != me.id and bots_r not in bm.roles:
                 try:
                     await bm.add_roles(bots_r, reason="/update — رتبة البوتات التلقائية")
                     stats["bots_assigned"] += 1
@@ -9251,6 +9369,18 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception as ex:
             errors.append(f"نقل شات الكلان: {ex}")
 
+    # تحديث أوصاف القنوات (channel.topic) بالاختصارات الجديدة للأعضاء العاديين
+    for ch in guild.text_channels:
+        spec = C.CHANNEL_SPECS.get(ch.name)
+        if spec:
+            wanted_topic, _wanted_slow = spec
+            if (ch.topic or "") != wanted_topic:
+                try:
+                    await ch.edit(topic=wanted_topic, reason="/update — تحديث اختصارات ووصف القناة")
+                    stats["topics_updated"] += 1
+                except Exception:
+                    pass
+
     # ترتيب الأقسام الـ 8 وكل القنوات داخلها في طلب PATCH مجمّع واحد (صفر 429 Rate Limit)
     gw_cat = cats.get(C.CAT_GATEWAY)
     news_cat = cats.get(C.CAT_NEWS)
@@ -9286,35 +9416,65 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     stats["cats_ordered"] = len(ordered_cats)
     stats["channels_ordered"] = moved
 
-    # 6) تحديث رسالة المصيدة المثبّتة ولوحة الرتب في مكانها (بدون مسح رسايل الأعضاء)
+    # 6) تحديث المصيدة ولوحة الرتب بذكاء (حذف أي GIF أو لوحة قديمة مكررة من البوت قبل النشر)
     trap_ch = find_text_channel(guild, C.CH_TRAP)
     if trap_ch is not None:
         try:
-            await upsert_panel(guild, trap_ch, "trap_warn",
-                               await _panel_sender(trap_ch, C.trap_warning_embed(),
-                                                   None, image_name="warning"))
+            stats["duplicates_cleaned"] += await upsert_panel(
+                guild, trap_ch, "trap_warn",
+                await _panel_sender(trap_ch, C.trap_warning_embed(), None, image_name="warning"))
             await _pin_panel(trap_ch, "trap_warn")
             stats["panels_refreshed"] += 1
         except Exception:
             pass
+
     roles_ch = find_text_channel(guild, C.CH_ROLES)
     if roles_ch is not None:
         cfg = get_cfg(guild.id)
-        roles_msgs = cfg.get("panels", {}).get("roles_multi") or []
+        panels_ids = cfg.setdefault("panels", {})
+        roles_msgs = panels_ids.get("roles_multi") or []
         ems = roles_panel_embeds()
         views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
         roles_path = asset_path("roles")
         if roles_path:
             ems[0].set_image(url="attachment://roles.gif")
-        for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views, strict=False)):
-            try:
-                mm = await roles_ch.fetch_message(mid)
-                kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if (idx == 0 and roles_path) else {}
-                await mm.edit(embed=emb, view=vw, **kw)
-                stats["panels_refreshed"] += 1
-            except Exception as ex:
-                errors.append(f"لوحة الرتب #{idx + 1}: {ex}")
-    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF الفخمة الجديدة + نشر شريط الدليل الذكي الثابت بكل روم
+        role_titles = [em.title for em in ems if em.title]
+        kept_ids: list[int] = []
+        if len(roles_msgs) == len(ems):
+            ok_all = True
+            for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views, strict=False)):
+                try:
+                    mm = await roles_ch.fetch_message(mid)
+                    kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if (idx == 0 and roles_path) else {}
+                    await mm.edit(embed=emb, view=vw, **kw)
+                    kept_ids.append(mm.id)
+                    stats["panels_refreshed"] += 1
+                except Exception:
+                    ok_all = False
+                    break
+            if not ok_all:
+                kept_ids = []
+        if not kept_ids:
+            # حذف أي لوحات رتب أو GIF قديم مكرر من البوت قبل نشر الـ 3 لوحات الجديدة نظيفة
+            stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
+                roles_ch, keep_ids=set(), match_titles=role_titles, match_filenames=["roles.gif"])
+            for idx, (emb, vw) in enumerate(zip(ems, views, strict=False)):
+                try:
+                    f_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
+                    mm = await roles_ch.send(embed=emb, view=vw, file=f_arg)
+                    kept_ids.append(mm.id)
+                    stats["panels_refreshed"] += 1
+                except Exception as ex:
+                    errors.append(f"لوحة الرتب #{idx + 1}: {ex}")
+            if kept_ids:
+                panels_ids["roles_multi"] = kept_ids
+                save_cfg(guild.id, cfg)
+        else:
+            # تنظيف أي نسخ زائدة مكررة غير اللوحات الثلاث المعتمدة
+            stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
+                roles_ch, keep_ids=set(kept_ids), match_titles=role_titles, match_filenames=["roles.gif"])
+
+    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF (مع الحذف التلقائي للـ GIF واللوحات القديمة المكررة من البوت)
     for ch_name, key, emb_fn, vw_fn, img_nm in (
         (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
         (C.CH_VERIFY, "gate", C.gate_embed, GateView, "verify"),
@@ -9325,8 +9485,9 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         tch = find_text_channel(guild, ch_name)
         if tch is not None:
             try:
-                await upsert_panel(guild, tch, key,
-                                   await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm))
+                stats["duplicates_cleaned"] += await upsert_panel(
+                    guild, tch, key,
+                    await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm))
                 stats["panels_refreshed"] += 1
             except Exception as ex:
                 errors.append(f"لوحة {key}: {ex}")
@@ -9336,20 +9497,39 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             w_emb = discord.Embed(
                 title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
                 description=C.welcome_text("@everyone"), color=0xFF8C2A)
-            await upsert_panel(guild, w_ch, "welcome_card",
-                               await _panel_sender(w_ch, w_emb, None, image_name="welcome"))
+            stats["duplicates_cleaned"] += await upsert_panel(
+                guild, w_ch, "welcome_card",
+                await _panel_sender(w_ch, w_emb, None, image_name="welcome"))
             stats["panels_refreshed"] += 1
         except Exception:
             pass
+
+    # 8) نشر وتثبيت لوحات دليل واختصارات الأعضاء العاديين في الأخبار والترقيات وأخبار الألعاب (بدون تكرار)
+    for g_ch_name, g_key, g_emb_fn in (
+        (C.CH_ANNOUNCE, "announce_guide", _announce_guide_embed),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed),
+        (C.GAM_NEWS, "gaming_news_guide", _gaming_news_guide_embed),
+    ):
+        g_ch = find_text_channel(guild, g_ch_name)
+        if g_ch is not None:
+            try:
+                stats["duplicates_cleaned"] += await upsert_panel(
+                    guild, g_ch, g_key,
+                    await _panel_sender(g_ch, g_emb_fn(), MemberQuickGuideView()))
+                await _pin_panel(g_ch, g_key)
+                stats["member_guides"] += 1
+            except Exception as ex:
+                errors.append(f"دليل {g_key}: {ex}")
+
     try:
-        stats["stickies"] = await F.deploy_all_sticky_guides(guild)
+        stats["stickies"] = await F.deploy_all_sticky_guides(guild, force_replace=True)
     except Exception:
         stats["stickies"] = 0
     return stats, errors
 
 
 @bot.tree.command(name="update",
-                  description="تحديث السيرفر الحالي فورًا بدون مسح (أسماء الرتب + ترتيب البثوث والقنوات + البوتات)")
+                  description="تحديث ذكي للسيرفر بدون مسح رسائل الأعضاء (حذف المكررات + الرتب + الأدلة + Topics)")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
 @need_level(4)
@@ -9359,15 +9539,13 @@ async def update_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     st, errors = await run_live_update(interaction.guild)
     msg = (
-        "✅ **تم تحديث السيرفر الحالي فورًا بدون مسح أي رسايل!**\n"
+        "✅ **تم التحديث الذكي للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
-        f"🤖 بوتات أخدت رتبة البوتات: **{st['bots_assigned']}** | 👑 تعيين المؤسس: **{st['owner_assigned']}**\n"
-        f"📂 أقسام اتعاد ترتيبها (البثوث في القمة): **{st['cats_ordered']}**\n"
-        f"💬 قنوات اتظبط ترتيبها/نقلها: **{st['channels_ordered']}**\n"
-        f"🧹 بقايا بطولات قديمة اتمسحت: **{st['cleaned_legacy']}**\n"
-        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}**\n"
-        f"📌 أشرطة دليل ذكي ثابتة (Sticky Guides): **{st.get('stickies', 0)}**"
+        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}** | ⚡ البوتات/Pro Bot: **{st['bots_assigned']}** | 👑 المؤسس: **{st['owner_assigned']}**\n"
+        f"📂 أقسام اتظبط ترتيبها: **{st['cats_ordered']}** | 💬 قنوات: **{st['channels_ordered']}** | 📝 Topics اتحدّثت: **{st['topics_updated']}**\n"
+        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}** | 🧹 مكررات/GIF قديمة من البوت اتحذفت: **{st['duplicates_cleaned']}**\n"
+        f"🧭 لوحات دليل واختصارات الأعضاء المثبّتة: **{st['member_guides']}** | 📌 شرائط Sticky: **{st.get('stickies', 0)}**\n"
+        f"🗑️ بقايا قديمة اتحذفت: **{st['cleaned_legacy']}**"
     )
     if errors:
         msg += "\n⚠️ ملاحظات: " + " | ".join(errors[:5])
@@ -9683,6 +9861,11 @@ async def mvp_cmd(interaction: discord.Interaction,
         await target_ch.send(
             embed=emb, file=discord.File(card, "mvp_card.png"),
             allowed_mentions=discord.AllowedMentions.none())
+        push_presence_alert(
+            "mvp",
+            f"🏆 {'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}: {winner.display_name[:24]}",
+            ttl_seconds=3 * 3600,
+        )
         # I3: منح مكافأة MVP التلقائية عند النشر الحقيقي (لا عند المعاينة)
         reward_note = ""
         try:
@@ -9754,6 +9937,7 @@ async def health_cmd(interaction: discord.Interaction):
         ("Backup", daily_backup),
         ("MVP", mvp_spotlight_task),
         ("Janitor", memory_janitor_task),
+        ("Presence", presence_rotator_task),
         ("Sessions", F.session_scheduler_task),
     ]
     running_cnt = sum(1 for _, t in all_tasks if t.is_running())
@@ -9763,7 +9947,7 @@ async def health_cmd(interaction: discord.Interaction):
     ]
     ram_pct = min(999, round((rss_mb / 256.0) * 100)) if rss_mb else 0
     ram_bar = "🟢" if rss_mb < 160 else ("🟡" if rss_mb < 215 else "🔴")
-    color = 0x2ECC71 if (rss_mb < 200 and running_cnt >= 11) else 0xF1C40F
+    color = 0x2ECC71 if (rss_mb < 200 and running_cnt >= 12) else 0xF1C40F
 
     e = discord.Embed(
         title="🩺 لوحة صحة البوت والاستضافة ｜ Bot Health",
@@ -9786,9 +9970,10 @@ async def health_cmd(interaction: discord.Interaction):
         inline=False)
     upd_state = f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else (
         "مفعّل 🔄 (بانتظار أول فحص)" if C.AUTO_UPDATE_TOKEN else "غير مفعّل (`AUTO_UPDATE_TOKEN` فارغ)")
+    lock_txt = f"🔒 مقفول على سيرفرك فقط (`{len(C.ALLOWED_GUILD_IDS)}`)" if C.STRICT_GUILD_LOCK else "🔓 مفتوح"
     e.add_field(
-        name="🔄 Auto-Updater & Version",
-        value=f"GitHub: `{C.AUTO_UPDATE_REPO}` (`{C.AUTO_UPDATE_BRANCH}`)\nالحالة: {upd_state}",
+        name="🔄 Auto-Updater & 🔒 Security",
+        value=f"GitHub: `{C.AUTO_UPDATE_REPO}` (`{C.AUTO_UPDATE_BRANCH}`)\nالحالة: {upd_state} • القفل: {lock_txt}",
         inline=False)
     e.set_footer(text=f"Python {sys.version.split()[0]} • discord.py {discord.__version__}")
     await interaction.followup.send(embed=e, ephemeral=True)
@@ -9877,6 +10062,11 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
         embed=e,
         allowed_mentions=discord.AllowedMentions(
             everyone=False, users=False, roles=[ping] if ping else False))
+    push_presence_alert(
+        "announce",
+        "📢 إعلان رسمي جديد في #الأخبار • تفقّده الآن!",
+        ttl_seconds=2 * 3600,
+    )
     if vt is not None:
         try:
             vt_utc = vt.astimezone(timezone.utc)
@@ -11332,22 +11522,273 @@ async def myroom_cmd(interaction: discord.Interaction):
         view=SmartOwnerPanelView(room["category_id"]), ephemeral=True)
 
 
-@bot.tree.command(name="help", description="دليل الأوامر — بيعرض اللي حسب رتبتك")
-async def help_cmd(interaction: discord.Interaction):
-    lvl = staff_level(interaction.user) if isinstance(interaction.user, discord.Member) else 1
-    e = discord.Embed(title=f"📖 دليل بوت {C.SERVER_NAME} | Command Guide",
-                      color=0x3498DB)
+# ══════════════════════ نظام الدليل الذكي حسب الرتبة + بطاقة مستواي السريعة ══════════════════════
+def _is_member_streamer(member: discord.Member | None) -> bool:
+    """يتحقق هل العضو صانع محتوى معتمد (برتبة الستريمر أو مسجّل في جدول streamers)."""
+    if member is None or member.guild is None:
+        return False
+    st_r = get_role(member.guild, C.STREAMER_ROLE)
+    if st_r and st_r in member.roles:
+        return True
+    try:
+        row = _db.execute(
+            "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
+            (member.guild.id, member.id)).fetchone()
+        return bool(row)
+    except Exception:
+        return False
+
+
+def _detect_member_rank_info(member: discord.abc.User | None) -> tuple[int, bool, str, int]:
+    """يرجع (staff_level, is_streamer, اسم الرتبة الفعلي بالعربي والإنجليزي, لون مميز للرتبة)."""
+    if not isinstance(member, discord.Member):
+        return 1, False, "✅ عضو موثّق ｜ Verified Member", 0x2ECC71
+    lvl = staff_level(member)
+    is_st = _is_member_streamer(member)
+    if lvl >= 5:
+        return lvl, is_st, "👑 المؤسس ｜ Founder (Level 5)", 0xF1C40F
+    if lvl == 4:
+        # نفرّق بين النائب ورئيس الإدارة للعرض الدقيق
+        co_r = get_role(member.guild, C.CO_FOUNDER_ROLE)
+        if co_r and co_r in member.roles:
+            return lvl, is_st, "⚜️ النائب ｜ Co-Founder (Level 4)", 0xE67E22
+        return lvl, is_st, "🛡️ رئيس الإدارة ｜ Head Admin (Level 4)", 0xE74C3C
+    if lvl == 3:
+        return lvl, is_st, "⚔️ مشرف ｜ Moderator (Level 3)", 0x3498DB
+    if lvl == 2:
+        return lvl, is_st, "🎧 الدعم الفني ｜ Support (Level 2)", 0x9B59B6
+    if is_st:
+        return 1, True, "🎥 صانع محتوى ｜ Streamer", 0x9146FF
+    ver_r = get_role(member.guild, C.VERIFIED_ROLE)
+    if ver_r and ver_r in member.roles:
+        return 1, False, "✅ عضو موثّق ｜ Verified Member", 0x2ECC71
+    return 1, False, "🌱 عضو في السيرفر ｜ Member", 0x00D4FF
+
+
+def _allowed_help_sections(member: discord.abc.User | None) -> list[tuple]:
+    """يرجع فقط أقسام الأوامر التي تفتحها رتبة هذا العضو (لا يظهر أوامر الإدارة للأعضاء العاديين!)."""
+    lvl, is_st, _, _ = _detect_member_rank_info(member)
+    out = []
+    for key, title, items in C.HELP_SECTIONS:
+        if key == "streamer":
+            if is_st or lvl >= 4:
+                out.append((str(key), title, items))
+        elif isinstance(key, int) and lvl >= key:
+            out.append((str(key), title, items))
+    return out
+
+
+def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> discord.Embed:
+    """يبني بطاقة مستواي السريعة (Ephemeral) لكل شخص لوحده — صفر سبام في الشات."""
+    gid, uid = guild.id, member.id
+    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (gid, uid)).fetchone()
+    xp = int(row[0]) if row else 0
+    lvl = level_of(xp)
+    prev_xp = 50 * lvl * lvl
+    need_xp = next_level_xp(lvl)
+    span = max(1, need_xp - prev_xp)
+    cur_in = max(0, xp - prev_xp)
+    pct = min(100, int((cur_in / span) * 100))
+    filled = round(pct / 10)
+    bar = "🟧" * filled + "⬛" * (10 - filled)
+    rank_num = _db.execute("SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?", (gid, xp)).fetchone()[0] + 1
+    st_row = _db.execute("SELECT streak FROM daily_streak WHERE guild_id=? AND user_id=?", (gid, uid)).fetchone()
+    streak = int(st_row[0]) if st_row else 0
+    ex = F.get_user_profile_extras(gid, uid, member)
+
+    next_role_txt = "👑 وصلت لأعلى رتبة تفاعل (**أسطورة**)!"
+    for min_l, rname in C.LEVEL_ROLE_RULES:
+        if lvl < min_l:
+            next_role_txt = f"المستوى **{min_l}** ← {rname} (متبقي `{min_l - lvl}` مستويات)"
+            break
+
+    e = discord.Embed(
+        title=f"📈 مستواك الآن يا {member.display_name}",
+        description=(
+            f"{bar} **`{pct}%`** نحو المستوى **{lvl + 1}**\n"
+            f"> ✨ الخبرة: **`{xp:,} XP`** (متبقي `{max(0, need_xp - xp):,} XP`)\n"
+            f"> 🏁 ترتيبك بالسيرفر: **`#{rank_num}`** • 🔥 ستريك `/daily`: **`{streak}` يوم**\n"
+            f"> 🫡 الشرف: **`{ex['honor']}`** • ❤️ GG: **`{ex['gg_points']}`** • 🛡️ حرس الستريك: **`{ex['streak_shield']}`**\n"
+            f"╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            f"🎯 **الترقية القادمة:** {next_role_txt}\n"
+            "-# 💡 للكارت البصري الكامل اكتب `/profile` • استلم مكافأتك اليومية بـ `/daily`"
+        ),
+        color=0xFF8C2A,
+        timestamp=discord.utils.utcnow())
+    e.set_thumbnail(url=member.display_avatar.url)
+    return e
+
+
+async def send_quick_level_ephemeral(interaction: discord.Interaction):
+    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    emb = _build_quick_level_embed(interaction.guild, interaction.user)
+    await interaction.response.send_message(embed=emb, ephemeral=True)
+
+
+def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = "all") -> discord.Embed:
+    """يبني إيمبد دليل الأوامر الذكي المُخصّص لرتبة العضو فقط."""
+    _lvl, _is_st, rank_label, rank_col = _detect_member_rank_info(member)
+    sections = _allowed_help_sections(member)
+    total_cmds = sum(len(items) for _, _, items in sections)
+    e = discord.Embed(
+        title=f"🧭 دليل أوامرك الذكي — {C.SERVER_NAME}",
+        color=rank_col,
+        timestamp=discord.utils.utcnow())
     e.description = (
-        f"**رتبتك الحالية:** `{lvl}` — الأوامر المتاحة ليك من المستوى ده فما فوق.\n"
-        "*Your current rank unlocks commands at this level and above.*\n"
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈")
-    for min_lvl, title, items in C.HELP_SECTIONS:
-        if lvl >= min_lvl:
+        f"🏷️ **رتبتك الحالية:** {rank_label}\n"
+        f"🔓 **الأقسام المفتوحة لرتبتك:** `{len(sections)}` أقسام (`{total_cmds}` مجموعة أوامر)\n"
+        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+        "-# ✦ تظهر لك هنا فقط الأوامر والاختصارات المتاحة لرتبتك — بدّل من القائمة تحت!"
+    )
+    if selected_key == "all":
+        for _k, title, items in sections:
             body = "\n".join(f"`{c}` — {d}" for c, d in items)
-            e.add_field(name=title, value=body, inline=False)
-    e.set_footer(text="الأوامر الجديدة بتفتح مع الترقية في الرتب | "
-                      "Higher rank = more commands")
-    await interaction.response.send_message(embed=e, ephemeral=True)
+            e.add_field(name=title, value=body[:1024], inline=False)
+    else:
+        for k, title, items in sections:
+            if k == selected_key:
+                body = "\n".join(f"◈ `{c}`\n> {d}" for c, d in items)
+                e.add_field(name=title, value=body[:1024], inline=False)
+                break
+    e.set_footer(text="كلما ارتقت رتبتك تُفتح لك أوامر جديدة تلقائيًا • ظاهر لك فقط (Ephemeral)")
+    return e
+
+
+class RankHelpView(_SafeView):
+    """واجهة Pro تفاعلية لدليل الأوامر حسب الرتبة — تعرض للعضو أقسام رتبته فقط."""
+    def __init__(self, member: discord.abc.User | None, selected_key: str = "all"):
+        super().__init__(timeout=180)
+        self.member = member
+        sections = _allowed_help_sections(member)
+        if len(sections) > 1:
+            opts = [
+                discord.SelectOption(
+                    label="📋 عرض كل أوامري المتاحة",
+                    value="all",
+                    description="جميع الأوامر المفتوحة لرتبتك في شاشة واحدة",
+                    default=(selected_key == "all"),
+                )
+            ]
+            for k, title, items in sections:
+                opts.append(discord.SelectOption(
+                    label=title[:95],
+                    value=k,
+                    description=f"{len(items)} أوامر واختصارات متاحة لرتبتك",
+                    default=(selected_key == k),
+                ))
+            sel = discord.ui.Select(placeholder="🗂️ اختر قسم الأوامر...", options=opts)
+
+            async def _on_sel(interaction: discord.Interaction):
+                val = sel.values[0]
+                await interaction.response.edit_message(
+                    embed=_build_rank_help_embed(interaction.user, val),
+                    view=RankHelpView(interaction.user, val))
+
+            sel.callback = _on_sel
+            self.add_item(sel)
+
+        lvl_btn = discord.ui.Button(label="📈 مستواي الآن", style=discord.ButtonStyle.success)
+
+        async def _on_lvl(interaction: discord.Interaction):
+            await send_quick_level_ephemeral(interaction)
+
+        lvl_btn.callback = _on_lvl
+        self.add_item(lvl_btn)
+
+        q_btn = discord.ui.Button(label="🎁 مهامي اليومية", style=discord.ButtonStyle.primary)
+
+        async def _on_q(interaction: discord.Interaction):
+            await F.send_quests_ephemeral(interaction)
+
+        q_btn.callback = _on_q
+        self.add_item(q_btn)
+
+
+async def send_rank_help_ephemeral(interaction: discord.Interaction):
+    """يرسل دليل الأوامر الذكي حسب رتبة المستخدم في رسالة مخفية له لوحده."""
+    emb = _build_rank_help_embed(interaction.user, "all")
+    await interaction.response.send_message(
+        embed=emb, view=RankHelpView(interaction.user, "all"), ephemeral=True)
+
+
+class MemberQuickGuideView(_SafeView):
+    """أزرار دليل الأعضاء الدائمة المثبّتة في رومات الأخبار والترقيات وأخبار الألعاب (صفر سبام)."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="🧭 أوامري حسب رتبتي", style=discord.ButtonStyle.primary, custom_id="mqg_rank_help")
+    async def btn_help(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await send_rank_help_ephemeral(interaction)
+
+    @discord.ui.button(label="📈 مستواي الآن", style=discord.ButtonStyle.success, custom_id="mqg_my_level")
+    async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await send_quick_level_ephemeral(interaction)
+
+    @discord.ui.button(label="🏆 لوحة الشرف", style=discord.ButtonStyle.secondary, custom_id="mqg_top")
+    async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.send_message(
+            embed=_build_leaderboard_embed(interaction.guild_id, "all"),
+            view=LeaderboardView(interaction.guild_id, active="all"),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="🎁 مهامي اليومية", style=discord.ButtonStyle.secondary, custom_id="mqg_quests")
+    async def btn_quests(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await F.send_quests_ephemeral(interaction)
+
+
+def _announce_guide_embed() -> discord.Embed:
+    """لوحة الدليل المثبّتة في روم الأخبار والإعلانات للأعضاء العاديين."""
+    return discord.Embed(
+        title="📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide",
+        description=(
+            f"{C.ansi_box('دليل الأعضاء السريع • Member Shortcuts', ['هنا تصلك إعلانات الكلان الرسمية، بطاقات نجم الأسبوع والشهر، وأهم التحديثات.', 'لتفعيل الإشعارات: اختر رتبة الأخبار من روم 🎭 الرتب.'], 'gold')}"
+            "### 🧭 اختصارات الأعضاء اليومية\n"
+            "> • `/help` — عرض **كل الأوامر المفتوحة لرتبتك فقط**\n"
+            "> • `/profile` — كارت خبرتك الناري ومستواك ورفيق لعبك\n"
+            "> • `/daily` و `/quests` — مكافأتك اليومية ومهام البونص\n"
+            "> • `/leaderboard` — أوائل الكلان (الكل / الشهر / الأسبوع)\n"
+            "-# ✦ اضغط أي زر تحت لتظهر لك بياناتك وأوامرك أنت فقط (بدون إزعاج الشات)"
+        ),
+        color=0xF1C40F)
+
+
+def _levelup_guide_embed() -> discord.Embed:
+    """لوحة الدليل المثبّتة في روم الترقيات لتعريف الأعضاء بنظام المستويات وكيفية معرفة مستواهم."""
+    return discord.Embed(
+        title="⭐ دليل نظام المستويات والترقيات ｜ Level-Ups & XP Guide",
+        description=(
+            f"{C.ansi_box('كيف تصعد مستواك وتفتح الصلاحيات؟ • XP Roadmap', ['المحادثة في الشات + التواجد في الفويس + /daily + /quests ترفع خبرتك تلقائيًا!', 'كل مستوى جديد يُعلن هنا ويفتح لك رتب ومزايا إضافية!'], 'cyan')}"
+            "### 🏅 سلّم رتب التفاعل التلقائية\n"
+            f"> ⚡ **المستوى 5:** {C.ACTIVE_ROLE} — فتح تغيير الاسم المستعار + عروض المتجر\n"
+            f"> 🦁 **المستوى 15:** {C.BROTHER_ROLE} — فتح إرفاق الصور/الملفات + الإيموجي الخارجية\n"
+            f"> 👑 **المستوى 30:** {C.LEGEND_ROLE} — فتح إنشاء الثريدات العامة + قمة الكلان\n"
+            "### 🧭 اختصارات سريعة لك\n"
+            "> • `/profile` كارتك البصري • `/leaderboard` الترتيب • `/cosmetics` إطارك ولقبك\n"
+            "-# ✦ اضغط «📈 مستواي الآن» أو «🧭 أوامري حسب رتبتي» تحت — النتيجة تظهر لك وحدك!"
+        ),
+        color=0xFF8C2A)
+
+
+def _gaming_news_guide_embed() -> discord.Embed:
+    """لوحة الدليل المثبّتة في روم أخبار الألعاب للأعضاء العاديين."""
+    return discord.Embed(
+        title="📰 دليل روم أخبار الألعاب ｜ Gaming News & Shortcuts",
+        description=(
+            f"{C.ansi_box('اختصارات اللاعبين • Gamers Shortcuts', ['تابع أحدث أخبار الألعاب والتحديثات هنا، وادخل ➕ ادخل للعب لفتح رومك الفوري!'], 'blue')}"
+            "> • `/gameroom` — لوحة تحكم روم لعبتك (تحديات السكواد 🎲 + لعبة الجاسوس 🕵️)\n"
+            "> • `/when` — تنظيم ميعاد سهرة بدون منشن • `/squad` — دفتر الدوو الذهبي\n"
+            "-# ✦ اضغط الأزرار تحت لمعرفة أوامر رتبتك أو مستواك فورًا!"
+        ),
+        color=0x5865F2)
+
+
+@bot.tree.command(name="help", description="🧭 دليل أوامرك الذكي — يعرض فقط الأوامر والاختصارات المتاحة لرتبتك")
+async def help_cmd(interaction: discord.Interaction):
+    await send_rank_help_ephemeral(interaction)
 
 
 # ══════════════════════ فلاتر الرسايل + التحويلات ══════════════════════
@@ -11770,6 +12211,7 @@ async def mvp_spotlight_task():
                             F.grant_mvp_reward(guild.id, winner.id, "weekly")
                         except Exception:
                             pass
+                        push_presence_alert("mvp", f"⭐ نجم الأسبوع: {winner.display_name[:24]}", ttl_seconds=3 * 3600)
                         cfg_update(guild.id, lambda d, _k=wkey: d.__setitem__("last_weekly_mvp", _k))
             if in_monthly_window:
                 prev_dt = (now.replace(day=1) - timedelta(days=1))
@@ -11786,6 +12228,7 @@ async def mvp_spotlight_task():
                             F.grant_mvp_reward(guild.id, winner.id, "monthly")
                         except Exception:
                             pass
+                        push_presence_alert("mvp", f"♛ نجم الشهر: {winner.display_name[:24]}", ttl_seconds=3 * 3600)
                         cfg_update(guild.id, lambda d, _k=mkey: d.__setitem__("last_monthly_mvp", _k))
         except Exception:
             pass
@@ -12070,6 +12513,11 @@ async def on_member_join(member: discord.Member):
                            + f"\nالعمر: {C.discord_ts(member.created_at, 'D')} "
                            f"({C.discord_ts(member.created_at, 'R')}){alt_note}",
                            log_color)
+    push_presence_alert(
+        "join",
+        f"🎉 نورتنا يا {member.display_name[:20]} • الأعضاء: {member.guild.member_count or ''}",
+        ttl_seconds=600,
+    )
 
 
 @bot.event
@@ -12263,6 +12711,128 @@ async def on_app_command_error(interaction: discord.Interaction, error):
         pass
 
 
+# ══════════════════════ قفل البوت على السيرفر الرسمي + الإشعارات الذكية على اليمين ══════════════════════
+_PRESENCE_ALERTS: dict[str, tuple[str, float, discord.Status]] = {}  # kind -> (text, expires_at, status)
+_PRESENCE_TICK = 0
+
+
+def push_presence_alert(kind: str, text: str, ttl_seconds: int = 7200,
+                        status: discord.Status = discord.Status.online):
+    """يسجّل إشعارًا حيًا فوريًا يظهر تحت اسم البوت في القائمة الجانبية (يمين ديسكورد)."""
+    clean = (text or "").strip()[:110]
+    if not clean:
+        return
+    _PRESENCE_ALERTS[kind] = (clean, time.time() + max(60, int(ttl_seconds)), status)
+    try:
+        loop = asyncio.get_running_loop()
+        if bot.is_ready():
+            loop.create_task(_apply_smart_presence(prefer_kind=kind))
+    except Exception:
+        pass
+
+
+async def _apply_smart_presence(prefer_kind: str | None = None):
+    """يحدّث حالة البوت على اليمين بشكل Pro ديناميكي (بثوث / عروض / إعلانات / إحصائيات حية)."""
+    global _PRESENCE_TICK
+    if not bot.is_ready():
+        return
+    now = time.time()
+    # حذف الإشعارات المنتهية
+    for k in [k for k, (_, exp, _) in list(_PRESENCE_ALERTS.items()) if now >= exp]:
+        _PRESENCE_ALERTS.pop(k, None)
+
+    guild = next((g for g in bot.guilds if g.id in C.ALLOWED_GUILD_IDS), None) or (bot.guilds[0] if bot.guilds else None)
+    members_cnt = (guild.member_count or len(guild.members)) if guild else 0
+    voice_cnt = sum(
+        sum(1 for m in vc.members if not m.bot)
+        for vc in (guild.voice_channels if guild else [])
+    )
+
+    # لو في إشعار عاجل وصل للتو (بث مباشر / إعلان جديد / عرض متجر جديد) نعرضه فورًا
+    if prefer_kind and prefer_kind in _PRESENCE_ALERTS:
+        txt, _, st = _PRESENCE_ALERTS[prefer_kind]
+        try:
+            await bot.change_presence(status=st, activity=discord.CustomActivity(name=txt))
+        except Exception:
+            try:
+                await bot.change_presence(status=st, activity=discord.Activity(type=discord.ActivityType.watching, name=txt))
+            except Exception:
+                pass
+        return
+
+    # بناء قائمة الإشعارات الدورية الحية (أولوية للإشعارات النشطة ثم الإحصائيات الحية)
+    slides: list[tuple[str, discord.Status]] = []
+    for k in ("live", "announce", "shop", "mvp", "join"):
+        if k in _PRESENCE_ALERTS:
+            txt, _, st = _PRESENCE_ALERTS[k]
+            slides.append((txt, st))
+
+    slides.extend([
+        (f"🔥 {C.SERVER_NAME} • {members_cnt} عضو | /help", discord.Status.online),
+        (f"🎙️ في الفويس الآن: {voice_cnt} • /gameroom", discord.Status.online),
+        ("🏆 لوحة الشرف • /leaderboard | /profile", discord.Status.online),
+        ("🎁 مكافأتك ومهامك اليومية • /daily", discord.Status.online),
+        ("🛡️ محمي بـ Auto-Shield 24/7 • CB Pro", discord.Status.online),
+    ])
+
+    txt, st = slides[_PRESENCE_TICK % len(slides)]
+    _PRESENCE_TICK += 1
+    try:
+        await bot.change_presence(status=st, activity=discord.CustomActivity(name=txt))
+    except Exception:
+        try:
+            await bot.change_presence(status=st, activity=discord.Activity(type=discord.ActivityType.watching, name=txt))
+        except Exception:
+            pass
+
+
+@tasks.loop(seconds=75)
+async def presence_rotator_task():
+    try:
+        await _apply_smart_presence()
+    except Exception:
+        pass
+
+
+@presence_rotator_task.before_loop
+async def _before_presence():
+    await bot.wait_until_ready()
+
+
+async def _enforce_guild_lock(guild: discord.Guild) -> bool:
+    """يقفل البوت على السيرفرات المصرّح بها فقط — يغادر أي سيرفر دخيل فورًا ويُبلغ المالك في الخاص."""
+    if not C.STRICT_GUILD_LOCK or guild.id in C.ALLOWED_GUILD_IDS:
+        return True
+    print(f"🚨 [Guild-Lock] محاولة إضافة البوت لسيرفر غير مصرّح به: {guild.name} ({guild.id}) — مغادرة فورية!", flush=True)
+    for oid in C.OWNER_IDS:
+        try:
+            owner_u = bot.get_user(oid) or await bot.fetch_user(oid)
+            e = discord.Embed(
+                title="🔒 تنبيه أمان: محاولة إضافة البوت لسيرفر غريب",
+                description=(
+                    f"تمت إضافة البوت إلى سيرفر غير مصرّح به وتمت **مغادرته تلقائيًا في الحال**:\n"
+                    f"> 🏠 السيرفر: **{guild.name}** (`{guild.id}`)\n"
+                    f"> 👥 الأعضاء: `{guild.member_count or '?'}` • المالك: `{guild.owner_id}`\n"
+                    "-# 🔒 البوت مقفول على سيرفرك الرسمي فقط (`STRICT_GUILD_LOCK`)."
+                ),
+                color=0xE74C3C, timestamp=discord.utils.utcnow())
+            await owner_u.send(embed=e)
+        except Exception:
+            pass
+    try:
+        await guild.leave()
+    except Exception:
+        pass
+    return False
+
+
+@bot.event
+async def on_guild_join(guild: discord.Guild):
+    allowed = await _enforce_guild_lock(guild)
+    if not allowed:
+        return
+
+
 @bot.event
 async def on_ready():
     print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}")
@@ -12270,14 +12840,17 @@ async def on_ready():
         "SELECT name FROM sqlite_master WHERE type='table'")))
     print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
     print(f"🕒 التوقيت: {C.TIMEZONE} (توقيت مصر — مع توقيت ديسكورد الديناميكي لكل عضو)")
+    print(f"🔒 قفل السيرفر: {'مفعّل ✅ (' + ', '.join(str(x) for x in sorted(C.ALLOWED_GUILD_IDS)) + ')' if C.STRICT_GUILD_LOCK else 'مفتوح'}")
     print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
-          "أوائل الشهر + نسخ احتياطي يومي", flush=True)
+          "أوائل الشهر + نسخ احتياطي يومي + إشعارات حالة Pro", flush=True)
     if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
-    for g in bot.guilds:
+    for g in list(bot.guilds):
+        if not await _enforce_guild_lock(g):
+            continue
         await _refresh_invites(g)
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
         await refresh_streamer_select(g)
@@ -12292,9 +12865,7 @@ async def on_ready():
                     pass
             await smart_reconcile(g)
             await game_rooms_reconcile(g)
-    await bot.change_presence(
-        activity=discord.Activity(type=discord.ActivityType.watching,
-                                  name=f"/help — {C.SERVER_NAME}"))
+    await _apply_smart_presence()
 
 
 def _get_xp_sync(guild_id: int, user_id: int) -> int:
@@ -12311,6 +12882,8 @@ F.register_features(bot, _db, {
     "find_text_channel": find_text_channel,
     "SuggestionView": SuggestionView,
     "create_game_room": create_game_room,
+    "send_rank_help": send_rank_help_ephemeral,
+    "send_quick_level": send_quick_level_ephemeral,
 })
 
 

@@ -45,6 +45,13 @@ _load_dotenv()
 # ── التوكن والمعرّفات ──────────────────────────────────────────
 TOKEN = os.environ.get("DISCORD_TOKEN") or os.environ.get("BOT_TOKEN", "")  # يدعم DISCORD_TOKEN أو BOT_TOKEN تلقائيًا
 GUILD_ID = int(os.environ.get("GUILD_ID", "0") or 0)  # (اختياري) ID السيرفر = أوامر سلاش فورية
+
+# ── قفل البوت على سيرفر Clan of Brothers فقط (يغادر أي سيرفر دخيل تلقائيًا) ──
+PRIMARY_GUILD_ID = 1576564030724645015
+STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")
+_extra_gids = [int(x.strip()) for x in os.environ.get("ALLOWED_GUILD_IDS", "").split(",") if x.strip().isdigit()]
+ALLOWED_GUILD_IDS = {PRIMARY_GUILD_ID, *_extra_gids} | ({GUILD_ID} if GUILD_ID else set())
+
 DB_FILE = os.environ.get("DB_FILE", "clan_brothers.db")
 ASSETS_DIR = "assets"                                # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
 BACKUP_DIR = "backups"                               # نسخ احتياطية تلقائية يومية
@@ -177,6 +184,7 @@ LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # L
 BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 15+ — قلب الكلان
 ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+ — أوائل الخطوة
 VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
+PRO_BOT_ROLE = "⚡ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁"   # رتبة البوت الرسمي الفخمة (تظهر بارزة عاليمين)
 BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"
 ENGLISH_ROLE = "🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
 INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
@@ -184,7 +192,7 @@ INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁�
 NEWS_ROLE = "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀"
 PING_ROLE = "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀"
 
-# خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup (بدون تكرار)
+# خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup أو /update (بدون تكرار)
 LEGACY_ROLE_RENAMES = {
     "👑・المؤسس｜𝗙𝗼𝘂𝗻𝗱𝗲𝗿": FOUNDER_ROLE,
     "⚜️・شريك التأسيس｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
@@ -218,6 +226,8 @@ STAFF_LEVELS = {
 ROLE_HIERARCHY = [
     # الإدارة (يدوية فقط من المؤسس/الإدارة)
     FOUNDER_ROLE, CO_FOUNDER_ROLE, HEAD_ADMIN_ROLE, MODERATOR_ROLE, SUPPORT_ROLE,
+    # بوت الكلان الرسمي (بارز بشكل فخم على اليمين مباشرة تحت الإدارة)
+    PRO_BOT_ROLE,
     # الكلان والرتب الخاصة (تُمنح يدويًا فقط بعد المراجعة — لا تُختار من لوحة الرتب)
     CLAN_ROLE, VIP_ROLE, STREAMER_ROLE, PRINCESS_ROLE,
     # التفاعل ونوع العضو والبوتات
@@ -258,6 +268,7 @@ STAFF_ROLE_DEFS = [
 ]
 
 SPECIAL_ROLE_DEFS = [
+    (PRO_BOT_ROLE, 0xFF8C2A, True),
     (CLAN_ROLE, 0xC0392B, True),
     (VIP_ROLE, 0x00D1FF, True),
     (STREAMER_ROLE, 0x9146FF, True),
@@ -267,7 +278,7 @@ SPECIAL_ROLE_DEFS = [
     (BROTHER_ROLE, 0xE74C3C, True),
     (ACTIVE_ROLE, 0x2ECC71, True),
     (VERIFIED_ROLE, 0x2ECC71, False),
-    (BOTS_ROLE, 0x607D8B, True),
+    (BOTS_ROLE, 0x00D4FF, True),
     (INTERNATIONAL_ROLE, None, False),
     (NEWS_ROLE, 0x1ABC9C, False),
     (PING_ROLE, 0xF1C40F, False),
@@ -543,13 +554,13 @@ CHANNEL_SPECS = {
     CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ｜ Read The Rules First", 0),
     CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
     CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
-    CH_ANNOUNCE: ("📢 إعلانات السيرفر — الإرسال للإدارة فقط ｜ Staff Announcements Only", 0),
-    CH_ROLES:    ("🎭 اختر جنسيتك أو رتبة جيمر، وقدّم يدويًا للستريمرز والبنات ｜ Pick Nation, Gamer, Or Apply", 0),
-    CH_CHAT:     ("💬 الشات العام الشامل للجميع — احترام الجميع مطلوب ｜ General Chat For Everyone", 3),
-    CH_MEDIA:    ("🖼️ قناة ثابتة للصور والفيديوهات والميمز فقط — النص الفاضي يُحذف ｜ Photos & Videos Only", 5),
-    CH_SUGGESTIONS: ("💡 اكتب اقتراحك وهيتحول لكارت تصويت تلقائيًا ｜ Ideas Become Vote Cards", 10),
-    CH_INTRO:    ("👋 عرّف نفسك: اسمك + بلدك + لعبتك المفضلة — أول تعريف = مكافأة خبرة! ｜ Introduce Yourself For Bonus XP", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات — للقراءة فقط: كل من يصعد مستوى يتنبّه هنا ｜ Read-Only: Level-Ups Announced Here", 0),
+    CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية (للقراءة فقط) • اختصاراتك: /help (أوامرك حسب رتبتك) • /profile (مستواك) • /leaderboard ｜ Official News & Member Shortcuts", 0),
+    CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل • اختصارك: /help لمعرفة أوامر رتبتك ｜ Pick Roles & Alerts", 0),
+    CH_CHAT:     ("💬 الشات العام للجميع — اختصاراتك: /profile • /daily • /quests • /leaderboard • /when • /help ｜ General Chat & Quick Slash Shortcuts", 3),
+    CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط — اختصاراتك: /profile • /help (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
+    CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت • /help ｜ Ideas Become Vote Cards", 10),
+    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف تحت أو اكتب مباشرة • /profile • /help ｜ Introduce Yourself For Bonus XP", 10),
+    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات (للقراءة فقط) • الرتب: L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة • اختصاراتك: /profile • /leaderboard • /daily • /quests • /cosmetics ｜ Level-Ups & XP Guide", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
     CH_STREAM_YOUTUBE:  ("🔴 بثوث YouTube المباشرة — للقراءة فقط ｜ YouTube Live Streams (Red)", 0),
     CH_STREAM_KICK:     ("🟢 بثوث Kick المباشرة — للقراءة فقط ｜ Kick Live Streams (Green)", 0),
@@ -1002,40 +1013,46 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
     return e
 
 
-# ══════════════════════ مساعدات نصوص الأوامر ══════════════════════
+# ══════════════════════ مساعدات نصوص الأوامر الذكية حسب الرتبة ══════════════════════
+# المفتاح: 1 = عضو موثّق/للجميع | "streamer" = صانع محتوى | 2 = دعم فني | 3 = مشرف | 4 = رئيس إدارة/نائب | 5 = مؤسس
 HELP_SECTIONS = [
-    (1, "🌍 للجميع ｜ 𝗘𝘃𝗲𝗿𝘆𝗼𝗻𝗲", [
-        ("/profile [member]", "كارت خبرتك الناري وشرفك وإطارك ورفيق لعبك (لك أو لصديق) ｜ Profile"),
-        ("/daily • /quests", "🎁 مكافأة يومية بستريك + 3 مهام يومية ببونص ｜ Daily & Quests"),
-        ("/salute • /squad", "🫡 تزكية أخ لعبت معاه 15+ د + دفتر الدوو الذهبي ｜ Honor & Duo"),
-        ("/when • /whenis", "🕘 تنظيم ميعاد سهرة بدون منشن + محوّل توقيت بلادك ｜ Sessions & Time"),
-        ("/cosmetics • /gift", "🛡️ حرس الستريك وزينة البروفايل + إهداء نقاط بضريبة 5% ｜ Cosmetics & Gift"),
-        ("/leaderboard • /invites", "🏆 لوحة الشرف (الكل/الشهر/الأسبوع) بأزرار تبديل ودعواتك ｜ Top & Invites"),
-        ("/gameroom • /myroom", "🎮 لوحة روم اللعبة (تحديات + الجاسوس) ورومك الذكي ｜ Rooms"),
-        ("/live [preview]", "🔴 إعلان بث مباشر للستريمرز ببطاقة LIVE NOW (أو معاينة خاصة) ｜ Go Live"),
-        ("/help", "دليل الأوامر حسب رتبتك ｜ Rank-Aware Help"),
-        ("زر يمين على أي رسالة", "🔖 احفظ في الخاص أو 🚨 إبلاغ سري للإدارة ｜ Bookmark / Report"),
+    (1, "✅ أوامر العضو الموثّق والجميع ｜ 𝗠𝗲𝗺𝗯𝗲𝗿 & 𝗘𝘃𝗲𝗿𝘆𝗼𝗻𝗲", [
+        ("/profile [member]", "📈 كارت خبرتك الناري، مستواك، شرفك، ستريكك، ورفيق لعبك (لك أو لصديق)"),
+        ("/daily • /quests", "🎁 مكافأة يومية بستريك متصاعد + 3 مهام يومية ببونص +150 XP"),
+        ("/leaderboard • /invites", "🏆 لوحة الشرف (الكل/الشهر/الأسبوع) بأزرار تبديل + ترتيب الدعوات"),
+        ("/salute • /squad", "🫡 تزكية أخ لعبت معاه 15+ د فويس + دفتر الدوو الذهبي"),
+        ("/when • /whenis", "🕘 تنظيم ميعاد سهرة بدون منشن + محوّل توقيت بلدك الفوري"),
+        ("/cosmetics • /gift", "🛡️ شراء حرس الستريك وزينة البروفايل + إهداء نقاط بضريبة 5%"),
+        ("/gameroom • /myroom", "🎮 لوحة تحكم روم لعبتك (تحديات 🎲 + الجاسوس 🕵️) ورومك الذكي"),
+        ("/help", "🧭 دليل أوامرك واختصاراتك الذكي حسب رتبتك الحالية"),
+        ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 إبلاغ سري للإدارة"),
     ]),
-    (2, "🛡️ الإشراف ｜ 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗶𝗼𝗻", [
-        ("/warn • /warnings • /clearwarn", "إنذارات ｜ Warnings"),
-        ("/mute • /unmute", "كتم مؤقت ｜ Timeout"),
-        ("/clear", "مسح رسايل ｜ Purge Messages"),
-        ("/lock • /unlock • /slowmode", "قفل الرومات ｜ Channel Control"),
+    ("streamer", "🎥 أوامر صانع المحتوى ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿", [
+        ("/live [platform] [url]", "🔴 نشر إعلان بثك المباشر ببطاقة LIVE NOW ومنشن متابعيك (كولداون 4س)"),
+        ("/live preview:True", "👁️ معاينة بطاقة بثك LIVE NOW لك فقط بدون نشر أو كولداون"),
+        ("/streamer connect|status|disconnect", "📡 ربط منصاتك (YouTube/Twitch/Kick/TikTok/Facebook) للكشف التلقائي"),
     ]),
-    (3, "⚖️ قيادة ｜ 𝗟𝗲𝗮𝗱𝗲𝗿𝘀𝗵𝗶𝗽", [
-        ("/kick", "طرد ｜ Kick Member"),
-        ("/giverank • /takerank", "منح/سحب رتب ｜ Manage Ranks"),
-        ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق الرومات ｜ Room Manager"),
-        ("/streamer add|remove|list", "إدارة الستريمرز ｜ Manage Streamers"),
+    (2, "🎧 أوامر الدعم الفني ｜ 𝗦𝘂𝗽𝗽𝗼𝗿𝘁", [
+        ("/warn • /warnings • /clearwarn", "⚠️ إدارة إنذارات الأعضاء وسجل المخالفات"),
+        ("/mute • /unmute", "🔇 كتم مؤقت (Timeout) وفك الكتم عن الأعضاء"),
+        ("/clear", "🧹 مسح عدد محدد من الرسائل في القناة"),
+        ("/lock • /unlock • /slowmode", "🔒 قفل وفتح القنوات وتحديد الوضع البطيء"),
     ]),
-    (4, "🛡️ إدارة عليا ｜ 𝗦𝗲𝗻𝗶𝗼𝗿 𝗦𝘁𝗮𝗳𝗳", [
-        ("/announce • /mvp", "📢 إعلان رسمي + معاينة/نشر بطاقة نجم الأسبوع والشهر بهدوء ｜ Announce & MVP"),
-        ("/testwelcome • /health", "🎉 معاينة بطاقة الترحيب بكل ثيماتها + لوحة صحة البوت والذاكرة ｜ Preview & Health"),
-        ("/ban • /raidmode", "حظر نهائي + وضع الطوارئ يدويًا ｜ Ban & Lockdown"),
-        ("/backup • /selfupdate", "نسخة احتياطية يدوية + تحديث فوري من GitHub ｜ Backup & Auto-Update"),
-        ("/setup • /update • /fixperms", "بناء وتحديث وإصلاح السيرفر في مكانه ｜ Build, Live Update & Repair"),
+    (3, "⚔️ أوامر المشرف ｜ 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿", [
+        ("/kick", "👢 طرد عضو مخالف من السيرفر"),
+        ("/giverank • /takerank", "🎭 منح أو سحب الرتب المصرّح بها للأعضاء"),
+        ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق القنوات والأقسام"),
+        ("/streamer add|remove|list", "📺 اعتماد أو إزالة أو استعراض صنّاع المحتوى بالسيرفر"),
     ]),
-    (5, "👑 المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
-        ("/wipe", "مسح كل شيء (خطر) ｜ Nuclear Wipe"),
+    (4, "🛡️ أوامر رئيس الإدارة والنائب ｜ 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻 & 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
+        ("/announce • /mvp", "📢 نشر إعلان رسمي + معاينة أو نشر بطاقة نجم الأسبوع والشهر بهدوء"),
+        ("/testwelcome • /health", "🎉 معاينة بطاقة الترحيب بكل ثيماتها + لوحة صحة البوت والاستضافة (RAM/مهام)"),
+        ("/ban • /raidmode", "🔨 حظر نهائي + تفعيل/فك وضع الطوارئ الشامل يدويًا"),
+        ("/backup • /update • /fixperms", "🗄️ نسخة احتياطية يدوية + تحديث السيرفر وحذف المكررات + إصلاح الصلاحيات"),
+    ]),
+    (5, "👑 أوامر المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
+        ("/setup", "🏗️ بناء وتهيئة السيرفر بالكامل من الصفر"),
+        ("/selfupdate", "🔄 سحب آخر تحديث من مستودع GitHub فورًا وإعادة تشغيل البوت"),
+        ("/wipe", "🧨 مسح شامل لإعادة التأسيس (خطر — للمالك فقط)"),
     ]),
 ]

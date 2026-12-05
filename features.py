@@ -543,28 +543,37 @@ class StickyGuideView(discord.ui.View):
         if kind == "intro":
             self._add_btn("✨ عرّف نفسك الآن", discord.ButtonStyle.success, "sg_intro_open")
             self._add_btn("❓ إزاي أعرّف نفسي؟", discord.ButtonStyle.secondary, "sg_help_intro")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.primary, "sg_my_cmds")
         elif kind == "suggestions":
             self._add_btn("💡 قدّم اقتراح جديد", discord.ButtonStyle.success, "sg_sugg_open")
             self._add_btn("❓ كيف تعمل الاقتراحات؟", discord.ButtonStyle.secondary, "sg_help_suggestions")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.primary, "sg_my_cmds")
         elif kind == "media":
             self._add_btn("📌 شروط الميديا والروابط", discord.ButtonStyle.primary, "sg_help_media")
+            self._add_btn("📈 مستواي", discord.ButtonStyle.success, "sg_my_level")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "clan":
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
             self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
             self._add_btn("❓ دليل الكلان", discord.ButtonStyle.secondary, "sg_help_clan")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "gaming":
             self._add_btn("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open")
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
             self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.secondary, "sg_quests")
             self._add_btn("❓ دليل الألعاب", discord.ButtonStyle.secondary, "sg_help_gaming")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         elif kind == "streams":
             self._add_btn("❓ كيف أتابع وأقدّم كستريمر؟", discord.ButtonStyle.primary, "sg_help_streams")
+            self._add_btn("📈 مستواي", discord.ButtonStyle.success, "sg_my_level")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
         else:
             # chat (الساحة العامة)
             self._add_btn("📋 مهامي اليوم", discord.ButtonStyle.success, "sg_quests")
             self._add_btn("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad")
             self._add_btn("🛡️ زينة وحرس الستريك", discord.ButtonStyle.secondary, "sg_cosmetics")
             self._add_btn("❓ دليل الروم", discord.ButtonStyle.secondary, "sg_help_chat")
+            self._add_btn("🧭 أوامري", discord.ButtonStyle.secondary, "sg_my_cmds")
 
     def _add_btn(self, label: str, style: discord.ButtonStyle, cid: str):
         btn = discord.ui.Button(label=label, style=style, custom_id=cid)
@@ -585,6 +594,14 @@ class StickyGuideView(discord.ui.View):
             return await _send_squad_response(interaction, interaction.user)
         if cid == "sg_cosmetics":
             return await _send_cosmetics_response(interaction)
+        if cid == "sg_my_cmds":
+            fn = _hooks.get("send_rank_help")
+            if fn:
+                return await fn(interaction)
+        if cid == "sg_my_level":
+            fn = _hooks.get("send_quick_level")
+            if fn:
+                return await fn(interaction)
         if cid.startswith("sg_help_"):
             k = cid.replace("sg_help_", "")
             if k in _STICKY_DEFS:
@@ -594,24 +611,47 @@ class StickyGuideView(discord.ui.View):
         await interaction.response.send_message("ℹ️ استخدم `/help` لعرض دليل البوت الكامل.", ephemeral=True)
 
 
-async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str):
-    """يحذف رسالة الـ Sticky السابقة ويعيد وضعها نظيفة في أسفل الشات."""
+def _is_bot_sticky_msg(msg: discord.Message) -> bool:
+    """يتحقق هل الرسالة هي شريط Sticky قديم مرسل من البوت نفسه فقط (لا يلمس رسائل الأعضاء أبدًا)."""
+    if _bot is None or _bot.user is None or msg.author.id != _bot.user.id:
+        return False
+    for emb in msg.embeds:
+        if emb.description and "دليل الروم السريع • Quick Room Bar" in emb.description:
+            return True
+    return False
+
+
+async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False):
+    """يحذف أي رسالة Sticky قديمة مكررة من البوت فقط ثم يضع النسخة الأحدث نظيفة في أسفل الشات."""
     guild = ch.guild
     old_id = _STICKY_MSG_IDS.get(ch.id)
     if not old_id:
         row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
         old_id = row[0] if row else 0
-    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت، لا نحذفها ولا نعيد إرسالها (صفر وميض)
-    if old_id and ch.last_message_id == old_id:
+    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت (وليس تحديث قسري من /update)، تخطّى الحذف (صفر وميض)
+    if not force_replace and old_id and ch.last_message_id == old_id:
         _STICKY_MSG_IDS[ch.id] = old_id
         _STICKY_COUNTERS[ch.id] = 0
         return
+    deleted_ids = set()
     if old_id:
         try:
             old_m = await ch.fetch_message(old_id)
             await old_m.delete()
+            deleted_ids.add(old_id)
         except Exception:
             pass
+    # تنظيف أي شرائط Sticky يتيمة أو مكررة قديمة من البوت نفسه في آخر 25 رسالة (بدون لمس رسائل الأعضاء)
+    try:
+        async for hm in ch.history(limit=25):
+            if hm.id not in deleted_ids and _is_bot_sticky_msg(hm):
+                try:
+                    await hm.delete()
+                    deleted_ids.add(hm.id)
+                except Exception:
+                    pass
+    except Exception:
+        pass
     try:
         sent = await ch.send(embed=_build_sticky_embed(kind), view=StickyGuideView(kind))
         _STICKY_MSG_IDS[ch.id] = sent.id
@@ -658,16 +698,21 @@ def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
     _STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
 
-async def deploy_all_sticky_guides(guild: discord.Guild) -> int:
-    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update."""
+async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = True) -> int:
+    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update (مع حذف أي مكرر)."""
     done = 0
     for ch in guild.text_channels:
         kind = _sticky_kind_for_channel(ch)
         if kind:
-            await _post_or_refresh_sticky(ch, kind)
+            await _post_or_refresh_sticky(ch, kind, force_replace=force_replace)
             done += 1
             await asyncio.sleep(0.35)
     return done
+
+
+async def send_quests_ephemeral(interaction: discord.Interaction):
+    """واجهة عامة لعرض مهام اليوم للعضو (Ephemeral) من أزرار لوحات bot.py."""
+    await _send_quests_response(interaction)
 
 
 # ══════════════════════ 2) التزكية الموثّقة (/salute) + دفتر الدوو (/squad) ══════════════════════
