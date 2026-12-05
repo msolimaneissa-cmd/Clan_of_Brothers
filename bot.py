@@ -2347,9 +2347,8 @@ _AR_WORD = {_ar_norm(w) for w in C.PROFANITY_AR_WORD}
 def _en_pattern(word: str) -> re.Pattern:
     """كل حرف لازم يظهر فعليًا وبترتيبه — الرموز/المسافات مسموحين كفواصل
     بين الحروف بس (f*ck / f.u.c.k / f u c k)، وحروف العلة بعد الأول ممكن
-    تتشال خالص (sht) أو تتكتب leet (f0ck / sh1t). أول حرف لازم يظهر مهما كان
-    — والأرقام ما بتاخدش مكان الحروف أبدًا — عشان كده "7/10" و"500" و"5/5"
-    و"a!!" و"f16" ما بتتصادش أبدًا."""
+    تتشال خالص (sht) أو تتكتب leet (f0ck / sh1t). حدود الكلمة (?<![a-z0-9]) و (?![a-z0-9])
+    بتمنع False Positives مع الأرقام والكلمات العادية زي class/pass/7/10/500."""
     leet = {"o": "0", "u": "0", "i": "1!|", "e": "3"}
     sep = r"[^a-z0-9]*"          # فاصل بين الحروف: رموز ومسافات — مش أرقام
     body = ""
@@ -2359,14 +2358,15 @@ def _en_pattern(word: str) -> re.Pattern:
             body += f"(?:{sep}{chset})?"   # حرف علة بعد الأول: اختياري (sht من shit)
         else:
             body += f"{sep}{chset}"        # أول حرف + السواكن: لازم يظهر
-    return re.compile(r"(?<![a-z])" + body + r"(?![a-z])")
+    return re.compile(r"(?<![a-z0-9])" + body + r"(?![a-z0-9])")
 
 
 _EN_RX = [_en_pattern(w) for w in C.PROFANITY_EN]
+_CYR_SUB = [w.lower() for w in getattr(C, "PROFANITY_CYRILLIC", []) if w]
 
 
 def profanity_hit(content: str):
-    """يرجع السبب لو الرسالة فيها شتيمة، و None لو نضيف."""
+    """يرجع السبب لو الرسالة فيها شتيمة (عربي بكل اللهجات / فرانكو / لغات عالمية)، و None لو نضيف."""
     if not content:
         return None
     norm = _ar_norm(content)
@@ -2381,7 +2381,12 @@ def profanity_hit(content: str):
     low = _strip_zw(content).lower()
     for rx in _EN_RX:
         if rx.search(low):
-            return "en"
+            return "intl"
+    if _CYR_SUB:
+        cyr_flat = re.sub(r"[\s._*\-]+", "", low)
+        for cw in _CYR_SUB:
+            if cw in cyr_flat:
+                return "cyr"
     return None
 
 
@@ -3398,11 +3403,13 @@ def audit_log_ows(guild):
     return ows
 
 
-# قيود «صفر إزعاج» القياسية على كل الأعضاء العاديين في جميع القنوات النصية والصوتية
+# قيود «صفر إزعاج» القياسية على كل الأعضاء العاديين والرتب الضعيفة في جميع القنوات النصية والصوتية
 _ZERO_NOISE_MEMBER_LOCK = dict(
     mention_everyone=False,
     send_tts_messages=False,
     use_soundboard=False,
+    use_external_sounds=False,
+    send_voice_messages=False,
     create_private_threads=False,
     use_external_apps=False,
     send_polls=False,
@@ -3706,7 +3713,11 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
 
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None, force_repost_gif: bool = False):
-    """يرجع sender للوحة — مع صورة GIF مرفقة، وحذف النسخة القديمة عند تبديل الـ GIF."""
+    """يرجع sender للوحة — مع تصحيح اتجاه RTL/LTR تلقائيًا وصورة GIF مرفقة، وحذف النسخة القديمة عند تبديل الـ GIF."""
+    if embed is not None:
+        C.bidi_fix_embed(embed)
+    if content:
+        content = C.bidi_fix(content)
     img_path = asset_path(image_name) if image_name else None
     if img_path:
         embed.set_image(url=f"attachment://{image_name}.gif")
@@ -3828,6 +3839,8 @@ async def harden_guild(guild: discord.Guild, errors: list):
             want = discord.Permissions(**{k: True for k in keys})
         else:
             want = discord.Permissions.none()
+        if me_top and r >= me_top:
+            continue
         try:
             edits = {}
             if r.permissions.value != want.value:
@@ -4327,6 +4340,14 @@ async def run_fixperms(guild: discord.Guild):
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: ops_all_ows,
     }
+    # ترقية أسماء الأقسام القديمة في مكانها قبل تطبيق الصلاحيات (عربي+إنجليزي → إنجليزي فقط)
+    for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        old_cat = find_category(guild, old_cat_nm)
+        if old_cat is not None and find_category(guild, new_cat_nm) is None:
+            try:
+                await old_cat.edit(name=new_cat_nm, reason="/fixperms — ترقية اسم القسم لإنجليزي فقط")
+            except Exception:
+                pass
     # خريطة تطبيع لترقية أي اسم قديم تلقائيًا أثناء /fixperms
     canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
     canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
@@ -6436,22 +6457,21 @@ async def _gr_apply_status(vc: discord.VoiceChannel, status_text: str):
 
 
 def game_hub_panel_embed() -> discord.Embed:
-    """لوحة مدخل ساحة الألعاب (🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب) — نضيفة ومصمّمة بإبداعات ديسكورد."""
+    """لوحة مدخل ساحة الألعاب (🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب) — روم عام لكل الألعاب + سحب تلقائي للعبة المفتوحة."""
     e = discord.Embed(
         title="🎮 ساحة الألعاب الذكية ｜ 𝗢𝗻-𝗗𝗲𝗺𝗮𝗻𝗱 𝗚𝗮𝗺𝗲 𝗥𝗼𝗼𝗺𝘀",
         description=(
-            "### ✦ **افتح رومك في ثانية واستنّى صحابك يدخلوا عليك**\n"
-            f"> اضغط الزر تحت أو ادخل **`{C.CH_GAME_JOIN}`** مباشرة:\n"
-            "◈ 🌐 **عام (`General`)** — مفتوحة للجميع بلا حدود\n"
-            "◈ ⚔️ **سكواد (`Squad`)** — على عدد سكواد اللعبة تلقائيًا\n"
-            "◈ 🔺 **تريو (`Trio - 3`)** • ✌️ **ديو (`Duo - 2`)** • 🧍 **سولو (`Solo - 1`)**\n"
-            "◈ 🤖 **اكتشاف تلقائي للعبة:** الفويس يتسمّى باللعبة اللي فاتحها\n"
+            "### ✦ **افتح روم جيمرز عام لأي لعبة في ثانية واستنّى صحابك يدخلوا عليك**\n"
+            f"> اضغط زر الإنشاء تحت أو ادخل **`{C.CH_GAME_JOIN}`** مباشرة:\n"
+            "◈ 🎮 **روم عام (`Gamer`):** يعمل لأي لعبة بدون اختيار مسبق — حدّد عدد السكواد فقط\n"
+            "◈ 🌐 **عام (`General`)** • ⚔️ **سكواد (`Squad - 4`)** • 🔺 **تريو (`Trio - 3`)** • ✌️ **ديو (`Duo - 2`)** • 🧍 **سولو (`Solo - 1`)**\n"
+            "◈ ⚡ **اسحب لعبتي تلقائيًا (`Auto-Detect`):** أول ما تفتح أي لعبة على ديسكورد، اضغط الزر وهيسحب اسم اللعبة ويسمّي بها الروم فورًا\n"
             "◈ 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
             f"◈ 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
-            f"-# ✦ Pick Your Game & Mode Or Join {C.CH_GAME_JOIN} • Auto-Deletes {C.GAME_ROOM_EMPTY_GRACE}s After Everyone Leaves"),
+            f"-# ✦ Create A General Gamer Room Or Auto-Detect Your Active Game • Auto-Deletes {C.GAME_ROOM_EMPTY_GRACE}s After Everyone Leaves"),
         color=0x5865F2, timestamp=discord.utils.utcnow())
-    e.set_footer(text="✦ 🎮 إنشاء جديد • ⚡ نفس آخر روم بضغطة • 🔔 استئذان للدخول")
-    return e
+    e.set_footer(text="✦ 🎮 إنشاء روم عام • ⚡ اسحب لعبتي تلقائيًا • 🔔 استئذان للدخول")
+    return C.bidi_fix_embed(e)
 
 
 def _gr_panel_embed(room: dict, vc: discord.VoiceChannel | None = None) -> discord.Embed:
@@ -6479,8 +6499,8 @@ def _gr_panel_embed(room: dict, vc: discord.VoiceChannel | None = None) -> disco
         description="\n".join(desc_lines),
         color=0x2ECC71 if not (room["locked"] or room["mode"] == "solo") else 0xE67E22,
         timestamp=discord.utils.utcnow())
-    e.set_footer(text="الأزرار الأساسية تحت • باقي الأدوات في القائمة المنسدلة ⚙️")
-    return e
+    e.set_footer(text="الأزرار الأساسية تحت • باقي الأدوات وسحب اسم اللعبة في القائمة المنسدلة ⚙️")
+    return C.bidi_fix_embed(e)
 
 
 async def _gr_refresh_panel(room: dict, vc: discord.VoiceChannel | None = None):
@@ -6970,47 +6990,87 @@ async def game_rooms_reconcile(guild: discord.Guild):
             print(f"[game-rooms-reconcile] {cid}: {ex}")
 
 
-# ── واجهات روومات الألعاب الذكية (نظيفة وسهلة للموبايل والكمبيوتر) ──
+_GR_BTN_CD: dict[tuple[int, int], float] = {}
+
+
+def _gr_btn_cooldown(guild_id: int, user_id: int, sec: float = 3.0) -> float:
+    """كولداون خفيف لمنع سبام أزرار إنشاء الروومات وإجهاد البوت."""
+    now = time.time()
+    key = (guild_id, user_id)
+    last = _GR_BTN_CD.get(key, 0.0)
+    if now - last < sec:
+        return round(sec - (now - last), 1)
+    _GR_BTN_CD[key] = now
+    return 0.0
+
+
+# ── واجهات روومات الألعاب الذكية (روم عام لكل الألعاب + سحب تلقائي للعبة المفتوحة) ──
 class GameHubPanelView(_SafeView):
-    """لوحة مدخل ساحة الألعاب في 🎮・play-ابدأ-اللعب (3 أزرار نظيفة)."""
+    """لوحة مدخل ساحة الألعاب في 🎮・play-ابدأ-اللعب (3 أزرار نظيفة بدون قائمة ألعاب ثابتة)."""
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🎮 إنشاء روم لعبة | Create Room",
+    @discord.ui.button(label="🎮 إنشاء روم عام | Create Gamer Room",
                        style=discord.ButtonStyle.success, custom_id="ghub_create")
     async def create_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        e = discord.Embed(
-            title="🎮 إنشاء روم لعبة ذكية | Create Game Room",
+        wait = _gr_btn_cooldown(interaction.guild.id, interaction.user.id, 3.0)
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل الضغط مرة أخرى.", ephemeral=True)
+        det = _gr_detect_member_game(interaction.user)
+        det_line = (
+            f"\n🤖 **تم اكتشاف لعبتك المفتوحة الآن:** {det[0]} **{det[1]}** (تقدر تنشئ لها روم فورية بزر **⚡ اسحب لعبتي تلقائيًا**)"
+            if det else
+            "\n💡 الروم بيتفتح عام (`🎮 Gamer`)، وأول ما تفتح أي لعبة على ديسكورد البوت هيسحب اسمها تلقائيًا!"
+        )
+        e = C.bidi_fix_embed(discord.Embed(
+            title="🎮 إنشاء روم جيمرز عام | Create Gamer Room",
             description=(
-                "**خطوتين بس:**\n"
-                "1️⃣ اختار **اللعبة** من القائمة تحت (أو `🌐 General`)\n"
-                "2️⃣ اضغط على **الوضع** المناسب (`General / Squad / Trio / Duo / Solo`)"),
-            color=0x5865F2)
+                "**اختار حجم/وضع الروم المناسب تحت بضغطة واحدة:**\n"
+                "◈ 🌐 `General` (مفتوح) • ⚔️ `Squad` (4) • 🔺 `Trio` (3) • ✌️ `Duo` (2) • 🧍 `Solo` (1)"
+                + det_line),
+            color=0x5865F2))
         await interaction.response.send_message(
             embed=e, view=GameCreateWizardView(), ephemeral=True)
 
-    @discord.ui.button(label="⚡ نفس آخر روم | Quick Last",
-                       style=discord.ButtonStyle.primary, custom_id="ghub_quick")
-    async def quick_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="⚡ اسحب لعبتي تلقائيًا | Auto-Detect Game",
+                       style=discord.ButtonStyle.primary, custom_id="ghub_autodetect")
+    async def autodetect_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        preset = _gr_get_preset(interaction.guild.id, interaction.user.id)
-        if preset is None:
+        wait = _gr_btn_cooldown(interaction.guild.id, interaction.user.id, 4.0)
+        if wait > 0:
             return await interaction.response.send_message(
-                "ℹ️ لسه معندكش روم سابقة محفوظة — اضغط **🎮 إنشاء روم لعبة** أول مرة وهنحفظ اختيارك!",
-                ephemeral=True)
+                f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
+        member = interaction.guild.get_member(interaction.user.id) or interaction.user
+        det = _gr_detect_member_game(member)
+        if det:
+            em, gn = det
+            mode = "squad" if gn in C.SMART_GAME_SQUADS else "general"
+            room, err = await create_game_room(
+                interaction.guild, member, gn, em, mode, auto_move=True)
+            if err:
+                return await interaction.followup.send(err, ephemeral=True)
+            vc = interaction.guild.get_channel(room["channel_id"])
+            return await interaction.followup.send(
+                C.bidi_fix(
+                    f"⚡ **تم سحب لعبتك المفتوحة تلقائيًا!**\n"
+                    f"🎮 الروم جاهزة باسم **{em} {gn}**: {vc.mention if vc else ''}"),
+                ephemeral=True)
+        # لو العضو لسه ما فتحش لعبة على ديسكورد → ننشئ له روم عام Gamer ويتحدّث أول ما يفتحها
         room, err = await create_game_room(
-            interaction.guild, interaction.user,
-            preset["game"], preset["emoji"], preset["mode"],
-            custom_status=preset["status_text"], auto_move=True)
+            interaction.guild, member, "Gamer", "🎮", "general", auto_move=True)
         if err:
             return await interaction.followup.send(err, ephemeral=True)
         vc = interaction.guild.get_channel(room["channel_id"])
         await interaction.followup.send(
-            f"⚡ اتفتحت آخر روم لعبتها فورًا: {vc.mention if vc else ''}",
+            C.bidi_fix(
+                f"🎮 لم نجد لعبة مفتوحة حاليًا في حالة ديسكورد (`Activity Status`) — فتحنالك روم عام **🎮 Gamer**: {vc.mention if vc else ''}\n"
+                "💡 أول ما تفتح أي لعبة على جهازك (مع تفعيل **Display current activity** في إعدادات ديسكورد)، "
+                "البوت هيسحب اسمها تلقائيًا أو اضغط **⚡ اسحب اسم لعبتي الآن** داخل قائمة أدوات الروم!"),
             ephemeral=True)
 
     @discord.ui.button(label="🔔 استئذان للدخول | Knock",
@@ -7056,79 +7116,63 @@ class GameHubPanelView(_SafeView):
 
 
 class GameCreateWizardView(_SafeView):
-    """اختيار اللعبة ثم الوضع (General / Squad / Trio / Duo / Solo)."""
+    """اختيار الوضع فقط (General / Squad / Trio / Duo / Solo) لروم جيمرز عام بدون قائمة ألعاب ثابتة."""
     def __init__(self):
         super().__init__(timeout=120)
-        self.selected_game = "General"
-        self.selected_emoji = "🌐"
-        opts = [discord.SelectOption(
-            label="General (عام بدون لعبة محددة)", value="General",
-            emoji="🌐", default=True)]
-        for em, gn in C.GAMES:
-            sq = C.SMART_GAME_SQUADS.get(gn, 4)
-            opts.append(discord.SelectOption(
-                label=gn, value=gn, emoji=em,
-                description=f"Squad = {sq} لاعبين"))
-        sel = discord.ui.Select(
-            placeholder="1️⃣ اختار اللعبة | Pick Game",
-            options=opts, custom_id="grw_game", row=0)
-        sel.callback = self._pick_game
-        self.add_item(sel)
-
-    async def _pick_game(self, interaction: discord.Interaction):
-        val = (interaction.data or {}).get("values", ["General"])[0]
-        self.selected_game = val
-        self.selected_emoji = "🌐"
-        for em, gn in C.GAMES:
-            if gn == val:
-                self.selected_emoji = em
-                break
-        sq = C.SMART_GAME_SQUADS.get(val, 4)
-        await interaction.response.send_message(
-            f"✅ اخترت **{self.selected_emoji} {self.selected_game}** "
-            f"(Squad = {sq}) — دلوقتي اضغط على الوضع تحت!",
-            ephemeral=True)
 
     async def _spawn(self, interaction: discord.Interaction, mode: str):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
+        member = interaction.guild.get_member(interaction.user.id) or interaction.user
+        # لو فاتح لعبة على ديسكورد بالفعل نسحب اسمها تلقائيًا، وإلا ننشئ روم عام Gamer
+        det = _gr_detect_member_game(member)
+        if det:
+            g_em, g_name = det
+        else:
+            g_em, g_name = "🎮", "Gamer"
         room, err = await create_game_room(
-            interaction.guild, interaction.user,
-            self.selected_game, self.selected_emoji, mode, auto_move=True)
+            interaction.guild, member, g_name, g_em, mode, auto_move=True)
         if err:
             return await interaction.followup.send(err, ephemeral=True)
         vc = interaction.guild.get_channel(room["channel_id"])
         m_icon, m_en, _, _, _ = _gr_mode_meta(mode)
+        auto_note = (
+            "⚡ تم سحب اسم لعبتك المفتوحة تلقائيًا!"
+            if det else
+            "🤖 أول ما تفتح أي لعبة على ديسكورد هيتحدّث اسم الروم تلقائيًا!"
+        )
         await interaction.followup.send(
-            f"✅ اتعملت روم **{room['emoji']} {room['game']} ({m_icon} {m_en})**: "
-            f"{vc.mention if vc else ''}\n"
-            "💬 لوحة التحكم جوّه شات الفويس المدمج!",
+            C.bidi_fix(
+                f"✅ اتعملت روم **{room['emoji']} {room['game']} ({m_icon} {m_en})**: "
+                f"{vc.mention if vc else ''}\n"
+                f"{auto_note}\n"
+                "💬 لوحة التحكم جوّه شات الفويس المدمج!"),
             ephemeral=True)
         self.stop()
 
     @discord.ui.button(label="🌐 General", style=discord.ButtonStyle.secondary,
-                       custom_id="grw_mode_general", row=1)
+                       custom_id="grw_mode_general", row=0)
     async def m_general(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._spawn(interaction, "general")
 
-    @discord.ui.button(label="⚔️ Squad", style=discord.ButtonStyle.success,
-                       custom_id="grw_mode_squad", row=1)
+    @discord.ui.button(label="⚔️ Squad (4)", style=discord.ButtonStyle.success,
+                       custom_id="grw_mode_squad", row=0)
     async def m_squad(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._spawn(interaction, "squad")
 
     @discord.ui.button(label="🔺 Trio (3)", style=discord.ButtonStyle.primary,
-                       custom_id="grw_mode_trio", row=1)
+                       custom_id="grw_mode_trio", row=0)
     async def m_trio(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._spawn(interaction, "trio")
 
     @discord.ui.button(label="✌️ Duo (2)", style=discord.ButtonStyle.primary,
-                       custom_id="grw_mode_duo", row=1)
+                       custom_id="grw_mode_duo", row=0)
     async def m_duo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._spawn(interaction, "duo")
 
     @discord.ui.button(label="🧍 Solo (1)", style=discord.ButtonStyle.danger,
-                       custom_id="grw_mode_solo", row=1)
+                       custom_id="grw_mode_solo", row=0)
     async def m_solo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._spawn(interaction, "solo")
 
@@ -7415,9 +7459,10 @@ class GameRoomPanelView(_SafeView):
             room, reason=f"إغلاق يدوي بواسطة {interaction.user.display_name}")
 
     @discord.ui.select(
-        placeholder="⚙️ أدوات إضافية (الاسم / الحالة / السماح / البلوك / الأنشطة)",
+        placeholder="⚙️ أدوات إضافية (سحب اللعبة / الاسم / الحالة / السماح / البلوك / الأنشطة)",
         custom_id="grp_more", row=1,
         options=[
+            discord.SelectOption(label="اسحب اسم لعبتي الآن | Auto-Detect Game", value="detect_game", emoji="⚡"),
             discord.SelectOption(label="تغيير اسم الروم | Rename", value="rename", emoji="✏️"),
             discord.SelectOption(label="تثبيت/إلغاء تثبيت الاسم التلقائي | Pin Name", value="pin_name", emoji="📌"),
             discord.SelectOption(label="تغيير حالة الفويس | Voice Status", value="status", emoji="💬"),
@@ -7433,6 +7478,38 @@ class GameRoomPanelView(_SafeView):
         if room is None:
             return
         choice = select.values[0]
+        if choice == "detect_game":
+            ok, wait = _gr_can_rename(vc.id)
+            if not ok:
+                return await interaction.response.send_message(
+                    f"⏳ ديسكورد يسمح بتغيير اسم الروم مرتين فقط كل 10 دقائق — جرّب بعد {wait} ثانية.",
+                    ephemeral=True)
+            member = interaction.guild.get_member(interaction.user.id) or interaction.user
+            det = _gr_detect_member_game(member) or _gr_majority_game(vc)
+            if not det:
+                return await interaction.response.send_message(
+                    C.bidi_fix(
+                        "ℹ️ لم يتم رصد أي لعبة مفتوحة حاليًا لديك أو لدى اللاعبين في الروم.\n"
+                        "💡 تأكد من تفعيل `Display current activity` في إعدادات ديسكورد ثم افتح اللعبة واضغط تاني!"),
+                    ephemeral=True)
+            await interaction.response.defer(ephemeral=True)
+            em, gn = det
+            room["emoji"] = em
+            room["game"] = gn
+            room["name_pinned"] = False
+            new_name = _gr_channel_name(em, gn, room["mode"], room["slot"])
+            try:
+                await vc.edit(name=new_name, reason="auto-detect game rename")
+                _gr_mark_rename(vc.id)
+            except Exception as ex:
+                return await interaction.followup.send(f"❌ تعذر تحديث اسم الروم: {ex}", ephemeral=True)
+            room["status_text"] = _gr_default_status(gn, room["mode"], room["limit_n"])
+            _gr_save(room)
+            await _gr_apply_status(vc, room["status_text"])
+            await _gr_refresh_panel(room, vc)
+            return await interaction.followup.send(
+                C.bidi_fix(f"⚡ تم سحب اللعبة المفتوحة وتحديث اسم الروم إلى **{em} {gn}** بنجاح!"),
+                ephemeral=True)
         if choice == "rename":
             ok, wait = _gr_can_rename(vc.id)
             if not ok:
@@ -9962,18 +10039,22 @@ async def update_cmd(interaction: discord.Interaction):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     await interaction.response.defer(ephemeral=True, thinking=True)
     st, errors = await run_live_update(interaction.guild)
-    msg = (
+    msg = C.bidi_fix(
         "✅ **تم التحديث الذكي والتحصين الشامل للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}** | ⚡ البوتات/Pro Bot: **{st['bots_assigned']}** | 👑 المؤسس: **{st['owner_assigned']}**\n"
-        f"🔒 صلاحيات محكمة وقنوات مقفولة اتظبطت: **{st.get('perms_locked', 0)}** (بثوث + قراءة + تحصين إدارة ضد الغدر)\n"
-        f"📂 أقسام اتظبط ترتيبها: **{st['cats_ordered']}** | 💬 قنوات: **{st['channels_ordered']}** | 📝 Topics/أسماء بثوث: **{st['topics_updated']}**\n"
-        f"🖼️ لوحات وبانرات GIF اتحدّثت: **{st['panels_refreshed']}** | 🧹 مكررات/GIF قديمة اتحذفت: **{st['duplicates_cleaned']}**\n"
-        f"⌨️ لوحات (الأوامر + الترقيات + غرفة العمليات): **{st['member_guides']}** | 📌 رسائل Pin نظامية اتحذفت: **{st.get('pins_cleaned', 0)}**\n"
-        f"🗑️ بقايا وتكرارات قديمة اتحذفت: **{st['cleaned_legacy']}** | 📌 شرائط Sticky: **{st.get('stickies', 0)}**"
+        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
+        f"⚡ البوتات (`Pro Bot`): **{st['bots_assigned']}** • 👑 المؤسس: **{st['owner_assigned']}**\n"
+        f"🔒 صلاحيات وقنوات محصّنة اتظبطت: **{st.get('perms_locked', 0)}** (بثوث + قراءة + تحصين إدارة ورتب)\n"
+        f"📂 أقسام رئيسية (إنجليزي فقط) اتظبطت: **{st['cats_ordered']}**\n"
+        f"💬 رومات داخلية اتظبط ترتيبها: **{st['channels_ordered']}**\n"
+        f"📝 أوصاف القنوات (`Topics`) وأسماء البثوث: **{st['topics_updated']}**\n"
+        f"🖼️ لوحات وبانرات `GIF` اتحدّثت: **{st['panels_refreshed']}** • 🧹 مكررات اتحذفت: **{st['duplicates_cleaned']}**\n"
+        f"⌨️ لوحات (الأوامر + الترقيات + غرفة العمليات): **{st['member_guides']}**\n"
+        f"📌 إشعارات `Pin` نظامية اتحذفت: **{st.get('pins_cleaned', 0)}**\n"
+        f"🗑️ بقايا وتكرارات قديمة اتحذفت: **{st['cleaned_legacy']}** • 📌 شرائط `Sticky`: **{st.get('stickies', 0)}**"
     )
     if errors:
-        msg += "\n⚠️ ملاحظات: " + " | ".join(errors[:5])
+        msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {err}" for err in errors[:5]))
     await interaction.followup.send(msg, ephemeral=True)
 
 
