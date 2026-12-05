@@ -3839,24 +3839,26 @@ async def harden_guild(guild: discord.Guild, errors: list):
                 await r.edit(**edits, reason="harden: level ladder / zero perms / anti-mass-ping")
         except Exception:
             pass
-    # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى + 2FA للإدارة
+    # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى
+    # ملاحظة: mfa_level (إلزام 2FA) يرفضه Discord API للبوتات دائمًا (403 Missing Access) — يُفعّل من مالك السيرفر يدويًا
     try:
-        kwargs = {"reason": "harden: server safety"}
         vmap = {"none": discord.VerificationLevel.none,
                 "low": discord.VerificationLevel.low,
                 "medium": discord.VerificationLevel.medium,
                 "high": discord.VerificationLevel.high,
                 "highest": discord.VerificationLevel.highest}
-        kwargs["verification_level"] = vmap.get(C.VERIFY_LEVEL,
-                                                discord.VerificationLevel.medium)
+        want_ver = vmap.get(C.VERIFY_LEVEL, discord.VerificationLevel.medium)
         fmap = {"disabled": discord.ContentFilter.disabled,
                 "no_role": discord.ContentFilter.no_role,
                 "all_members": discord.ContentFilter.all_members}
-        kwargs["explicit_content_filter"] = fmap.get(C.CONTENT_FILTER,
-                                                     discord.ContentFilter.all_members)
-        if C.REQUIRE_2FA:
-            kwargs["mfa_level"] = discord.MFALevel.require_2fa
-        await guild.edit(**kwargs)
+        want_flt = fmap.get(C.CONTENT_FILTER, discord.ContentFilter.all_members)
+        g_edits = {}
+        if guild.verification_level != want_ver:
+            g_edits["verification_level"] = want_ver
+        if guild.explicit_content_filter != want_flt:
+            g_edits["explicit_content_filter"] = want_flt
+        if g_edits:
+            await guild.edit(**g_edits, reason="harden: server safety")
     except Exception as e:
         errors.append(f"🔒 server safety: {e}")
 
@@ -9767,11 +9769,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         stats_v = next((v for v in guild.voice_channels
                         if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
 
-    # 5.8) فرض التحصين الشامل ضد الغدر + قفل كل قنوات البثوث والقراءة فورًا (Zero-Betrayal & Strict Perms)
-    try:
-        await harden_guild(guild, errors)
-    except Exception as ex:
-        errors.append(f"harden: {ex}")
+    # 5.8) فرض التحصين الشامل ضد الغدر + قفل كل قنوات البثوث والقراءة فورًا (run_fixperms يشمل harden_guild)
     try:
         fixed_p, fp_errs = await run_fixperms(guild)
         stats["perms_locked"] = fixed_p
