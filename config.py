@@ -1181,7 +1181,7 @@ def trap_warning_embed():
             "> 🚫 **No member is allowed to type here** — any message is instantly deleted with an **automatic 7-day timeout**.\n"
             f"> 👉 If you opened this channel by mistake, **simply leave without typing anything** and head to **`{CH_CHAT}`**.\n"
             "-# 🔒 Staff Only • المصيدة مفعّلة 24/7 لحماية الجميع"),
-        color=0xE74C3C, timestamp=discord.utils.utcnow())
+        color=0xE74C3C)
     e.set_footer(text="لو دخلت بالغلط اخرج بدون كتابة • Leave without typing if you entered by mistake")
     return e
 
@@ -1199,7 +1199,7 @@ def gate_embed():
             "### ✅ **𝗘𝗻𝗴𝗹𝗶𝘀𝗵**\n"
             "> Press **Verify** and enter the 4-digit `CAPTCHA` code to unlock the server.\n"
             "-# Auto-Shield Active • حماية تلقائية ضد الروابط والسبام"),
-        color=0x2ECC71, timestamp=discord.utils.utcnow())
+        color=0x2ECC71)
     e.set_footer(text="ممنوع الروابط الاحتيالية ودعوات السيرفرات التانية — "
                       "البوت بيمسحها وبيحظر صاحبها تلقائيًا | "
                       "Scam links & invites are auto-deleted + banned")
@@ -1210,7 +1210,7 @@ def rules_embed():
     import discord
     e = discord.Embed(
         title="📜 دستور السيرفر | 𝗦𝗘𝗥𝗩𝗘𝗥 𝗖𝗛𝗔𝗥𝗧𝗘𝗥",
-        color=0xF1C40F, timestamp=discord.utils.utcnow())
+        color=0xF1C40F)
     e.set_author(name=f"{SERVER_NAME} — قوانين البيت | House Rules")
     e.description = (
         "### ✦ **البيت ليه أصول… وأصوله هنا واضحة.**\n"
@@ -1432,7 +1432,7 @@ HELP_SECTIONS = [
         ("/announce • /mvp", "📢 نشر إعلان رسمي + معاينة أو نشر بطاقة نجم الأسبوع والشهر بهدوء"),
         ("/testwelcome • /health", "🎉 معاينة بطاقة الترحيب بكل ثيماتها + لوحة صحة البوت والاستضافة (RAM/مهام)"),
         ("/ban • /raidmode", "🔨 حظر نهائي + تفعيل/فك وضع الطوارئ الشامل يدويًا"),
-        ("/backup • /update • /fixperms", "🗄️ نسخة احتياطية يدوية + تحديث السيرفر وحذف المكررات + إصلاح الصلاحيات"),
+        ("/backup • /update • /fixperms", "🗄️ نسخة احتياطية يدوية + تحديث تفاضلي للجديد فقط بدون لمس الرسائل الثابتة + إصلاح الصلاحيات"),
     ]),
     (5, "👑 أوامر المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
         ("/setup", "🏗️ بناء وتهيئة السيرفر بالكامل من الصفر"),

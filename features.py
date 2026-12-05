@@ -609,18 +609,19 @@ def _is_bot_sticky_msg(msg: discord.Message) -> bool:
     return False
 
 
-async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False):
-    """يحذف أي رسالة Sticky قديمة مكررة من البوت فقط ثم يضع النسخة الأحدث نظيفة في أسفل الشات."""
+async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False) -> bool:
+    """يحذف أي رسالة Sticky قديمة مكررة من البوت فقط ثم يضع النسخة الأحدث نظيفة في أسفل الشات.
+    يرجع True إذا تم إرسال/تحديث الشريط فعلًا، أو False إذا كان موجودًا بالفعل ولم يُلمس."""
     guild = ch.guild
     old_id = _STICKY_MSG_IDS.get(ch.id)
     if not old_id:
         row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
         old_id = row[0] if row else 0
-    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت (وليس تحديث قسري من /update)، تخطّى الحذف (صفر وميض)
+    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت (وليس تحديث قسري)، تخطّى الحذف (صفر وميض وصفر إشعارات)
     if not force_replace and old_id and ch.last_message_id == old_id:
         _STICKY_MSG_IDS[ch.id] = old_id
         _STICKY_COUNTERS[ch.id] = 0
-        return
+        return False
     deleted_ids = set()
     if old_id:
         try:
@@ -649,8 +650,9 @@ async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_repl
             "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
             (ch.id, guild.id, kind, sent.id))
         _db.commit()
+        return True
     except Exception:
-        pass
+        return False
 
 
 def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
@@ -686,15 +688,15 @@ def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
     _STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
 
-async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = True) -> int:
-    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية عند /setup أو /update (وينظف البثوث من أي sticky قديمة)."""
+async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = False) -> int:
+    """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية فقط عند النقص أو التحديث القسري (صفر إشعارات غير ضرورية)."""
     done = 0
     for ch in guild.text_channels:
         kind = _sticky_kind_for_channel(ch)
         if kind:
-            await _post_or_refresh_sticky(ch, kind, force_replace=force_replace)
-            done += 1
-            await asyncio.sleep(0.35)
+            if await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
+                done += 1
+                await asyncio.sleep(0.35)
         elif ch.name in C.STREAM_PLATFORM_CHANNELS or ch.name in C.LEGACY_CHANNEL_RENAMES:
             # قنوات البثوث للقراءة فقط (للبوت والستريمرز) — نحذف أي sticky قديمة تخص البوت فقط
             try:
@@ -704,7 +706,7 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = T
                             await m.delete()
                         except Exception:
                             pass
-                _db.execute("DELETE FROM sticky_messages WHERE channel_id=?", (ch.id,))
+                _db.execute("DELETE FROM sticky_state WHERE channel_id=?", (ch.id,))
                 _db.commit()
             except Exception:
                 pass

@@ -217,6 +217,12 @@ _db.execute("""CREATE TABLE IF NOT EXISTS game_room_presets (
     status_text TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL,
     PRIMARY KEY (guild_id, user_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS applied_updates (
+    guild_id INTEGER NOT NULL,
+    update_id TEXT NOT NULL,
+    applied_at REAL NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (guild_id, update_id))""")
 # فهارس ثانوية لتسريع الاستعلامات الساخنة تحت الضغط العالي
 for _idx_ddl in (
     "CREATE INDEX IF NOT EXISTS idx_services_msg ON services(message_id)",
@@ -3859,28 +3865,119 @@ async def _purge_stale_bot_panels(
     return removed
 
 
-async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None) -> int:
+_ASSET_SHA_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _asset_file_sha1(path: str | None) -> str:
+    """يحسب SHA-1 لملف صورة/GIF مع كاش حسب mtime لتفادي قراءة القرص كل مرة."""
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        mt = os.path.getmtime(path)
+        hit = _ASSET_SHA_CACHE.get(path)
+        if hit and hit[0] == mt:
+            return hit[1]
+        with open(path, "rb") as fh:
+            digest = hashlib.sha1(fh.read()).hexdigest()
+        _ASSET_SHA_CACHE[path] = (mt, digest)
+        return digest
+    except Exception:
+        return ""
+
+
+def _panel_fingerprint(content: str | None, embed: discord.Embed | None,
+                       view: discord.ui.View | None, img_sha: str = "") -> str:
+    """يحسب بصمة SHA-1 ثابتة لمحتوى اللوحة (النص + الإيمبد بدون timestamp + الأزرار + بصمة الـ GIF)
+    لتجنّب تعديل أي رسالة ثابتة لم يتغيّر محتواها الفعلي."""
+    ed = embed.to_dict() if embed is not None else {}
+    ed.pop("timestamp", None)
+    view_sig = []
+    if view is not None:
+        for child in getattr(view, "children", ()):
+            view_sig.append({
+                "t": type(child).__name__,
+                "cid": getattr(child, "custom_id", None),
+                "lbl": getattr(child, "label", None),
+                "ph": getattr(child, "placeholder", None),
+                "st": str(getattr(child, "style", "")),
+                "dis": bool(getattr(child, "disabled", False)),
+                "opts": [(o.label, o.value) for o in getattr(child, "options", ())[:25]]
+                if hasattr(child, "options") else None,
+            })
+    payload = json.dumps(
+        {"c": content or "", "e": ed, "v": view_sig, "i": img_sha or ""},
+        sort_keys=True, ensure_ascii=False, default=str,
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def _message_matches_panel(msg: discord.Message, content: str | None,
+                           embed: discord.Embed | None, image_name: str | None) -> bool:
+    """يقارن رسالة موجودة بالفعل في ديسكورد بالمحتوى المتوقّع (للتحقق الصامت للوحات القديمة قبل وجود hash)."""
+    if (msg.content or "") != (content or ""):
+        return False
+    if embed is None:
+        return len(msg.embeds) == 0
+    if not msg.embeds:
+        return False
+    em0 = msg.embeds[0]
+    if (em0.title or "") != (embed.title or ""):
+        return False
+    if (em0.description or "") != (embed.description or ""):
+        return False
+    if (em0.footer.text if em0.footer else "") != (embed.footer.text if embed.footer else ""):
+        return False
+    if len(em0.fields) != len(embed.fields):
+        return False
+    for f1, f2 in zip(em0.fields, embed.fields, strict=False):
+        if (f1.name or "") != (f2.name or "") or (f1.value or "") != (f2.value or ""):
+            return False
+    if image_name:
+        want_fn = f"{image_name}.gif"
+        if not any(a.filename == want_fn for a in msg.attachments):
+            return False
+    return True
+
+
+async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
+                       *, skip_if_unchanged: bool = True) -> int:
     """
-    تحديث ذكي بدون أي تكرار:
-    - لو اللوحة موجودة بيعدّلها (أو يستبدلها لو الـ GIF جديد)، ويحذف أي نسخ مكررة قديمة من البوت في نفس الروم.
-    - لو غير مسجلة في guild_cfg بيحذف النسخ القديمة المطابقة من البوت أولًا قبل إرسال الجديدة!
-    يرجع عدد الرسائل القديمة المكررة التي تم تنظيفها.
+    تحديث ذكي وتفاضلي بدون أي تكرار وبدون لمس الرسائل الثابتة:
+    - لو اللوحة موجودة ومحتواها وبصمتها (Content Hash) لم تتغيّر → لا يعدّل الرسالة أبدًا ولا يغيّر توقيتها!
+    - لو اللوحة تغيّر محتواها فعلاً → يعدّلها في مكانها (وبدون إعادة رفع الـ GIF إذا لم يتغيّر الملف).
+    - لو غير مسجلة في guild_cfg بيحذف النسخ القديمة المطابقة من البوت أولًا قبل إرسال الجديدة.
+    يرجع عدد الرسائل القديمة المكررة التي تم تنظيفها، ويضبط sender._last_changed (True/False).
     """
+    sender._last_changed = False
     if channel is None:
         return 0
     meta = getattr(sender, "_meta", {}) or {}
     m_titles = list(meta.get("titles") or ()) + list(extra_titles or ())
     m_files = list(meta.get("files") or ()) + list(extra_files or ())
+    fp = meta.get("fingerprint", "")
+    img_sha = meta.get("img_sha", "")
 
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
     entry = panels.get(key)
-    if entry:
+    if entry and isinstance(entry, dict) and entry.get("msg"):
         try:
             msg = await channel.fetch_message(entry["msg"])
+            # 1) تطابق مباشر بالبصمة المحفوظة → صفر تعديل، صفر تغيير توقيت!
+            if skip_if_unchanged and fp and entry.get("hash") == fp:
+                return 0
+            # 2) لوحة قائمة من قبل نظام البصمات ومحتواها مطابق 100% → نحفظ البصمة بصمت بدون تعديل الرسالة!
+            if skip_if_unchanged and fp and not entry.get("hash"):
+                if _message_matches_panel(msg, meta.get("content"), meta.get("embed"), meta.get("image_name")):
+                    panels[key] = {"ch": channel.id, "msg": msg.id, "hash": fp, "img_sha": img_sha}
+                    save_cfg(guild.id, cfg)
+                    return 0
+            # 3) المحتوى تغيّر فعلاً → نحدّث الرسالة (ومرر img_sha السابق لتجنّب إعادة رفع GIF غير متغيّر)
+            sender._prev_img_sha = entry.get("img_sha", "")
             res = await sender(msg)
             if res is not None:
-                panels[key] = {"ch": channel.id, "msg": res.id}
+                sender._last_changed = True
+                panels[key] = {"ch": channel.id, "msg": res.id, "hash": fp, "img_sha": img_sha}
                 save_cfg(guild.id, cfg)
                 return await _purge_stale_bot_panels(
                     channel, keep_ids={res.id}, match_titles=m_titles, match_filenames=m_files)
@@ -3891,19 +3988,21 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
         channel, keep_ids=set(), match_titles=m_titles, match_filenames=m_files)
     msg = await sender(None)
     if msg:
-        panels[key] = {"ch": channel.id, "msg": msg.id}
+        sender._last_changed = True
+        panels[key] = {"ch": channel.id, "msg": msg.id, "hash": fp, "img_sha": img_sha}
         save_cfg(guild.id, cfg)
     return purged
 
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None, force_repost_gif: bool = False):
-    """يرجع sender للوحة — مع تصحيح اتجاه RTL/LTR تلقائيًا وصورة GIF مرفقة، وحذف النسخة القديمة عند تبديل الـ GIF."""
+    """يرجع sender للوحة — مع تصحيح اتجاه RTL/LTR تلقائيًا وبصمة محتوى SHA-1 وصورة GIF مرفقة بدون إعادة رفع غير ضرورية."""
     if embed is not None:
         C.bidi_fix_embed(embed)
     if content:
         content = C.bidi_fix(content)
     img_path = asset_path(image_name) if image_name else None
-    if img_path:
+    img_sha = _asset_file_sha1(img_path)
+    if img_path and embed is not None:
         embed.set_image(url=f"attachment://{image_name}.gif")
 
     def _make_file():
@@ -3920,8 +4019,9 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
                     except Exception:
                         pass
                 else:
-                    kw = {"attachments": [_make_file()]} if (img_path is not None
-                                                             and existing.attachments) else {}
+                    prev_sha = getattr(sender, "_prev_img_sha", "")
+                    need_reupload = bool(img_path is not None and existing.attachments and (not prev_sha or prev_sha != img_sha))
+                    kw = {"attachments": [_make_file()]} if need_reupload else {}
                     await existing.edit(content=content, embed=embed,
                                         view=view, **kw)
                     return existing
@@ -3937,7 +4037,17 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
     if embed and embed.title:
         titles.append(embed.title)
     files = [f"{image_name}.gif"] if image_name else []
-    sender._meta = {"titles": titles, "files": files}
+    sender._meta = {
+        "titles": titles,
+        "files": files,
+        "fingerprint": _panel_fingerprint(content, embed, view, img_sha),
+        "img_sha": img_sha,
+        "content": content,
+        "embed": embed,
+        "image_name": image_name,
+    }
+    sender._last_changed = False
+    sender._prev_img_sha = ""
     return sender
 
 
@@ -6651,7 +6761,7 @@ def game_hub_panel_embed() -> discord.Embed:
             "◈ 🔔 **استئذان (`Knock`):** اطلب دخول أي روم مقفولة ويصل إشعار للمالك فورًا\n"
             f"◈ 🧹 **تنظيف تلقائي:** بعد خروج آخر لاعب بـ **`{C.GAME_ROOM_EMPTY_GRACE}` ثانية** تختفي الروم وشاتها وكل رسايلها تلقائيًا\n"
             f"-# ✦ Create A General Gamer Room Or Auto-Detect Your Active Game • Auto-Deletes {C.GAME_ROOM_EMPTY_GRACE}s After Everyone Leaves"),
-        color=0x5865F2, timestamp=discord.utils.utcnow())
+        color=0x5865F2)
     e.set_footer(text="✦ 🎮 إنشاء روم عام • ⚡ اسحب لعبتي تلقائيًا • 🔔 استئذان للدخول")
     return C.bidi_fix_embed(e)
 
@@ -9992,6 +10102,8 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
 async def setup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     created, errors, info = await run_setup(interaction.guild)
+    if interaction.guild is not None:
+        _mark_all_updates_applied(interaction.guild.id, "مضمّن تلقائيًا في /setup")
     msg = ("✅ **تم بناء السيرفر بالكامل! | Server built successfully**\n"
            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
            f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
@@ -10305,96 +10417,38 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     stats["cats_ordered"] = len(ordered_cats)
     stats["channels_ordered"] = moved
 
-    # 6) تحديث المصيدة ولوحة الرتب بذكاء (حذف أي GIF أو لوحة قديمة مكررة من البوت قبل النشر)
+    # 6) تحديث المصيدة ولوحات الرتب فقط عند تغيّر المحتوى الفعلي (بصمة SHA-1 — صفر تعديل للثابت)
     trap_ch = find_text_channel(guild, C.CH_TRAP)
     if trap_ch is not None:
         try:
+            snd = await _panel_sender(trap_ch, C.trap_warning_embed(), None, image_name="warning")
             stats["duplicates_cleaned"] += await upsert_panel(
-                guild, trap_ch, "trap_warn",
-                await _panel_sender(trap_ch, C.trap_warning_embed(), None, image_name="warning"))
-            await _pin_panel(trap_ch, "trap_warn")
-            stats["panels_refreshed"] += 1
+                guild, trap_ch, "trap_warn", snd, skip_if_unchanged=True)
+            if snd._last_changed:
+                await _pin_panel(trap_ch, "trap_warn")
+                stats["panels_refreshed"] += 1
         except Exception:
             pass
 
-    roles_ch = find_text_channel(guild, C.CH_ROLES)
-    if roles_ch is not None:
-        cfg = get_cfg(guild.id)
-        panels_ids = cfg.setdefault("panels", {})
-        roles_msgs = panels_ids.get("roles_multi") or []
-        ems = roles_panel_embeds()
-        views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
-        roles_path = asset_path("roles")
-        if roles_path:
-            ems[0].set_image(url="attachment://roles.gif")
-        role_titles = [em.title for em in ems if em.title]
-        kept_ids: list[int] = []
-        if len(roles_msgs) == len(ems):
-            ok_all = True
-            for idx, (mid, emb, vw) in enumerate(zip(roles_msgs, ems, views, strict=False)):
-                try:
-                    mm = await roles_ch.fetch_message(mid)
-                    kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if (idx == 0 and roles_path) else {}
-                    await mm.edit(embed=emb, view=vw, **kw)
-                    kept_ids.append(mm.id)
-                    stats["panels_refreshed"] += 1
-                except Exception:
-                    ok_all = False
-                    break
-            if not ok_all:
-                kept_ids = []
-        if not kept_ids:
-            # حذف أي لوحات رتب أو GIF قديم مكرر من البوت قبل نشر الـ 3 لوحات الجديدة نظيفة
-            stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
-                roles_ch, keep_ids=set(), match_titles=role_titles, match_filenames=["roles.gif"])
-            for idx, (emb, vw) in enumerate(zip(ems, views, strict=False)):
-                try:
-                    f_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-                    mm = await roles_ch.send(embed=emb, view=vw, file=f_arg)
-                    kept_ids.append(mm.id)
-                    stats["panels_refreshed"] += 1
-                except Exception as ex:
-                    errors.append(f"لوحة الرتب #{idx + 1}: {ex}")
-            if kept_ids:
-                panels_ids["roles_multi"] = kept_ids
-                save_cfg(guild.id, cfg)
-        else:
-            # تنظيف أي نسخ زائدة مكررة غير اللوحات الثلاث المعتمدة
-            stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
-                roles_ch, keep_ids=set(kept_ids), match_titles=role_titles, match_filenames=["roles.gif"])
+    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
+    stats["panels_refreshed"] += r_changed
+    stats["duplicates_cleaned"] += r_cleaned
+    errors.extend(r_errs)
 
-    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF (مع الحذف التلقائي للـ GIF واللوحات القديمة المكررة من البوت)
-    for ch_name, key, emb_fn, vw_fn, img_nm in (
-        (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
-        (C.CH_VERIFY, "gate", C.gate_embed, GateView, "verify"),
-        (C.CH_INVITES, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites"),
-        (C.CH_TICKETS, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
-        (C.CH_SHOP, "shop", shop_panel_embed, ShopPanelView, "shop"),
-        (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
-    ):
+    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF فقط إذا تغيّر محتواها أو كانت مفقودة (لا يلمس الثابت أبدًا)
+    for ch_name, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs():
         tch = find_text_channel(guild, ch_name)
         if tch is not None:
             try:
+                snd = await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
                 stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, tch, key,
-                    await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm))
-                stats["panels_refreshed"] += 1
+                    guild, tch, key, snd, skip_if_unchanged=True)
+                if snd._last_changed:
+                    stats["panels_refreshed"] += 1
             except Exception as ex:
                 errors.append(f"لوحة {key}: {ex}")
-    w_ch = find_text_channel(guild, C.CH_WELCOME)
-    if w_ch is not None:
-        try:
-            w_emb = discord.Embed(
-                title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
-                description=C.welcome_text("@everyone"), color=0xFF8C2A)
-            stats["duplicates_cleaned"] += await upsert_panel(
-                guild, w_ch, "welcome_card",
-                await _panel_sender(w_ch, w_emb, None, image_name="welcome"))
-            stats["panels_refreshed"] += 1
-        except Exception:
-            pass
 
-    # 8) إزالة لوحات الدليل القديمة من الأخبار (للبوت فقط — لا تمس أي إعلان) + نشر اللوحات المخصّصة في أماكنها الصحيحة
+    # 8) إزالة لوحات الدليل القديمة من الأخبار (للبوت فقط — لا تمس أي إعلان) + نشر الأدلة المتغيّرة فقط
     cfg_p = get_cfg(guild.id).get("panels", {})
     for old_ch_nm, old_key, old_titles in (
         (C.CH_ANNOUNCE, "announce_guide", ["📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide"]),
@@ -10417,24 +10471,22 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             except Exception:
                 pass
 
-    for g_ch_name, g_key, g_emb_fn, g_vw_fn in (
-        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
-        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
-        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
-    ):
+    for g_ch_name, g_key, g_emb_fn, g_vw_fn in _get_guide_panel_specs():
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
             try:
+                snd = await _panel_sender(g_ch, g_emb_fn(), g_vw_fn())
                 stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, g_ch, g_key,
-                    await _panel_sender(g_ch, g_emb_fn(), g_vw_fn()))
-                await _pin_panel(g_ch, g_key)
-                stats["member_guides"] += 1
+                    guild, g_ch, g_key, snd, skip_if_unchanged=True)
+                if snd._last_changed:
+                    await _pin_panel(g_ch, g_key)
+                    stats["member_guides"] += 1
             except Exception as ex:
                 errors.append(f"دليل {g_key}: {ex}")
 
     try:
-        stats["stickies"] = await F.deploy_all_sticky_guides(guild, force_replace=True)
+        # force_replace=False حتى لا يحذف أو يعيد إرسال شرائط Sticky السليمة فيعمل إشعارات
+        stats["stickies"] = await F.deploy_all_sticky_guides(guild, force_replace=False)
     except Exception:
         stats["stickies"] = 0
 
@@ -10465,34 +10517,389 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 stats["icon_updated"] = 1
         except Exception:
             pass
+
+    _mark_all_updates_applied(guild.id, "مضمّن في صيانة شاملة (full_repair)")
     return stats, errors
 
 
+# ══════════════════════ محرّك التحديثات التفاضلية الذكي (Delta / Versioned Updates) ══════════════════════
+def _welcome_static_panel_embed() -> discord.Embed:
+    return discord.Embed(
+        title=f"🎉 أهلاً بك في سيرفر {C.SERVER_NAME} | Welcome",
+        description=C.welcome_text("@everyone"), color=0xFF8C2A)
+
+
+def _get_static_panel_specs():
+    return (
+        (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
+        (C.CH_VERIFY, "gate", C.gate_embed, GateView, "verify"),
+        (C.CH_INVITES, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites"),
+        (C.CH_TICKETS, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
+        (C.CH_SHOP, "shop", shop_panel_embed, ShopPanelView, "shop"),
+        (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
+        (C.CH_WELCOME, "welcome_card", _welcome_static_panel_embed, None, "welcome"),
+    )
+
+
+def _get_guide_panel_specs():
+    return (
+        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
+        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
+    )
+
+
+async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
+    """يحدّث لوحات الرتب الثلاث فقط إذا تغيّر محتواها الفعلي (حسب SHA-1)، أو يحفظ بصمتها بصمت دون أي edit."""
+    changed, cleaned, errs = 0, 0, []
+    roles_ch = find_text_channel(guild, C.CH_ROLES)
+    if roles_ch is None:
+        return 0, 0, []
+    cfg = get_cfg(guild.id)
+    panels_ids = cfg.setdefault("panels", {})
+    roles_msgs = panels_ids.get("roles_multi") or []
+    prev_hashes = list(panels_ids.get("roles_multi_hashes") or [])
+    prev_img_sha = panels_ids.get("roles_img_sha", "")
+    ems = roles_panel_embeds()
+    for em in ems:
+        C.bidi_fix_embed(em)
+    views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
+    roles_path = asset_path("roles")
+    img_sha = _asset_file_sha1(roles_path)
+    if roles_path:
+        ems[0].set_image(url="attachment://roles.gif")
+    new_hashes = [
+        _panel_fingerprint(None, emb, vw, img_sha if idx == 0 else "")
+        for idx, (emb, vw) in enumerate(zip(ems, views, strict=False))
+    ]
+    role_titles = [em.title for em in ems if em.title]
+
+    if silent_fingerprint_only:
+        if len(roles_msgs) == len(ems) and not prev_hashes:
+            panels_ids["roles_multi_hashes"] = new_hashes
+            panels_ids["roles_img_sha"] = img_sha
+            save_cfg(guild.id, cfg)
+        return 0, 0, []
+
+    kept_ids: list[int] = []
+    final_hashes: list[str] = []
+    if len(roles_msgs) == len(ems):
+        ok_all = True
+        for idx, (mid, emb, vw, fp) in enumerate(zip(roles_msgs, ems, views, new_hashes, strict=False)):
+            try:
+                mm = await roles_ch.fetch_message(mid)
+                old_fp = prev_hashes[idx] if idx < len(prev_hashes) else ""
+                if old_fp == fp:
+                    kept_ids.append(mm.id)
+                    final_hashes.append(fp)
+                    continue
+                if not old_fp and _message_matches_panel(mm, None, emb, "roles" if idx == 0 else None):
+                    kept_ids.append(mm.id)
+                    final_hashes.append(fp)
+                    continue
+                need_file = bool(idx == 0 and roles_path and (not mm.attachments or prev_img_sha != img_sha))
+                kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if need_file else {}
+                await mm.edit(embed=emb, view=vw, **kw)
+                kept_ids.append(mm.id)
+                final_hashes.append(fp)
+                changed += 1
+            except Exception:
+                ok_all = False
+                break
+        if not ok_all:
+            kept_ids = []
+            final_hashes = []
+
+    if not kept_ids:
+        cleaned += await _purge_stale_bot_panels(
+            roles_ch, keep_ids=set(), match_titles=role_titles, match_filenames=["roles.gif"])
+        for idx, (emb, vw, fp) in enumerate(zip(ems, views, new_hashes, strict=False)):
+            try:
+                f_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
+                mm = await roles_ch.send(embed=emb, view=vw, file=f_arg)
+                kept_ids.append(mm.id)
+                final_hashes.append(fp)
+                changed += 1
+            except Exception as ex:
+                errs.append(f"لوحة الرتب #{idx + 1}: {ex}")
+
+    if kept_ids:
+        panels_ids["roles_multi"] = kept_ids
+        panels_ids["roles_multi_hashes"] = final_hashes
+        panels_ids["roles_img_sha"] = img_sha
+        save_cfg(guild.id, cfg)
+        if changed > 0:
+            cleaned += await _purge_stale_bot_panels(
+                roles_ch, keep_ids=set(kept_ids), match_titles=role_titles, match_filenames=["roles.gif"])
+    return changed, cleaned, errs
+
+
+# التحديثات القديمة التي تم تطبيقها بالفعل على السيرفر القائم قبل نظام Delta Updates (لا تتكرر أبدًا)
+BASELINE_APPLIED_UPDATES: tuple[tuple[str, str], ...] = (
+    ("2026_r42_security_isolation_roles", "عزل الغرباء + تحصين الصلاحيات + سلّم الرتب والدول الثنائية (PR #42)"),
+)
+
+
+def _get_applied_updates(guild_id: int) -> dict[str, tuple[float, str]]:
+    rows = _db.execute(
+        "SELECT update_id, applied_at, summary FROM applied_updates WHERE guild_id=?",
+        (guild_id,)).fetchall()
+    return {uid: (float(ts), sm or "") for uid, ts, sm in rows}
+
+
+def _mark_update_applied(guild_id: int, update_id: str, summary: str = ""):
+    _db.execute(
+        "INSERT OR REPLACE INTO applied_updates (guild_id, update_id, applied_at, summary) VALUES (?,?,?,?)",
+        (guild_id, update_id, time.time(), (summary or "")[:300]))
+    _db.commit()
+
+
+def _ensure_baseline_updates(guild_id: int):
+    """للسيرفرات القائمة بالفعل (قبل PR #44): يسجّل التحديثات الأساسية القديمة كمطبّقة حتى لا تتكرر أبدًا."""
+    applied = _get_applied_updates(guild_id)
+    now = time.time()
+    changed = False
+    for uid, desc in BASELINE_APPLIED_UPDATES:
+        if uid not in applied:
+            _db.execute(
+                "INSERT OR IGNORE INTO applied_updates (guild_id, update_id, applied_at, summary) VALUES (?,?,?,?)",
+                (guild_id, uid, now, f"مطبّق مسبقًا — {desc}"))
+            changed = True
+    if changed:
+        _db.commit()
+
+
+async def _mig_2026_r43_invite_hub(guild: discord.Guild) -> str:
+    """PR #43: يحدّث لوحة بوابة الدعوات فقط (الروابط الدائمة + BiDi) ويزامن كاش الدعوات دون لمس أي قناة أخرى."""
+    notes = []
+    inv_ch = find_text_channel(guild, C.CH_INVITES)
+    if inv_ch is not None:
+        snd = await _panel_sender(inv_ch, invite_hub_panel_embed(), InviteHubView(), image_name="invites")
+        cleaned = await upsert_panel(guild, inv_ch, "invites_hub", snd, skip_if_unchanged=True)
+        if snd._last_changed:
+            notes.append("تم تحديث لوحة بوابة الدعوات (توضيح الروابط الدائمة + BiDi)"
+                         + (f" وتنظيف {cleaned} نسخة مكررة" if cleaned else ""))
+        else:
+            notes.append("لوحة بوابة الدعوات كانت محدّثة بالفعل (لم تُلمس)")
+    else:
+        notes.append(f"قناة {C.CH_INVITES} غير موجودة")
+    await _refresh_invites(guild)
+    notes.append("تمت مزامنة كاش الدعوات وتنظيف الأكواد المنتهية")
+    return " • ".join(notes)
+
+
+async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
+    """PR #44: يسجّل بصمات كل اللوحات الثابتة الحالية بصمت تام (Read-Only) دون تعديل أو إرسال أي رسالة."""
+    cfg = get_cfg(guild.id)
+    panels = cfg.setdefault("panels", {})
+    locked = 0
+
+    all_specs = [
+        (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
+        *_get_static_panel_specs(),
+        *((ch, key, emb_fn, vw_fn, None) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
+    ]
+    for ch_name, key, emb_fn, vw_fn, img_nm in all_specs:
+        entry = panels.get(key)
+        if not isinstance(entry, dict) or not entry.get("msg") or entry.get("hash"):
+            continue
+        ch = find_text_channel(guild, ch_name)
+        if ch is None:
+            continue
+        snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
+        meta = snd._meta
+        panels[key] = {
+            "ch": entry.get("ch", ch.id),
+            "msg": entry["msg"],
+            "hash": meta["fingerprint"],
+            "img_sha": meta["img_sha"],
+        }
+        locked += 1
+
+    if locked > 0:
+        save_cfg(guild.id, cfg)
+    await _sync_roles_panels(guild, silent_fingerprint_only=True)
+    return f"تم تثبيت بصمات {locked} لوحة ثابتة + لوحات الرتب بصمت (صفر تعديلات على الرسائل)"
+
+
+# قائمة التحديثات التفاضلية الجديدة — كل إصلاح جديد في المستقبل يُضاف هنا كخطوة واحدة مستقلة فقط!
+LIVE_UPDATE_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
+    ("2026_r43_invite_hub_permanent_bidi", "🎟️ تحديث لوحة بوابة الدعوات (الروابط الدائمة + BiDi) وكاش الدعوات (PR #43)", _mig_2026_r43_invite_hub),
+    ("2026_r44_delta_panel_fingerprints", "🔒 تفعيل نظام التحديث التفاضلي وتثبيت بصمات اللوحات بصمت (PR #44)", _mig_2026_r44_delta_fingerprints),
+)
+
+
+def _mark_all_updates_applied(guild_id: int, reason_summary: str = ""):
+    """يسجّل كل التحديثات (الأساسية + الجديدة) كمطبّقة (يُستدعى بعد /setup أو full_repair)."""
+    _ensure_baseline_updates(guild_id)
+    for uid, title, _ in LIVE_UPDATE_MIGRATIONS:
+        _mark_update_applied(guild_id, uid, reason_summary or title)
+
+
+async def run_delta_update(guild: discord.Guild) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """ينفّذ فقط التحديثات الجديدة المعلّقة التي لم تُطبّق بعد على هذا السيرفر — ولا يلمس أي تحديث قديم أو رسالة ثابتة!"""
+    if not guild.me or not guild.me.guild_permissions.administrator:
+        return [], ["❌ البوت محتاج صلاحية Administrator."]
+    _ensure_baseline_updates(guild.id)
+    applied = _get_applied_updates(guild.id)
+    done: list[tuple[str, str, str]] = []
+    errors: list[str] = []
+    for uid, title, fn in LIVE_UPDATE_MIGRATIONS:
+        if uid in applied:
+            continue
+        try:
+            detail = await fn(guild)
+            _mark_update_applied(guild.id, uid, detail)
+            done.append((uid, title, detail))
+        except Exception as ex:
+            errors.append(f"`{uid}`: {ex}")
+    return done, errors
+
+
+async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]:
+    """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-1)، ويتخطى كل الثابت بصفر تعديلات."""
+    st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0}
+    errors: list[str] = []
+    all_specs = [
+        (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning", True),
+        *((ch, key, emb_fn, vw_fn, img_nm, False) for ch, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs()),
+        *((ch, key, emb_fn, vw_fn, None, True) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
+    ]
+    for ch_name, key, emb_fn, vw_fn, img_nm, should_pin in all_specs:
+        ch = find_text_channel(guild, ch_name)
+        if ch is None:
+            continue
+        try:
+            snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
+            st["duplicates_cleaned"] += await upsert_panel(guild, ch, key, snd, skip_if_unchanged=True)
+            if snd._last_changed:
+                if should_pin:
+                    await _pin_panel(ch, key)
+                st["changed"] += 1
+            else:
+                st["unchanged"] += 1
+        except Exception as ex:
+            errors.append(f"لوحة {key}: {ex}")
+
+    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
+    st["changed"] += r_changed
+    st["unchanged"] += max(0, 3 - r_changed)
+    st["duplicates_cleaned"] += r_cleaned
+    errors.extend(r_errs)
+    return st, errors
+
+
+def build_update_status_text(guild: discord.Guild) -> str:
+    """يعرض حالة التحديثات المعلّقة والمطبّقة للسيرفر بدون تعديل أي شيء."""
+    _ensure_baseline_updates(guild.id)
+    applied = _get_applied_updates(guild.id)
+    pending = [(uid, title) for uid, title, _ in LIVE_UPDATE_MIGRATIONS if uid not in applied]
+    lines = ["📋 **حالة تحديثات السيرفر (معاينة فقط — لم يتم تعديل أي شيء):**",
+             "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈"]
+    if pending:
+        lines.append(f"⏳ **تحديثات جديدة معلّقة بانتظار التطبيق ({len(pending)}):**")
+        for uid, title in pending:
+            lines.append(f"◈ `{uid}` — {title}")
+        lines.append("\n💡 شغّل **`/update`** (بدون خيارات) لتطبيق هذه التحديثات الجديدة فقط دون لمس أي رسالة ثابتة.")
+    else:
+        lines.append("✅ **لا توجد أي تحديثات معلّقة — السيرفر على آخر إصدار بالكامل!**")
+    done_all = list(BASELINE_APPLIED_UPDATES) + [(u, t) for u, t, _ in LIVE_UPDATE_MIGRATIONS]
+    done_lines = []
+    for uid, title in done_all:
+        if uid in applied:
+            ts, _ = applied[uid]
+            done_lines.append(f"✓ `{uid}` — {title} (<t:{int(ts)}:d>)")
+    if done_lines:
+        lines.append(f"\n📌 **التحديثات المطبّقة والمثبّتة مسبقًا ({len(done_lines)}):**")
+        lines.extend(done_lines[-8:])
+    return C.bidi_fix("\n".join(lines))
+
+
 @bot.tree.command(name="update",
-                  description="تحديث ذكي للسيرفر بدون مسح رسائل الأعضاء (قفل الصلاحيات + البثوث + الأوامر + غرفة العمليات)")
+                  description="⚡ تحديث تفاضلي ذكي: يطبّق التحديثات الجديدة المعلّقة فقط بدون لمس الرسائل الثابتة")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
+@app_commands.describe(scope="نطاق التحديث (الافتراضي: التحديثات الجديدة المعلّقة فقط بدون لمس الثابت)")
+@app_commands.choices(scope=[
+    app_commands.Choice(name="⚡ التحديثات الجديدة المعلّقة فقط (الافتراضي — موصى به)", value="pending"),
+    app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (بدون تعديل)", value="status"),
+    app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
+    app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط (بدون لمس الرسائل)", value="perms"),
+    app_commands.Choice(name="🛠️ صيانة وإصلاح شامل يدوي (عند الطوارئ فقط)", value="full_repair"),
+])
 @need_level(4)
-async def update_cmd(interaction: discord.Interaction):
+async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+
+    if scope == "status":
+        return await interaction.response.send_message(
+            build_update_status_text(interaction.guild), ephemeral=True)
+
     await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if scope == "pending":
+        done, errors = await run_delta_update(interaction.guild)
+        if not done and not errors:
+            return await interaction.followup.send(
+                C.bidi_fix(
+                    "✅ **السيرفر محدّث بالكامل على آخر إصدار!**\n"
+                    "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                    "🔒 لا توجد أي تحديثات جديدة معلّقة — **لم يتم لمس أي رسالة أو لوحة أو توقيت في السيرفر.**\n"
+                    "💡 يمكنك اختيار `scope: status` لمعاينة سجل التحديثات المثبّتة."
+                ),
+                ephemeral=True,
+            )
+        lines = [
+            f"⚡ **تم تطبيق التحديثات الجديدة فقط ({len(done)}) دون لمس أي رسالة قديمة أو ثابتة!**",
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+        ]
+        for uid, title, detail in done:
+            lines.append(f"✅ **`{uid}`** — {title}\n> {detail}")
+        if errors:
+            lines.append("\n⚠️ **ملاحظات:**\n" + "\n".join(f"• {e}" for e in errors[:5]))
+        lines.append("\n🔒 *تم تسجيل التحديثات كمطبّقة — لن تتكرر مرة أخرى أبدًا عند تشغيل `/update`.*")
+        return await interaction.followup.send(C.bidi_fix("\n".join(lines)), ephemeral=True)
+
+    if scope == "panels_diff":
+        st, errors = await run_panels_diff_update(interaction.guild)
+        msg = C.bidi_fix(
+            "🖼️ **اكتمل فحص اللوحات التفاضلي (حسب البصمة الحقيقية):**\n"
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{st['changed']}**\n"
+            f"🔒 لوحات ثابتة لم تُلمس (نفس التوقيت والمحتوى): **{st['unchanged']}**\n"
+            f"🧹 نسخ مكررة اتحذفت: **{st['duplicates_cleaned']}**"
+        )
+        if errors:
+            msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in errors[:5]))
+        return await interaction.followup.send(msg, ephemeral=True)
+
+    if scope == "perms":
+        fixed_p, fp_errs = await run_fixperms(interaction.guild)
+        msg = C.bidi_fix(
+            "🔒 **تم فحص وتحصين صلاحيات السيرفر فقط (بدون لمس أي رسالة أو لوحة)!**\n"
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            f"🛡️ صلاحيات وقنوات تم ضبطها: **{fixed_p}**"
+        )
+        if fp_errs:
+            msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in fp_errs[:5]))
+        return await interaction.followup.send(msg, ephemeral=True)
+
+    # scope == "full_repair" (يدوي للطوارئ فقط — ومع ذلك يحترم البصمات ولا يلمس اللوحات الثابتة!)
     st, errors = await run_live_update(interaction.guild)
     icon_line = "🛡️ أيقونة السيرفر اتحدّثت بالشعار الرسمي الجديد ✅\n" if st.get("icon_updated") else ""
     msg = C.bidi_fix(
-        "✅ **تم التحديث الذكي والتحصين الشامل للسيرفر بنجاح بدون مسح أي رسالة للأعضاء!**\n"
+        "🛠️ **اكتملت الصيانة الشاملة للسيرفر (مع حماية الرسائل الثابتة بالبصمة)!**\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
         f"{icon_line}"
         f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
         f"⚡ البوتات (`Pro Bot`): **{st['bots_assigned']}** • 👑 المؤسس: **{st['owner_assigned']}**\n"
-        f"🔒 صلاحيات وقنوات محصّنة اتظبطت: **{st.get('perms_locked', 0)}** (بثوث + قراءة + تحصين إدارة ورتب)\n"
-        f"📂 أقسام رئيسية (إنجليزي فقط) اتظبطت: **{st['cats_ordered']}**\n"
-        f"💬 رومات داخلية اتظبط ترتيبها: **{st['channels_ordered']}**\n"
-        f"📝 أوصاف القنوات (`Topics`) وأسماء البثوث: **{st['topics_updated']}**\n"
-        f"🖼️ لوحات وبانرات `GIF` اتحدّثت: **{st['panels_refreshed']}** • 🧹 مكررات اتحذفت: **{st['duplicates_cleaned']}**\n"
-        f"⌨️ لوحات (الأوامر + الترقيات + غرفة العمليات): **{st['member_guides']}**\n"
-        f"📌 إشعارات `Pin` نظامية اتحذفت: **{st.get('pins_cleaned', 0)}**\n"
-        f"🗑️ بقايا وتكرارات قديمة اتحذفت: **{st['cleaned_legacy']}** • 📌 شرائط `Sticky`: **{st.get('stickies', 0)}**"
+        f"🔒 صلاحيات وقنوات محصّنة اتظبطت: **{st.get('perms_locked', 0)}**\n"
+        f"📂 أقسام رئيسية: **{st['cats_ordered']}** • 💬 قنوات اتظبط ترتيبها: **{st['channels_ordered']}**\n"
+        f"📝 أوصاف القنوات (`Topics`): **{st['topics_updated']}**\n"
+        f"🖼️ لوحات تغيّرت واتحدّثت فعلًا: **{st['panels_refreshed']}** • 🧹 مكررات اتحذفت: **{st['duplicates_cleaned']}**\n"
+        f"⌨️ لوحات أدلة تغيّرت: **{st['member_guides']}** • 📌 شرائط `Sticky` ناقصة اتنشرت: **{st.get('stickies', 0)}**\n"
+        f"📌 إشعارات `Pin` نظامية اتحذفت: **{st.get('pins_cleaned', 0)}** • 🗑️ بقايا قديمة: **{st['cleaned_legacy']}**"
     )
     if errors:
         msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {err}" for err in errors[:5]))
@@ -13328,7 +13735,6 @@ def invite_hub_panel_embed() -> discord.Embed:
             "-# ✦ All Personal Invites Never Expire • Anti-Cheat Active (<3d Accounts & Rejoins Excluded)"
         ),
         color=0xFFB830,
-        timestamp=discord.utils.utcnow(),
     )
     e.set_footer(text="✦ اضغط الزر الأخضر تحت لإصدار بطاقتك الدائمة وحفظها هنا فورًا")
     return C.bidi_fix_embed(e)
