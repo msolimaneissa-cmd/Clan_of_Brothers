@@ -571,17 +571,17 @@ CHANNEL_SPECS = {
     CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط ｜ Official News (Read-Only)", 0),
     CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل من القوائم أدناه ｜ Pick Roles & Alerts", 0),
     CH_CHAT:     ("💬 الشات العام للجميع — احترام الجميع أولًا ｜ General Chat", 3),
-    CH_COMMANDS: ("⌨️ روم الأوامر للأعضاء العاديين — استخدم أوامر البوت هنا (/help /profile /daily /quests /leaderboard /cosmetics /when) ｜ Member Commands Room", 3),
+    CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
     CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • L5⚡ متفاعل ← L15🦁 من الإخوة ← L30👑 أسطورة ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_STREAM_YOUTUBE:  ("🔴 قناة يوتيوب — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ YouTube Live (Bot & Streamers Only)", 0),
-    CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Kick Live (Bot & Streamers Only)", 0),
-    CH_STREAM_TIKTOK:   ("⚫ قناة تيك توك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ TikTok Live (Bot & Streamers Only)", 0),
-    CH_STREAM_FACEBOOK: ("🔵 قناة فيسبوك — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Facebook Live (Bot & Streamers Only)", 0),
-    CH_STREAM_TWITCH:   ("🟣 قناة تويتش — إشعارات تلقائية للبوت والستريمرز فقط (للقراءة فقط للأعضاء) ｜ Twitch Live (Bot & Streamers Only)", 0),
+    CH_STREAM_YOUTUBE:  ("🔴 قناة يوتيوب — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ YouTube Live (Bot & Staff Only)", 0),
+    CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Kick Live (Bot & Staff Only)", 0),
+    CH_STREAM_TIKTOK:   ("⚫ قناة تيك توك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ TikTok Live (Bot & Staff Only)", 0),
+    CH_STREAM_FACEBOOK: ("🔵 قناة فيسبوك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Facebook Live (Bot & Staff Only)", 0),
+    CH_STREAM_TWITCH:   ("🟣 قناة تويتش — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Twitch Live (Bot & Staff Only)", 0),
     CH_VOICE_MAIN: ("🔊 رومات صوتية عامة ｜ Public Voice Rooms", 0),
     CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
     CH_TEMP_VOICE: ("➕ روم صوتي مؤقت باسمك ｜ Quick Temp Voice Room", 0),
@@ -656,8 +656,10 @@ JOIN_RAID_COUNT = 6          # 6 حسابات
 JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + حظر المشبوهين
 MIN_ACCOUNT_AGE_DAYS = 7     # حساب أقل من 7 أيام = مشبوه أثناء الطوارئ
 
-ANTINUKE_OPS = 2             # عمليتان تخريبيتان (حذف/طرد/حظر/إضافة بوت)
+ANTINUKE_OPS = 2             # عمليتان تدميريتان للبنية (حذف قناة/رتبة/ويب هوك/إضافة بوت)
 ANTINUKE_WINDOW = 30         # خلال 30 ثانية → سحب كل الرتب فورًا + تايم آوت 7 أيام + DM للمالك
+ANTINUKE_MOD_OPS = 5         # 5 عمليات طرد/حظر يدوية متتالية (حماية ضد Mass Kick/Ban بدون تعطيل الإدارة)
+ANTINUKE_MOD_WINDOW = 60     # خلال 60 ثانية → سحب كل الرتب فورًا + تايم آوت 7 أيام + DM للمالك
 NUKE_TIMEOUT_DAYS = 7        # مدة تايم آوت الـ Anti-Nuke
 
 INVITE_REPEAT_WINDOW = 3600  # تكرار رابط دعوة خلال ساعة → تايم آوت 24 ساعة
@@ -883,10 +885,10 @@ def rules_embed():
     e.add_field(
         name="5️⃣ الرومات والصوت | Rooms & Voice",
         value=(
-            f"• **اصنع رومك**: ادخل `{CH_TEMP_VOICE}` فيتعمل روم خاص بيك — قفله، سمّيه، وانقل اللي تحب\n"
+            f"• **اصنع رومك الصوتي الذكي**: ادخل `{CH_GAME_JOIN}` أو اختار لعبتك من `{CH_GAME_PLAY}` فيتعمل روم خاص بيك — قفله، سمّيه، وانقل اللي تحب بـ `/gameroom`\n"
             "• في الصوت: ممنوع الصوت المزعج أو تقطيع الرومات\n"
             f"• اقتراحك في `{CH_SUGGESTIONS}` = كارت تصويت تلقائي + ثريد نقاش\n"
-            "*Your temp room, your rules — no voice trolling.*"),
+            "*Your smart voice room, your rules — no voice trolling.*"),
         inline=False)
     e.add_field(
         name="6️⃣ رتبك بتحكي قصتك | Your Roles Tell Your Story",
@@ -1038,7 +1040,7 @@ HELP_SECTIONS = [
         ("/salute • /squad", "🫡 تزكية أخ لعبت معاه 15+ د فويس + دفتر الدوو الذهبي"),
         ("/when • /whenis", "🕘 تنظيم ميعاد سهرة بدون منشن + محوّل توقيت بلدك الفوري"),
         ("/cosmetics • /gift", "🛡️ شراء حرس الستريك وزينة البروفايل + إهداء نقاط بضريبة 5%"),
-        ("/gameroom • /myroom", "🎮 لوحة تحكم روم لعبتك (تحديات 🎲 + الجاسوس 🕵️) ورومك الذكي"),
+        ("/gameroom", "🎮 لوحة تحكم رومك الصوتي الذكي (قفل/اسم/عدد + تحديات 🎲 + لعبة الجاسوس 🕵️)"),
         ("/help", "🧭 دليل أوامرك واختصاراتك الذكي حسب رتبتك الحالية"),
         ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 إبلاغ سري للإدارة"),
     ]),

@@ -2716,14 +2716,20 @@ async def handle_links(message: discord.Message, member: discord.Member) -> bool
 
 
 # ── الطبقة 5: الحماية ضد التخريب الداخلي والخيانة (Anti-Nuke Zero-Betrayal) ──
-DESTRUCTIVE = {
+# فصل عتبات الحماية:
+# 1) تدمير البنية (حذف قناة/رتبة، ويب هوك، إضافة بوت غريب) ← عمليتان في 30 ثانية
+# 2) طرد/حظر يدوي جماعي (kick/ban) ← 5 عمليات في 60 ثانية (حتى لا تتعاقب الإدارة أثناء طرد سبامرز!)
+DESTRUCTIVE_INFRA = {
     discord.AuditLogAction.channel_delete,
     discord.AuditLogAction.role_delete,
-    discord.AuditLogAction.kick,
-    discord.AuditLogAction.ban,
     discord.AuditLogAction.webhook_create,
     discord.AuditLogAction.bot_add,
 }
+DESTRUCTIVE_MOD = {
+    discord.AuditLogAction.kick,
+    discord.AuditLogAction.ban,
+}
+DESTRUCTIVE = DESTRUCTIVE_INFRA | DESTRUCTIVE_MOD
 
 
 async def handle_audit_entry(entry: discord.AuditLogEntry):
@@ -2736,12 +2742,22 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
     # 🔒 Zero-Betrayal: Anti-Nuke يستثني المالك الحقيقي فقط (guild.owner_id / OWNER_IDS) — لا يستثني النائب ولا أي رتبة!
     if actor.id in C.OWNER_IDS or actor.id == guild.owner_id:
         return
+    if entry.action in DESTRUCTIVE_INFRA:
+        bucket = "infra"
+        max_ops = C.ANTINUKE_OPS
+        window_sec = C.ANTINUKE_WINDOW
+        kind_label = "تدمير بنية (قناة/رتبة/ويب هوك/بوت)"
+    else:
+        bucket = "mod"
+        max_ops = C.ANTINUKE_MOD_OPS
+        window_sec = C.ANTINUKE_MOD_WINDOW
+        kind_label = "طرد/حظر جماعي (Mass Kick/Ban)"
     now = time.time()
     gid = guild.id
-    lst = NUKE_AUDIT.setdefault(gid, {}).setdefault(actor.id, [])
+    lst = NUKE_AUDIT.setdefault(gid, {}).setdefault((actor.id, bucket), [])
     lst.append(now)
-    lst[:] = [t for t in lst if now - t <= C.ANTINUKE_WINDOW]
-    if len(lst) < C.ANTINUKE_OPS:
+    lst[:] = [t for t in lst if now - t <= window_sec]
+    if len(lst) < max_ops:
         return
     lst.clear()
     member = guild.get_member(actor.id)
@@ -2749,7 +2765,7 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
         return
     # سحب كل الرتب فورًا + Timeout 7 أيام
     try:
-        await member.edit(roles=[], reason="Anti-Nuke: عمليات تدمير متكررة")
+        await member.edit(roles=[], reason=f"Anti-Nuke: {kind_label}")
     except Exception:
         for r in member.roles:
             if not r.is_default() and not r.managed and r < guild.me.top_role:
@@ -2764,7 +2780,7 @@ async def handle_audit_entry(entry: discord.AuditLogEntry):
         pass
     # تنبيه أحمر في السجل + خاص صاحب السيرفر
     await log_action(guild, "🔴 ANTI-NUKE",
-                     f"{member.mention} نفذ {C.ANTINUKE_OPS} عمليات تدمير في دقيقة — "
+                     f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية — "
                      f"اتسحبت كل رتبه واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام!\n"
                      f"⏳ ينتهي: {C.discord_ts_full(until)}",
                      0xFF0000)
@@ -3210,8 +3226,8 @@ def verified_ows(guild, send=True, connect=True, attach_files=None):
 
 
 def stream_channel_ows(guild):
-    """صلاحيات قنوات البثوث (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك):
-    مقفولة تمامًا على الأعضاء العاديين (قراءة فقط)، ومفتوحة فقط للبوت + الستريمرز + المشرفين والإدارة!"""
+    """صلاحيات قنوات البثوث العامة الـ 5 (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك):
+    للبوت والإدارة فقط (قراءة فقط للأعضاء العاديين والستريمرز — الستريمر ينشر عبر /live والكشف التلقائي في قناته الخاصة!)."""
     ows = {
         **verified_ows(guild, send=False),
         **panel_staff_ows(guild),
@@ -3220,9 +3236,9 @@ def stream_channel_ows(guild):
     sr = get_role(guild, C.STREAMER_ROLE)
     if sr:
         ows[sr] = ov(
-            view_channel=True, send_messages=True,
-            send_messages_in_threads=True,
-            embed_links=True, attach_files=True,
+            view_channel=True, send_messages=False,
+            send_messages_in_threads=False,
+            create_public_threads=False,
             read_message_history=True,
             **_ZERO_NOISE_MEMBER_LOCK,
         )
@@ -6432,27 +6448,16 @@ async def handle_game_join_voice(member: discord.Member, channel: discord.VoiceC
             return
         _gr_delete_db(own[0])
 
-    # أولوية الاكتشاف: 1) اللعبة المفتوحة في Presence → 2) آخر preset محفوظ → 3) رتبة اللعبة → 4) General
+    # أولوية الاكتشاف الذكية (بعد دمج الصوت المؤقت):
+    # 1) فاتح لعبة حاليًا في Presence → روم باسم اللعبة فورًا (بآخر وضع أو Squad)
+    # 2) مش فاتح لعبة → روم صوتي عام (🌐 General) فورًا بنفس لوحة التحكم الكاملة (/gameroom)
     preset = _gr_get_preset(guild.id, member.id)
     detected = _gr_detect_member_game(member)
     if detected:
         emoji, game = detected
-        mode = preset["mode"] if preset else "squad"
-    elif preset:
-        emoji, game, mode = preset["emoji"], preset["game"], preset["mode"]
+        mode = preset["mode"] if (preset and preset.get("game") == game) else "squad"
     else:
-        found = None
-        for r in member.roles:
-            for em, gn in C.GAMES:
-                if r.name == C.game_role_name(em, gn):
-                    found = (em, gn)
-                    break
-            if found:
-                break
-        if found:
-            emoji, game, mode = found[0], found[1], "squad"
-        else:
-            emoji, game, mode = "🌐", "General", "general"
+        emoji, game, mode = "🌐", "General", "general"
 
     await create_game_room(guild, member, game, emoji, mode, auto_move=True)
 
@@ -8363,7 +8368,7 @@ class AdminRoomManagerView(_SafeView):
 @bot.tree.command(name="managerooms",
                   description="🛠️ لوحة الإدارة لإنشاء أو تعديل أو تنسيق رومات السيرفر")
 @app_commands.guild_only()
-@app_commands.default_permissions(moderate_members=True)
+@app_commands.default_permissions(kick_members=True)
 @need_level(3)
 async def manage_rooms_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
@@ -10605,7 +10610,7 @@ async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
 
 @bot.tree.command(name="kick", description="طرد عضو")
 @app_commands.describe(member="العضو", reason="السبب")
-@app_commands.default_permissions(moderate_members=True)
+@app_commands.default_permissions(kick_members=True)
 @need_level(3)
 async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
                    reason: str = "بدون سبب"):
@@ -10747,7 +10752,7 @@ GRANTABLE = [C.CLAN_ROLE, C.VIP_ROLE, C.STREAMER_ROLE, C.PRINCESS_ROLE,
 @bot.tree.command(name="giverank", description="منح رتبة مميزة")
 @app_commands.describe(member="العضو", rank="الرتبة")
 @app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
-@app_commands.default_permissions(moderate_members=True)
+@app_commands.default_permissions(kick_members=True)
 @need_level(3)
 async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
                        rank: app_commands.Choice[str]):
@@ -10786,7 +10791,7 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
 @bot.tree.command(name="takerank", description="سحب رتبة مميزة")
 @app_commands.describe(member="العضو", rank="الرتبة")
 @app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
-@app_commands.default_permissions(moderate_members=True)
+@app_commands.default_permissions(kick_members=True)
 @need_level(3)
 async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
                        rank: app_commands.Choice[str]):
@@ -10823,14 +10828,15 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
 
 
 # ── الستريمرز ──
+# بدون default_permissions على الـ Group حتى يتمكّن الستريمرز والأعضاء من استخدام
+# /streamer connect | status | disconnect | list، بينما add/remove محميان بـ @need_level(3)!
 streamer_cmd = app_commands.Group(
     name="streamer",
-    default_permissions=discord.Permissions(kick_members=True), description="إدارة الستريمرز وأقسامهم")
+    description="إدارة الستريمرز وربط منصات البث التلقائي")
 
 
-@streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات)")
+@streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات) — للمشرفين")
 @app_commands.describe(member="الستريمر")
-@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -10838,9 +10844,8 @@ async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Mem
     await interaction.followup.send(result)
 
 
-@streamer_cmd.command(name="remove", description="حذف قسم ستريمر بالكامل")
+@streamer_cmd.command(name="remove", description="حذف قسم ستريمر بالكامل — للمشرفين")
 @app_commands.describe(member="الستريمر")
-@app_commands.default_permissions(moderate_members=True)
 @need_level(3)
 async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -10877,6 +10882,11 @@ async def streamer_connect_cmd(interaction: discord.Interaction,
                                facebook: str = None):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if isinstance(interaction.user, discord.Member) and not (
+            _is_member_streamer(interaction.user) or staff_level(interaction.user) >= 3):
+        return await interaction.response.send_message(
+            "❌ الأمر ده لصنّاع المحتوى المعتمدين فقط — قدّم من 🎫 تذاكر الدعم أولًا.",
+            ephemeral=True)
     raw = {"youtube": youtube, "twitch": twitch, "kick": kick,
            "tiktok": tiktok, "facebook": facebook}
     found = {}
@@ -11683,32 +11693,6 @@ async def invites_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=e, ephemeral=True)
 
 
-@bot.tree.command(name="myroom", description="🎛️ لوحة تحكم رومك الذكية | Your smart room controls")
-@app_commands.guild_only()
-async def myroom_cmd(interaction: discord.Interaction):
-    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    row = _db.execute(
-        "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=?",
-        (interaction.guild_id, interaction.user.id)).fetchone()
-    if row is None and interaction.user.voice and interaction.user.voice.channel:
-        room_by_voice = _sr_by_voice(interaction.user.voice.channel.id,
-                                     guild_id=interaction.guild_id)
-        if room_by_voice and room_by_voice["owner_id"] == interaction.user.id:
-            row = (room_by_voice["category_id"],)
-    if row is None:
-        return await interaction.response.send_message(
-            f"❌ معندكش روم ذكية — اعمل واحدة من `{C.CH_SMART_ROOM}`.",
-            ephemeral=True)
-    room = _sr_row(row[0])
-    if room is None:
-        return await interaction.response.send_message("❌ الروم اتقفلت.",
-                                                       ephemeral=True)
-    await interaction.response.send_message(
-        embed=_sr_panel_embed(room),
-        view=SmartOwnerPanelView(room["category_id"]), ephemeral=True)
-
-
 # ══════════════════════ نظام الدليل الذكي حسب الرتبة + بطاقة مستواي السريعة ══════════════════════
 def _is_member_streamer(member: discord.Member | None) -> bool:
     """يتحقق هل العضو صانع محتوى معتمد (برتبة الستريمر أو مسجّل في جدول streamers)."""
@@ -11978,7 +11962,7 @@ def _staff_security_matrix_embed() -> discord.Embed:
         description=(
             f"{C.ansi_box('نظام الحماية الصارم • Zero-Betrayal Architecture', ['لا أحد تحت المؤسس يملك Administrator أو Manage Server أو Manage Roles أو Manage Channels أو Webhooks أو @everyone!', 'أي عمليتين تخريبيتين خلال 30 ثانية = سحب كل الرتب فورًا + تايم آوت 7 أيام + تنبيه للمالك!'], 'red')}"
             "### 👑 5. المؤسس (المالك فقط)\n"
-            "> • **كل الصلاحيات العليا:** `/setup` • `/wipe` • `/botupdate` • `/fixperms` • `/backup`\n"
+            "> • **كل الصلاحيات العليا:** `/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n"
             "### ⚔️ 4. النائب ورئيس الإدارة (الإدارة العليا عبر البوت فقط)\n"
             "> • **مسموح عبر أوامر البوت المسجّلة:** `/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n"
             "> • **ممنوع تمامًا (صفر غدر):** لا يمكن حذف السيرفر أو القنوات أو الرتب أو إنشاء ويب هوك أو عمل `@everyone` عشوائي أو تعديل رتبة أعلى!\n"
@@ -11988,9 +11972,10 @@ def _staff_security_matrix_embed() -> discord.Embed:
             "### 🎧 2. الدعم الفني (مساعدة وتذاكر)\n"
             "> • **مسموح:** التذاكر • `/warn` • `/warnings` • `/mute` • `/unmute` • نقل الأعضاء الصوتي.\n"
             "> • **ممنوع:** الطرد، الحظر، مسح رسائل القنوات، أو تعديل أي رتبة/قناة.\n"
-            "### 🚨 درع Anti-Nuke المشدّد\n"
-            f"> • يراقب: حذف قناة/رتبة، طرد، حظر، إنشاء ويب هوك، **وإضافة أي بوت غريب**.\n"
-            f"> • العتبة: **`{C.ANTINUKE_OPS}` عمليات خلال `{C.ANTINUKE_WINDOW}` ثانية** → تجريد فوري من كل الرتب + كتم `{C.NUKE_TIMEOUT_DAYS}` أيام + إشعار فوري للمالك."
+            "### 🚨 درع Anti-Nuke الذكي بعتبتين منفصلتين\n"
+            f"> • **تدمير البنية** (حذف قناة/رتبة، ويب هوك، إضافة بوت غريب): **`{C.ANTINUKE_OPS}` عمليات خلال `{C.ANTINUKE_WINDOW}` ثانية**.\n"
+            f"> • **طرد/حظر يدوي جماعي** (Mass Kick/Ban): **`{C.ANTINUKE_MOD_OPS}` عمليات خلال `{C.ANTINUKE_MOD_WINDOW}` ثانية** (حتى تعمل الإدارة براحة ضد السبامرز دون إنذار كاذب!).\n"
+            f"> • العقوبة التلقائية عند التجاوز: تجريد فوري من كل الرتب + كتم `{C.NUKE_TIMEOUT_DAYS}` أيام + إشعار فوري للمالك."
         ),
         color=0xE74C3C)
 
@@ -12026,7 +12011,7 @@ class StaffOpsGuideView(_SafeView):
                 "**⚔️ رئيس الإدارة والنائب (L4):**\n"
                 "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/fixperms` • `/health` • `/backup` • `/testwelcome`\n\n"
                 "**👑 المؤسس / المالك (L5):**\n"
-                "كل الأوامر + `/setup` • `/wipe` • `/botupdate`"
+                "كل الأوامر + `/setup` • `/wipe` • `/selfupdate`"
             ),
             color=0xF1C40F)
         await interaction.response.send_message(embed=e, ephemeral=True)
@@ -12042,7 +12027,7 @@ def _staff_ops_guide_embed() -> discord.Embed:
             "> • **🎧 الدعم الفني:** التذاكر + `/warn` `/mute` `/unmute` `/clear` `/lock`\n"
             "> • **🛡️ المشرف:** + `/kick` `/giverank` `/takerank` `/streamer` `/managerooms`\n"
             "> • **⚔️ الإدارة العليا (النائب / رئيس الإدارة):** + `/ban` `/announce` `/mvp` `/raidmode` `/update` `/fixperms` `/health` `/backup`\n"
-            "> • **👑 المؤسس فقط:** `/setup` `/wipe` `/botupdate` + التحكم المطلق\n"
+            "> • **👑 المؤسس فقط:** `/setup` `/wipe` `/selfupdate` + التحكم المطلق\n"
             "-# ✦ اضغط «🧭 أوامري الإدارية» لتظهر لك قائمة أوامر رتبتك وحدك فورًا"
         ),
         color=0xF1C40F)
@@ -12651,6 +12636,24 @@ async def on_message(message: discord.Message):
         return
     # 1.5) سياسة «صفر إزعاج»: حذف فوري لـ @everyone و @here من غير الإدارة العليا
     if await handle_everyone_here_guard(message, member):
+        return
+    # 1.8) روم الأوامر (⌨️・الأوامر-cmd): مفتوح لأوامر السلاش (/) والأزرار فقط — مسح الدردشة النصية العادية تلقائيًا
+    if (isinstance(message.channel, discord.TextChannel)
+            and message.channel.name == C.CH_COMMANDS
+            and staff_level(member) < 2):
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        try:
+            chat_ch = find_text_channel(message.guild, C.CH_CHAT)
+            chat_ref = chat_ch.mention if chat_ch else f"`{C.CH_CHAT}`"
+            await message.channel.send(
+                f"⌨️ {member.mention} الروم دي **لأوامر البوت (`/`) والأزرار فقط** — للدردشة استخدم {chat_ref}!",
+                delete_after=5,
+                allowed_mentions=discord.AllowedMentions(users=True))
+        except Exception:
+            pass
         return
     # عدّاد ضغط الشات (للسلو مود التلقائي)
     _track_auto_slow(message)
