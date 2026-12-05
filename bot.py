@@ -8106,9 +8106,12 @@ class GameActivitySelectView(_SafeView):
                 target_type=discord.InviteTarget.embedded_application,
                 target_application_id=app_id,
                 reason=f"voice activity: {name}")
-            await vc.send(
+            await vc.send(C.bidi_fix(
                 f"{em} **{interaction.user.display_name}** بدأ نشاط **{name}**!\n"
-                f"👉 اضغط هنا للانضمام معًا: {inv.url}")
+                f"⏳ صلاحية رابط الجلسة: **ساعة واحدة** (`1 Hour`)\n"
+                f"👉 اضغط هنا للانضمام معًا:\n"
+                f"\u200e{inv.url}"
+            ))
             await interaction.followup.send(f"✅ تم إطلاق **{em} {name}** في شات الروم!", ephemeral=True)
         except Exception as ex:
             await interaction.followup.send(
@@ -9724,17 +9727,22 @@ def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
     d.rounded_rectangle([140, 196, 536, 200], radius=2, fill=(*accent, 220))
 
     # شارة كود الدعوة + عدّاد الدعوات أسفل اللوحة
-    d.rounded_rectangle([46, 214, 412, 266], radius=14,
+    d.rounded_rectangle([46, 210, 412, 260], radius=14,
                         fill=(18, 16, 28, 235), outline=(*accent, 195), width=2)
-    _draw_smart_text(d, f"discord.gg/{code}", 229, 240, max_w=346,
+    _draw_smart_text(d, f"discord.gg/{code}", 229, 235, max_w=346,
                      base_size=19, min_size=13, fill=(*accent2, 255),
                      anchor="mm", shadow=False, bold=True)
 
-    d.rounded_rectangle([424, 214, 624, 266], radius=14,
+    d.rounded_rectangle([424, 210, 624, 260], radius=14,
                         fill=(24, 18, 38, 238), outline=(*accent, 240), width=2)
-    _draw_smart_text(d, f"INVITES: {real_joins}", 524, 240, max_w=180,
+    _draw_smart_text(d, f"INVITES: {real_joins}", 524, 235, max_w=180,
                      base_size=19, min_size=13, fill=(255, 255, 255, 255),
                      anchor="mm", shadow=True, bold=True)
+
+    # سطر الصلاحية الدائمة أسفل الشارات بوضوح
+    _draw_smart_text(d, "PERMANENT INVITE  •  NEVER EXPIRES  •  UNLIMITED USES", 335, 277, max_w=570,
+                     base_size=12, min_size=9, fill=(205, 218, 235, 210),
+                     anchor="mm", shadow=False, bold=True)
 
     # أفاتار العضو داخل حلقتين مضيئتين على اليمين
     acx, acy, diam = 782, 146, 188
@@ -12987,12 +12995,12 @@ async def _before_auto_slow():
 
 
 # ══════════════════════ نظام الدعوات الشخصي المخصّص حسب الرتب (🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات) ══════════════════════
-_INV_BTN_CD: dict[tuple[int, int], float] = {}
+_INV_BTN_CD: dict[tuple[int, int, str], float] = {}
 
 
-def _invite_btn_cd(guild_id: int, user_id: int, sec: float = 5.0) -> float:
+def _invite_btn_cd(guild_id: int, user_id: int, sec: float = 5.0, action: str = "any") -> float:
     now = time.time()
-    key = (guild_id, user_id)
+    key = (guild_id, user_id, action)
     last = _INV_BTN_CD.get(key, 0.0)
     if now - last < sec:
         return round(sec - (now - last), 1)
@@ -13076,14 +13084,19 @@ async def _ensure_personal_invite(guild: discord.Guild, member: discord.Member) 
         pass
 
     if existing and existing["code"] in active_codes:
-        if existing["tier"] != tier:
-            _db.execute(
-                "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
-                (tier, now, guild.id, member.id))
-            _db.commit()
-            existing["tier"] = tier
-            existing["updated_at"] = now
-        return existing, None
+        cur_inv = active_codes[existing["code"]]
+        # نتحقق أن الرابط الشخصي المحفوظ دائم فعلًا (لا ينتهي وبلا حد استخدامات)؛
+        # لو كان رابطًا قديمًا مؤقتًا أو محدودًا، نجدّده تلقائيًا برابط دائم لا ينتهي!
+        is_permanent = (getattr(cur_inv, "max_age", 0) == 0 and getattr(cur_inv, "max_uses", 0) == 0)
+        if is_permanent:
+            if existing["tier"] != tier:
+                _db.execute(
+                    "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
+                    (tier, now, guild.id, member.id))
+                _db.commit()
+                existing["tier"] = tier
+                existing["updated_at"] = now
+            return existing, None
 
     target = _invite_target_channel(guild)
     if target is None:
@@ -13126,20 +13139,93 @@ async def _ensure_personal_invite(guild: discord.Guild, member: discord.Member) 
     return _get_personal_invite_row(guild.id, member.id), None
 
 
-def _invite_share_text(member: discord.Member, code: str, tier_key: str) -> str:
-    """نص دعوة جاهز ومنسّق للمشاركة في ديسكورد أو واتساب أو السوشيال ميديا."""
+async def _create_timed_personal_invite(
+    guild: discord.Guild, member: discord.Member, duration_key: str = "permanent"
+) -> tuple[str | None, str | None]:
+    """ينشئ رابط دعوة بالمدة المختارة (والافتراضي دائمًا الرابط الشخصي الدائم لا ينتهي) ويسجّله باسم العضو في التتبع."""
+    if duration_key == "permanent" or duration_key not in C.INVITE_DURATION_OPTIONS:
+        row, err = await _ensure_personal_invite(guild, member)
+        return (row["code"], None) if (row and not err) else (None, err)
+    max_age, max_uses, _, _, _ = C.INVITE_DURATION_OPTIONS[duration_key]
+    target = _invite_target_channel(guild)
+    if target is None:
+        return None, "❌ لا توجد قناة متاحة لصلاحية إنشاء رابط الدعوة."
+    try:
+        inv = await target.create_invite(
+            max_age=max_age, max_uses=max_uses, temporary=False, unique=True,
+            reason=f"Timed invite ({duration_key}) for {member} ({member.id})")
+    except Exception as ex:
+        return None, f"❌ تعذر إنشاء رابط الدعوة المؤقت: {ex}"
+    _db.execute(
+        "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+        (guild.id, inv.code, inv.uses or 0, member.id))
+    _db.commit()
+    return inv.code, None
+
+
+def _invite_share_text(
+    member: discord.Member, code: str, tier_key: str, *,
+    lang: str = "ar", duration_key: str = "permanent"
+) -> str:
+    """رسالة دعوة احترافية جاهزة للنسخ والمشاركة تحترم اتجاه الكتابة بدقة 100%:
+    - lang='ar'   : عربي خالص RTL (كل سطر مثبّت بـ RLM والمقاطع الإنجليزية معزولة بـ LRI..PDI)
+    - lang='en'   : إنجليزي خالص LTR (كل سطر مثبّت بـ LRM وأي اسم عربي معزول بـ RLI..PDI)
+    - lang='both' : قسمان منفصلان تمامًا (عربي RTL فوق + فاصل + إنجليزي LTR تحت)
+    مع ذكر صلاحية الرابط بوضوح صريح (دائم لا ينتهي ♾️ افتراضيًا أو المدة المختارة)."""
     meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
-    title = meta["title_tpl"].format(name=member.display_name)
-    msg_ar = meta["msg_ar"].format(name=member.display_name)
-    msg_en = meta["msg_en"].format(name=member.display_name)
-    return (
-        f"{title}\n"
-        f"──────────────────\n"
-        f"{msg_ar}\n"
-        f"{msg_en}\n\n"
-        f"🔗 انضم مباشرة من هنا:\n"
-        f"https://discord.gg/{code}"
+    dur = C.INVITE_DURATION_OPTIONS.get(duration_key, C.INVITE_DURATION_OPTIONS["permanent"])
+    _, _, dur_ar, dur_en, _ = dur
+    name = member.display_name
+    msg_ar = meta["msg_ar"].format(name=name)
+    msg_en = meta["msg_en"].format(name=name)
+    url = f"https://discord.gg/{code}"
+
+    cta_ar = (
+        "🔗 **انضم مباشرة من الرابط ده (مخصّص لدعوة شخص واحد فقط):**"
+        if duration_key == "1use"
+        else ("🔗 **انضم في أي وقت وابعته لأصحابك كمان:**"
+              if duration_key == "permanent"
+              else "🔗 **انضم مباشرة قبل انتهاء صلاحية الرابط:**")
     )
+    cta_en = (
+        "🔗 **Join directly (single-use personal link):**"
+        if duration_key == "1use"
+        else ("🔗 **Join anytime & share with your friends:**"
+              if duration_key == "permanent"
+              else "🔗 **Join directly before it expires:**")
+    )
+
+    ar_block = C.bidi_fix(
+        f"{meta['emoji']} **━━━ دعوة خاصة إلى سيرفر {C.SERVER_NAME_PLAIN} ━━━** {meta['emoji']}\n"
+        f"✦ **من:** {name}  •  **الفئة:** {meta['label_ar']}\n\n"
+        f"💬 {msg_ar}\n\n"
+        f"🎯 **إيه اللي مستنيك جوّه السيرفر؟**\n"
+        f"◈ مجتمع عربي وعالمي راقٍ ومحمي بالكامل 24/7\n"
+        f"◈ رومات صوتية ذكية للألعاب والسكوادات بضغطة زر\n"
+        f"◈ سلّم ترقيات تلقائي ومكافآت يومية وفعاليات مستمرة\n\n"
+        f"⏳ **صلاحية الرابط:** {dur_ar}\n"
+        f"{cta_ar}",
+        force_dir="rtl",
+    )
+
+    en_block = C.bidi_fix(
+        f"{meta['emoji']} **━━━ {meta['badge_en']} ━━━** {meta['emoji']}\n"
+        f"✦ **From:** {name}  •  **Server:** {C.SERVER_NAME_PLAIN}\n\n"
+        f"💬 {msg_en}\n\n"
+        f"🎯 **What awaits you inside?**\n"
+        f"• Active, friendly & 24/7 protected AR/EN community\n"
+        f"• One-click smart voice & gaming rooms for your squad\n"
+        f"• Auto-leveling ladder (Gamer → Legend), daily rewards & events\n\n"
+        f"⏳ **Link Validity:** {dur_en}\n"
+        f"{cta_en}",
+        force_dir="ltr",
+    )
+
+    if lang == "en":
+        return f"{en_block}\n{C._LRM}{url}"
+    if lang == "both":
+        return f"{ar_block}\n\n━━━━━━━━━━━━━━━━━━━━\n\n{en_block}\n{C._LRM}{url}"
+    return f"{ar_block}\n{C._LRM}{url}"
 
 
 def _invite_card_embed(member: discord.Member, row: dict, tier_key: str) -> discord.Embed:
@@ -13158,7 +13244,8 @@ def _invite_card_embed(member: discord.Member, row: dict, tier_key: str) -> disc
             f"### {meta['emoji']} **بطاقة دعوة شخصية — {meta['label_ar']} (`{meta['label_en']}`)**\n"
             f"> {msg_ar}\n"
             f"> *{msg_en}*\n\n"
-            f"🔗 **رابط الدعوة الدائم:** {url}\n"
+            f"🔗 **رابط الدعوة الشخصي:** {url}\n"
+            f"♾️ **صلاحية الرابط:** **دائم لا ينتهي • استخدامات بلا حدود** (`Never Expires • Unlimited`)\n"
             f"📊 **إحصائيات الدعوات:** ✅ فعلي: **`{row['real_joins']}`** • 📥 إجمالي: **`{row['total_joins']}`** • 🚪 غادر: **`{row['left_joins']}`**{fake_part}\n"
             f"🎁 **مميزات رتبتك:** {meta['perks_ar']}\n"
             f"👤 **صاحب البطاقة:** {member.mention}"
@@ -13166,7 +13253,7 @@ def _invite_card_embed(member: discord.Member, row: dict, tier_key: str) -> disc
         color=meta["color"],
         timestamp=discord.utils.utcnow(),
     )
-    e.set_footer(text=f"{C.SERVER_NAME} • تُحدّث تلقائيًا مع كل دعوة أو ترقية رتبة")
+    e.set_footer(text=f"{C.SERVER_NAME} • رابط دائم لا ينتهي • يُحدّث تلقائيًا مع كل دعوة أو ترقية رتبة")
     return C.bidi_fix_embed(e)
 
 
@@ -13237,13 +13324,122 @@ def invite_hub_panel_embed() -> discord.Embed:
             "◈ 🦁 **الإخوة والأعضاء (`Brother / Member`):** بطاقة رسمية فخمة باسمك ورابطك الدائم (`+50–65 XP`)\n\n"
             "**🏆 مكافآت أهداف الدعوات التلقائية:**\n"
             "◈ **5 دعوات:** `+300 XP` (🌟 سفير الدعوات) • **15 دعوة:** `+900 XP` (🔥 قائد الاستقطاب) • **30 دعوة:** `+2000 XP` (👑 أسطورة الدعوات)\n"
-            "-# ✦ Anti-Cheat Active: Rejoins & Accounts <3 Days Don't Award Bonus XP"
+            "◈ ♾️ **صلاحية الروابط:** كل الروابط الشخصية **دائمة لا تنتهي وبلا حد استخدامات** (مع إمكانية إصدار رابط مؤقت اختياريًا عند الحاجة)!\n"
+            "-# ✦ All Personal Invites Never Expire • Anti-Cheat Active (<3d Accounts & Rejoins Excluded)"
         ),
         color=0xFFB830,
         timestamp=discord.utils.utcnow(),
     )
     e.set_footer(text="✦ اضغط الزر الأخضر تحت لإصدار بطاقتك الدائمة وحفظها هنا فورًا")
     return C.bidi_fix_embed(e)
+
+
+class _InviteDurationSelect(discord.ui.Select):
+    """قائمة اختيار مدة رابط الدعوة — الافتراضي والمرجّح دائمًا ♾️ دائم لا ينتهي."""
+    def __init__(self, current_key: str = "permanent"):
+        opts = []
+        for k, (_age, _uses, lbl_ar, lbl_en, _) in C.INVITE_DURATION_OPTIONS.items():
+            opts.append(discord.SelectOption(
+                label=lbl_ar[:100],
+                value=k,
+                description=lbl_en[:100],
+                default=(k == current_key),
+            ))
+        super().__init__(
+            placeholder="♾️ اختر مدة الرابط (المرجّح: دائم لا ينتهي) | Link Duration",
+            options=opts, min_values=1, max_values=1, row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        view = self.view
+        if not isinstance(view, InviteShareToolsView):
+            return
+        await view.switch_duration(interaction, self.values[0])
+
+
+class InviteShareToolsView(_SafeView):
+    """أدوات تخصيص الرسالة الجاهزة للدعوة: تبديل اللغة/الاتجاه (عربي RTL / إنجليزي LTR / ثنائي) + اختيار المدة (الافتراضي دائم ∞)."""
+    def __init__(self, owner_id: int, code: str, tier_key: str,
+                 lang: str = "ar", duration_key: str = "permanent",
+                 header_note: str = ""):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.code = code
+        self.tier_key = tier_key
+        self.lang = lang
+        self.duration_key = duration_key
+        self.header_note = header_note
+        self._refresh_styles()
+        self.add_item(_InviteDurationSelect(current_key=duration_key))
+
+    def _refresh_styles(self):
+        for item in self.children:
+            cid = getattr(item, "custom_id", "")
+            if cid == "inv_lang_ar":
+                item.style = discord.ButtonStyle.success if self.lang == "ar" else discord.ButtonStyle.secondary
+            elif cid == "inv_lang_en":
+                item.style = discord.ButtonStyle.success if self.lang == "en" else discord.ButtonStyle.secondary
+            elif cid == "inv_lang_both":
+                item.style = discord.ButtonStyle.success if self.lang == "both" else discord.ButtonStyle.secondary
+
+    def _build_content(self, member: discord.Member) -> str:
+        share = _invite_share_text(
+            member, self.code, self.tier_key,
+            lang=self.lang, duration_key=self.duration_key)
+        lang_hint = {
+            "ar": "🇸🇦 **نسخة عربية جاهزة للنسخ (اتجاه RTL من اليمين لليسار):**",
+            "en": "🇬🇧 **Ready-to-Copy English Message (LTR Left-to-Right):**",
+            "both": "🌍 **نسخة ثنائية مفصولة الاتجاه (عربي RTL + إنجليزي LTR):**",
+        }.get(self.lang, "📋 **الرسالة الجاهزة للنسخ:**")
+        top = (self.header_note + "\n\n") if self.header_note else ""
+        return C.bidi_fix(f"{top}{lang_hint}") + "\n\n" + share
+
+    async def _update_view(self, interaction: discord.Interaction):
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        if member is None or member.id != self.owner_id:
+            return await interaction.response.send_message("❌ هذه الأداة خاصة بصاحب الطلب فقط.", ephemeral=True)
+        new_view = InviteShareToolsView(
+            self.owner_id, self.code, self.tier_key,
+            lang=self.lang, duration_key=self.duration_key,
+            header_note=self.header_note)
+        await interaction.response.edit_message(content=new_view._build_content(member), view=new_view)
+
+    async def switch_duration(self, interaction: discord.Interaction, new_dur: str):
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        if interaction.guild is None or member is None or member.id != self.owner_id:
+            return await interaction.response.send_message("❌ هذه الأداة خاصة بصاحب الطلب فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        code, err = await _create_timed_personal_invite(interaction.guild, member, new_dur)
+        if err or not code:
+            return await interaction.followup.send(err or "❌ تعذر تحديث مدة الرابط.", ephemeral=True)
+        self.code = code
+        self.duration_key = new_dur
+        new_view = InviteShareToolsView(
+            self.owner_id, self.code, self.tier_key,
+            lang=self.lang, duration_key=self.duration_key,
+            header_note=self.header_note)
+        try:
+            await interaction.edit_original_response(content=new_view._build_content(member), view=new_view)
+        except Exception:
+            await interaction.followup.send(new_view._build_content(member), view=new_view, ephemeral=True)
+
+    @discord.ui.button(label="🇸🇦 عربي (RTL)", style=discord.ButtonStyle.success,
+                       custom_id="inv_lang_ar", row=0)
+    async def btn_ar(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.lang = "ar"
+        await self._update_view(interaction)
+
+    @discord.ui.button(label="🇬🇧 English (LTR)", style=discord.ButtonStyle.secondary,
+                       custom_id="inv_lang_en", row=0)
+    async def btn_en(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.lang = "en"
+        await self._update_view(interaction)
+
+    @discord.ui.button(label="🌍 ثنائي (AR + EN)", style=discord.ButtonStyle.secondary,
+                       custom_id="inv_lang_both", row=0)
+    async def btn_both(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.lang = "both"
+        await self._update_view(interaction)
 
 
 class InviteHubView(_SafeView):
@@ -13256,7 +13452,7 @@ class InviteHubView(_SafeView):
     async def my_card_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 6.0)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0, action="mine")
         if wait > 0:
             return await interaction.response.send_message(
                 f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
@@ -13268,15 +13464,18 @@ class InviteHubView(_SafeView):
         tier = _invite_tier_for_member(interaction.guild, interaction.user)
         meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
         jump = f"\n📌 **بطاقتك المحفوظة في الروم:** {msg.jump_url}" if msg else ""
-        share = _invite_share_text(interaction.user, row["code"], tier)
+        header = (
+            f"✅ **بطاقة دعوتك الدائمة جاهزة ومحفوظة!** ({meta['emoji']} {meta['label_ar']})\n"
+            f"♾️ **صلاحية رابطك:** دائم لا ينتهي • استخدامات بلا حدود *(ويمكنك تبديل اللغة أو إنشاء رابط مؤقت من الأسفل)*\n"
+            f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
+            f"{jump}"
+        )
+        tools = InviteShareToolsView(
+            interaction.user.id, row["code"], tier,
+            lang="ar", duration_key="permanent", header_note=header)
         await interaction.followup.send(
-            C.bidi_fix(
-                f"✅ **بطاقة دعوتك الدائمة جاهزة ومحفوظة!** ({meta['emoji']} {meta['label_ar']})\n"
-                f"🔗 **رابطك الشخصي:** https://discord.gg/{row['code']}\n"
-                f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
-                f"{jump}\n\n"
-                f"📋 **رسالة جاهزة للنسخ والمشاركة مع أصحابك:**\n```{share}```"
-            ),
+            tools._build_content(interaction.user),
+            view=tools,
             ephemeral=True,
         )
 
@@ -13285,7 +13484,7 @@ class InviteHubView(_SafeView):
     async def share_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 4.0, action="copy")
         if wait > 0:
             return await interaction.response.send_message(
                 f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
@@ -13294,27 +13493,29 @@ class InviteHubView(_SafeView):
         if err or row is None:
             return await interaction.followup.send(err or "❌ تعذر جلب رابط الدعوة.", ephemeral=True)
         tier = _invite_tier_for_member(interaction.guild, interaction.user)
-        share = _invite_share_text(interaction.user, row["code"], tier)
         buf = await make_invite_card(
             interaction.user, tier, row["code"],
             real_joins=row["real_joins"], total_joins=row["total_joins"])
-        txt = C.bidi_fix(
-            "📋 **احفظ الصورة دي وانسخ الرسالة تحت وابعتهم لصاحبك على ديسكورد أو واتساب أو أي منصة!**\n\n"
-            f"{share}"
+        header = (
+            "📋 **احفظ الصورة تحت وانسخ الرسالة مباشرةً — بدّل بين العربي (RTL) والإنجليزي (LTR) أو مدة الرابط من الأزرار تحت!**"
         )
+        tools = InviteShareToolsView(
+            interaction.user.id, row["code"], tier,
+            lang="ar", duration_key="permanent", header_note=header)
+        txt = tools._build_content(interaction.user)
         if buf is not None:
             await interaction.followup.send(
                 txt, file=discord.File(buf, filename=f"my_invite_{interaction.user.id}.png"),
-                ephemeral=True)
+                view=tools, ephemeral=True)
         else:
-            await interaction.followup.send(txt, ephemeral=True)
+            await interaction.followup.send(txt, view=tools, ephemeral=True)
 
     @discord.ui.button(label="🔄 حدّث رتبتي وعدّادي | Sync",
                        style=discord.ButtonStyle.secondary, custom_id="inv_hub_refresh")
     async def refresh_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 6.0)
+        wait = _invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0, action="refresh")
         if wait > 0:
             return await interaction.response.send_message(
                 f"⏳ انتظر {wait}ث قبل التحديث مرة أخرى.", ephemeral=True)
@@ -13423,7 +13624,8 @@ async def invites_cmd(interaction: discord.Interaction, member: discord.Member |
     e = C.bidi_fix_embed(discord.Embed(
         title=f"🎟️ سجل دعوات {target.display_name} ({meta['emoji']} {meta['label_ar']})",
         description=(
-            f"🔗 **رابط الدعوة الدائم:** https://discord.gg/{row['code']}\n"
+            f"🔗 **رابط الدعوة الدائم:** \u200ehttps://discord.gg/{row['code']}\n"
+            f"♾️ **صلاحية الرابط:** دائم لا ينتهي • استخدامات بلا حدود (`Never Expires • Unlimited`)\n"
             f"📊 **الدعوات:** ✅ فعلي **`{row['real_joins']}`** • 📥 إجمالي **`{row['total_joins']}`** • "
             f"🚪 غادر **`{row['left_joins']}`** • ⚠️ مشبوه **`{row['fake_joins']}`**\n"
             f"🎁 **مميزات رتبته:** {meta['perks_ar']}"
@@ -13432,24 +13634,77 @@ async def invites_cmd(interaction: discord.Interaction, member: discord.Member |
         color=meta["color"],
         timestamp=discord.utils.utcnow(),
     ))
+    if target.id == interaction.user.id:
+        tools = InviteShareToolsView(
+            interaction.user.id, row["code"], tier,
+            lang="ar", duration_key="permanent",
+            header_note="📋 **رسالة دعوتك الجاهزة للمشاركة (بدّل اللغة/الاتجاه أو مدة الرابط من الأسفل):**")
+        return await interaction.response.send_message(
+            content=tools._build_content(interaction.user),
+            embed=e, view=tools, ephemeral=True)
     await interaction.response.send_message(embed=e, ephemeral=True)
 
 
 # ══════════════════════ تتبع الدعوات ══════════════════════
 async def _refresh_invites(guild: discord.Guild):
-    """يخزّن حالة كل الروابط (لحساب الدعوات عند الدخول) مع الحفاظ على ربط الروابط الشخصية بأصحابها."""
+    """يخزّن حالة كل الروابط (لحساب الدعوات عند الدخول) ويحفظ ملكية الروابط الشخصية والمؤقتة وينظّف المنتهي."""
     try:
         invites = await guild.invites()
     except Exception:
         return
     personal_map = dict(_db.execute(
         "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+    cached_owners = dict(_db.execute(
+        "SELECT code, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)))
+    active_set = {inv.code for inv in invites}
+    bot_uid = bot.user.id if bot.user else 0
     for inv in invites:
-        owner_uid = personal_map.get(inv.code) or (inv.inviter.id if inv.inviter else 0)
+        prev_owner = cached_owners.get(inv.code, 0)
+        if prev_owner == bot_uid:
+            prev_owner = 0
+        owner_uid = personal_map.get(inv.code) or prev_owner or (inv.inviter.id if inv.inviter else 0)
         _db.execute("INSERT OR REPLACE INTO invite_cache "
                     "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
                     (guild.id, inv.code, inv.uses, owner_uid))
+    # تنظيف الأكواد التي انتهت صلاحيتها أو تم حذفها من السيرفر
+    for stale_c in list(cached_owners):
+        if stale_c not in active_set:
+            _db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
     _db.commit()
+
+
+@bot.event
+async def on_invite_create(invite: discord.Invite):
+    """تحديث فوري لكاش الدعوات عند إنشاء أي رابط جديد (دائم أو مؤقت) لضمان دقة التتبع 100%."""
+    if invite.guild is None:
+        return
+    try:
+        # لا تستبدل صاحب الرابط لو كان محفوظًا بالفعل كرابط شخصي/مؤقت عبر البوت
+        existing = _db.execute(
+            "SELECT inviter_id FROM invite_cache WHERE guild_id=? AND code=?",
+            (invite.guild.id, invite.code)).fetchone()
+        if existing and existing[0]:
+            return
+        owner_uid = invite.inviter.id if invite.inviter else 0
+        _db.execute(
+            "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+            (invite.guild.id, invite.code, invite.uses or 0, owner_uid))
+        _db.commit()
+    except Exception:
+        pass
+
+
+@bot.event
+async def on_invite_delete(invite: discord.Invite):
+    """إزالة فورية للروابط المحذوفة أو المنتهية من كاش الدعوات."""
+    if invite.guild is None:
+        return
+    try:
+        _db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?",
+                    (invite.guild.id, invite.code))
+        _db.commit()
+    except Exception:
+        pass
 
 
 async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None, str | None]:
@@ -13460,39 +13715,62 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
         fresh = await guild.invites()
     except Exception:
         return None, None
-    cached = dict(_db.execute(
-        "SELECT code, uses FROM invite_cache WHERE guild_id=?", (guild.id,)))
+    cached_rows = _db.execute(
+        "SELECT code, uses, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)).fetchall()
+    cached = {c: u for c, u, _ in cached_rows}
+    cached_owners = {c: o for c, _, o in cached_rows}
     personal_map = dict(_db.execute(
         "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+    bot_uid = bot.user.id if bot.user else 0
 
-    best = None
+    best_code = None
+    best_inv = None
     for inv in fresh:
         old = cached.get(inv.code)
         if old is not None and inv.uses > old:
-            best = inv
+            best_inv = inv
+            best_code = inv.code
             break
         if old is None and inv.created_at and inv.uses > 0 and \
                 (time.time() - inv.created_at.timestamp()) < 3600:
-            best = inv
+            best_inv = inv
+            best_code = inv.code
             break
+
+    fresh_codes = {inv.code for inv in fresh}
+    # دعم الروابط ذات الاستخدام الواحد (1use) التي يحذفها ديسكورد فور دخول العضو
+    if best_code is None:
+        vanished = [c for c in cached if c not in fresh_codes and cached_owners.get(c, 0) not in (0, bot_uid)]
+        if len(vanished) == 1:
+            best_code = vanished[0]
+
     for inv in fresh:
-        owner_uid = personal_map.get(inv.code) or (inv.inviter.id if inv.inviter else 0)
+        prev_o = cached_owners.get(inv.code, 0)
+        if prev_o == bot_uid:
+            prev_o = 0
+        owner_uid_c = personal_map.get(inv.code) or prev_o or (inv.inviter.id if inv.inviter else 0)
         _db.execute("INSERT OR REPLACE INTO invite_cache "
                     "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                    (guild.id, inv.code, inv.uses, owner_uid))
+                    (guild.id, inv.code, inv.uses, owner_uid_c))
+    for stale_c in list(cached):
+        if stale_c not in fresh_codes:
+            _db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
     _db.commit()
 
-    if best is None:
+    if best_code is None:
         return None, None
 
-    # تحديد صاحب الرابط الحقيقي: أولوية قصوى لجدول الروابط الشخصية personal_invites!
-    owner_uid = personal_map.get(best.code)
-    if not owner_uid and best.inviter and not getattr(best.inviter, "bot", False):
-        owner_uid = best.inviter.id
+    # تحديد صاحب الرابط الحقيقي: أولوية لجدول الروابط الشخصية ← ثم كاش الروابط المؤقتة ← ثم المنشئ المباشر
+    prev_best_o = cached_owners.get(best_code, 0)
+    if prev_best_o == bot_uid:
+        prev_best_o = 0
+    owner_uid = personal_map.get(best_code) or prev_best_o
+    if not owner_uid and best_inv is not None and best_inv.inviter and not getattr(best_inv.inviter, "bot", False):
+        owner_uid = best_inv.inviter.id
     if not owner_uid or owner_uid == member.id:
         return None, None
 
-    inviter_obj: discord.abc.User | None = guild.get_member(owner_uid) or best.inviter
+    inviter_obj: discord.abc.User | None = guild.get_member(owner_uid) or (best_inv.inviter if best_inv else None)
     if inviter_obj is None or (getattr(inviter_obj, "bot", False) and owner_uid != getattr(inviter_obj, "id", 0)):
         try:
             inviter_obj = await bot.fetch_user(owner_uid)
@@ -13525,7 +13803,7 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
         _db.execute(
             "INSERT INTO invite_members (guild_id, member_id, inviter_id, code, joined_at, is_left, is_fake) "
             "VALUES (?,?,?,?,?,0,?)",
-            (guild.id, member.id, owner_uid, best.code, now, is_fake))
+            (guild.id, member.id, owner_uid, best_code, now, is_fake))
         _db.execute(
             "INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
             "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",

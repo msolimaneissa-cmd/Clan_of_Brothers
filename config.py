@@ -64,24 +64,32 @@ _ANSI_COLORS = {
     "blue": "1;34", "purple": "1;35", "cyan": "1;36", "white": "1;37",
 }
 
-# ── محرّك تصحيح اتجاه العربي (RTL) والإنجليزي (LTR) داخل ديسكورد (Unicode BiDi UAX #9) ──
+# ── محرّك تصحيح اتجاه العربي (RTL) والإنجليزي (LTR) داخل ديسكورد (Dominant-Language Unicode BiDi UAX #9) ──
 _BIDI_AR_RX = re.compile(r"[\u0600-\u06FF]")
-_BIDI_MD_PREFIX_RX = re.compile(r"^(\s*(?:(?:-\#\s+)|(?:#{1,3}\s+)|(?:>\s+)|(?:[-•◈✦]\s+))*)")
+_BIDI_LATIN_RX = re.compile(r"[A-Za-z]")
+_BIDI_AR_RUN_RX = re.compile(r"[\u0600-\u06FF]+(?:[ \t]+[\u0600-\u06FF]+)*")
+_BIDI_MD_PREFIX_RX = re.compile(r"^(\s*(?:(?:-\#\s+)|(?:#{1,3}\s+)|(?:>\s+)|(?:-\s+))*)")
 # يحمي الروابط ومنشنات ديسكورد وأكواد السطر الواحد ويفصل المقاطع اللاتينية بـ LRI/PDI
 _BIDI_TOKEN_RX = re.compile(
     r"(https?://\S+|```[\s\S]*?```|`[^`\n]+`|<[@#&:a-zA-Z0-9_]+>|"
     r"/?[A-Za-z][A-Za-z0-9_./+\-:#]*(?:[ \t]+/?[A-Za-z0-9][A-Za-z0-9_./+\-:#]*)*)"
 )
-_RLM = "\u200f"
-_LRI = "\u2066"
-_PDI = "\u2069"
+_RLM = "\u200f"   # Right-to-Left Mark (تثبيت اتجاه السطر العربي RTL)
+_LRM = "\u200e"   # Left-to-Right Mark (تثبيت اتجاه السطر الإنجليزي/الروابط LTR)
+_LRI = "\u2066"   # Left-to-Right Isolate (عزل مقطع إنجليزي داخل سطر عربي)
+_RLI = "\u2067"   # Right-to-Left Isolate (عزل مقطع عربي داخل سطر إنجليزي)
+_PDI = "\u2069"   # Pop Directional Isolate
 
 
-def bidi_fix(text: str | None) -> str:
-    """يصحّح اتجاه النصوص المختلطة عربي (RTL) + إنجليزي (LTR) داخل ديسكورد:
-    - يثبّت كل سطر عربي بعلامة RLM حتى لا تتشقلب الإيموجي والأرقام.
-    - يعزل كل مقطع إنجليزي/أمر/كود داخل LRI...PDI حتى يُقرأ طبيعيًا من اليسار لليمين دون قلب باقي السطر.
-    - يترك الكود بلوك (```ansi ...```) والسطور الإنجليزية الصرفة كما هي."""
+_BIDI_CLEAN_RX = re.compile(r"[\u200e\u200f\u2066\u2067\u2069]")
+
+
+def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
+    """يصحّح اتجاه النصوص المختلطة عربي (RTL) + إنجليزي (LTR) داخل ديسكورد حسب اللغة المسيطرة على كل سطر:
+    - سطر تغلب عليه العربية (ar >= en) أو force_dir='rtl': يثبّت RTL بعلامة RLM ويعزل المقاطع اللاتينية بـ LRI...PDI.
+    - سطر تغلب عليه الإنجليزية (en > ar) أو force_dir='ltr': يثبّت LTR بعلامة LRM ويعزل أي مقطع عربي داخله بـ RLI...PDI.
+    - سطر رابط مستقل: يثبّت بعلامة LRM فقط لكي يظهر Invite/Link Preview بشكل سليم في ديسكورد وواتساب.
+    - Idempotent بالكامل (لا يكرّر علامات العزل عند استدعائه أكثر من مرة) ويترك كتل الكود (```...```) كما هي."""
     if not text or not isinstance(text, str):
         return text or ""
     out_lines = []
@@ -92,25 +100,54 @@ def bidi_fix(text: str | None) -> str:
             in_fence = not in_fence
             out_lines.append(line)
             continue
-        if in_fence or not stripped or not _BIDI_AR_RX.search(line):
+        if in_fence or not stripped:
             out_lines.append(line)
             continue
+
         m_pre = _BIDI_MD_PREFIX_RX.match(line)
         prefix = m_pre.group(1) if m_pre else ""
-        body = line[len(prefix):]
+        # تنظيف أي علامات BiDi سابقة لضمان Idempotency 100% ومنع التداخل المزدوج
+        body = _BIDI_CLEAN_RX.sub("", line[len(prefix):])
+        body_s = body.strip()
 
-        def _iso(m: re.Match) -> str:
-            tok = m.group(0)
-            if tok.startswith(("http://", "https://", "```", "<")):
-                return tok
-            if tok.startswith("`") and tok.endswith("`"):
+        # رابط مستقل في سطر لوحده: LTR نظيف بدون عوازل إضافية للحفاظ على معاينة الرابط
+        if body_s.startswith(("http://", "https://")) and " " not in body_s:
+            out_lines.append(prefix + _LRM + body_s)
+            continue
+
+        # حساب اللغة المسيطرة بعد استبعاد الروابط والمنشنات وأكواد السطر
+        probe = re.sub(r"https?://\S+|`[^`\n]+`|<[@#&:a-zA-Z0-9_]+>", "", body)
+        ar_cnt = len(_BIDI_AR_RX.findall(probe))
+        en_cnt = len(_BIDI_LATIN_RX.findall(probe))
+
+        if ar_cnt == 0 and en_cnt == 0:
+            out_lines.append(prefix + body)
+            continue
+
+        if force_dir == "rtl":
+            use_rtl = True
+        elif force_dir == "ltr":
+            use_rtl = False
+        else:
+            use_rtl = (ar_cnt > 0 and ar_cnt >= en_cnt)
+
+        if use_rtl:
+            # اتجاه RTL مع عزل المقاطع اللاتينية والروابط داخل السطر بـ LRI...PDI
+            def _iso_ltr(m: re.Match) -> str:
+                tok = m.group(0)
+                if tok.startswith(("```", "<")):
+                    return tok
                 return f"{_LRI}{tok}{_PDI}"
-            return f"{_LRI}{tok}{_PDI}"
 
-        fixed_body = _BIDI_TOKEN_RX.sub(_iso, body)
-        if not fixed_body.startswith(_RLM):
-            fixed_body = _RLM + fixed_body
-        out_lines.append(prefix + fixed_body)
+            fixed_body = _BIDI_TOKEN_RX.sub(_iso_ltr, body)
+            out_lines.append(prefix + _RLM + fixed_body)
+        else:
+            # اتجاه LTR مع عزل أي مقطع عربي داخله بـ RLI...PDI
+            if ar_cnt > 0:
+                fixed_body = _BIDI_AR_RUN_RX.sub(lambda m: f"{_RLI}{m.group(0)}{_PDI}", body)
+            else:
+                fixed_body = body
+            out_lines.append(prefix + _LRM + fixed_body)
     return "\n".join(out_lines)
 
 
@@ -860,6 +897,41 @@ INVITE_MILESTONES = [
     (30, 2000, "👑 أسطورة الدعوات"),
 ]
 INVITE_MIN_ACCOUNT_AGE_DAYS = 3   # حماية ضد الحسابات الوهمية الفورية
+
+# خيارات مدة رابط الدعوة (الافتراضي والمرجّح دائمًا: permanent — دائم لا ينتهي وبلا حد استخدامات)
+# key -> (max_age_sec, max_uses, label_ar, label_en, short_card_en)
+INVITE_DURATION_OPTIONS = {
+    "permanent": (
+        0, 0,
+        "♾️ دائم لا ينتهي • استخدامات بلا حدود (موصى به)",
+        "♾️ Permanent (Never Expires • Unlimited Uses — Recommended)",
+        "PERMANENT • NEVER EXPIRES • UNLIMITED",
+    ),
+    "7d": (
+        7 * 86400, 0,
+        "⏳ مؤقت — صالح لمدة 7 أيام (استخدامات مفتوحة)",
+        "⏳ Temporary — Valid for 7 Days (Unlimited Uses)",
+        "VALID FOR 7 DAYS • UNLIMITED USES",
+    ),
+    "24h": (
+        24 * 3600, 0,
+        "⏳ مؤقت — صالح لمدة 24 ساعة (استخدامات مفتوحة)",
+        "⏳ Temporary — Valid for 24 Hours (Unlimited Uses)",
+        "VALID FOR 24 HOURS • UNLIMITED USES",
+    ),
+    "1h": (
+        3600, 0,
+        "⏱️ مؤقت — صالح لمدة ساعة واحدة فقط",
+        "⏱️ Temporary — Valid for 1 Hour Only",
+        "VALID FOR 1 HOUR ONLY",
+    ),
+    "1use": (
+        24 * 3600, 1,
+        "🎟️ مؤقت — استخدام واحد فقط (خلال 24 ساعة)",
+        "🎟️ Single-Use Link — 1 Person Only (24h)",
+        "SINGLE USE (1 PERSON) • 24H",
+    ),
+}
 
 # خريطة المواصفات لكل روم: (الوصف، السلو مود بالثواني)
 INHERIT_CHANNELS = [CH_CHAT, CH_COMMANDS, CH_INTRO, CH_SUGGESTIONS, GAM_CHAT]
