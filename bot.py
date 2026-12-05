@@ -10259,6 +10259,8 @@ def _is_safe_update_path(rel_path: str) -> bool:
     if rel_path in _UPDATER_ALLOWED_FILES:
         return True
     if rel_path.startswith("assets/") and not rel_path.endswith("/"):
+        if rel_path.startswith("assets/discord_portal/"):
+            return False
         return True
     return False
 
