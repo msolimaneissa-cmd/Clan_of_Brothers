@@ -17,7 +17,6 @@ import io
 import json
 import logging
 import ssl
-import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -36,6 +35,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import main as update_recovery
 
 log = logging.getLogger(__name__)
 
@@ -13419,6 +13419,56 @@ def _write_saved_sha(sha: str):
 _UPDATER_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+async def _notify_updater_requirements():
+    """Notify owners without automatically installing changed dependencies."""
+    text = ("⚠️ المتطلبات اتغيّرت، راجعها يدويًا | "
+            "Dependencies changed; review them manually.")
+    for owner_id in C.OWNER_IDS:
+        try:
+            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
+            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Could not notify an owner about dependency changes")
+
+
+async def _notify_updater_requirements():
+    text = "⚠️ المتطلبات اتغيّرت، راجعها | Dependencies changed; review them."
+    for owner_id in C.OWNER_IDS:
+        try:
+            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
+            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, OSError):
+            log.warning("Could not notify an owner about changed dependencies")
+
+
+async def _notify_updater_rollback():
+    alert_path = os.path.join(update_recovery._BASE_DIR, update_recovery._ALERT)
+    alert = await asyncio.to_thread(update_recovery._load_json, alert_path)
+    if not alert:
+        return
+    text = "⚠️ التحديث فشل ورجعنا النسخة السابقة | Update failed; previous version restored."
+    success = True
+    for guild in bot.guilds:
+        channel = find_text_channel(guild, C.CH_SERVER_LOG)
+        if channel is None:
+            success = False
+            continue
+        try:
+            await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, OSError):
+            success = False
+            log.warning("Could not send rollback server log")
+    for owner_id in C.OWNER_IDS:
+        try:
+            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
+            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, OSError):
+            success = False
+            log.warning("Could not notify an owner about rollback")
+    if success and bot.guilds and C.OWNER_IDS:
+        await asyncio.to_thread(os.unlink, alert_path)
+
+
 async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str]:
     """يفحص مستودع GitHub (حتى لو Private باستخدام AUTO_UPDATE_TOKEN).
     يرجع (updated: bool, summary: str). يتحقق من صحة الكود قبل الكتابة ولا يلمس DB أبدًا."""
@@ -13443,7 +13493,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
         try:
             async with aiohttp.ClientSession(timeout=timeout) as sess:
                 commit_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
-                              f"/commits/{C.AUTO_UPDATE_BRANCH}")
+                              f"/commits/{urllib.parse.quote(C.AUTO_UPDATE_TAG or C.AUTO_UPDATE_BRANCH, safe='')}")
                 async with sess.get(commit_url, headers=headers) as resp:
                     if resp.status == 304:
                         return False, "لا يوجد تحديث جديد."
@@ -13471,6 +13521,9 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                         return False, f"تعذّر قراءة شجرة الملفات ({tresp.status})."
                     tdata = await tresp.json()
 
+                if tdata.get("truncated"):
+                    _LAST_UPDATE_ETAG = None
+                    return False, "قائمة ملفات التحديث غير كاملة | Update tree is incomplete."
                 to_download = []
                 for item in tdata.get("tree", []):
                     if item.get("type") != "blob":
@@ -13490,7 +13543,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                             return ""
                     local_sha = await asyncio.to_thread(_local_blob)
                     if local_sha != remote_blob_sha:
-                        to_download.append((rel, item.get("url", "")))
+                        to_download.append((rel, item.get("url", ""), remote_blob_sha))
 
                 if not to_download:
                     _write_saved_sha(remote_sha)
@@ -13500,12 +13553,15 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                 raw_headers = dict(tree_headers)
                 raw_headers["Accept"] = "application/vnd.github.raw+json"
                 staged = {}
-                for rel, blob_url in to_download:
+                for rel, blob_url, expected_blob in to_download:
                     async with sess.get(blob_url, headers=raw_headers) as bresp:
                         if bresp.status != 200:
                             _LAST_UPDATE_ETAG = None
                             return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
                         raw = await bresp.read()
+                    if _git_blob_sha1(raw) != expected_blob:
+                        _LAST_UPDATE_ETAG = None
+                        return False, "تعذر التحقق من ملفات التحديث | Update verification failed."
                     if rel.endswith(".py"):
                         try:
                             await asyncio.to_thread(compile, raw.decode("utf-8"), rel, "exec")
@@ -13514,44 +13570,27 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                             return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
                     staged[rel] = raw
 
-                # كتابة ذرية آمنة لكل الملفات المتغيّرة فقط (خارج event loop لعدم تأخير heartbeat)
                 req_changed = "requirements.txt" in staged
                 assets_changed = any(k.startswith("assets/") for k in staged)
-
-                def _write_staged_files():
-                    for rel_f, raw_b in staged.items():
-                        dst_f = os.path.join(base_dir, rel_f)
-                        os.makedirs(os.path.dirname(dst_f), exist_ok=True)
-                        tmp_f = f"{dst_f}.upd.tmp"
-                        with open(tmp_f, "wb") as fh:
-                            fh.write(raw_b)
-                        os.replace(tmp_f, dst_f)
-
-                await asyncio.to_thread(_write_staged_files)
+                await asyncio.to_thread(update_recovery.prepare_update, base_dir, staged,
+                                        C.DB_FILE, remote_sha)
                 if assets_changed:
                     _IMG_ASSET_CACHE.clear()
-
                 if req_changed:
-                    def _run_pip_upgrade():
-                        deps_dir = os.path.join(base_dir, ".python-deps")
-                        req_file = os.path.join(base_dir, "requirements.txt")
-                        cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "-r", req_file]
-                        if os.path.isdir(deps_dir):
-                            cmd = [sys.executable, "-m", "pip", "install", "-q", "--upgrade",
-                                   "--target", deps_dir, "-r", req_file]
-                        subprocess.run(cmd, check=False, timeout=90)
-                    try:
-                        await asyncio.to_thread(_run_pip_upgrade)
-                    except Exception:
-                        pass
+                    await _notify_updater_requirements()
 
-                _write_saved_sha(remote_sha)
-                commit_msg = (cdata.get("commit", {}).get("message") or "").splitlines()[0][:80]
+                commit_lines = (cdata.get("commit", {}).get("message") or "").splitlines()
+                commit_msg = commit_lines[0][:80] if commit_lines else ""
                 files_list = ", ".join(sorted(staged.keys())[:6])
                 assets_hint = "\n💡 تم تحديث ملفات صور/أصول (`assets/`) — شغّل `/update` لو حابب تحدث اللوحات الثابتة داخل السيرفر." if assets_changed else ""
                 return True, (f"تم التحديث إلى `{remote_sha[:7]}` ({files_list})"
                               + (f" — {commit_msg}" if commit_msg else "")
                               + assets_hint)
+        except update_recovery.RecoveryRequired:
+            _LAST_UPDATE_ETAG = None
+            log.error("Update installation needs recovery; stopping the worker")
+            asyncio.create_task(bot.close())
+            return False, "⚠️ التحديث توقف للاستعادة | Update stopped for recovery."
         except Exception as ex:
             _LAST_UPDATE_ETAG = None
             return False, f"تعذّر الاتصال بـ GitHub: {ex}"
@@ -18250,6 +18289,8 @@ async def on_ready():
             await smart_reconcile(g)
             await game_rooms_reconcile(g)
     await _apply_smart_presence()
+    await asyncio.to_thread(update_recovery.mark_ready, update_recovery._BASE_DIR)
+    await _notify_updater_rollback()
 
 
 def _get_xp_sync(guild_id: int, user_id: int) -> int:
