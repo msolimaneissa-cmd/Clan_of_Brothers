@@ -235,9 +235,53 @@ for _c, _ddl in (
     ("auto_live", "ALTER TABLE streamers ADD COLUMN auto_live INTEGER NOT NULL DEFAULT 0"),
     ("live_platform", "ALTER TABLE streamers ADD COLUMN live_platform TEXT"),
     ("last_video_id", "ALTER TABLE streamers ADD COLUMN last_video_id TEXT"),
+    ("theme_key", "ALTER TABLE streamers ADD COLUMN theme_key TEXT NOT NULL DEFAULT 'platform'"),
 ):
     if _c not in _st_cols:
         _db.execute(_ddl)
+_db.commit()
+_db.execute("""CREATE TABLE IF NOT EXISTS streamer_channels (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    channel_id INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (guild_id, user_id, platform, kind),
+    UNIQUE (channel_id)
+)""")
+_db.execute("""CREATE TABLE IF NOT EXISTS streamer_platform_state (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    is_live INTEGER NOT NULL DEFAULT 0,
+    auto_live INTEGER NOT NULL DEFAULT 0,
+    live_until REAL NOT NULL DEFAULT 0,
+    last_video_id TEXT,
+    PRIMARY KEY (guild_id, user_id, platform)
+)""")
+# Migrate the former single-platform live state into a per-platform model so one
+# creator can be live on Facebook and Kick simultaneously without suppressing either alert.
+for _gid, _uid, _plats_json, _old_live, _old_auto, _old_plat, _old_until, _old_vid in _db.execute(
+        "SELECT guild_id,user_id,platforms,is_live,auto_live,live_platform,live_until,last_video_id "
+        "FROM streamers").fetchall():
+    try:
+        _platform_keys = json.loads(_plats_json or "{}")
+    except Exception:
+        _platform_keys = {}
+    for _platform in _platform_keys:
+        if _platform not in C.PLATFORM_META:
+            continue
+        _db.execute(
+            "INSERT OR IGNORE INTO streamer_platform_state "
+            "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (_gid, _uid, _platform,
+             int(bool(_old_live) and _old_plat == _platform),
+             int(bool(_old_auto) and _old_plat == _platform),
+             float(_old_until or 0) if _old_plat == _platform else 0,
+             _old_vid if _platform == "youtube" else None),
+        )
 _db.commit()
 _db.execute("""CREATE TABLE IF NOT EXISTS suggestions (
     guild_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
@@ -282,6 +326,13 @@ _db.execute("""CREATE TABLE IF NOT EXISTS invite_members (
 _db.execute("CREATE INDEX IF NOT EXISTS idx_personal_invites_code ON personal_invites(guild_id, code)")
 _db.execute("CREATE INDEX IF NOT EXISTS idx_invite_members_inviter ON invite_members(guild_id, inviter_id)")
 _db.execute("CREATE INDEX IF NOT EXISTS idx_warnings_guild_user ON warnings(guild_id, user_id)")
+_db.execute("""CREATE TABLE IF NOT EXISTS trusted_staff_roles (
+    guild_id INTEGER NOT NULL,
+    role_name TEXT NOT NULL,
+    role_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, role_name),
+    UNIQUE (guild_id, role_id)
+)""")
 _db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
     xp INTEGER NOT NULL DEFAULT 0,
@@ -362,6 +413,19 @@ _db.execute("""CREATE TABLE IF NOT EXISTS applied_updates (
     applied_at REAL NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (guild_id, update_id))""")
+_db.execute("""CREATE TABLE IF NOT EXISTS free_game_sync_state (
+    guild_id INTEGER PRIMARY KEY,
+    initial_scan_at REAL NOT NULL
+)""")
+_db.execute("""CREATE TABLE IF NOT EXISTS free_game_posts (
+    guild_id INTEGER NOT NULL,
+    offer_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    message_id INTEGER,
+    first_seen_at REAL NOT NULL,
+    posted_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, offer_id)
+)""")
 # فهارس ثانوية لتسريع الاستعلامات الساخنة تحت الضغط العالي
 for _idx_ddl in (
     "CREATE INDEX IF NOT EXISTS idx_services_msg ON services(message_id)",
@@ -391,6 +455,7 @@ _USER_CREATE_INFLIGHT: set[tuple[str, int, int]] = set()
 _CLOSING_CHANNELS: set[int] = set()
 TEMP_VOICE_COOLDOWN: dict[tuple[int, int], float] = {}
 _BOOT_RECONCILED: set[int] = set()
+_STAFF_AUTH_RECONCILED: set[int] = set()
 
 
 def _sqlite_backup_sync(dest: str):
@@ -423,9 +488,6 @@ def cfg_update(guild_id: int, fn):
     return data
 
 # ══════════════════════ مساعدات عامة ══════════════════════
-
-_STAFF_LEVELS_NORM = {C.normalize_discord_name(k): v for k, v in C.STAFF_LEVELS.items()}
-
 
 def get_role(guild, name):
     if guild is None or not name:
@@ -481,8 +543,164 @@ def find_voice_channel(guild, name, cat=None):
     return None
 
 
+def _staff_role_records(guild_id: int) -> dict[str, int]:
+    """يرجع معرّفات رتب الإدارة الموثوقة؛ أسماء الرتب وحدها ليست حدًا أمنيًا."""
+    try:
+        rows = _db.execute(
+            "SELECT role_name,role_id FROM trusted_staff_roles WHERE guild_id=?",
+            (guild_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {
+        str(name): int(role_id)
+        for name, role_id in rows
+        if name in C.STAFF_LEVELS and role_id
+    }
+
+
+def _trusted_staff_role(guild, role_name: str):
+    if guild is None or role_name not in C.STAFF_LEVELS:
+        return None
+    role_id = _staff_role_records(guild.id).get(role_name)
+    return guild.get_role(role_id) if role_id else None
+
+
+def _trusted_staff_roles(guild, min_level: int = 1) -> list[tuple[str, int, discord.Role]]:
+    if guild is None:
+        return []
+    records = _staff_role_records(guild.id)
+    result = []
+    for name, level in C.STAFF_LEVELS.items():
+        role_id = records.get(name)
+        if level < min_level or not role_id:
+            continue
+        role = guild.get_role(role_id)
+        if role is not None:
+            result.append((name, level, role))
+    return result
+
+
+def _is_trusted_staff_role(guild, role) -> bool:
+    if guild is None or role is None:
+        return False
+    return getattr(role, "id", None) in set(_staff_role_records(guild.id).values())
+
+
+def _register_trusted_staff_role(guild_id: int, role_name: str, role_id: int) -> None:
+    if role_name not in C.STAFF_LEVELS or int(role_id) <= 0:
+        raise ValueError("رتبة الإدارة أو معرّفها غير صالح")
+    _db.execute(
+        "INSERT INTO trusted_staff_roles(guild_id,role_name,role_id) VALUES(?,?,?) "
+        "ON CONFLICT(guild_id,role_name) DO UPDATE SET role_id=excluded.role_id",
+        (guild_id, role_name, int(role_id)),
+    )
+    _db.commit()
+
+
+def _bootstrap_trusted_staff_roles(guild) -> int:
+    """يعتمد فقط دورًا وحيدًا يطابق اسم الرتبة وصلاحياتها المتوقعة؛ عند الالتباس يفشل مغلقًا."""
+    if guild is None:
+        return 0
+    records = _staff_role_records(guild.id)
+    registered = 0
+    for role_name, _color, _hoist, permission_names in C.STAFF_ROLE_DEFS:
+        saved_id = records.get(role_name)
+        if saved_id and guild.get_role(saved_id) is not None:
+            continue
+        expected = discord.Permissions(**{key: True for key in permission_names}).value
+        normalized_name = C.normalize_discord_name(role_name)
+        matches = [
+            role for role in guild.roles
+            if C.normalize_discord_name(role.name) == normalized_name
+            and role.permissions.value == expected
+        ]
+        if len(matches) == 1:
+            try:
+                _register_trusted_staff_role(guild.id, role_name, matches[0].id)
+                records[role_name] = matches[0].id
+                registered += 1
+            except (sqlite3.Error, ValueError) as ex:
+                log.warning("لم تُسجّل رتبة الإدارة %s في السيرفر %s: %s", role_name, guild.id, ex)
+        elif len(matches) > 1:
+            log.warning(
+                "لم تُعتمد رتبة الإدارة %s في السيرفر %s لوجود أكثر من دور مطابق؛ شغّل /setup بعد إزالة الالتباس",
+                role_name, guild.id,
+            )
+    return registered
+
+
+async def _reconcile_untrusted_staff_access(guild) -> list[str]:
+    """يزيل صلاحيات الوصول والاستثناءات القديمة الممنوحة لدور إداري مقلّد بالاسم فقط."""
+    errors: list[str] = []
+    trusted_ids = set(_staff_role_records(guild.id).values())
+    staff_names = {C.normalize_discord_name(name) for name in C.STAFF_LEVELS}
+    untrusted_ids = {
+        role.id for role in guild.roles
+        if C.normalize_discord_name(role.name) in staff_names and role.id not in trusted_ids
+    }
+    if untrusted_ids:
+        # لا نعدّل صلاحيات Discord المباشرة تلقائيًا: قد يكون الدور شرعيًا
+        # في حالة التباس الأسماء. نبّه المالك لمراجعتها يدويًا، خصوصًا Administrator.
+        for role in guild.roles:
+            if role.id in untrusted_ids and role.permissions.value:
+                errors.append(
+                    f"الدور غير الموثوق {role.name} (ID {role.id}) يحتفظ بصلاحيات Discord "
+                    "مباشرة؛ راجعها وأزل الخطير منها يدويًا"
+                )
+        for channel in list(getattr(guild, "channels", ()) or ()):
+            overwrites = dict(getattr(channel, "overwrites", {}) or {})
+            stale_roles = [
+                target for target in overwrites
+                if getattr(target, "id", None) in untrusted_ids
+            ]
+            if not stale_roles:
+                continue
+            for role in stale_roles:
+                overwrites.pop(role, None)
+            try:
+                await channel.edit(
+                    overwrites=overwrites,
+                    reason="إزالة وصول موروث من رتبة إدارية غير موثوقة",
+                )
+            except Exception as ex:
+                errors.append(f"صلاحيات {getattr(channel, 'name', channel.id)}: {ex}")
+
+    # إصلاح قواعد AutoMod الموجودة كذلك؛ إنشاء قاعدة جديدة فقط لا يزيل استثناء دور مزيّف قديم.
+    try:
+        rules = await guild.fetch_automod_rules()
+        trusted_ids = {role.id for _name, _level, role in _trusted_staff_roles(guild)}
+        upper_ids = {
+            role.id for _name, level, role in _trusted_staff_roles(guild, min_level=4)
+        }
+        expected_by_name = {
+            "🛡️・منشن فيضاني | Mention flood": trusted_ids,
+            "🔕・منع منشن الجميع | Block @everyone/@here": upper_ids,
+            "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites": trusted_ids,
+        }
+        for rule in rules:
+            expected = expected_by_name.get(rule.name)
+            if expected is None:
+                continue
+            actual = {role.id for role in rule.exempt_roles}
+            if actual == expected:
+                continue
+            try:
+                await rule.edit(
+                    exempt_roles=[guild.get_role(role_id) for role_id in sorted(expected)
+                                  if guild.get_role(role_id) is not None],
+                    reason="إزالة استثناء AutoMod من رتبة غير موثوقة",
+                )
+            except Exception as ex:
+                errors.append(f"AutoMod {rule.name}: {ex}")
+    except Exception as ex:
+        errors.append(f"AutoMod trusted-role reconciliation: {ex}")
+    return errors
+
+
 def staff_level(member) -> int:
-    """5 مؤسس/مالك — 4 رئيس أدمن — 3 مشرف — 2 دعم — 1 عضو"""
+    """5 مؤسس/مالك — 4 رئيس أدمن — 3 مشرف — 2 دعم — 1 عضو.
+    صلاحية الدور تُمنح بمعرّف مسجّل، لا بمجرد تطابق اسم قابل للتزوير."""
     if member is None:
         return 1
     try:
@@ -490,13 +708,18 @@ def staff_level(member) -> int:
             return 5
     except Exception:
         pass
-    best = 1
-    for r in getattr(member, "roles", []):
-        lvl = C.STAFF_LEVELS.get(r.name)
-        if lvl is None:
-            lvl = _STAFF_LEVELS_NORM.get(C.normalize_discord_name(r.name), 1)
-        best = max(best, lvl)
-    return best
+    guild = getattr(member, "guild", None)
+    if guild is None:
+        return 1
+    trusted_levels = {
+        role_id: C.STAFF_LEVELS[role_name]
+        for role_name, role_id in _staff_role_records(guild.id).items()
+    }
+    return max(
+        (trusted_levels.get(getattr(role, "id", None), 1)
+         for role in getattr(member, "roles", ())),
+        default=1,
+    )
 
 
 def need_level(level: int):
@@ -1083,7 +1306,7 @@ class GamesSelect(discord.ui.Select):
 
 
 class StreamerFollowSelect(discord.ui.Select):
-    """قايمة الستريمرز — بتتحدث لحظيًا مع /streamer add|remove."""
+    """قائمة صنّاع المحتوى — تتحدث تلقائيًا مع /streamer-admin add|remove."""
 
     def __init__(self, guild: discord.Guild = None):
         opts = []
@@ -1460,16 +1683,99 @@ class TicketCloseView(_SafeView):
             _CLOSING_CHANNELS.discard(ch.id)
 
 
+_LIVE_URL_DOMAINS = {
+    "youtube": ("youtube.com", "youtu.be"),
+    "twitch": ("twitch.tv",),
+    "kick": ("kick.com",),
+    "tiktok": ("tiktok.com",),
+    "facebook": ("facebook.com", "fb.com", "fb.watch"),
+}
+
+
+def _safe_live_url(platform: str, value: str) -> str | None:
+    """يقبل HTTPS على نطاق منصة البث المحددة فقط، ويرفض بيانات الدخول والمنافذ غير القياسية."""
+    if platform not in _LIVE_URL_DOMAINS or not value:
+        return None
+    candidate = value.strip()
+    if not candidate or re.search(r"[\x00-\x20\x7f]", candidate):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        port = parsed.port
+    except (ValueError, UnicodeError):
+        return None
+    if (parsed.scheme.casefold() != "https" or not host
+            or parsed.username is not None or parsed.password is not None
+            or (port is not None and port != 443)):
+        return None
+    allowed = _LIVE_URL_DOMAINS[platform]
+    if not any(host == domain or host.endswith("." + domain) for domain in allowed):
+        return None
+    if not parsed.path.startswith("/"):
+        return None
+    return candidate
+
+
+def _streamer_channel_id(guild_id: int, user_id: int,
+                         platform: str, kind: str = "live") -> int | None:
+    row = _db.execute(
+        "SELECT channel_id FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=? AND platform=? AND kind=? AND active=1",
+        (guild_id, user_id, platform, kind),
+    ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _streamer_platform_state(guild_id: int, user_id: int, platform: str):
+    row = _db.execute(
+        "SELECT is_live, auto_live, live_until, last_video_id "
+        "FROM streamer_platform_state WHERE guild_id=? AND user_id=? AND platform=?",
+        (guild_id, user_id, platform),
+    ).fetchone()
+    return row or (0, 0, 0.0, None)
+
+
+def _refresh_streamer_live_summary(guild_id: int, user_id: int) -> None:
+    states = _db.execute(
+        "SELECT platform,is_live,auto_live,live_until,last_video_id "
+        "FROM streamer_platform_state WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id),
+    ).fetchall()
+    live = [row for row in states if row[1]]
+    order = {platform: index for index, platform in enumerate(C.PLATFORM_META)}
+    live.sort(key=lambda row: order.get(row[0], 999))
+    youtube_state = next((row for row in states if row[0] == "youtube"), None)
+    _db.execute(
+        "UPDATE streamers SET is_live=?, auto_live=?, live_platform=?, live_until=?, last_video_id=? "
+        "WHERE guild_id=? AND user_id=?",
+        (int(bool(live)), int(any(row[2] for row in live)),
+         live[0][0] if live else None,
+         max((float(row[3] or 0) for row in live), default=0.0),
+         youtube_state[4] if youtube_state else None, guild_id, user_id),
+    )
+
+
 async def _publish_live_alert(guild: discord.Guild, member: discord.Member | None,
                               ch: discord.TextChannel, fr: discord.Role | None,
                               plat: str, safe_url: str | None = None,
                               stream_title: str | None = None,
                               viewers: int | None = None,
                               auto_detected: bool = False,
-                              video_id: str | None = None) -> tuple[bool, discord.TextChannel | None]:
-    """مسار موحّد (B10+I6) لبناء بطاقة LIVE NOW ونشر إعلان البث في قناة الستريمر وقناة المنصة العامة."""
+                              video_id: str | None = None,
+                              extra_thumb: str | None = None) -> tuple[bool, None]:
+    """ينشر التنبيه في قناة هذا الصانع وهذه المنصة فقط، بقالب اللون الذي اختاره."""
     p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
-    p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
+    theme_key = "platform"
+    if member is not None:
+        theme_row = _db.execute(
+            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild.id, member.id),
+        ).fetchone()
+        if theme_row and theme_row[0] in C.STREAMER_THEMES:
+            theme_key = theme_row[0]
+    theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
+    p_col = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
     sname = member.display_name if member is not None else f"{p_nm} Streamer"
     headline = (stream_title or "").strip()[:200] or f"{sname} دخل لايف على {p_nm}!"
     desc_lines = [f"### 🎬 **{headline}**"]
@@ -1487,10 +1793,13 @@ async def _publish_live_alert(guild: discord.Guild, member: discord.Member | Non
         color=p_col, timestamp=discord.utils.utcnow())
     if member is not None:
         e.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-        e.set_thumbnail(url=member.display_avatar.url)
+    if extra_thumb:
+        e.set_thumbnail(url=extra_thumb)
     elif plat == "youtube" and video_id:
         e.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
-    e.set_footer(text=f"✦ بث {p_nm} — رتبة المتابعين اتنبهت ｜ {C.SERVER_NAME}")
+    elif member is not None:
+        e.set_thumbnail(url=member.display_avatar.url)
+    e.set_footer(text=f"✦ بث {p_nm} • القالب: {theme['label']} ｜ {C.SERVER_NAME}")
 
     btns = discord.ui.View(timeout=None)
     if safe_url:
@@ -1498,14 +1807,18 @@ async def _publish_live_alert(guild: discord.Guild, member: discord.Member | Non
 
     live_png = None
     try:
-        lbuf = await make_live_card(member, plat, stream_title=stream_title or f"{sname} Live on {p_nm}",
-                                    fallback_name=sname)
+        lbuf = await make_live_card(
+            member, plat,
+            stream_title=stream_title or f"{sname} Live on {p_nm}",
+            fallback_name=sname,
+            theme_color=p_col,
+        )
         live_png = lbuf.getvalue()
         e.set_image(url="attachment://live_now.png")
     except Exception:
         live_png = None
 
-    # 1) النشر في قناة الستريمر الخاصة (منشن رتبة متابعيه فقط عبر البوت)
+    # وجهة النشر الوحيدة لهذه المنصة هي قناة هذا الصانع المخصصة لها.
     try:
         await ch.send(
             content=fr.mention if fr else None,
@@ -1517,20 +1830,7 @@ async def _publish_live_alert(guild: discord.Guild, member: discord.Member | Non
     except Exception:
         return False, None
 
-    # 2) النشر الهادئ (بدون منشن) في قناة المنصة العامة المخصصة
-    pub_name = C.PLATFORM_CHANNELS.get(plat, C.CH_STREAM_YOUTUBE)
-    pub = find_text_channel(guild, pub_name) or find_text_channel(guild, C.CH_SERVER_STREAMS)
-    if pub is not None and pub.id != ch.id:
-        try:
-            await pub.send(
-                embed=e,
-                file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-                view=btns if safe_url else None,
-                allowed_mentions=discord.AllowedMentions.none())
-        except Exception:
-            pub = None
-    else:
-        pub = None
+    # لا توجد قنوات عامة منفصلة للمنصات؛ غرفة الصانع هي وجهة البث الوحيدة.
     # إشعار ذكي فوري في حالة البوت على اليمين بأن هناك بثًا مباشرًا الآن
     push_presence_alert(
         "live",
@@ -1538,126 +1838,230 @@ async def _publish_live_alert(guild: discord.Guild, member: discord.Member | Non
         ttl_seconds=3 * 3600,
         status=discord.Status.dnd,
     )
-    return True, pub
+    return True, None
 
 
-class StreamerLiveModal(_SafeModal, title="🔴 إعلان بث مباشر | Go Live Alert"):
-    platform = discord.ui.TextInput(
-        label="المنصة (youtube/kick/tiktok/fb/twitch)",
-        placeholder="youtube", default="youtube", max_length=20)
-    stream_url = discord.ui.TextInput(
-        label="رابط البث المباشر (اختياري)",
-        placeholder="https://youtube.com/...", required=False, max_length=300)
+class _StreamerGoLiveSelect(discord.ui.Select):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        options = [
+            discord.SelectOption(
+                label=name, value=key, description=str(platforms[key])[:100], emoji=emoji,
+            )
+            for key, (emoji, name) in C.PLATFORM_META.items()
+            if platforms.get(key)
+        ]
+        super().__init__(
+            placeholder="اختر المنصة التي ستبث عليها",
+            min_values=1, max_values=1, options=options,
+            custom_id="streamer_go_live_platform_select",
+        )
+        self.owner_id = owner_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if (interaction.guild is None or interaction.user.id != self.owner_id
+                or not _is_registered_streamer(interaction.guild_id, self.owner_id)):
+            return await interaction.response.send_message(
+                "🔒 اختيار منصة الإعلان متاح لصانع المحتوى صاحب الحساب فقط.", ephemeral=True
+            )
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, self.owner_id),
+        ).fetchone()
+        current = json.loads(row[0] or "{}") if row and row[0] else {}
+        platform = self.values[0]
+        if platform not in C.PLATFORM_META or not current.get(platform):
+            return await interaction.response.send_message(
+                "⚠️ الحساب لم يعد مربوطًا. حدّث بيانات منصاتك أولًا.", ephemeral=True,
+            )
+        if _streamer_channel_id(interaction.guild_id, self.owner_id, platform, "live") is None:
+            return await interaction.response.send_message(
+                "⚠️ قناة هذه المنصة غير جاهزة بعد؛ شغّل `/update` أو أبلغ الإدارة.",
+                ephemeral=True,
+            )
+        await interaction.response.send_modal(StreamerLiveModal(self.owner_id, platform))
+
+
+class StreamerGoLiveView(_SafeView):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        super().__init__(timeout=120)
+        self.add_item(_StreamerGoLiveSelect(owner_id, platforms))
+
+
+class StreamerLiveModal(_SafeModal):
+    def __init__(self, target_uid: int, platform_key: str):
+        super().__init__(title="🔴 إعلان بث مباشر")
+        self.target_uid = target_uid
+        self.platform_key = platform_key
+        self.stream_url = discord.ui.TextInput(
+            label="رابط البث المباشر (اختياري)",
+            placeholder="https://…",
+            required=False,
+            max_length=300,
+        )
+        self.add_item(self.stream_url)
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
         member = interaction.user
         if guild is None or not isinstance(member, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if member.id != self.target_uid or not _is_registered_streamer(guild.id, member.id):
+            return await interaction.response.send_message(
+                "🔒 إعلان البث متاح لصاحب حساب صانع المحتوى فقط.", ephemeral=True,
+            )
         row = _db.execute(
-            "SELECT ch_live, followers_role_id, live_until, platforms "
-            "FROM streamers WHERE guild_id=? AND user_id=?",
-            (guild.id, member.id)).fetchone()
+            "SELECT followers_role_id, platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild.id, member.id),
+        ).fetchone()
         if not row:
             return await interaction.response.send_message(
-                "❌ ده لصاحب قسم الستريمر فقط.", ephemeral=True)
-        ch_live, fr_role, live_until, _plats_json = row
+                "❌ لا توجد بيانات صانع محتوى لهذا العضو.", ephemeral=True)
+        followers_role_id, plats_json = row
+        platforms = json.loads(plats_json or "{}")
+        if self.platform_key not in platforms:
+            return await interaction.response.send_message(
+                "⚠️ المنصة لم تعد مرتبطة. حدّث بيانات منصاتك ثم أعد المحاولة.", ephemeral=True)
         now = time.time()
+        _is_live, _auto, live_until, _last_video = _streamer_platform_state(
+            guild.id, member.id, self.platform_key)
         if now < live_until:
             return await interaction.response.send_message(
-                f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
-                ephemeral=True)
-        ch = guild.get_channel(ch_live) if ch_live else None
+                f"⏳ متاح الإعلان التالي {C.discord_ts_full(live_until)} (مهلة 4 ساعات لكل منصة).",
+                ephemeral=True,
+            )
+        ch_id = _streamer_channel_id(guild.id, member.id, self.platform_key, "live")
+        ch = guild.get_channel(ch_id) if ch_id else None
         if not isinstance(ch, discord.TextChannel):
-            return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True)
-        raw_plat = (self.platform.value or "").strip().lower()
-        plat = raw_plat if raw_plat in C.PLATFORM_META else "youtube"
+            return await interaction.response.send_message(
+                "❌ قناة المنصة غير موجودة؛ أعد مزامنتها باستخدام `/update` أو أبلغ الإدارة.",
+                ephemeral=True,
+            )
         raw_url = (self.stream_url.value or "").strip()
-        safe_url = raw_url if raw_url.startswith(("http://", "https://")) else None
-        p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))[1]
-        fr = guild.get_role(fr_role) if fr_role else None
-        ok, pub = await _publish_live_alert(
-            guild, member, ch, fr, plat, safe_url=safe_url, auto_detected=False)
-        if not ok:
-            return await interaction.followup.send("⚠️ تعذّر نشر إعلان البث — تأكد من صلاحيات الروم.", ephemeral=True)
-        _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
-                    "WHERE guild_id=? AND user_id=?",
-                    (now + C.LIVE_COOLDOWN_SECONDS, guild.id, member.id))
-        _db.commit()
-        extra = f" و {pub.mention}" if pub else ""
-        await interaction.followup.send(
-            f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra} وتنبّه متابعينك!",
-            ephemeral=True)
+        safe_url = _safe_live_url(self.platform_key, raw_url) if raw_url else None
+        if raw_url and safe_url is None:
+            return await interaction.response.send_message(
+                "❌ الرابط غير صالح لهذه المنصة. استخدم رابط HTTPS رسميًا أو اتركه فارغًا.",
+                ephemeral=True,
+            )
+        flight_key = (guild.id, member.id, self.platform_key)
+        if flight_key in _STREAM_PLATFORM_IN_FLIGHT:
+            return await interaction.response.send_message(
+                "⏳ يجري تجهيز إعلان لهذه المنصة بالفعل؛ انتظر لحظة.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        _STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
+        try:
+            platform_name = C.PLATFORM_META.get(self.platform_key, ("🔴", "YouTube"))[1]
+            followers_role = guild.get_role(followers_role_id) if followers_role_id else None
+            ok, _ = await _publish_live_alert(
+                guild, member, ch, followers_role, self.platform_key,
+                safe_url=safe_url, auto_detected=False,
+            )
+            if not ok:
+                return await interaction.followup.send(
+                    "⚠️ تعذّر النشر في قناة هذه المنصة؛ تحقّق من صلاحيات البوت.", ephemeral=True)
+            _db.execute(
+                "INSERT INTO streamer_platform_state "
+                "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
+                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                "is_live=1,auto_live=0,live_until=excluded.live_until",
+                (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
+            )
+            _refresh_streamer_live_summary(guild.id, member.id)
+            _db.commit()
+            await interaction.followup.send(
+                f"🚀 نُشر إعلان **{platform_name}** في قناته المخصصة لك: {ch.mention}.",
+                ephemeral=True,
+            )
+        finally:
+            _STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
+
+
+def _is_registered_streamer(guild_id: int, user_id: int) -> bool:
+    return _db.execute(
+        "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id),
+    ).fetchone() is not None
 
 
 def _resolve_channel_streamer_owner(guild_id: int, channel_id: int) -> int | None:
-    """يرجع user_id صاحب قناة الستريمر الحالية إن وُجد في جدول streamers."""
+    """يرجع صاحب قناة المنصة النشطة، مع دعم مراجع القنوات القديمة أثناء الترحيل."""
+    row = _db.execute(
+        "SELECT user_id FROM streamer_channels "
+        "WHERE guild_id=? AND channel_id=? AND active=1 LIMIT 1",
+        (guild_id, channel_id),
+    ).fetchone()
+    if row:
+        return int(row[0])
     row = _db.execute(
         "SELECT user_id FROM streamers WHERE guild_id=? AND (ch_live=? OR ch_yt=? OR ch_fans=?)",
-        (guild_id, channel_id, channel_id, channel_id)).fetchone()
+        (guild_id, channel_id, channel_id, channel_id),
+    ).fetchone()
     return int(row[0]) if row else None
 
 
 def _build_streamer_status_embed(guild: discord.Guild, target_uid: int,
                                  fallback_user: discord.abc.User | None = None) -> discord.Embed | None:
-    """يبني إيمبد لوحة منصات وحالة البث الخاصة بستريمر معيّن."""
+    """يبني لوحة خاصة تعرض حسابات الصانع وقنوات كل منصة وحالة البث المستقلة."""
     row = _db.execute(
-        "SELECT platforms, is_live, auto_live, live_until, last_video_id, "
-        "category_id, ch_live, ch_yt, followers_role_id "
+        "SELECT platforms, category_id, followers_role_id, theme_key "
         "FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, target_uid)).fetchone()
+        (guild.id, target_uid),
+    ).fetchone()
     if not row:
         return None
-    (plats_s, is_live, auto_live, live_until, last_vid,
-     cat_id, ch_live, ch_yt, fr_id) = row
+    plats_s, category_id, followers_role_id, theme_key = row
     plats = json.loads(plats_s or "{}")
     target_m = guild.get_member(target_uid) or fallback_user
+    theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
     e = discord.Embed(
-        title="📺 لوحة منصاتك وحالة البث ｜ Stream Dashboard",
-        color=0x9B59B6, timestamp=discord.utils.utcnow())
+        title="📺 لوحة قنواتك وحالة البث ｜ Creator Dashboard",
+        color=theme["color"] or 0x9B59B6,
+        timestamp=discord.utils.utcnow(),
+    )
     if target_m:
         e.set_author(name=target_m.display_name, icon_url=target_m.display_avatar.url)
-    if plats:
-        lines = []
-        for p, k in plats.items():
-            em, nm = C.PLATFORM_META.get(p, ("•", p))
-            lines.append(f"{em} **{nm}** — `{k}`")
-        e.add_field(name="📡 منصاتك المرتبطة حاليًا",
-                    value="\n".join(lines), inline=False)
-    else:
-        e.add_field(name="📡 منصاتك المرتبطة حاليًا",
-                    value="لسه مفيش — اضغط **«🔗 اربط / عدّل منصاتك»** أو استخدم `/streamer connect`",
-                    inline=False)
-    if is_live:
-        kind = "كشف تلقائي" if auto_live else "إعلان يدوي"
-        state = f"🔴 **مباشر الآن** ({kind})"
-        if live_until:
-            state += f"\n⏳ الحالة بتتصفى تلقائيًا <t:{int(live_until)}:R>"
-    else:
-        state = "🟢 مش لايف حاليًا — أول ما تفتح بث هيتم التنبيه تلقائيًا."
-    e.add_field(name="❤️ حالة البث", value=state, inline=False)
-    if last_vid and "youtube" in plats:
-        e.add_field(name="🎬 آخر فيديو يوتيوب اتعلن",
-                    value=f"[شاهد الآن](https://www.youtube.com/watch?v={last_vid})",
-                    inline=True)
-    rooms = []
-    if ch_live and guild.get_channel(ch_live):
-        rooms.append(f"📺 قناتك الخاصة: <#{ch_live}>")
-    if fr_id and guild.get_role(fr_id):
-        rooms.append(f"💖 رتبة متابعينك: <@&{fr_id}>")
-    if rooms:
-        e.add_field(name="🏠 تفاصيل قناتك", value="\n".join(rooms), inline=False)
-    e.set_footer(text="🔒 البيانات دي مخفية ليك فقط • استخدم /streamer disconnect لفصل أي منصة")
+    lines = []
+    for platform, (emoji, name) in C.PLATFORM_META.items():
+        handle = plats.get(platform)
+        if not handle:
+            continue
+        live_id = _streamer_channel_id(guild.id, target_uid, platform, "live")
+        video_id = _streamer_channel_id(guild.id, target_uid, platform, "videos")
+        state_live, state_auto, state_until, last_video = _streamer_platform_state(
+            guild.id, target_uid, platform)
+        line = f"{emoji} **{name}** — `{handle}`"
+        if live_id:
+            line += f"\n> 🔴 بث: <#{live_id}>" if state_live else f"\n> 📡 بث: <#{live_id}>"
+        if video_id:
+            line += f" • 🎞️ فيديوهات: <#{video_id}>"
+        if state_live:
+            source = "كشف تلقائي" if state_auto else "إعلان يدوي"
+            line += f"\n> مباشر الآن ({source}) — ينتهي الكولداون {C.discord_ts_full(state_until)}"
+        if last_video:
+            line += f"\n> آخر فيديو مسجّل: `{last_video}`"
+        lines.append(line)
+    e.description = "\n\n".join(lines) if lines else (
+        "لا توجد منصات مربوطة بعد؛ استخدم زر **🔗 ربط الحسابات** لتجهيز قنواتك تلقائيًا."
+    )
+    e.add_field(name="🎨 قالب التنبيهات", value=theme["label"], inline=True)
+    category = guild.get_channel(category_id) if category_id else None
+    if category is not None:
+        e.add_field(name="📂 التصنيف", value=category.mention, inline=True)
+    if followers_role_id:
+        e.add_field(name="👥 رتبة المتابعين", value=f"<@&{followers_role_id}>", inline=True)
+    e.set_footer(text="🔒 هذه اللوحة خاصة بك؛ التنبيهات تُنشر في قناة الصانع والمنصة المناسبة فقط.")
     return e
 
 
 async def _save_streamer_platforms(interaction: discord.Interaction, target_uid: int,
                                    raw: dict[str, str | None]):
-    """منطق موحّد لربط/تحديث منصات الستريمر (من /streamer connect أو زر اللوحة)
-    مع defer(ephemeral=True) والتحقق الفوري من صلاحية قناة يوتيوب قبل الحفظ."""
+    """يحفظ منصات صاحب القناة بعد تحقّق فوري، ويرسل النتيجة له وحده."""
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    if interaction.user.id != target_uid:
+        return await interaction.response.send_message(
+            "🔒 ربط الحسابات متاح لصانع المحتوى صاحب الحساب فقط.", ephemeral=True
+        )
     await interaction.response.defer(ephemeral=True, thinking=True)
     gid = interaction.guild_id
     found: dict[str, str] = {}
@@ -1698,12 +2102,37 @@ async def _save_streamer_platforms(interaction: discord.Interaction, target_uid:
     if yt_changed:
         _db.execute("UPDATE streamers SET last_video_id=NULL WHERE guild_id=? AND user_id=?",
                     (gid, target_uid))
+        _db.execute(
+            "UPDATE streamer_platform_state SET last_video_id=NULL "
+            "WHERE guild_id=? AND user_id=? AND platform='youtube'",
+            (gid, target_uid),
+        )
     _db.commit()
     # تصفير عدّادات التأخير/الفشل للمنصات المحدّثة ليبدأ الكشف فورًا في الدورة القادمة
     for plat in found:
         dkey = (gid, target_uid, plat)
         STREAM_FAILS.pop(dkey, None)
         STREAM_DUE.pop(dkey, None)
+
+    creator = interaction.guild.get_member(target_uid)
+    if creator is None:
+        try:
+            creator = await interaction.guild.fetch_member(target_uid)
+        except Exception:
+            creator = None
+    sync_errors = await _sync_streamer_platform_channels(
+        interaction.guild, target_uid, creator,
+    )
+    channel_rows = _db.execute(
+        "SELECT platform,kind,channel_id FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
+        (gid, target_uid),
+    ).fetchall()
+    channel_lines = [
+        f"{C.PLATFORM_META.get(platform, ('•', platform))[0]} "
+        f"**{C.PLATFORM_META.get(platform, ('•', platform))[1]} / {kind}:** <#{channel_id}>"
+        for platform, kind, channel_id in channel_rows
+    ]
 
     lines = []
     for p, k in merged.items():
@@ -1715,14 +2144,23 @@ async def _save_streamer_platforms(interaction: discord.Interaction, target_uid:
         description=(
             "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
             + "\n".join(lines)
-            + "\n\n✅ **الكشف التلقائي شغّال مجانًا:**\n"
-            "• **البث المباشر (LIVE NOW):** ينزل في قناتك الخاصة مع منشن متابعيك + نسخة في قناة المنصة العامة.\n"
-            "• **فيديوهات يوتيوب الجديدة:** تنزل تلقائيًا في قناتك الخاصة فقط بدون إزعاج.\n"
-            "-# ✦ لفصل أي منصة استخدم `/streamer disconnect`"
+            + "\n\n📂 **قنوات المنصات التي جُهّزت:**\n"
+            + ("\n".join(channel_lines) if channel_lines else "لا توجد قنوات نشطة حاليًا.")
+            + "\n\n✅ **الكشف تلقائي:** كل بث يُنشر في قناة صاحبه ومنصته، وفيديوهات YouTube في قناة منفصلة.\n"
+            "-# ✦ افصل منصة من لوحة `/creator`؛ قناتها تُؤرشف مع الحفاظ على سجلها. قالب التنبيه من «🎨 قالب التنبيهات»."
         ),
         color=0x2ECC71, timestamp=discord.utils.utcnow())
+    if sync_errors:
+        e.add_field(
+            name="⚠️ مزامنة القنوات غير مكتملة",
+            value="\n".join(f"• {error}" for error in sync_errors[:5]),
+            inline=False,
+        )
     e.set_footer(text="مجّاني بالكامل — بدون أي مفاتيح API | Auto-Verified")
-    await interaction.followup.send(embed=e, ephemeral=True)
+    await interaction.followup.send(
+        embed=e, ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصات الستريمر"):
@@ -1755,6 +2193,10 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
             self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id != self.target_uid:
+            return await interaction.response.send_message(
+                "🔒 هذا النموذج خاص بصاحب حساب صانع المحتوى.", ephemeral=True
+            )
         raw = {
             "youtube": self.yt_in.value,
             "twitch": self.tw_in.value,
@@ -1765,74 +2207,350 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
         await _save_streamer_platforms(interaction, self.target_uid, raw)
 
 
-class StreamerLiveButtonView(_SafeView):
-    """لوحة أزرار قناة الستريمر الدائمة (Persistent View): بث مباشر + ربط المنصات + لوحة الحالة + لحظات المونتاج."""
-    def __init__(self):
-        super().__init__(timeout=None)
+def _disconnect_streamer_platform(guild_id: int, user_id: int, platform: str) -> str:
+    """يفصل حسابًا ويوقف كشفه، مع إبقاء مؤشرات الفيديو لمنع إعادة نشر القديم عند الربط مجددًا."""
+    row = _db.execute(
+        "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild_id, user_id),
+    ).fetchone()
+    if not row:
+        return "❌ لا يوجد حساب بث مرتبط بهذا العضو."
+    platforms = json.loads(row[0] or "{}")
+    if not platforms:
+        return "ℹ️ لا توجد منصات مرتبطة حاليًا."
+    old_handle = platforms.get(platform)
+    selected = list(platforms) if platform == "all" else [platform]
+    if platform != "all" and platform not in platforms:
+        return "ℹ️ هذه المنصة غير مرتبطة بحسابك."
+    for key in selected:
+        STREAM_DUE.pop((guild_id, user_id, key), None)
+        STREAM_FAILS.pop((guild_id, user_id, key), None)
+        if key != "all":
+            _db.execute(
+                "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
+                "WHERE guild_id=? AND user_id=? AND platform=?",
+                (guild_id, user_id, key),
+            )
+        platforms.pop(key, None)
+    _db.execute(
+        "UPDATE streamers SET platforms=? WHERE guild_id=? AND user_id=?",
+        (json.dumps(platforms, ensure_ascii=False), guild_id, user_id),
+    )
+    if platform == "all":
+        _db.execute(
+            "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
+            "WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id),
+        )
+    _refresh_streamer_live_summary(guild_id, user_id)
+    _db.commit()
+    if platform == "all":
+        return "🗑️ تم فصل جميع المنصات؛ ستُؤرشف قنواتها مع الاحتفاظ بسجل الرسائل."
+    platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
+    return f"✅ تم فصل **{platform_name}** (`{old_handle}`)؛ ستُؤرشف قناته مع الاحتفاظ بسجلها."
 
-    @discord.ui.button(label="🔴 إعلان بث مباشر ｜ Go Live Alert",
+
+class _StreamerDisconnectSelect(discord.ui.Select):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        options = []
+        for key, handle in platforms.items():
+            emoji, name = C.PLATFORM_META.get(key, ("•", key))
+            options.append(discord.SelectOption(
+                label=name[:100], value=key, description=str(handle)[:100], emoji=emoji,
+            ))
+        options.append(discord.SelectOption(
+            label="فصل جميع المنصات", value="all", description="إيقاف كل عمليات الكشف التلقائي",
+            emoji="🗑️",
+        ))
+        super().__init__(
+            placeholder="اختر المنصة التي تريد فصلها",
+            min_values=1, max_values=1, options=options[:25],
+            custom_id="streamer_disconnect_select",
+        )
+        self.owner_id = owner_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.guild is None or interaction.user.id != self.owner_id:
+            return await interaction.response.send_message(
+                "🔒 هذا الاختيار خاص بصاحب حساب صانع المحتوى.", ephemeral=True
+            )
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = _disconnect_streamer_platform(
+            interaction.guild_id, self.owner_id, self.values[0],
+        )
+        sync_errors = await _sync_streamer_platform_channels(
+            interaction.guild, self.owner_id,
+        )
+        if sync_errors:
+            result += "\n⚠️ تعذّر إكمال مزامنة القنوات: " + "؛ ".join(sync_errors[:3])
+        await interaction.edit_original_response(content=result, embed=None, view=None)
+
+
+class StreamerDisconnectView(_SafeView):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        super().__init__(timeout=120)
+        self.add_item(_StreamerDisconnectSelect(owner_id, platforms))
+
+
+class _StreamerPreviewSelect(discord.ui.Select):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        options = [
+            discord.SelectOption(label=name, value=key, emoji=emoji)
+            for key, (emoji, name) in C.PLATFORM_META.items()
+            if platforms.get(key)
+        ]
+        super().__init__(
+            placeholder="اختر منصة لمعاينة البطاقة",
+            min_values=1, max_values=1, options=options[:25],
+            custom_id="streamer_preview_select",
+        )
+        self.owner_id = owner_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if (interaction.guild is None or interaction.user.id != self.owner_id
+                or not _is_registered_streamer(interaction.guild_id, self.owner_id)):
+            return await interaction.response.send_message(
+                "🔒 هذه المعاينة خاصة بصاحب حساب صانع المحتوى.", ephemeral=True
+            )
+        platform = self.values[0]
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, self.owner_id),
+        ).fetchone()
+        connected = json.loads(row[0] or "{}") if row and row[0] else {}
+        if not connected.get(platform):
+            return await interaction.response.send_message(
+                "⚠️ هذه المنصة لم تعد مرتبطة بحسابك.", ephemeral=True
+            )
+        emoji, name = C.PLATFORM_META.get(platform, ("🔴", "YouTube"))
+        theme_row = _db.execute(
+            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, self.owner_id),
+        ).fetchone()
+        theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
+        theme = C.STREAMER_THEMES[theme_key]
+        theme_color = theme["color"] or C.PLATFORM_COLORS.get(platform, 0xFF0000)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            card = await make_live_card(
+                interaction.user, platform,
+                stream_title=f"{interaction.user.display_name} Live on {name}",
+                theme_color=theme_color,
+            )
+            embed = discord.Embed(
+                title=f"{emoji} معاينة بطاقة البث — {C.beautify_en(name)}",
+                description=(
+                    f"هذه معاينة خاصة لك بقالب **{theme['label']}**؛ "
+                    "لن يُنشر أي تنبيه ولن يبدأ كولداون."
+                ),
+                color=theme_color,
+            )
+            embed.set_image(url="attachment://live_preview.png")
+            await interaction.followup.send(
+                embed=embed, file=discord.File(card, filename="live_preview.png"),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as ex:
+            log.warning("تعذّرت معاينة بطاقة البث للعضو %s: %s", self.owner_id, ex)
+            await interaction.followup.send(
+                "⚠️ تعذّر تجهيز المعاينة الآن.", ephemeral=True
+            )
+
+
+class StreamerPreviewView(_SafeView):
+    def __init__(self, owner_id: int, platforms: dict[str, str]):
+        super().__init__(timeout=120)
+        self.add_item(_StreamerPreviewSelect(owner_id, platforms))
+
+
+class _StreamerThemeSelect(discord.ui.Select):
+    def __init__(self, owner_id: int, current: str = "platform"):
+        options = [
+            discord.SelectOption(
+                label=theme["label"], value=key,
+                description=("لون المنصة التي تبث عليها" if key == "platform" else "قالب جاهز لإعلانات البث"),
+                default=(key == current),
+            )
+            for key, theme in C.STREAMER_THEMES.items()
+        ]
+        super().__init__(
+            placeholder="اختر قالب بطاقة البث",
+            min_values=1, max_values=1, options=options,
+            custom_id="streamer_theme_select",
+        )
+        self.owner_id = owner_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if (interaction.guild is None or interaction.user.id != self.owner_id
+                or not _is_registered_streamer(interaction.guild_id, self.owner_id)):
+            return await interaction.response.send_message(
+                "🔒 تغيير القالب خاص بصاحب حساب صانع المحتوى.", ephemeral=True
+            )
+        theme_key = self.values[0]
+        if theme_key not in C.STREAMER_THEMES:
+            return await interaction.response.send_message("❌ القالب غير صالح.", ephemeral=True)
+        _db.execute(
+            "UPDATE streamers SET theme_key=? WHERE guild_id=? AND user_id=?",
+            (theme_key, interaction.guild_id, self.owner_id),
+        )
+        _db.commit()
+        theme = C.STREAMER_THEMES[theme_key]
+        embed = discord.Embed(
+            title="🎨 تم حفظ قالب قناتك",
+            description=(
+                f"**القالب الحالي:** {theme['label']}\n"
+                "سيُستخدم في بطاقات البث والتنبيهات القادمة. يمكنك تغييره من اللوحة في أي وقت."
+            ),
+            color=theme["color"] or 0x5865F2,
+        )
+        await interaction.response.edit_message(
+            content=None, embed=embed, view=None,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class StreamerThemeView(_SafeView):
+    def __init__(self, owner_id: int, current: str = "platform"):
+        super().__init__(timeout=120)
+        self.add_item(_StreamerThemeSelect(owner_id, current))
+
+
+class StreamerLiveButtonView(_SafeView):
+    """لوحة إعداد خاصة تُعرض ephemeral؛ لا تحتاج قناة تحكم عامة لكل صانع."""
+    def __init__(self):
+        super().__init__(timeout=900)
+
+    def _owner(self, interaction: discord.Interaction) -> int | None:
+        if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
+                or not _is_registered_streamer(interaction.guild_id, interaction.user.id)):
+            return None
+        return interaction.user.id
+
+    @discord.ui.button(label="🔴 أعلن بثًا مباشرًا",
                        style=discord.ButtonStyle.danger,
                        custom_id="streamer_go_live_btn", row=0)
     async def go_live(self, interaction: discord.Interaction, button: discord.ui.Button):
-        row = _db.execute(
-            "SELECT user_id FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, interaction.user.id)).fetchone()
-        if not row:
+        owner_uid = self._owner(interaction)
+        if owner_uid is None:
             return await interaction.response.send_message(
-                "❌ الزر ده لصاحب قسم الستريمر فقط.", ephemeral=True)
-        await interaction.response.send_modal(StreamerLiveModal())
+                "🔒 هذه الأدوات لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, owner_uid),
+        ).fetchone()
+        platforms = json.loads(row[0] or "{}") if row and row[0] else {}
+        platforms = {key: value for key, value in platforms.items()
+                     if key in C.PLATFORM_META and value}
+        if not platforms:
+            return await interaction.response.send_message(
+                "🔗 اربط حساب منصة واحدة على الأقل من زر «🔗 ربط الحسابات» أولًا.",
+                ephemeral=True,
+            )
+        await interaction.response.send_message(
+            "اختر المنصة التي ستبث عليها، ثم أضف رابط البث إن كان متاحًا.",
+            view=StreamerGoLiveView(owner_uid, platforms),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
-    @discord.ui.button(label="🔗 اربط / عدّل منصاتك",
+    @discord.ui.button(label="🔗 ربط الحسابات",
                        style=discord.ButtonStyle.success,
                        custom_id="streamer_connect_btn", row=0)
     async def connect_platforms(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.guild is None or interaction.channel is None:
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        owner_uid = _resolve_channel_streamer_owner(interaction.guild_id, interaction.channel.id)
+        owner_uid = self._owner(interaction)
         if owner_uid is None:
             return await interaction.response.send_message(
-                "❌ تعذّر تحديد صاحب قناة الستريمر دي.", ephemeral=True)
-        is_owner = (interaction.user.id == owner_uid)
-        is_mod = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 3
-        if not (is_owner or is_mod):
-            return await interaction.response.send_message(
-                "🔒 الزر ده مخصّص لصاحب قناة الستريمر (أو المشرفين) فقط.", ephemeral=True)
-        row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                          (interaction.guild_id, owner_uid)).fetchone()
-        existing = json.loads(row[0] or "{}") if (row and row[0]) else {}
+                "🔒 ربط الحسابات متاح لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, owner_uid),
+        ).fetchone()
+        existing = json.loads(row[0] or "{}") if row and row[0] else {}
         await interaction.response.send_modal(StreamerConnectModal(owner_uid, existing))
 
-    @discord.ui.button(label="📊 لوحة منصاتي",
+    @discord.ui.button(label="📊 حالة قنواتي",
                        style=discord.ButtonStyle.secondary,
                        custom_id="streamer_status_btn", row=0)
     async def my_dashboard(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.guild is None or interaction.channel is None:
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        owner_uid = _resolve_channel_streamer_owner(interaction.guild_id, interaction.channel.id)
+        owner_uid = self._owner(interaction)
         if owner_uid is None:
             return await interaction.response.send_message(
-                "❌ تعذّر تحديد صاحب قناة الستريمر دي.", ephemeral=True)
-        is_owner = (interaction.user.id == owner_uid)
-        is_mod = isinstance(interaction.user, discord.Member) and staff_level(interaction.user) >= 3
-        if not (is_owner or is_mod):
+                "🔒 لوحة القنوات لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        embed = _build_streamer_status_embed(interaction.guild, owner_uid, interaction.user)
+        if embed is None:
+            return await interaction.response.send_message("❌ لا توجد بيانات حساب لهذا العضو.", ephemeral=True)
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @discord.ui.button(label="🗑️ فصل منصة",
+                       style=discord.ButtonStyle.danger,
+                       custom_id="streamer_disconnect_btn", row=1)
+    async def disconnect_platform(self, interaction: discord.Interaction, button: discord.ui.Button):
+        owner_uid = self._owner(interaction)
+        if owner_uid is None:
             return await interaction.response.send_message(
-                "🔒 الزر ده مخصّص لصاحب قناة الستريمر (أو المشرفين) فقط.", ephemeral=True)
-        e = _build_streamer_status_embed(interaction.guild, owner_uid, interaction.user)
-        if e is None:
-            return await interaction.response.send_message("❌ مش لاقي بيانات ستريمر للقناة دي.", ephemeral=True)
-        await interaction.response.send_message(embed=e, ephemeral=True)
+                "🔒 فصل الحسابات متاح لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, owner_uid),
+        ).fetchone()
+        platforms = json.loads(row[0] or "{}") if row and row[0] else {}
+        if not platforms:
+            return await interaction.response.send_message(
+                "ℹ️ لا توجد منصات مرتبطة حاليًا.", ephemeral=True)
+        await interaction.response.send_message(
+            "اختر منصة للفصل؛ قناتها ستُؤرشف مع الاحتفاظ بتاريخها.",
+            view=StreamerDisconnectView(owner_uid, platforms),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
-    @discord.ui.button(label="🎬 لحظة",
-                       style=discord.ButtonStyle.primary,
-                       custom_id="streamer_clip_mark_btn", row=1)
-    async def clip_mark(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await F.handle_clip_mark(interaction)
-
-    @discord.ui.button(label="📋 لحظات البث",
+    @discord.ui.button(label="👁️ معاينة البطاقة",
                        style=discord.ButtonStyle.secondary,
-                       custom_id="streamer_clip_list_btn", row=1)
-    async def clip_list(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await F.handle_clip_summary(interaction)
+                       custom_id="streamer_preview_btn", row=1)
+    async def preview_live(self, interaction: discord.Interaction, button: discord.ui.Button):
+        owner_uid = self._owner(interaction)
+        if owner_uid is None:
+            return await interaction.response.send_message(
+                "🔒 المعاينة لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, owner_uid),
+        ).fetchone()
+        platforms = json.loads(row[0] or "{}") if row and row[0] else {}
+        platforms = {key: value for key, value in platforms.items()
+                     if key in C.PLATFORM_META and value}
+        if not platforms:
+            return await interaction.response.send_message(
+                "اربط منصة أولًا كي تتمكن من معاينة البطاقة.", ephemeral=True)
+        await interaction.response.send_message(
+            "اختر منصة لمعاينة البطاقة؛ لا يُنشر شيء ولا يبدأ الكولداون.",
+            view=StreamerPreviewView(owner_uid, platforms),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @discord.ui.button(label="🎨 قالب التنبيهات",
+                       style=discord.ButtonStyle.secondary,
+                       custom_id="streamer_theme_btn", row=2)
+    async def choose_theme(self, interaction: discord.Interaction, button: discord.ui.Button):
+        owner_uid = self._owner(interaction)
+        if owner_uid is None:
+            return await interaction.response.send_message(
+                "🔒 اختيار القالب لصانع المحتوى المعتمد فقط.", ephemeral=True)
+        row = _db.execute(
+            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+            (interaction.guild_id, owner_uid),
+        ).fetchone()
+        current = row[0] if row and row[0] in C.STREAMER_THEMES else "platform"
+        await interaction.response.send_message(
+            "اختر قالب ألوان التنبيهات والبطاقات.",
+            view=StreamerThemeView(owner_uid, current),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
 class StreamerTicketCloseView(TicketCloseView):
@@ -2470,7 +3188,6 @@ class SamBot(commands.Bot):
         self.add_view(TicketPanelView())
         self.add_view(TicketCloseView())
         self.add_view(StreamerTicketAcceptView())
-        self.add_view(StreamerLiveButtonView())
         self.add_view(ShopPanelView())
         self.add_view(ServiceActionsView())
         self.add_view(DealTicketView())
@@ -2518,6 +3235,7 @@ class SamBot(commands.Bot):
         mvp_spotlight_task.start()
         memory_janitor_task.start()
         presence_rotator_task.start()
+        free_games_task.start()
         if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
             auto_update_task.start()
 
@@ -2559,13 +3277,12 @@ def _touch_lockdown(guild_id: int):
 
 
 def _is_exempt(guild, member) -> bool:
-    """المالك والمؤسس وCo-Founder مستثنون من كل مراقبة المصيدة والعقوبات."""
-    if member is None or member.bot:
+    """المالك والرتب الإدارية الموثوقة فقط مستثنون من مراقبة المصيدة والعقوبات."""
+    if member is None or getattr(member, "bot", False):
         return True
-    if member.id in C.OWNER_IDS or member.id == guild.owner_id:
+    if member.id in C.OWNER_IDS or (guild and member.id == guild.owner_id):
         return True
-    exempt = {C.FOUNDER_ROLE, C.CO_FOUNDER_ROLE}
-    return any(r.name in exempt for r in member.roles)
+    return staff_level(member) >= C.STAFF_LEVELS[C.CO_FOUNDER_ROLE]
 
 
 # ══════════════════════ فلتر الشتائم — أي إساءة = كتم متدرج ══════════════════════
@@ -3356,7 +4073,8 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
     clan_norm = C.normalize_discord_name(C.CH_CLAN_CHAT)
     stats_cid = cfg.get("stats_channel_id")
     for cat in guild.categories:
-        if C.normalize_discord_name(cat.name) in public_norms:
+        if (C.normalize_discord_name(cat.name) in public_norms
+                or _is_streamer_category_name(cat.name)):
             for ch in cat.channels:
                 try:
                     if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
@@ -3423,7 +4141,7 @@ async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
         full_desc = (f"{desc}\n\n🕒 بدأ: {C.discord_ts_full(now)}\n"
                      f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
         e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
-        ha = get_role(guild, C.HEAD_ADMIN_ROLE)
+        ha = _trusted_staff_role(guild, C.HEAD_ADMIN_ROLE)
         try:
             await alert_ch.send(
                 content=ha.mention if ha else None,
@@ -3591,8 +4309,8 @@ async def edit_role_positions(guild: discord.Guild, errors: list) -> int:
 
 
 async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
-                       mentionable=None):
-    r = get_role(guild, name)
+                       mentionable=None, *, role=None):
+    r = role if role is not None else get_role(guild, name)
     if r is None:
         try:
             kw = {"name": name, "hoist": hoist}
@@ -3622,10 +4340,82 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
             if mentionable is not None and r.mentionable != mentionable:
                 edits["mentionable"] = mentionable
             if edits:
-                await r.edit(**edits)
-        except Exception:
-            pass
+                r = await r.edit(**edits, reason="/setup reconcile") or r
+        except Exception as ex:
+            if errors is not None:
+                errors.append(f"رتبة {name}: تعذّر تطبيق المواصفات: {ex}")
+    if r.name != name:
+        if errors is not None:
+            errors.append(f"رتبة {name}: الاسم الفعلي ما زال {r.name}")
+    if color is not None and r.colour.value != color:
+        if errors is not None:
+            errors.append(f"رتبة {name}: اللون لا يطابق الإعداد المطلوب")
+    if r.hoist != hoist:
+        if errors is not None:
+            errors.append(f"رتبة {name}: إعداد الظهور لا يطابق المطلوب")
+    if perms is not None and r.permissions != perms:
+        if errors is not None:
+            errors.append(f"رتبة {name}: الصلاحيات لا تطابق الإعداد المطلوب")
+    if mentionable is not None and r.mentionable != mentionable:
+        if errors is not None:
+            errors.append(f"رتبة {name}: إعداد المنشن لا يطابق المطلوب")
     return r
+
+
+async def _ensure_staff_role(guild, name, color, hoist, perms, errors):
+    """ينشئ/يصلح رتبة الإدارة دون تبنّي دور مزيف لمجرد تطابق اسمه."""
+    records = _staff_role_records(guild.id)
+    role_id = records.get(name)
+    role = guild.get_role(role_id) if role_id else None
+    if role is None:
+        normalized_name = C.normalize_discord_name(name)
+        named_roles = [
+            candidate for candidate in guild.roles
+            if C.normalize_discord_name(candidate.name) == normalized_name
+        ]
+        matches = [candidate for candidate in named_roles
+                   if candidate.permissions.value == perms.value]
+        if len(matches) == 1:
+            role = matches[0]
+        elif len(matches) > 1:
+            errors.append(
+                f"رتبة {name}: توجد أدوار متطابقة بالاسم والصلاحيات؛ أزل التكرار ثم أعد /setup"
+            )
+            return None
+        else:
+            try:
+                role = await guild.create_role(
+                    name=name,
+                    colour=discord.Colour(color) if color is not None else discord.Colour.default(),
+                    hoist=hoist,
+                    permissions=perms,
+                    mentionable=False,
+                    reason="/setup — إنشاء رتبة إدارة موثوقة",
+                )
+            except Exception as ex:
+                errors.append(f"رتبة إدارة موثوقة {name}: تعذّر الإنشاء: {ex}")
+                return None
+            if named_roles:
+                log.warning(
+                    "أُنشئت رتبة إدارية موثوقة منفصلة في السيرفر %s بسبب دور بالاسم نفسه لا يطابق صلاحياتها: %s",
+                    guild.id, name,
+                )
+                errors.append(
+                    f"رتبة {name}: أُنشئت نسخة موثوقة منفصلة؛ راجع العضويات في الرتب القديمة المتطابقة بالاسم"
+                )
+
+    role = await _ensure_role(
+        guild, name, color, hoist, perms, errors,
+        mentionable=False, role=role,
+    )
+    if role is None:
+        return None
+    try:
+        _register_trusted_staff_role(guild.id, name, role.id)
+    except (sqlite3.Error, ValueError) as ex:
+        errors.append(f"رتبة {name}: تعذّر تسجيل المعرّف الموثوق: {ex}")
+        return None
+    return role
 
 
 def staff_ows(guild, *, min_level: int = 2, send: bool = True,
@@ -3634,10 +4424,7 @@ def staff_ows(guild, *, min_level: int = 2, send: bool = True,
     - mention_everyone مقفول عن كل الرتب تحت المؤسس (lvl < 5) — الإعلانات تتم عبر /announce المسجّل!
     - support_manage=True يمنح الدعم manage_messages و manage_threads حصريًا داخل التذاكر."""
     ows = {}
-    for name, lvl in C.STAFF_LEVELS.items():
-        if lvl < min_level:
-            continue
-        r = get_role(guild, name)
+    for name, lvl, r in _trusted_staff_roles(guild, min_level):
         if r:
             can_manage = manage and (lvl >= 3 or (support_manage and lvl == 2))
             kw = dict(
@@ -3661,8 +4448,7 @@ def panel_staff_ows(guild):
                      read_message_history=True, attach_files=True,
                      embed_links=True, manage_messages=True),
     }
-    for name, lvl in C.STAFF_LEVELS.items():
-        r = get_role(guild, name)
+    for name, lvl, r in _trusted_staff_roles(guild):
         if r:
             high = lvl >= 4
             ows[r] = ov(view_channel=True, send_messages=high,
@@ -3675,19 +4461,18 @@ def panel_staff_ows(guild):
 
 
 def audit_log_ows(guild):
-    """سجلات العقوبات والمراقبة: قراءة فقط للإدارة (منع مسح السجلات لتغطية المخالفات) والكتابة للبوت فقط."""
+    """سجلات العقوبات والمراقبة: القراءة للمشرفين فما فوق، والكتابة للبوت فقط."""
     ows = {
         guild.default_role: ov(view_channel=False, send_messages=False),
         guild.me: ov(view_channel=True, send_messages=True,
                      read_message_history=True, attach_files=True,
                      embed_links=True),
     }
-    for name in C.STAFF_LEVELS:
-        r = get_role(guild, name)
-        if r:
-            ows[r] = ov(view_channel=True, send_messages=False,
-                        send_messages_in_threads=False,
-                        read_message_history=True, manage_messages=False)
+    for _name, _level, role in _trusted_staff_roles(guild, min_level=3):
+        if role:
+            ows[role] = ov(view_channel=True, send_messages=False,
+                           send_messages_in_threads=False,
+                           read_message_history=True, manage_messages=False)
     return ows
 
 
@@ -3786,8 +4571,7 @@ def verified_ows(guild, send=True, connect=True, attach_files=None):
 
 
 def stream_channel_ows(guild):
-    """صلاحيات قنوات البثوث العامة الـ 5 (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك):
-    للبوت والإدارة فقط (قراءة فقط للأعضاء العاديين والستريمرز — الستريمر ينشر عبر /live والكشف التلقائي في قناته الخاصة!)."""
+    """توافق قديم لقسم البث؛ تُعرض قنوات صنّاع المحتوى الفعلية وفق صلاحيات كل قناة."""
     ows = {
         **verified_ows(guild, send=False),
         **panel_staff_ows(guild),
@@ -3802,6 +4586,33 @@ def stream_channel_ows(guild):
             read_message_history=True,
             **_ZERO_NOISE_MEMBER_LOCK,
         )
+    return ows
+
+
+def _setup_category_overwrites(guild):
+    """مصدر موحّد لصلاحيات الأقسام الثابتة التي ينشئها /setup ويعيدها /update."""
+    sows = staff_ows(guild)
+    psows = panel_staff_ows(guild)
+    return {
+        C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
+        C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
+        C.CAT_GENERAL: {**verified_ows(guild), **sows},
+        C.CAT_GAMING: {**verified_ows(guild), **sows},
+        C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
+        C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
+    }
+
+
+def _archived_stream_channel_ows(guild):
+    """صلاحيات قنوات الصنّاع المفصولة: تظهر لفريق الإشراف فقط مع الاحتفاظ بالسجل."""
+    ows = {guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK)}
+    vr = get_role(guild, C.VERIFIED_ROLE)
+    sr = get_role(guild, C.STREAMER_ROLE)
+    if vr:
+        ows[vr] = ov(view_channel=False)
+    if sr:
+        ows[sr] = ov(view_channel=False)
+    ows.update(staff_ows(guild, min_level=3, send=False, manage=False))
     return ows
 
 
@@ -3836,59 +4647,83 @@ def afk_voice_ows(guild):
 
 
 async def ensure_category(guild, name, overwrites, errors):
+    expected = dict(overwrites or {})
     cat = find_category(guild, name)
     if cat is None:
         try:
-            cat = await guild.create_category(name, overwrites=overwrites,
-                                              reason="/setup")
-        except Exception as e:
-            errors.append(f"تصنيف {name}: {e}")
+            cat = await guild.create_category(name, overwrites=expected, reason="/setup")
+        except Exception as ex:
+            errors.append(f"تصنيف {name}: {ex}")
             return None
     else:
-        try:
-            edits = {"overwrites": overwrites}
-            if cat.name != name:
-                edits["name"] = name
-            await cat.edit(**edits, reason="/setup fix")
-        except Exception:
-            pass
+        edits = {}
+        if cat.name != name:
+            edits["name"] = name
+        if dict(getattr(cat, "overwrites", {}) or {}) != expected:
+            edits["overwrites"] = expected
+        if edits:
+            try:
+                cat = await cat.edit(**edits, reason="/setup reconcile") or cat
+            except Exception as ex:
+                errors.append(f"تصنيف {name}: تعذّر تطبيق المواصفات: {ex}")
+    if cat.name != name:
+        errors.append(f"تصنيف {name}: الاسم الفعلي ما زال {cat.name}")
+    if dict(getattr(cat, "overwrites", {}) or {}) != expected:
+        errors.append(f"تصنيف {name}: الصلاحيات الفعلية لا تطابق إعداد /setup")
     return cat
 
 
 async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
                       overwrites=None):
     if cat is None:
+        errors.append(f"روم {name}: القسم المطلوب غير موجود")
         return None
+    spec_topic, spec_slow = C.CHANNEL_SPECS.get(name, (topic, slowmode))
+    final_topic = topic if topic is not None else spec_topic
+    desired_slow = slowmode if slowmode is not None else (spec_slow if spec_slow is not None else 0)
+    expected_overwrites = dict(overwrites or {})
     ch = find_text_channel(guild, name, cat=cat)
-    # لو القناة موجودة في تصنيف قديم (مثل انتقال شات الكلان): نلاقيها وننقلها بدل التكرار
+    # لو القناة موجودة في تصنيف قديم، ننقلها بدل إنشاء نسخة ثانية.
     if ch is None and name not in (C.GCH_CHAT, C.GCH_CLIPS):
         ch = find_text_channel(guild, name)
     if ch is None:
         try:
-            ch = await cat.create_text_channel(name, reason="/setup")
-        except Exception as e:
-            errors.append(f"روم {name}: {e}")
+            ch = await cat.create_text_channel(
+                name,
+                topic=final_topic,
+                slowmode_delay=desired_slow,
+                overwrites=expected_overwrites,
+                reason="/setup",
+            )
+        except Exception as ex:
+            errors.append(f"روم {name}: {ex}")
             return None
-    # تثبيت الاسم المجمّل والمواصفات والـ Slowmode والتصنيف الصحيح
-    try:
-        spec_topic, spec_slow = C.CHANNEL_SPECS.get(name, (topic, slowmode))
-        final_topic = topic if topic is not None else spec_topic
-        final_slow = slowmode if slowmode is not None else spec_slow
-        edits = {}
-        if ch.category_id != cat.id:
-            edits["category"] = cat
-        if ch.name != name:
-            edits["name"] = name
-        if final_topic and ch.topic != final_topic:
-            edits["topic"] = final_topic
-        if final_slow is not None and ch.slowmode_delay != final_slow:
-            edits["slowmode_delay"] = final_slow
-        if overwrites is not None:
-            edits["overwrites"] = overwrites
-        if edits:
-            await ch.edit(**edits, reason="/setup specs")
-    except Exception:
-        pass
+    edits = {}
+    if ch.category_id != cat.id:
+        edits["category"] = cat
+    if ch.name != name:
+        edits["name"] = name
+    if getattr(ch, "topic", None) != final_topic:
+        edits["topic"] = final_topic
+    if getattr(ch, "slowmode_delay", 0) != desired_slow:
+        edits["slowmode_delay"] = desired_slow
+    if dict(getattr(ch, "overwrites", {}) or {}) != expected_overwrites:
+        edits["overwrites"] = expected_overwrites
+    if edits:
+        try:
+            ch = await ch.edit(**edits, reason="/setup reconcile") or ch
+        except Exception as ex:
+            errors.append(f"روم {name}: تعذّر تطبيق المواصفات: {ex}")
+    if ch.name != name:
+        errors.append(f"روم {name}: الاسم الفعلي ما زال {ch.name}")
+    if ch.category_id != cat.id:
+        errors.append(f"روم {name}: لم تنتقل إلى القسم {cat.name}")
+    if getattr(ch, "topic", None) != final_topic:
+        errors.append(f"روم {name}: الوصف (Topic) لا يطابق الإعداد المطلوب")
+    if getattr(ch, "slowmode_delay", 0) != desired_slow:
+        errors.append(f"روم {name}: الـ Slowmode لا يطابق الإعداد المطلوب")
+    if dict(getattr(ch, "overwrites", {}) or {}) != expected_overwrites:
+        errors.append(f"روم {name}: الصلاحيات لا تطابق إعداد /setup")
     return ch
 
 
@@ -3949,25 +4784,181 @@ async def _order_channels(channels: list):
 
 async def ensure_voice(guild, cat, name, errors, overwrites=None):
     if cat is None:
+        errors.append(f"فويس {name}: القسم المطلوب غير موجود")
         return None
+    expected_overwrites = dict(overwrites or {})
     ch = find_voice_channel(guild, name, cat=cat)
     if ch is None:
         try:
-            ch = await cat.create_voice_channel(name, reason="/setup")
-        except Exception as e:
-            errors.append(f"فويس {name}: {e}")
+            ch = await cat.create_voice_channel(
+                name, overwrites=expected_overwrites, reason="/setup")
+        except Exception as ex:
+            errors.append(f"فويس {name}: {ex}")
             return None
     edits = {}
+    if ch.category_id != cat.id:
+        edits["category"] = cat
     if ch.name != name:
         edits["name"] = name
-    if overwrites is not None:
-        edits["overwrites"] = overwrites
+    if dict(getattr(ch, "overwrites", {}) or {}) != expected_overwrites:
+        edits["overwrites"] = expected_overwrites
     if edits:
         try:
-            await ch.edit(**edits, reason="/setup")
-        except Exception:
-            pass
+            ch = await ch.edit(**edits, reason="/setup reconcile") or ch
+        except Exception as ex:
+            errors.append(f"فويس {name}: تعذّر تطبيق المواصفات: {ex}")
+    if ch.name != name:
+        errors.append(f"فويس {name}: الاسم الفعلي ما زال {ch.name}")
+    if ch.category_id != cat.id:
+        errors.append(f"فويس {name}: لم تنتقل إلى القسم {cat.name}")
+    if dict(getattr(ch, "overwrites", {}) or {}) != expected_overwrites:
+        errors.append(f"فويس {name}: الصلاحيات لا تطابق إعداد /setup")
     return ch
+
+
+def _legacy_stream_platform_channel_aliases() -> set[str]:
+    fixed_names = set(C.LEGACY_STREAM_PLATFORM_CHANNELS)
+    retired_names = set(C.LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES.values())
+    aliases = {
+        C.normalize_discord_name(name)
+        for name in fixed_names | retired_names
+    }
+    aliases.update(
+        C.normalize_discord_name(alias)
+        for alias, canonical in C.LEGACY_CHANNEL_RENAMES.items()
+        if canonical in fixed_names
+    )
+    return aliases
+
+
+def _tracked_streamer_channel_ids(guild_id: int) -> set[int]:
+    """يحمي القنوات المرتبطة بصانع محتوى من التنظيف بالاسم، حتى أثناء الترحيل."""
+    ids = {
+        int(row[0])
+        for row in _db.execute(
+            "SELECT channel_id FROM streamer_channels WHERE guild_id=?",
+            (guild_id,),
+        ).fetchall()
+        if row[0]
+    }
+    for row in _db.execute(
+        "SELECT ch_live,ch_yt,ch_fans FROM streamers WHERE guild_id=?",
+        (guild_id,),
+    ).fetchall():
+        ids.update(int(channel_id) for channel_id in row if channel_id)
+    return ids
+
+
+async def _delete_legacy_stream_platform_channels(
+    guild: discord.Guild,
+    errors: list[str],
+) -> int:
+    """يحذف أسماء قنوات المنصات العامة المتقاعدة صراحةً، بما فيها أرشيفات النسخة القديمة."""
+    legacy_aliases = _legacy_stream_platform_channel_aliases()
+    protected_ids = _tracked_streamer_channel_ids(guild.id)
+    creator_category_prefixes = {
+        C.normalize_discord_name(prefix) + " —"
+        for prefix in C.LEGACY_STREAM_CATEGORY_PREFIXES
+    }
+    removed = 0
+    for channel in list(guild.text_channels):
+        if C.normalize_discord_name(channel.name) not in legacy_aliases:
+            continue
+        category = getattr(channel, "category", None)
+        category_name = C.normalize_discord_name(getattr(category, "name", ""))
+        topic = str(getattr(channel, "topic", "") or "")
+        is_creator_channel = (
+            channel.id in protected_ids
+            or "creator_id=" in topic
+            or any(category_name.startswith(prefix)
+                   for prefix in creator_category_prefixes)
+        )
+        if is_creator_channel:
+            log.info(
+                "أُبقيت القناة %s (%s) لأنها مرتبطة بصانع محتوى؛ لا تُحذف بالاسم",
+                channel.name, channel.id,
+            )
+            continue
+        try:
+            await channel.delete(
+                reason="إزالة قنوات المنصات العامة المتقاعدة؛ التنبيهات أصبحت بقنوات كل صانع",
+            )
+        except Exception as ex:
+            errors.append(f"تعذّر حذف القناة العامة القديمة {channel.name}: {ex}")
+            continue
+
+        removed += 1
+        F._STICKY_MSG_IDS.pop(channel.id, None)
+        F._STICKY_COUNTERS.pop(channel.id, None)
+        task = F._STICKY_TASKS.pop(channel.id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
+        _db.execute(
+            "UPDATE streamer_channels SET active=0 WHERE channel_id=?",
+            (channel.id,),
+        )
+        _db.execute(
+            "UPDATE streamers SET "
+            "ch_live=CASE WHEN ch_live=? THEN NULL ELSE ch_live END, "
+            "ch_yt=CASE WHEN ch_yt=? THEN NULL ELSE ch_yt END, "
+            "ch_fans=CASE WHEN ch_fans=? THEN NULL ELSE ch_fans END "
+            "WHERE ch_live=? OR ch_yt=? OR ch_fans=?",
+            (channel.id, channel.id, channel.id, channel.id, channel.id, channel.id),
+        )
+    F._db.commit()
+    _db.commit()
+    return removed
+
+
+async def _archive_streamer_channel(
+    guild: discord.Guild,
+    channel: discord.TextChannel,
+    user_id: int,
+    platform: str,
+    kind: str,
+    errors: list[str],
+) -> bool:
+    """يخفي قناة صانع/منصة مفصولة في الأرشيف مع الحفاظ على سجلها كاملًا."""
+    archive_category = find_category(guild, C.CAT_OPS)
+    if archive_category is None:
+        errors.append(f"{channel.name}: قسم الأرشيف/العمليات غير موجود؛ تُركت القناة كما هي")
+        return False
+    target_name = (
+        f"🗄️・creator-{user_id % 10000:04d}-{platform}-{kind}-{channel.id % 10000:04d}"
+    )[:100]
+    marker = f"archived_creator_id={user_id};platform={platform};kind={kind}"
+    edits = {}
+    if channel.name != target_name:
+        edits["name"] = target_name
+    if channel.category_id != archive_category.id:
+        edits["category"] = archive_category
+    if channel.topic != marker:
+        edits["topic"] = marker
+    expected = _archived_stream_channel_ows(guild)
+    if dict(getattr(channel, "overwrites", {}) or {}) != expected:
+        edits["overwrites"] = expected
+    if edits:
+        try:
+            channel = await channel.edit(
+                **edits,
+                reason="أرشفة قناة صانع/منصة دون حذف الرسائل أو سجل الأعضاء",
+            ) or channel
+        except Exception as ex:
+            errors.append(f"أرشفة {channel.name}: {ex}")
+            return False
+    if (channel.category_id != archive_category.id or channel.name != target_name
+            or dict(getattr(channel, "overwrites", {}) or {}) != expected):
+        errors.append(f"أرشفة {target_name}: التحقق بعد التعديل لم ينجح")
+        return False
+    F._STICKY_MSG_IDS.pop(channel.id, None)
+    F._STICKY_COUNTERS.pop(channel.id, None)
+    sticky_task = F._STICKY_TASKS.pop(channel.id, None)
+    if sticky_task is not None and not sticky_task.done():
+        sticky_task.cancel()
+    F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
+    F._db.commit()
+    return True
 
 
 async def _purge_stale_bot_panels(
@@ -3977,6 +4968,7 @@ async def _purge_stale_bot_panels(
     match_filenames: tuple[str, ...] | list[str] | None = None,
     match_component_ids: tuple[str, ...] | list[str] | None = None,
     limit: int = 100,
+    errors: list[str] | None = None,
 ) -> int:
     """يحذف النسخ القديمة التابعة للبوت فقط، حتى لو تغيّر عنوان اللوحة أو نصها."""
     own_id = getattr(getattr(bot, "user", None), "id", None)
@@ -4028,7 +5020,10 @@ async def _purge_stale_bot_panels(
                 actual_title = _normalise_title(getattr(embed, "title", ""))
                 if any(
                     actual_title == wanted
-                    or (len(wanted) >= 16 and (wanted in actual_title or actual_title in wanted))
+                    or (
+                        len(actual_title) >= 16 and len(wanted) >= 16
+                        and (wanted in actual_title or actual_title in wanted)
+                    )
                     for wanted in titles_norm
                 ):
                     title_match = True
@@ -4041,14 +5036,20 @@ async def _purge_stale_bot_panels(
             removed += 1
         except (discord.Forbidden, discord.HTTPException) as ex:
             log.debug("تعذر حذف لوحة مكررة %s في %s: %s", message_id or "?", channel.id, ex)
+            if errors is not None:
+                errors.append(f"تعذر حذف رسالة البوت المكررة {message_id or '?'} في {channel.id}: {ex}")
 
     try:
         async for message in channel.history(limit=max(1, min(int(limit), 100))):
             await _inspect(message)
     except (discord.Forbidden, discord.HTTPException) as ex:
         log.warning("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
+        if errors is not None:
+            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {ex}")
     except Exception as ex:
         log.debug("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
+        if errors is not None:
+            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {ex}")
 
     # قد تبقى نسخة قديمة مثبتة خارج آخر 100 رسالة؛ افحص المثبّتات أيضًا.
     pins = getattr(channel, "pins", None)
@@ -4058,8 +5059,12 @@ async def _purge_stale_bot_panels(
                 await _inspect(message)
         except (discord.Forbidden, discord.HTTPException) as ex:
             log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
+            if errors is not None:
+                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {ex}")
         except Exception as ex:
             log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
+            if errors is not None:
+                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {ex}")
     return removed
 
 
@@ -4211,8 +5216,9 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
     if actual_sig != expected_sig:
         return False
     if image_name:
-        want_fn = f"{image_name}.gif"
-        if not any(a.filename == want_fn for a in msg.attachments):
+        image_ref = str(image_name)
+        want_fn = image_ref if os.path.splitext(image_ref)[1] else f"{image_ref}.gif"
+        if not any(getattr(a, "filename", "") == want_fn for a in msg.attachments):
             return False
     return True
 
@@ -4220,13 +5226,14 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
 async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
                        *, skip_if_unchanged: bool = True) -> int:
     """
-    يحدّث اللوحة في مكانها، ثم ينظّف نسخ البوت المكررة حتى في المسار غير المتغيّر.
-    لا تُحذف النسخة المعتمدة قبل نجاح نشر بديلها، ولا تُلمس رسائل الأعضاء.
-    يرجع عدد الرسائل المكررة التي حُذفت، ويضبط sender._last_changed (True/False).
+    يحتفظ باللوحة المطابقة، ويستبدل المتغيّرة بنشر البديل وحفظه قبل حذف القديمة.
+    أخطاء الجلب لا تؤدي إلى نشر نسخة عمياء، ورسائل الأعضاء لا تُعدّل أو تُحذف.
     """
     sender._last_changed = False
+    sender._cleanup_errors = []
+    sender._upsert_errors = []
     if channel is None:
-        return 0
+        raise RuntimeError("القناة غير موجودة؛ تعذّر تحديث اللوحة")
     meta = getattr(sender, "_meta", {}) or {}
     m_titles = list(meta.get("titles") or ()) + list(extra_titles or ())
     m_files = list(meta.get("files") or ()) + list(extra_files or ())
@@ -4235,14 +5242,23 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
     img_sha = meta.get("img_sha", "")
 
     async def _clean_duplicates(keep_ids: set[int]) -> int:
-        return await _purge_stale_bot_panels(
+        cleanup_errors = []
+        removed = await _purge_stale_bot_panels(
             channel,
             keep_ids=keep_ids,
             match_titles=m_titles,
             match_filenames=m_files,
             match_component_ids=component_ids,
             limit=100,
+            errors=cleanup_errors,
         )
+        sender._cleanup_errors.extend(cleanup_errors)
+        if sender._cleanup_errors:
+            raise RuntimeError(
+                "تعذّر تأكيد تنظيف كل نسخ البوت القديمة: "
+                + " | ".join(sender._cleanup_errors[:4])
+            )
+        return removed
 
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
@@ -4250,75 +5266,123 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
     tracked_msg = None
     if entry and isinstance(entry, dict) and entry.get("msg"):
         try:
-            tracked_msg = await channel.fetch_message(entry["msg"])
-            # حتى عندما تكون البصمة مطابقة، نفحص ونحذف أي نسخ بوت قديمة؛ لا نعدّل اللوحة الأساسية.
-            if skip_if_unchanged and fp and entry.get("hash") == fp:
-                return await _clean_duplicates({tracked_msg.id})
+            candidate = await channel.fetch_message(entry["msg"])
+        except discord.NotFound:
+            candidate = None
+        except Exception as ex:
+            raise RuntimeError(
+                f"تعذّر جلب اللوحة المسجّلة {key}؛ لم يُنشر بديل لتجنّب التكرار: {ex}"
+            ) from ex
 
-            # ترقية اللوحات الأقدم بصمت إذا كان محتواها يطابق النسخة المطلوبة أصلًا.
-            if skip_if_unchanged and fp and not entry.get("hash"):
-                if _message_matches_panel(
-                        tracked_msg, meta.get("content"), meta.get("embed"),
-                        meta.get("image_name"), meta.get("view")):
-                    panels[key] = {
-                        "ch": channel.id, "msg": tracked_msg.id,
-                        "hash": fp, "img_sha": img_sha,
-                    }
-                    save_cfg(guild.id, cfg)
-                    return await _clean_duplicates({tracked_msg.id})
+        if candidate is not None:
+            own_id = getattr(getattr(bot, "user", None), "id", None)
+            candidate_author_id = getattr(getattr(candidate, "author", None), "id", None)
+            if own_id is None:
+                raise RuntimeError(f"تعذّر التحقق من مالك اللوحة المسجّلة {key}")
+            if candidate_author_id == own_id:
+                tracked_msg = candidate
+            else:
+                # قد يكون معرّف الإعداد تالفًا؛ اترك رسالة العضو كما هي وأنشئ لوحة بوت مستقلة.
+                log.warning("معرّف اللوحة %s يشير إلى رسالة ليست للبوت؛ تُركت دون تعديل", key)
 
-            # تغيّر المحتوى: نحدّث الرسالة المعتمدة أولًا، ونترك نسخة احتياطية حتى ينجح التحديث.
-            sender._prev_img_sha = entry.get("img_sha", "")
-            replacement = await sender(tracked_msg)
-            if replacement is not None:
-                sender._last_changed = True
+    if tracked_msg is not None:
+        # التقط هوية النسخة القديمة قبل استبدالها كي تُنظّف نسخها المكررة بعد نجاح البديل.
+        m_titles.extend(
+            getattr(embed, "title", "") for embed in getattr(tracked_msg, "embeds", ())
+            if getattr(embed, "title", "")
+        )
+        m_files.extend(
+            getattr(attachment, "filename", "")
+            for attachment in getattr(tracked_msg, "attachments", ())
+            if getattr(attachment, "filename", "")
+        )
+        component_ids.extend(
+            getattr(component, "custom_id", "")
+            for row in (getattr(tracked_msg, "components", ()) or ())
+            for component in (getattr(row, "children", ()) or ())
+            if getattr(component, "custom_id", None)
+        )
+        m_titles = list(dict.fromkeys(m_titles))
+        m_files = list(dict.fromkeys(m_files))
+        component_ids = list(dict.fromkeys(component_ids))
+        # حتى عندما تكون البصمة مطابقة، نفحص ونحذف النسخ التابعة للبوت فقط.
+        expected_image = meta.get("image_name") if img_sha else None
+        image_is_present = (
+            not expected_image
+            or any(
+                getattr(attachment, "filename", "") == f"{expected_image}.gif"
+                for attachment in getattr(tracked_msg, "attachments", ())
+            )
+        )
+        content_matches = _message_matches_panel(
+            tracked_msg, meta.get("content"), meta.get("embed"),
+            expected_image, meta.get("view"),
+        )
+        image_is_current = image_is_present and (
+            not expected_image or entry.get("img_sha", "") == img_sha
+        )
+        if skip_if_unchanged and fp and image_is_current and content_matches:
+            # نقارن الرسالة الفعلية؛ بصمة الإعداد وحدها لا تكفي إذا عُدّلت الرسالة يدويًا.
+            if entry.get("hash") != fp or entry.get("img_sha", "") != img_sha:
                 panels[key] = {
-                    "ch": channel.id, "msg": replacement.id,
+                    "ch": channel.id, "msg": tracked_msg.id,
                     "hash": fp, "img_sha": img_sha,
                 }
                 save_cfg(guild.id, cfg)
-                cleaned = 0
-                if replacement.id != tracked_msg.id:
-                    try:
-                        own_id = getattr(getattr(bot, "user", None), "id", None)
-                        author_id = getattr(getattr(tracked_msg, "author", None), "id", None)
-                        if own_id is not None and author_id == own_id:
-                            await tracked_msg.delete()
-                            cleaned += 1
-                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                        pass
-                cleaned += await _clean_duplicates({replacement.id})
-                return cleaned
-        except Exception as ex:
-            log.debug("تعذّر تحديث اللوحة المسجّلة %s في %s: %s", key, channel.id, ex)
+            return await _clean_duplicates({tracked_msg.id})
 
-    # اللوحة مفقودة/تعذّر تعديلها؛ انشر البديل أولًا كي لا يبقى الروم بلا لوحة.
+        # المحتوى تغيّر: انشر النسخة الجديدة أولًا؛ لا تحذف المعتمدة حتى ينجح الإرسال والحفظ.
+        replacement = await sender(None)
+        if replacement is None:
+            detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
+            raise RuntimeError(f"فشل تحديث أو استبدال اللوحة {key}: {detail}")
+        if getattr(tracked_msg, "pinned", False):
+            try:
+                await replacement.pin(reason="إبقاء تثبيت اللوحة بعد استبدالها")
+            except Exception as ex:
+                try:
+                    await replacement.delete(reason="إلغاء بديل لوحة تعذّر تثبيته")
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    f"نُشرت اللوحة {key} لكن تعذّر تثبيتها؛ أُبقيت النسخة القديمة: {ex}"
+                ) from ex
+
+        sender._last_changed = True
+        panels[key] = {
+            "ch": channel.id, "msg": replacement.id,
+            "hash": fp, "img_sha": img_sha,
+        }
+        save_cfg(guild.id, cfg)
+        cleaned = 0
+        if replacement.id != tracked_msg.id:
+            try:
+                await tracked_msg.delete(reason="استبدال لوحة بوت قديمة بعد نجاح نشر البديل")
+                cleaned += 1
+            except discord.NotFound:
+                pass
+            except Exception as ex:
+                sender._cleanup_errors.append(f"تعذّر حذف اللوحة القديمة {tracked_msg.id}: {ex}")
+        cleaned += await _clean_duplicates({replacement.id})
+        return cleaned
+
+    # لوحة غير موجودة، أو أن الإعداد كان يشير إلى رسالة عضو؛ أنشئ/اعتمد لوحة البوت فقط.
     replacement = await sender(None)
     if replacement is None:
-        return 0
+        detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
+        raise RuntimeError(f"فشل نشر اللوحة {key}: {detail}")
     sender._last_changed = True
     panels[key] = {
         "ch": channel.id, "msg": replacement.id,
         "hash": fp, "img_sha": img_sha,
     }
     save_cfg(guild.id, cfg)
-
-    cleaned = 0
-    if tracked_msg is not None and replacement.id != tracked_msg.id:
-        try:
-            own_id = getattr(getattr(bot, "user", None), "id", None)
-            author_id = getattr(getattr(tracked_msg, "author", None), "id", None)
-            if own_id is not None and author_id == own_id:
-                await tracked_msg.delete()
-                cleaned += 1
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            pass
-    cleaned += await _clean_duplicates({replacement.id})
+    cleaned = await _clean_duplicates({replacement.id})
     return cleaned
 
 
-async def _panel_sender(channel, embed, view, content=None, image_name=None, force_repost_gif: bool = False):
-    """يرجع sender للوحة — مع تصحيح اتجاه RTL/LTR تلقائيًا وبصمة محتوى SHA-1 وصورة GIF مرفقة بدون إعادة رفع غير ضرورية."""
+async def _panel_sender(channel, embed, view, content=None, image_name=None):
+    """يبني لوحة بديلة جديدة؛ upsert يحفظها أولًا ثم يحذف نسخة البوت القديمة عند تغيّر المحتوى."""
     if embed is not None:
         C.bidi_fix_embed(embed)
     if content:
@@ -4332,29 +5396,12 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
     def _make_file():
         return discord.File(img_path, filename=f"{image_name}.gif") if img_path else None
 
-    async def sender(existing):
-        if existing is not None:
-            try:
-                if img_path is not None and (not existing.attachments or force_repost_gif):
-                    # لوحة قديمة بدون صورة أو طلب تحديث GIF جديد → نحذفها وننشر النسخة المحدّثة بنظافة
-                    try:
-                        await existing.delete(reason="تحديث اللوحة/الـ GIF وحذف النسخة القديمة")
-                        existing = None
-                    except Exception:
-                        pass
-                else:
-                    prev_sha = getattr(sender, "_prev_img_sha", "")
-                    need_reupload = bool(img_path is not None and existing.attachments and (not prev_sha or prev_sha != img_sha))
-                    kw = {"attachments": [_make_file()]} if need_reupload else {}
-                    await existing.edit(content=content, embed=embed,
-                                        view=view, **kw)
-                    return existing
-            except Exception:
-                return None
+    async def sender(_existing=None):
         try:
             return await channel.send(content=content, embed=embed,
                                       view=view, file=_make_file())
-        except Exception:
+        except Exception as ex:
+            sender._upsert_errors.append(f"تعذّر إرسال الرسالة البديلة: {ex}")
             return None
 
     titles = []
@@ -4373,7 +5420,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, for
         "component_ids": _panel_view_custom_ids(view),
     }
     sender._last_changed = False
-    sender._prev_img_sha = ""
+    sender._upsert_errors = []
     return sender
 
 
@@ -4395,20 +5442,34 @@ async def _clean_pin_system_msgs(channel, limit: int = 30) -> int:
     return removed
 
 
-async def _pin_panel(channel, key: str):
-    """تثبيت اللوحة الأساسية فوق ثم حذف رسالة النظام «pinned a message to this channel» فورًا."""
+async def _pin_panel(channel, key: str, errors: list[str] | None = None) -> bool:
+    """يثبّت لوحة البوت فقط، ويبلّغ عن الفشل بدل إخفائه عند طلب ذلك."""
     if channel is None:
-        return
+        if errors is not None:
+            errors.append(f"تعذّر تثبيت اللوحة {key}: القناة غير موجودة")
+        return False
     try:
-        p = get_cfg(channel.guild.id).get("panels", {}).get(key)
-        if p:
-            m = await channel.fetch_message(p["msg"])
-            if not m.pinned:
-                await m.pin(reason="تثبيت اللوحة الأساسية")
-                await asyncio.sleep(0.4)
-            await _clean_pin_system_msgs(channel, limit=12)
-    except Exception:
-        pass
+        panel = get_cfg(channel.guild.id).get("panels", {}).get(key)
+        if not panel:
+            if errors is not None:
+                errors.append(f"تعذّر تثبيت اللوحة {key}: لا يوجد معرّف محفوظ")
+            return False
+        message = await channel.fetch_message(panel["msg"])
+        own_id = getattr(getattr(bot, "user", None), "id", None)
+        if own_id is None or getattr(getattr(message, "author", None), "id", None) != own_id:
+            if errors is not None:
+                errors.append(f"تعذّر تثبيت اللوحة {key}: الرسالة المسجّلة ليست للبوت")
+            return False
+        if not message.pinned:
+            await message.pin(reason="تثبيت اللوحة الأساسية")
+            await asyncio.sleep(0.4)
+        await _clean_pin_system_msgs(channel, limit=12)
+        return True
+    except Exception as ex:
+        log.warning("تعذّر تثبيت اللوحة %s في %s: %s", key, getattr(channel, "id", "?"), ex)
+        if errors is not None:
+            errors.append(f"تعذّر تثبيت اللوحة {key}: {ex}")
+        return False
 
 
 async def harden_guild(guild: discord.Guild, errors: list):
@@ -4426,20 +5487,21 @@ async def harden_guild(guild: discord.Guild, errors: list):
     except Exception as e:
         errors.append(f"🔒 @everyone: {e}")
     # 2) رتب الإدارة + رتب الأعضاء
-    staff_names = set(C.STAFF_LEVELS)
     staff_def_map = {nm: pkeys for nm, _, _, pkeys in C.STAFF_ROLE_DEFS}
-    staff_def_norm = {C.normalize_discord_name(nm): pkeys for nm, _, _, pkeys in C.STAFF_ROLE_DEFS}
+    trusted_staff_names = {
+        role.id: name for name, _level, role in _trusted_staff_roles(guild)
+    }
     level_perms_norm = {C.normalize_discord_name(k): v for k, v in C.LEVEL_ROLE_PERMS.items()}
     me_top = guild.me.top_role if guild.me else None
     for r in list(guild.roles):
         if r.is_default() or r.managed:
             continue
         norm_r = C.normalize_discord_name(r.name)
-        is_staff_role = (r.name in staff_names or norm_r in _STAFF_LEVELS_NORM)
-        if is_staff_role:
-            # 🔒 تحصين رتب الإدارة تحت المؤسس ضد الغدر والخيانة + منع منشنها عشوائيًا
-            pkeys = staff_def_map.get(r.name) or staff_def_norm.get(norm_r)
-            is_founder = (r.name == C.FOUNDER_ROLE or norm_r == C.normalize_discord_name(C.FOUNDER_ROLE))
+        trusted_staff_name = trusted_staff_names.get(r.id)
+        if trusted_staff_name:
+            # الأسماء المقلّدة لا تُعامل كرتب إدارة ولا تُعفى من تحصين الصلاحيات.
+            pkeys = staff_def_map.get(trusted_staff_name)
+            is_founder = trusted_staff_name == C.FOUNDER_ROLE
             if me_top and r < me_top:
                 edits = {}
                 if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
@@ -4516,22 +5578,38 @@ async def run_setup(guild: discord.Guild, progress=None):
                 except Exception:
                     pass
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        if new_cat_nm == C.CAT_STREAMS:
+            continue  # لا ننشئ تصنيفًا عامًا؛ الأقسام الجديدة تُنشأ لكل صانع.
         if find_category(guild, new_cat_nm) is None:
             old_c = find_category(guild, old_cat_nm)
             if old_c is not None:
                 try:
                     await old_c.edit(name=new_cat_nm, reason="/setup — ترقية اسم القسم")
-                except Exception:
-                    pass
+                except Exception as ex:
+                    errors.append(f"قسم قديم {old_cat_nm}: {ex}")
+
+    # توحيد أسماء القنوات القديمة؛ أسماء المنصات الثابتة المتقاعدة تُحذف لاحقًا ولا تُعاد وجهةً للنشر.
+    for old_ch_name, canonical_name in C.LEGACY_CHANNEL_RENAMES.items():
+        if canonical_name in C.LEGACY_STREAM_PLATFORM_CHANNELS:
+            continue
+        if find_text_channel(guild, canonical_name) is not None:
+            continue
+        old_ch = find_text_channel(guild, old_ch_name)
+        if old_ch is not None:
+            try:
+                await old_ch.edit(name=canonical_name, reason="/setup — ترقية اسم روم قديم")
+            except Exception as ex:
+                errors.append(f"روم قديم {old_ch_name}: {ex}")
 
     # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
     for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
         perms = discord.Permissions(**{k: True for k in keys})
-        before = get_role(guild, name)
-        r = await _ensure_role(guild, name, color, hoist, perms, errors,
-                               mentionable=False)
-        if before is None and r:
+        trusted_before = _trusted_staff_role(guild, name)
+        r = await _ensure_staff_role(guild, name, color, hoist, perms, errors)
+        if trusted_before is None and r:
             created += 1
+    for auth_error in await _reconcile_untrusted_staff_access(guild):
+        errors.append(f"صلاحيات رتب الإدارة: {auth_error}")
     for name, color, hoist in C.SPECIAL_ROLE_DEFS:
         before = get_role(guild, name)
         r = await _ensure_role(guild, name, color, hoist, None, errors,
@@ -4550,7 +5628,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 2) ترتيب الهرم + التقوية الأمنية + توزيع رتبة المؤسس والبوتات تلقائيًا ──
     await edit_role_positions(guild, errors)
     await harden_guild(guild, errors)
-    founder_r = get_role(guild, C.FOUNDER_ROLE)
+    founder_r = _trusted_staff_role(guild, C.FOUNDER_ROLE)
     if founder_r and founder_r < me.top_role:
         owner_targets = set(C.OWNER_IDS)
         if guild.owner_id:
@@ -4577,32 +5655,15 @@ async def run_setup(guild: discord.Guild, progress=None):
                 except Exception:
                     pass
 
-    # ── 3) التصنيفات الثمانية بترتيب السيرفر الجديد ──
-    # البوابة ← الأخبار والإنجازات ← البثوث المباشرة (في القمة!) ← الساحة العامة
-    # ← ساحة الألعاب ← الصوت والروومات ← السوق والدعم ← غرفة العمليات
+    # ── 3) الأقسام الثابتة؛ أقسام الصنّاع تُنشأ منفصلة عند المزامنة ──
+    # البوابة ← الأخبار ← أقسام الصنّاع ← الساحة العامة ← الألعاب والصوت ← السوق والدعم ← العمليات
+    cats = {}
+    cat_defs = _setup_category_overwrites(guild)
     sows = staff_ows(guild)
     psows = panel_staff_ows(guild)
-    cats = {}
-    cat_defs = {
-        # 🔒 البوابة مقفولة افتراضيًا عن الغرباء (@everyone: view_channel=False) —
-        # الغريب قبل التفعيل يرى قناتي القوانين والتفعيل فقط لا غير عبر overwrites صريحة!
-        C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
-        C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
-        C.CAT_STREAMS: stream_channel_ows(guild),
-        C.CAT_GENERAL: {**verified_ows(guild), **sows},
-        C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
-        C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
-    }
     for name, ows in cat_defs.items():
         cats[name] = await ensure_category(guild, name, ows, errors)
 
-    # ترتيب التصنيفات من فوق لتحت في طلب مجمّع واحد بدون Rate Limit
-    try:
-        ordered = [cats[n] for n in C.MAIN_CATEGORIES if cats.get(n)]
-        await _bulk_order_positions(guild, [ordered], reason="/setup — ترتيب الأقسام")
-    except Exception:
-        pass
 
     # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
     # 🔒 الغريب قبل التفعيل يرى القوانين + التفعيل فقط! الترحيب والرتب والمصيدة مخفية عنه تمامًا حتى يتفعّل.
@@ -4638,7 +5699,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         except Exception as e:
             errors.append(f"تحذير المصيدة: {e}")
         # التحذير مثبت فوق — مطابق للنص في topic الروم
-        await _pin_panel(trap, "trap_warn")
+        await _pin_panel(trap, "trap_warn", errors=errors)
 
     # ترتيب البوابة بدقة: القوانين ← التفعيل ← الترحيب ← الرتب ← المصيدة (آخر روم)
     await _order_channels([rules_ch, verify_ch, welcome_ch, roles_ch, trap])
@@ -4651,14 +5712,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                               overwrites={**verified_ows(guild, send=False), **psows})
     await _order_channels([n_ann, n_lvl])
 
-    # ── 5.5) البثوث المباشرة (يوتيوب / تويتش / كيك / تيك-توك / فيسبوك — مقفولة عن الأعضاء العاديين) ──
-    streams_cat = cats[C.CAT_STREAMS]
-    stream_chs = []
-    for stream_ch_name in C.STREAM_PLATFORM_CHANNELS:
-        sc = await ensure_text(guild, streams_cat, stream_ch_name, errors,
-                               overwrites=stream_channel_ows(guild))
-        stream_chs.append(sc)
-    await _order_channels(stream_chs)
+    # ── 5.5) قنوات المنصات تُنشأ ديناميكيًا لكل حساب مرتبط عبر مزامنة الصنّاع أسفل /setup. ──
 
     # ── 6) الساحة العامة (الشات العام ← روم الأوامر ← بوابة الدعوات ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
     gen = cats[C.CAT_GENERAL]
@@ -4727,6 +5781,9 @@ async def run_setup(guild: discord.Guild, progress=None):
     op_plog = await ensure_text(guild, ops, C.CH_PUNISH_LOG, errors, overwrites=log_ows)
     op_slog = await ensure_text(guild, ops, C.CH_SERVER_LOG, errors, overwrites=log_ows)
     op_voice = await ensure_voice(guild, ops, C.CH_ADMIN_VOICE, errors, overwrites=ops_all_ows)
+    deleted_stream_channels = await _delete_legacy_stream_platform_channels(
+        guild, errors,
+    )
     await _order_channels([op_chat, admin_rooms_ch, op_plog, op_slog, op_voice])
     if admin_rooms_ch is not None:
         try:
@@ -4740,12 +5797,9 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 10.5) AutoMod أصلي — طبقة تحمي السيرفر حتى لو البوت وقع مؤقتًا ──
     try:
         existing_rules = {r.name for r in await guild.fetch_automod_rules()}
-        staff_ids = [r.id for r in guild.roles
-                     if r.name in C.STAFF_LEVELS
-                     or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM]
+        staff_ids = [role.id for _name, _level, role in _trusted_staff_roles(guild)]
         upper_staff_ids = [
-            r.id for r in guild.roles
-            if C.STAFF_LEVELS.get(r.name, _STAFF_LEVELS_NORM.get(C.normalize_discord_name(r.name), 0)) >= 4
+            role.id for _name, level, role in _trusted_staff_roles(guild, min_level=4)
         ]
         if "🛡️・منشن فيضاني | Mention flood" not in existing_rules:
             await guild.create_automod_rule(
@@ -4800,6 +5854,10 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 11) ساحة الألعاب: روومات عند الطلب + قنوات ثابتة (شات + أخبار الألعاب + لقطات) بدون بحث عن فريق ──
     game_play_ch = None
     if C.GAME_SECTIONS_SEPARATE:
+        try:
+            await _ensure_free_games_channel(guild)
+        except Exception as ex:
+            errors.append(f"قناة الألعاب المجانية: {ex}")
         for e, gn in C.GAMES:
             nm = f"{e} {gn}"
             gcat = await ensure_category(guild, nm, {**verified_ows(guild), **sows}, errors)
@@ -4818,8 +5876,13 @@ async def run_setup(guild: discord.Guild, progress=None):
         g_news = await ensure_text(
             guild, gcat, C.GAM_NEWS, errors,
             overwrites={**verified_ows(guild, send=False), **psows})
+        try:
+            g_free_games = await _ensure_free_games_channel(guild)
+        except Exception as ex:
+            errors.append(f"قناة الألعاب المجانية: {ex}")
+            g_free_games = None
         g_clips = await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
-        await _order_channels([game_play_ch, g_chat, g_news, g_clips, g_join, v_main, afk_v, stats_v])
+        await _order_channels([game_play_ch, g_chat, g_news, g_free_games, g_clips, g_join, v_main, afk_v, stats_v])
     if game_play_ch is not None:
         try:
             await upsert_panel(
@@ -4839,52 +5902,11 @@ async def run_setup(guild: discord.Guild, progress=None):
                            await _panel_sender(rules_ch, C.rules_embed(),
                                                None, image_name="rules"))
         # القوانين مثبتة فوق — أول حاجة العضو الجديد يشوفها
-        await _pin_panel(rules_ch, "rules")
-        # لوحة الرتب: 3 رسايل منفصلة — كل رسالة بقائمتها الخاصة
-        # (الجنسيات ← ألعاب ← ستريمرز + أزرار التنبيهات)
-        cfg = get_cfg(guild.id)
-        panels_ids = cfg.setdefault("panels", {})
-        roles_msgs = panels_ids.get("roles_multi")
-        ems = roles_panel_embeds()
-        views = [NationPanelView(guild), GamesPanelView(guild),
-                 StreamerPanelView(guild)]
-        roles_file = None
-        roles_path = asset_path("roles")
-        if roles_path:
-            ems[0].set_image(url="attachment://roles.gif")
-            roles_file = discord.File(roles_path, filename="roles.gif")
-        if roles_msgs:
-            try:
-                got = []
-                for i, (emb, vw) in enumerate(zip(ems, views, strict=False)):
-                    if i < len(roles_msgs):
-                        mm = await roles_ch.fetch_message(roles_msgs[i])
-                        await mm.edit(
-                            embed=emb, view=vw,
-                            attachments=[roles_file] if (i == 0 and roles_file) else [])
-                        got.append(mm.id)
-                    else:
-                        mm = await roles_ch.send(
-                            embed=emb, view=vw,
-                            file=roles_file if (i == 0 and roles_file) else None)
-                        got.append(mm.id)
-                    if i == 0 and roles_file:
-                        roles_file = None
-                panels_ids["roles_multi"] = got
-                save_cfg(guild.id, cfg)
-            except Exception:
-                roles_msgs = None
-        if not roles_msgs:
-            got = []
-            for i, (emb, vw) in enumerate(zip(ems, views, strict=False)):
-                m = await roles_ch.send(
-                    embed=emb, view=vw,
-                    file=roles_file if (i == 0 and roles_file) else None)
-                got.append(m.id)
-                if i == 0 and roles_file:
-                    roles_file = None  # المرفق مرة واحدة بس
-            panels_ids["roles_multi"] = got
-            save_cfg(guild.id, cfg)
+        await _pin_panel(rules_ch, "rules", errors=errors)
+        # مزامنة آمنة: استبدال المتغيّر بعد نشر بديله، والإبقاء على القديم إذا فشل النشر.
+        _, _, roles_errors = await _sync_roles_panels(guild)
+        if roles_errors:
+            errors.extend(f"لوحات الرتب: {item}" for item in roles_errors)
         await upsert_panel(guild, tickets_ch, "tickets",
                            await _panel_sender(tickets_ch, ticket_panel_embed(),
                                                TicketPanelView(),
@@ -4901,15 +5923,15 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as e:
         errors.append(f"الألواح: {e}")
 
-    # ── 13) كارت الترحيب — upsert: يتحدّث في مكانه بدل ما يتكرر مع كل /setup ──
+    # ── 13) بطاقة الترحيب — يحتفظ بالمطابقة ويستبدل النسخة المتغيرة دون تكرار ──
     try:
         if welcome_ch:
             w_embed = _welcome_static_panel_embed()
             await upsert_panel(guild, welcome_ch, "welcome_card",
                                await _panel_sender(welcome_ch, w_embed, None,
                                                    image_name="welcome"))
-    except Exception:
-        pass
+    except Exception as ex:
+        errors.append(f"بطاقة الترحيب: {ex}")
     # ── 13.5) اللوحات المثبّتة المخصّصة: روم الأوامر للأعضاء + الترقيات + غرفة العمليات للإدارة ──
     for g_ch_name, g_key, g_emb_fn, g_vw_fn in (
         (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
@@ -4921,20 +5943,51 @@ async def run_setup(guild: discord.Guild, progress=None):
             try:
                 await upsert_panel(guild, g_ch, g_key,
                                    await _panel_sender(g_ch, g_emb_fn(), g_vw_fn()))
-                await _pin_panel(g_ch, g_key)
-            except Exception:
-                pass
+                await _pin_panel(g_ch, g_key, errors=errors)
+            except Exception as ex:
+                errors.append(f"دليل {g_key}: {ex}")
+
+    try:
+        _legacy_cleaned, legacy_errors = await _cleanup_legacy_bot_news_guides(guild)
+        if legacy_errors:
+            errors.extend(legacy_errors)
+    except Exception as ex:
+        errors.append(f"تنظيف أدلة الأخبار القديمة: {ex}")
+
     try:
         await F.deploy_all_sticky_guides(guild, force_replace=False)
-        await F.refresh_sticky_guides_diff(guild)
-    except Exception:
-        pass
+        _, _, sticky_errors = await F.refresh_sticky_guides_diff(guild)
+        if sticky_errors:
+            errors.extend(f"الأشرطة الإرشادية: {item}" for item in sticky_errors)
+    except Exception as ex:
+        errors.append(f"الأشرطة الإرشادية: {ex}")
+
+    streamers_synced, streamer_channel_count, streamer_errors = await _reconcile_streamer_hubs(guild)
+    if streamer_errors:
+        errors.extend(f"قنوات صنّاع المحتوى: {item}" for item in streamer_errors)
+
+    # ترتيب أقسام الصنّاع المستقلة في موضعها بين الأخبار والساحة العامة.
+    ordered_categories = []
+    for category_name in C.MAIN_CATEGORIES:
+        if category_name == C.CAT_STREAMS:
+            ordered_categories.extend(_streamer_categories_for_guild(guild))
+        elif cats.get(category_name) is not None:
+            ordered_categories.append(cats[category_name])
+    try:
+        await _bulk_order_positions(
+            guild, [ordered_categories], reason="/setup — ترتيب أقسام الصنّاع وبقية الأقسام",
+        )
+    except Exception as ex:
+        errors.append(f"ترتيب الأقسام: {ex}")
 
     total_channels = len(guild.channels)
     return created, errors, {
         "roles_created": created,
         "categories": len(guild.categories),
         "channels": total_channels,
+        "stream_channels_deleted": deleted_stream_channels,
+        "streamers_synced": streamers_synced,
+        "streamer_channels": streamer_channel_count,
         "trap": trap.mention if trap else "❌",
         "verify": verify_ch.mention if verify_ch else "❌",
         "roles_panel": roles_ch.mention if roles_ch else "❌",
@@ -4948,18 +6001,11 @@ async def run_fixperms(guild: discord.Guild):
     psows = panel_staff_ows(guild)
     ops_all_ows = {guild.default_role: ov(view_channel=False), **sows}
     ops_mod_ows = {guild.default_role: ov(view_channel=False), **staff_ows(guild, min_level=3)}
-    cat_defs = {
-        # 🔒 البوابة مقفولة افتراضيًا عن الغرباء — القوانين والتفعيل فقط مفتوحان لهم صراحةً!
-        C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
-        C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
-        C.CAT_GENERAL: {**verified_ows(guild), **sows},
-        C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_STREAMS: stream_channel_ows(guild),
-        C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
-        C.CAT_OPS: ops_all_ows,
-    }
+    cat_defs = _setup_category_overwrites(guild)
     # ترقية أسماء الأقسام القديمة في مكانها قبل تطبيق الصلاحيات (عربي+إنجليزي → إنجليزي فقط)
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        if new_cat_nm == C.CAT_STREAMS:
+            continue  # لا تُرقِّ التصنيف الأب القديم؛ لكل صانع تصنيف مستقل.
         old_cat = find_category(guild, old_cat_nm)
         if old_cat is not None and find_category(guild, new_cat_nm) is None:
             try:
@@ -5110,244 +6156,683 @@ async def run_fixperms(guild: discord.Guild):
                         fixed += 1
             except Exception as e:
                 errors.append(f"{ch.name}: {e}")
+    for user_id, category_id in _db.execute(
+        "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
+        (guild.id,),
+    ).fetchall():
+        category = guild.get_channel(category_id) if category_id else None
+        if not isinstance(category, discord.CategoryChannel):
+            errors.append(f"قسم الصانع {user_id} غير موجود؛ شغّل /update لإعادة إنشائه")
+            continue
+        member = guild.get_member(user_id)
+        wanted_name = _creator_category_name(member, user_id)
+        wanted_overwrites = stream_channel_ows(guild)
+        edits = {}
+        if category.name != wanted_name:
+            edits["name"] = wanted_name
+        if dict(getattr(category, "overwrites", {}) or {}) != wanted_overwrites:
+            edits["overwrites"] = wanted_overwrites
+        if edits:
+            try:
+                await category.edit(**edits, reason="/fixperms — مزامنة قسم صانع المحتوى")
+                fixed += 1
+            except Exception as ex:
+                errors.append(f"{category.name}: {ex}")
     # التقوية الأمنية نفسها بتاعة /setup (رتب + @everyone + إعدادات السيرفر)
     await harden_guild(guild, errors)
     return fixed, errors
 # ══════════════════════ منظومة الستريمرز (Multi-Streamer Hub) ══════════════════════
-async def create_streamer_hub(guild: discord.Guild, user_id: int) -> str:
-    """ينشئ رتبة متابعين + قسم مقفول بـ4 رومات (منهم Forum لو Community مفعّل)."""
+def _creator_category_name(member: discord.Member | None, user_id: int) -> str:
+    """اسم قسم مستقل لكل صانع، مع معرّفه لضمان عدم مشاركة قسم عند تكرار الأسماء."""
+    display = getattr(member, "display_name", None) or getattr(member, "name", None)
+    display = str(display or f"creator-{user_id}")
+    display = C._BIDI_CLEAN_RX.sub("", display)
+    display = re.sub(r"[\x00-\x1f\x7f]+", " ", display)
+    display = re.sub(r"\s+", " ", display).strip() or f"creator-{user_id}"
+    suffix = f" · {user_id}"
+    max_display = max(1, 100 - len(C.CAT_STREAMS) - len(" — ") - len(suffix))
+    return f"{C.CAT_STREAMS} — {display[:max_display]}{suffix}"
+
+
+def _is_streamer_category_name(name: str) -> bool:
+    normalized = C.normalize_discord_name(name)
+    prefixes = {
+        C.normalize_discord_name(prefix)
+        for prefix in C.LEGACY_STREAM_CATEGORY_PREFIXES
+    }
+    if any(normalized == prefix or normalized.startswith(prefix + " —")
+           for prefix in prefixes):
+        return True
+    legacy_names = {
+        C.normalize_discord_name(old_name)
+        for old_name, new_name in C.LEGACY_CATEGORY_RENAMES.items()
+        if new_name == C.CAT_STREAMS
+    }
+    return normalized in legacy_names
+
+
+def _streamer_categories_for_guild(guild: discord.Guild) -> list[discord.CategoryChannel]:
+    rows = _db.execute(
+        "SELECT user_id,category_id FROM streamers WHERE guild_id=? "
+        "ORDER BY user_id",
+        (guild.id,),
+    ).fetchall()
+    categories = []
+    seen = set()
+    for _user_id, category_id in rows:
+        category = guild.get_channel(category_id) if category_id else None
+        if isinstance(category, discord.CategoryChannel) and category.id not in seen:
+            categories.append(category)
+            seen.add(category.id)
+    return categories
+
+
+def _creator_platform_channel_name(platform: str, kind: str) -> str:
+    """اسم القناة يوضح المنصة/نوع المحتوى؛ اسم الصانع ظاهر في القسم الأب."""
+    emoji = "📼" if kind == "videos" else C.PLATFORM_META.get(platform, ("📡", platform))[0]
+    suffix = "youtube-videos" if kind == "videos" else f"{platform}-live"
+    return f"{emoji}・{suffix}"[:100]
+
+
+async def _sync_streamer_platform_channels(
+    guild: discord.Guild,
+    user_id: int,
+    member: discord.Member | None = None,
+) -> list[str]:
+    """ينشئ قسمًا باسم الصانع وقناة لكل حساب مرتبط، مع فصل فيديوهات YouTube."""
+    errors: list[str] = []
+    row = _db.execute(
+        "SELECT platforms,category_id,ch_live,ch_yt,ch_fans "
+        "FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id),
+    ).fetchone()
+    if not row:
+        return [f"لا يوجد سجل صانع محتوى للعضو {user_id}"]
+    platforms_json, previous_category_id, previous_live_id, previous_yt_id, previous_fans_id = row
+    try:
+        platforms = json.loads(platforms_json or "{}")
+    except Exception:
+        platforms = {}
+        errors.append(f"بيانات المنصات لصانع المحتوى {user_id} غير صالحة؛ لم تُحذف")
+    if not isinstance(platforms, dict):
+        platforms = {}
+        errors.append(f"بيانات المنصات لصانع المحتوى {user_id} ليست كائنًا صالحًا؛ لم تُحذف")
+    platforms = {
+        platform: str(handle)
+        for platform, handle in platforms.items()
+        if platform in C.PLATFORM_META and handle
+    }
+    member = member or guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except Exception as ex:
+            return errors + [f"تعذّر العثور على صاحب الحساب {user_id}: {ex}"]
+
+    target_category_name = _creator_category_name(member, user_id)
+    previous_category = (
+        guild.get_channel(previous_category_id) if previous_category_id else None
+    )
+    if not isinstance(previous_category, discord.CategoryChannel):
+        previous_category = None
+    category = (
+        previous_category
+        if previous_category is not None
+        and C.normalize_discord_name(previous_category.name)
+        == C.normalize_discord_name(target_category_name)
+        else find_category(guild, target_category_name)
+    )
+    expected_category_ows = stream_channel_ows(guild)
+    if category is None:
+        try:
+            category = await guild.create_category(
+                target_category_name,
+                overwrites=expected_category_ows,
+                reason=f"إنشاء قسم {target_category_name} لصانع محتوى معتمد",
+            )
+        except Exception as ex:
+            return errors + [f"تعذّر إنشاء قسم {target_category_name}: {ex}"]
+    else:
+        edits = {}
+        if category.name != target_category_name:
+            edits["name"] = target_category_name
+        if dict(getattr(category, "overwrites", {}) or {}) != expected_category_ows:
+            edits["overwrites"] = expected_category_ows
+        if edits:
+            try:
+                category = await category.edit(
+                    **edits, reason="مزامنة قسم صانع المحتوى",
+                ) or category
+            except Exception as ex:
+                errors.append(f"قسم {target_category_name}: تعذّر مزامنة الإعدادات: {ex}")
+    if (category.name != target_category_name
+            or dict(getattr(category, "overwrites", {}) or {}) != expected_category_ows):
+        return errors + [f"قسم {target_category_name} لم يجتز التحقق من الاسم أو الصلاحيات"]
+
+    desired: list[tuple[str, str]] = []
+    for platform in C.PLATFORM_META:
+        if platforms.get(platform):
+            desired.append((platform, "live"))
+            if platform == "youtube":
+                desired.append((platform, "videos"))
+    existing_rows = _db.execute(
+        "SELECT platform,kind,channel_id,active FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id),
+    ).fetchall()
+    if previous_category is None:
+        old_channel_ids = [previous_live_id, previous_yt_id, previous_fans_id]
+        old_channel_ids.extend(channel_id for _platform, _kind, channel_id, _active in existing_rows)
+        for old_channel_id in old_channel_ids:
+            old_channel = guild.get_channel(old_channel_id) if old_channel_id else None
+            old_category = getattr(old_channel, "category", None)
+            if (isinstance(old_category, discord.CategoryChannel)
+                    and old_category.id != category.id):
+                previous_category = old_category
+                break
+    mapped = {(platform, kind): (channel_id, bool(active))
+              for platform, kind, channel_id, active in existing_rows}
+    active_ids: list[int] = []
+    ensured_ids: dict[tuple[str, str], int] = {}
+    ordered_channels: list[discord.TextChannel] = []
+
+    for platform, kind in desired:
+        marker = f"creator_id={user_id};platform={platform};kind={kind}"
+        saved = mapped.get((platform, kind))
+        channel = guild.get_channel(saved[0]) if saved else None
+        if not isinstance(channel, discord.TextChannel):
+            channel = next((candidate for candidate in guild.text_channels
+                            if marker in (candidate.topic or "")), None)
+        target_name = _creator_platform_channel_name(platform, kind)
+        if channel is None:
+            channel = discord.utils.get(category.text_channels, name=target_name)
+        topic = f"Creator Channels • {marker}"
+        if channel is None:
+            try:
+                channel = await category.create_text_channel(
+                    target_name,
+                    topic=topic,
+                    slowmode_delay=0,
+                    overwrites={},
+                    reason=f"إنشاء قناة {platform}/{kind} لصانع المحتوى {user_id}",
+                )
+            except Exception as ex:
+                _db.execute(
+                    "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+                    "AND platform=? AND kind=?",
+                    (guild.id, user_id, platform, kind),
+                )
+                errors.append(f"{target_name}: تعذّر إنشاء القناة: {ex}")
+                continue
+        else:
+            edits = {}
+            if channel.name != target_name:
+                edits["name"] = target_name
+            if channel.category_id != category.id:
+                edits["category"] = category
+            if (channel.topic or "") != topic:
+                edits["topic"] = topic
+            if getattr(channel, "slowmode_delay", 0) != 0:
+                edits["slowmode_delay"] = 0
+            if dict(getattr(channel, "overwrites", {}) or {}):
+                edits["overwrites"] = {}
+            if edits:
+                try:
+                    channel = await channel.edit(
+                        **edits, reason="مزامنة قناة صانع/منصة دون لمس الرسائل",
+                    ) or channel
+                except Exception as ex:
+                    _db.execute(
+                        "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+                        "AND platform=? AND kind=?",
+                        (guild.id, user_id, platform, kind),
+                    )
+                    errors.append(f"{target_name}: تعذّر إصلاح القناة: {ex}")
+                    continue
+        if (channel.category_id != category.id or channel.name != target_name
+                or (channel.topic or "") != topic
+                or dict(getattr(channel, "overwrites", {}) or {})):
+            _db.execute(
+                "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+                "AND platform=? AND kind=?",
+                (guild.id, user_id, platform, kind),
+            )
+            errors.append(f"{target_name}: فشل التحقق من الاسم/القسم/الموضوع/الصلاحيات")
+            continue
+        try:
+            _db.execute(
+                "INSERT INTO streamer_channels(guild_id,user_id,platform,kind,channel_id,active) "
+                "VALUES(?,?,?,?,?,1) ON CONFLICT(guild_id,user_id,platform,kind) DO UPDATE SET "
+                "channel_id=excluded.channel_id,active=1",
+                (guild.id, user_id, platform, kind, channel.id),
+            )
+        except sqlite3.IntegrityError as ex:
+            errors.append(f"{target_name}: القناة مسجلة بالفعل لصانع/منصة أخرى: {ex}")
+            continue
+        active_ids.append(channel.id)
+        ensured_ids[(platform, kind)] = channel.id
+        ordered_channels.append(channel)
+
+    wanted = set(desired)
+    for platform, kind, channel_id, _active in existing_rows:
+        if (platform, kind) in wanted:
+            continue
+        # أعِد محاولة أرشفة الصفوف غير النشطة أيضًا؛ قد تكون محاولة نقل سابقة قد فشلت.
+        _db.execute(
+            "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+            "AND platform=? AND kind=?",
+            (guild.id, user_id, platform, kind),
+        )
+        channel = guild.get_channel(channel_id)
+        if isinstance(channel, discord.TextChannel):
+            await _archive_streamer_channel(
+                guild, channel, user_id, platform, kind, errors,
+            )
+
+    # ترحيل القناة العامة القديمة لصانع المحتوى إلى أرشيف مخفي دون حذف المحادثات أو الرسائل.
+    known_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
+    for legacy_id in {previous_live_id, previous_yt_id, previous_fans_id} - {None, 0}:
+        if legacy_id in known_ids or legacy_id in active_ids:
+            continue
+        legacy_channel = guild.get_channel(legacy_id)
+        if isinstance(legacy_channel, discord.TextChannel):
+            await _archive_streamer_channel(
+                guild, legacy_channel, user_id, "legacy", "hub", errors,
+            )
+
+    if (isinstance(previous_category, discord.CategoryChannel)
+            and previous_category.id != category.id
+            and _is_streamer_category_name(previous_category.name)):
+        shared_legacy_category = _db.execute(
+            "SELECT 1 FROM streamers WHERE guild_id=? AND category_id=? AND user_id!=? LIMIT 1",
+            (guild.id, previous_category.id, user_id),
+        ).fetchone()
+        if shared_legacy_category:
+            log.info(
+                "إرجاء تنظيف القسم القديم %s حتى تنتقل بقية حساباته إلى أقسامها الخاصة",
+                previous_category.name,
+            )
+        else:
+            for old_channel in list(previous_category.text_channels):
+                await _archive_streamer_channel(
+                    guild, old_channel, user_id, "legacy", "category", errors,
+                )
+            archive_category = find_category(guild, C.CAT_OPS)
+            for old_channel in list(previous_category.channels):
+                if isinstance(old_channel, discord.TextChannel):
+                    continue
+                if archive_category is None:
+                    errors.append(f"{old_channel.name}: لا يوجد قسم عمليات لنقل القناة القديمة")
+                    continue
+                try:
+                    await old_channel.edit(
+                        name=f"🗄️・legacy-stream-{old_channel.id}"[:100],
+                        category=archive_category,
+                        overwrites=_archived_stream_channel_ows(guild),
+                        reason="نقل قناة قديمة بعد تحويل القسم إلى أقسام صناع منفصلة",
+                    )
+                except Exception as ex:
+                    errors.append(f"تعذّر نقل القناة القديمة {old_channel.name}: {ex}")
+            if not previous_category.channels:
+                try:
+                    await previous_category.delete(
+                        reason="إزالة القسم العام القديم بعد نقل كل صانع إلى قسمه الخاص",
+                    )
+                except Exception as ex:
+                    errors.append(f"تعذّر إزالة القسم القديم {previous_category.name}: {ex}")
+
+    live_id = next((ensured_ids[(platform, "live")]
+                    for platform in C.PLATFORM_META if (platform, "live") in ensured_ids), None)
+    youtube_id = ensured_ids.get(("youtube", "videos"))
+    category_id = category.id
+    _db.execute(
+        "UPDATE streamers SET category_id=?,ch_live=?,ch_yt=?,ch_fans=? "
+        "WHERE guild_id=? AND user_id=?",
+        (category_id, live_id, youtube_id, live_id, guild.id, user_id),
+    )
+    if ordered_channels:
+        try:
+            await _order_channels(ordered_channels)
+        except Exception as ex:
+            errors.append(f"ترتيب قنوات الصانع {user_id}: {ex}")
+    _db.commit()
+    return errors
+
+
+async def create_streamer_hub(
+    guild: discord.Guild, user_id: int, *, refresh_select: bool = True,
+) -> str:
+    """يعتمد الصانع ويجهّز قسمًا باسمه وقنوات المنصات المرتبطة فقط، بلا غرفة عامة موحّدة."""
+    if guild is None:
+        return "❌ الأمر متاح داخل السيرفر فقط."
     member = guild.get_member(user_id)
     if member is None:
         try:
             member = await guild.fetch_member(user_id)
         except Exception:
-            return "❌ مقدرتش ألاقي العضو."
-    row = _db.execute("SELECT ch_live FROM streamers WHERE guild_id=? AND user_id=?",
-                      (guild.id, user_id)).fetchone()
-    if row and row[0] and guild.get_channel(row[0]):
-        return f"⚠️ قناة الستريمر {member.mention} موجودة بالفعل: <#{row[0]}>"
+            return "❌ مقدرتش ألاقي العضو في السيرفر."
 
-    sows = staff_ows(guild)
-    name = member.display_name[:20]
-
-    # رتبة المتابعين الخاصة (mentionable=False لمنع Mass-Ping — البوت فقط يمنشنها عند البث)
-    frole = get_role(guild, f"💖・محبي {name}｜𝗙𝗮𝗻𝘀") or get_role(guild, f"💖・محبي {name}｜Fans")
-    if frole is None:
+    previous = _db.execute(
+        "SELECT followers_role_id FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id),
+    ).fetchone()
+    previous_role_id = previous[0] if previous else 0
+    display_name = (member.display_name or member.name or f"creator-{user_id}").strip()
+    role_slug = re.sub(r"[^\w-]+", "-", display_name, flags=re.UNICODE).strip("-")[:18]
+    role_slug = role_slug or f"creator-{user_id}"
+    follower_role_name = f"💖・محبي-{role_slug}-{user_id % 10000:04d}｜Fans"
+    followers_role = guild.get_role(previous_role_id) if previous_role_id else None
+    if followers_role is None:
         try:
-            frole = await guild.create_role(
-                name=f"💖・محبي {name}｜𝗙𝗮𝗻𝘀", colour=discord.Colour(0xE74C3C),
-                mentionable=False, reason=f"قناة ستريمر {member}")
-        except Exception as e:
-            return f"❌ مقدرتش أعمل رتبة المتابعين: {e}"
-
-    # قناة واحدة ذكية تحت قسم ⚔️ ┇ الكلان والبثوث (بدل كاتيجوري منفصل بـ 4 قنوات)
-    clan_cat = find_category(guild, C.CAT_CLAN)
-    if clan_cat is None:
-        try:
-            clan_cat = await guild.create_category(
-                C.CAT_CLAN,
-                overwrites={**verified_ows(guild, send=False), **sows},
-                reason="streamer hub parent category")
-        except Exception as e:
-            return f"❌ مقدرتش ألاقي أو أنشئ قسم {C.CAT_CLAN}: {e}"
-
-    # صلاحيات القناة الواحدة: مخفية عن الجميع، يراها الستريمر + متابعوه + الإدارة
-    # الستريمر يدير الرسائل والثريدات بدون manage_channels وبدون mention_everyone
-    ch_ows = {
-        guild.default_role: ov(view_channel=False, **_ZERO_NOISE_MEMBER_LOCK),
-        frole: ov(view_channel=True, send_messages=True, send_messages_in_threads=True,
-                  read_message_history=True, attach_files=False, embed_links=True,
-                  **_ZERO_NOISE_MEMBER_LOCK),
-        member: ov(view_channel=True, send_messages=True, send_messages_in_threads=True,
-                   create_public_threads=True, read_message_history=True,
-                   attach_files=True, embed_links=True,
-                   mention_everyone=False, send_tts_messages=False,
-                   use_soundboard=False, use_external_apps=False, send_polls=False,
-                   manage_messages=True, manage_threads=True),
-        **sows,
-    }
-    ch_name = f"📺・{name}"
-    ch = discord.utils.get(clan_cat.text_channels, name=ch_name)
-    if ch is None:
-        try:
-            ch = await clan_cat.create_text_channel(
-                ch_name, overwrites=ch_ows, slowmode_delay=5,
-                topic=(f"📺 قناة {member.display_name} الخاصة — بثوث + فيديوهات + شات المتابعين (سلو مود 5ث) "
-                       f"+ Thread 💡 أفكار المحتوى ｜ Streamer Hub"),
-                reason=f"streamer single channel {member}")
-        except Exception as e:
-            return f"❌ مقدرتش أعمل قناة الستريمر: {e}"
+            followers_role = await guild.create_role(
+                name=follower_role_name,
+                colour=discord.Colour(0xE74C3C),
+                mentionable=False,
+                reason=f"إنشاء رتبة متابعي صانع المحتوى {member}",
+            )
+        except Exception as ex:
+            return f"❌ مقدرتش أعمل رتبة المتابعين: {ex}"
     else:
-        try:
-            await ch.edit(overwrites=ch_ows, slowmode_delay=5, reason="streamer hub sync")
-        except Exception:
-            pass
-
-    # إنشاء Thread عام مثبّت داخل نفس القناة باسم «💡 أفكار المحتوى» بدل قناة رابعة
-    ideas_thread = None
-    for dur in (10080, 4320, 1440):
-        try:
-            ideas_thread = await ch.create_thread(
-                name="💡 أفكار المحتوى | Content Ideas",
-                type=discord.ChannelType.public_thread,
-                auto_archive_duration=dur,
-                reason=f"streamer ideas thread {member}")
-            break
-        except Exception:
-            continue
-    if ideas_thread is not None:
-        try:
-            t_msg = await ideas_thread.send(
-                embed=discord.Embed(
-                    title="💡 أفكار المحتوى ｜ 𝗖𝗼𝗻𝘁𝗲𝗻𝘁 𝗜𝗱𝗲𝗮𝘀",
-                    description=(
-                        f"### 🎬 **مساحة أفكار متابعين {member.display_name}**\n"
-                        "> اكتبوا هنا كل اقتراحاتكم للألعاب، التحديات، ومواضيع البثوث والفيديوهات الجاية!\n"
-                        "-# Share your stream & video ideas right inside this thread"),
-                    color=0xF1C40F))
+        role_edits = {}
+        if followers_role.name != follower_role_name:
+            role_edits["name"] = follower_role_name
+        if followers_role.colour.value != 0xE74C3C:
+            role_edits["colour"] = discord.Colour(0xE74C3C)
+        if followers_role.mentionable:
+            role_edits["mentionable"] = False
+        if role_edits:
             try:
-                await t_msg.pin()
-            except Exception:
-                pass
-        except Exception:
-            pass
+                followers_role = await followers_role.edit(
+                    **role_edits, reason="مزامنة رتبة متابعي صانع المحتوى",
+                ) or followers_role
+            except Exception as ex:
+                return f"⚠️ رتبة المتابعين موجودة لكن تعذّر إصلاحها: {ex}"
 
-    ideas_id = ideas_thread.id if ideas_thread else ch.id
     _db.execute(
-        "INSERT INTO streamers (guild_id, user_id, followers_role_id, category_id, "
-        "ch_live, ch_yt, ch_fans, ch_ideas, live_until) VALUES (?,?,?,?,?,?,?,?,0) "
-        "ON CONFLICT(guild_id, user_id) DO UPDATE SET followers_role_id=excluded.followers_role_id, "
-        "category_id=excluded.category_id, ch_live=excluded.ch_live, ch_yt=excluded.ch_yt, "
-        "ch_fans=excluded.ch_fans, ch_ideas=excluded.ch_ideas",
-        (guild.id, user_id, frole.id, clan_cat.id, ch.id, ch.id, ch.id, ideas_id))
+        "INSERT INTO streamers(guild_id,user_id,followers_role_id,live_until) VALUES(?,?,?,0) "
+        "ON CONFLICT(guild_id,user_id) DO UPDATE SET followers_role_id=excluded.followers_role_id",
+        (guild.id, user_id, followers_role.id),
+    )
     _db.commit()
-
-    # منح رتبة صانع المحتوى (STREAMER_ROLE) تلقائيًا عند الإنشاء (/streamer add وقبول التذكرة)
-    st_role = get_role(guild, C.STREAMER_ROLE)
-    if st_role and st_role not in member.roles:
+    streamer_role = get_role(guild, C.STREAMER_ROLE)
+    if streamer_role and streamer_role not in member.roles:
         try:
-            await member.add_roles(st_role, reason="اعتماد ستريمر تلقائيًا")
-        except Exception:
-            pass
+            await member.add_roles(streamer_role, reason="اعتماد صانع محتوى")
+        except Exception as ex:
+            log.warning("تعذّر منح رتبة صانع المحتوى %s: %s", user_id, ex)
 
-    # تثبيت لوحة إعلان البث وربط المنصات للستريمر في أول القناة (مع حذف رسالة نظام الـ Pin)
-    try:
-        ideas_line = (f"> 💡 **أفكار المحتوى:** {ideas_thread.mention}\n"
-                      if ideas_thread else "")
-        panel_e = discord.Embed(
-            title="🔴 لوحة قناة الستريمر والبث المباشر ｜ 𝗚𝗼 𝗟𝗶𝘃𝗲 𝗣𝗮𝗻𝗲𝗹",
-            description=(
-                f"### 📺 **أهلًا {member.display_name}!**\n"
-                "> 🔗 اضغط **«🔗 اربط / عدّل منصاتك»** (أو `/streamer connect`) لربط يوتيوب/تويتش/كيك/تيك توك/فيسبوك للكشف التلقائي.\n"
-                f"> 🔔 اضغط **«🔴 إعلان بث مباشر»** (أو `/live`) لإرسال تنبيه فوري لمتابعينك **{frole.mention}**.\n"
-                "> 🎬 فيديوهات يوتيوب الجديدة تنزل هنا تلقائيًا بدون إزعاج — أما البث المباشر (LIVE NOW) فينزل هنا وفي قناة المنصة العامة.\n"
-                + ideas_line
-                + "> 🛡️ التنبيه محصور برتبة متابعينك فقط (بلا `@everyone`) وبكولداون 4 ساعات.\n"
-                "-# ✦ Single-Channel Streamer Hub • Auto-Verified Platforms"),
-            color=0xFF0000)
-        m = await ch.send(embed=panel_e, view=StreamerLiveButtonView())
-        try:
-            await m.pin()
-            await asyncio.sleep(0.35)
-            await _clean_pin_system_msgs(ch, limit=8)
-        except Exception:
-            pass
-    except Exception:
-        pass
+    sync_errors = await _sync_streamer_platform_channels(guild, user_id, member)
+    if sync_errors:
+        if refresh_select:
+            await refresh_streamer_select(guild)
+        return (
+            f"⚠️ تم اعتماد {member.mention}، لكن مزامنة قنوات المنصات غير مكتملة:\n"
+            + "\n".join(f"• {error}" for error in sync_errors[:5])
+        )
 
-    # تحديث قايمة اختيار الستريمرز في لوحة الرتب لحظيًا
-    await refresh_streamer_select(guild)
-    await log_action(guild, "📺 قناة ستريمر",
-                     f"اتنشأت قناة {member.mention}: {ch.mention} + رتبة {frole.mention}"
-                     + (f" + {st_role.mention}" if st_role else ""),
-                     0x2ECC71, C.CH_SERVER_LOG)
-    return (f"✅ تم إنشاء قناة الستريمر الذكية لـ {member.mention}\n"
-            f"📺 القناة: {ch.mention} (تحت {clan_cat.name})\n"
-            f"🎥 الرتبة: {st_role.mention if st_role else C.STREAMER_ROLE} • 👥 المتابعون: {frole.mention}"
-            + (f" • 💡 {ideas_thread.mention}" if ideas_thread else ""))
+    active_channels = _db.execute(
+        "SELECT platform,kind,channel_id FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
+        (guild.id, user_id),
+    ).fetchall()
+    if active_channels:
+        lines = [f"• **{C.PLATFORM_META.get(platform, ('•', platform))[1]} / {kind}:** <#{channel_id}>"
+                 for platform, kind, channel_id in active_channels]
+        channels_text = "\n".join(lines)
+    else:
+        channels_text = "اربط منصة من لوحة **`/creator`** ليُنشئ البوت قنواتها تلقائيًا."
+    if refresh_select:
+        await refresh_streamer_select(guild)
+    return (
+        f"✅ تم اعتماد {member.mention} في قسم **{_creator_category_name(member, user_id)}**.\n"
+        f"🎥 رتبة الصانع: {streamer_role.mention if streamer_role else C.STREAMER_ROLE}\n"
+        f"👥 رتبة المتابعين: {followers_role.mention}\n"
+        f"📡 القنوات المرتبطة بحساباته فقط:\n{channels_text}\n"
+        "-# لا تُنشأ قنوات لمنصات غير مربوطة، وقناة فيديوهات يوتيوب مستقلة عن تنبيهات البث."
+    )
+
+
+async def _retire_unreferenced_streamer_categories(
+    guild: discord.Guild,
+    errors: list[str],
+) -> None:
+    """ينقل الأقسام القديمة غير المرتبطة بصنّاع معتمدين إلى أرشيف خاص، ويحذف القسم الفارغ."""
+    streamer_rows = _db.execute(
+        "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
+        (guild.id,),
+    ).fetchall()
+    kept_ids = {category_id for _user_id, category_id in streamer_rows if category_id}
+    kept_names = {
+        C.normalize_discord_name(
+            _creator_category_name(guild.get_member(user_id), user_id)
+        )
+        for user_id, _category_id in streamer_rows
+    }
+    archive_category = find_category(guild, C.CAT_OPS)
+    archive_ows = _archived_stream_channel_ows(guild)
+    retired_names = _legacy_stream_platform_channel_aliases()
+    categories = [
+        category for category in list(guild.categories)
+        if _is_streamer_category_name(category.name)
+        and category.id not in kept_ids
+        and C.normalize_discord_name(category.name) not in kept_names
+    ]
+    for category in categories:
+        for channel in list(category.text_channels):
+            if C.normalize_discord_name(channel.name) in retired_names:
+                # القناة الثابتة فشل حذفها؛ لا نحوّلها إلى أرشيف أو نعيد تسميتها.
+                continue
+            match = re.search(
+                r"creator_id=(\d+);platform=([a-z]+);kind=([a-z]+)",
+                channel.topic or "",
+            )
+            if match is None:
+                match = re.search(r"creator_id=(\d+)", channel.topic or "")
+            owner_id = int(match.group(1)) if match else channel.id
+            platform = match.group(2) if match and match.lastindex and match.lastindex >= 2 else "legacy"
+            kind = match.group(3) if match and match.lastindex and match.lastindex >= 3 else "unmanaged"
+            archived = await _archive_streamer_channel(
+                guild, channel, owner_id, platform, kind, errors,
+            )
+            if not archived:
+                try:
+                    await channel.edit(
+                        overwrites=archive_ows,
+                        reason="إخفاء قناة قديمة غير مرتبطة بصانع معتمد دون حذف سجلها",
+                    )
+                except Exception as ex:
+                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {ex}")
+
+        for channel in list(category.channels):
+            if isinstance(channel, discord.TextChannel):
+                continue
+            if archive_category is None:
+                errors.append(f"{channel.name}: لا يوجد قسم عمليات لنقل القناة القديمة")
+                try:
+                    await channel.edit(overwrites=archive_ows)
+                except Exception as ex:
+                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {ex}")
+                continue
+            try:
+                await channel.edit(
+                    name=f"🗄️・legacy-stream-{channel.id}"[:100],
+                    category=archive_category,
+                    overwrites=archive_ows,
+                    reason="نقل قناة قديمة بعد فصل أقسام صنّاع المحتوى",
+                )
+            except Exception as ex:
+                errors.append(f"تعذّر نقل القناة القديمة {channel.name}: {ex}")
+                try:
+                    await channel.edit(overwrites=archive_ows)
+                except Exception as lock_ex:
+                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {lock_ex}")
+
+        if not category.channels:
+            try:
+                await category.delete(
+                    reason="إزالة قسم بث قديم بلا صانع محتوى معتمد",
+                )
+            except Exception as ex:
+                errors.append(f"تعذّر حذف القسم القديم {category.name}: {ex}")
+        elif any(
+            C.normalize_discord_name(channel.name) in retired_names
+            for channel in category.channels
+        ):
+            errors.append(
+                f"القسم {category.name}: بقيت قناة منصة متقاعدة بعد تعذّر حذفها؛ لم تُؤرشف"
+            )
+        else:
+            try:
+                await category.edit(
+                    name=f"🗄️・Legacy-Streamers-{category.id % 10000:04d}",
+                    overwrites=archive_ows,
+                    reason="إخفاء قسم بث قديم لا يرتبط بصانع معتمد",
+                )
+            except Exception as ex:
+                errors.append(f"تعذّر إخفاء القسم القديم {category.name}: {ex}")
+
+
+async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list[str]]:
+    """يعيد توفيق قنوات كل صانع؛ لا يحذف قنوات أو رسائل، ويخفي القنوات غير النشطة بأرشفتها."""
+    rows = _db.execute(
+        "SELECT user_id FROM streamers WHERE guild_id=? ORDER BY user_id",
+        (guild.id,),
+    ).fetchall()
+    errors: list[str] = []
+    synced = 0
+    for (user_id,) in rows:
+        result = await create_streamer_hub(guild, user_id, refresh_select=False)
+        if result.startswith(("❌", "⚠️")):
+            errors.append(result)
+        else:
+            synced += 1
+
+    if not rows:
+        await _delete_legacy_stream_platform_channels(guild, errors)
+        channel_rows = _db.execute(
+            "SELECT user_id,platform,kind,channel_id FROM streamer_channels "
+            "WHERE guild_id=?",
+            (guild.id,),
+        ).fetchall()
+        for user_id, platform, kind, channel_id in channel_rows:
+            _db.execute(
+                "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+                "AND platform=? AND kind=?",
+                (guild.id, user_id, platform, kind),
+            )
+            channel = guild.get_channel(channel_id)
+            if isinstance(channel, discord.TextChannel):
+                await _archive_streamer_channel(
+                    guild, channel, user_id, platform, kind, errors,
+                )
+
+    await _retire_unreferenced_streamer_categories(guild, errors)
+    _db.commit()
+    channel_count = _db.execute(
+        "SELECT COUNT(*) FROM streamer_channels WHERE guild_id=? AND active=1",
+        (guild.id,),
+    ).fetchone()[0]
+    return synced, channel_count, errors
 
 
 async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
+    """يفصل اعتماد الصانع ويؤرشف قنواته دون حذف أي رسالة أو محتوى منشور."""
     row = _db.execute(
-        "SELECT followers_role_id, category_id, ch_live, ch_yt, ch_fans FROM streamers "
+        "SELECT followers_role_id,ch_live,ch_yt,ch_fans FROM streamers "
         "WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id)).fetchone()
+        (guild.id, user_id),
+    ).fetchone()
     if not row:
-        return "❌ مفيش قناة مسجّلة للعضو ده."
-    fr, cat_id, ch_live, ch_yt, ch_fans = row
-    clan_cat = find_category(guild, C.CAT_CLAN)
-    cat = guild.get_channel(cat_id) if cat_id else None
-    # لو فيه كاتيجوري قديم مستقل خاص بالستريمر فقط (يبدأ بـ 📺 وليس CAT_CLAN/CAT_STREAMS) نحذفه؛
-    # أما في النظام الحالي فنحذف قناة الستريمر فقط دون لمس قسم البثوث الرئيسي أبدًا!
-    if cat and isinstance(cat, discord.CategoryChannel) \
-            and (clan_cat is None or cat.id != clan_cat.id) \
-            and cat.name.startswith("📺 "):
-        for ch in list(getattr(cat, "channels", [])):
+        return "❌ مفيش سجل صانع محتوى للعضو ده."
+    followers_role_id, *legacy_ids = row
+    errors: list[str] = []
+    channel_rows = _db.execute(
+        "SELECT platform,kind,channel_id FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id),
+    ).fetchall()
+    mapped_ids = {channel_id for _platform, _kind, channel_id in channel_rows}
+    for platform, kind, channel_id in channel_rows:
+        channel = guild.get_channel(channel_id)
+        if isinstance(channel, discord.TextChannel):
+            if await _archive_streamer_channel(
+                guild, channel, user_id, platform, kind, errors,
+            ):
+                _db.execute(
+                    "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
+                    "AND platform=? AND kind=?",
+                    (guild.id, user_id, platform, kind),
+                )
+    for channel_id in {cid for cid in legacy_ids if cid} - mapped_ids:
+        channel = guild.get_channel(channel_id)
+        if isinstance(channel, discord.TextChannel):
+            if await _archive_streamer_channel(guild, channel, user_id, "legacy", "hub", errors):
+                _db.execute(
+                    "UPDATE streamers SET "
+                    "ch_live=CASE WHEN ch_live=? THEN NULL ELSE ch_live END, "
+                    "ch_yt=CASE WHEN ch_yt=? THEN NULL ELSE ch_yt END, "
+                    "ch_fans=CASE WHEN ch_fans=? THEN NULL ELSE ch_fans END "
+                    "WHERE guild_id=? AND user_id=?",
+                    (channel_id, channel_id, channel_id, guild.id, user_id),
+                )
+    _db.commit()
+    if errors:
+        return (
+            "⚠️ لم يُحذف سجل الصانع لأن أرشفة بعض القنوات لم تكتمل؛ "
+            "كل الرسائل محفوظة، أعد المحاولة بعد إصلاح صلاحيات البوت.\n"
+            + "\n".join(f"• {error}" for error in errors[:5])
+        )
+
+    if followers_role_id:
+        followers_role = guild.get_role(followers_role_id)
+        if followers_role:
             try:
-                await ch.delete(reason="streamer remove")
-            except Exception:
-                pass
-        try:
-            await cat.delete(reason="streamer remove")
-        except Exception:
-            pass
-    else:
-        for cid in {cid for cid in (ch_live, ch_yt, ch_fans) if cid}:
-            ch = guild.get_channel(cid)
-            if ch is not None and not isinstance(ch, discord.CategoryChannel):
-                try:
-                    await ch.delete(reason="streamer remove")
-                except Exception:
-                    pass
-    if fr:
-        r = guild.get_role(fr)
-        if r:
-            try:
-                await r.delete(reason="streamer remove")
-            except Exception:
-                pass
-    # سحب رتبة STREAMER_ROLE تلقائيًا من العضو عند إزالته
-    st_role = get_role(guild, C.STREAMER_ROLE)
+                await followers_role.delete(reason="إزالة اعتماد صانع المحتوى بعد أرشفة القنوات")
+            except Exception as ex:
+                log.warning("تعذّر حذف رتبة متابعي %s: %s", user_id, ex)
+    streamer_role = get_role(guild, C.STREAMER_ROLE)
     member = guild.get_member(user_id)
     if member is None:
         try:
             member = await guild.fetch_member(user_id)
         except Exception:
             member = None
-    if member and st_role and st_role in member.roles:
+    if member and streamer_role and streamer_role in member.roles:
         try:
-            await member.remove_roles(st_role, reason="إزالة ستريمر تلقائيًا")
-        except Exception:
-            pass
-    # تنظيف عدّادات مراقبة المنصات وحذف السجل بالكامل من قاعدة البيانات
-    for plat in C.PLATFORM_META:
-        STREAM_DUE.pop((guild.id, user_id, plat), None)
-        STREAM_FAILS.pop((guild.id, user_id, plat), None)
-    _db.execute("DELETE FROM streamers WHERE guild_id=? AND user_id=?",
-                (guild.id, user_id))
+            await member.remove_roles(streamer_role, reason="إزالة اعتماد صانع محتوى")
+        except Exception as ex:
+            log.warning("تعذّر سحب رتبة صانع المحتوى %s: %s", user_id, ex)
+
+    for platform in C.PLATFORM_META:
+        STREAM_DUE.pop((guild.id, user_id, platform), None)
+        STREAM_FAILS.pop((guild.id, user_id, platform), None)
+    _db.execute("DELETE FROM streamer_channels WHERE guild_id=? AND user_id=?", (guild.id, user_id))
+    _db.execute("DELETE FROM streamer_platform_state WHERE guild_id=? AND user_id=?", (guild.id, user_id))
+    _db.execute("DELETE FROM streamers WHERE guild_id=? AND user_id=?", (guild.id, user_id))
     _db.commit()
+
+    _synced, _active_count, cleanup_errors = await _reconcile_streamer_hubs(guild)
     await refresh_streamer_select(guild)
-    return "🗑️ اتشالت قناة الستريمر ورتبة متابعيه ومنصاته واتسحبت رتبة صانع المحتوى بالكامل (دون لمس قسم البثوث الرئيسي)."
+    result = (
+        "✅ اتشال اعتماد صانع المحتوى. أُرشفت قنواته للطاقم فقط مع الحفاظ على سجلها؛ "
+        "وعند إزالة آخر صانع يُحذف أو يُخفى أي قسم بث قديم لا يرتبط بصانع معتمد."
+    )
+    if cleanup_errors:
+        result += "\n⚠️ بعض القنوات القديمة تحتاج إصلاح صلاحيات؛ راجع السجل أو شغّل `/update`."
+    return result
 
 
 async def refresh_streamer_select(guild: discord.Guild):
-    """يحدّث كل رسايل لوحة الرتب بـ view بتاعها (جنسيات/ألعاب/ستريمرز)
-    — خاصة قايمة الستريمرز عشان تفضل حية مع /streamer add|remove."""
-    cfg = get_cfg(guild.id)
-    ids = cfg.get("panels", {}).get("roles_multi")
-    if not ids:
-        return
-    ch = discord.utils.get(guild.text_channels, name=C.CH_ROLES)
-    if ch is None:
-        return
-    views = [NationPanelView(guild), GamesPanelView(guild),
-             StreamerPanelView(guild)]
-    for mid, vw in zip(ids, views, strict=False):
-        try:
-            m = await ch.fetch_message(mid)
-            await m.edit(view=vw)
-        except Exception:
-            pass
+    """يعيد مزامنة لوحات الرتب ببصمتها؛ المتغيّر يُستبدل بأمان بدل تحريره في مكانه."""
+    try:
+        changed, _cleaned, errors = await _sync_roles_panels(guild)
+        if errors:
+            for error in errors:
+                log.warning("تعذّرت مزامنة لوحة الرتب في %s: %s", guild.id, error)
+        elif changed:
+            log.info("تم استبدال %d لوحة رتبة متغيرة في السيرفر %s", changed, guild.id)
+    except Exception as ex:
+        log.warning("تعذّرت إعادة مزامنة لوحات الرتب في %s: %s", guild.id, ex)
 
 
 # ══════════════════════ الفويس المؤقت الذكي ══════════════════════
@@ -10109,7 +11594,8 @@ async def make_welcome_card(member: discord.Member,
 def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
                              tier_key: str, code: str,
                              real_joins: int = 0, total_joins: int = 0,
-                             fallback_name: str = "Clan Member"):
+                             fallback_name: str = "Clan Member",
+                             duration_key: str = "permanent"):
     """يرسم بطاقة دعوة شخصية فخمة (920×320 PNG) مصممة خصيصًا حسب رتبة العضو الداعي."""
     from PIL import Image, ImageDraw
     meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
@@ -10166,7 +11652,7 @@ def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
     # شارة كود الدعوة + عدّاد الدعوات أسفل اللوحة
     d.rounded_rectangle([46, 210, 412, 260], radius=14,
                         fill=(18, 16, 28, 235), outline=(*accent, 195), width=2)
-    _draw_smart_text(d, f"discord.gg/{code}", 229, 235, max_w=346,
+    _draw_smart_text(d, f"https://discord.gg/{code}", 229, 235, max_w=346,
                      base_size=19, min_size=13, fill=(*accent2, 255),
                      anchor="mm", shadow=False, bold=True)
 
@@ -10176,8 +11662,10 @@ def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
                      base_size=19, min_size=13, fill=(255, 255, 255, 255),
                      anchor="mm", shadow=True, bold=True)
 
-    # سطر الصلاحية الدائمة أسفل الشارات بوضوح
-    _draw_smart_text(d, "PERMANENT INVITE  •  NEVER EXPIRES  •  UNLIMITED USES", 335, 277, max_w=570,
+    # صلاحية الرابط المحددة تظهر على الصورة نفسها؛ الافتراضي دائم بلا انتهاء.
+    duration_badge = C.INVITE_DURATION_OPTIONS.get(
+        duration_key, C.INVITE_DURATION_OPTIONS["permanent"])[4]
+    _draw_smart_text(d, duration_badge, 335, 277, max_w=570,
                      base_size=12, min_size=9, fill=(205, 218, 235, 210),
                      anchor="mm", shadow=False, bold=True)
 
@@ -10219,16 +11707,18 @@ def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
 
 
 async def make_invite_card(member: discord.Member, tier_key: str, code: str,
-                           real_joins: int = 0, total_joins: int = 0) -> io.BytesIO | None:
+                           real_joins: int = 0, total_joins: int = 0,
+                           duration_key: str = "permanent") -> io.BytesIO | None:
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     return await asyncio.to_thread(
         _render_invite_card_sync, member.display_name, av_bytes,
-        tier_key, code, real_joins, total_joins, member.name)
+        tier_key, code, real_joins, total_joins, member.name, duration_key)
 
 
 def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
-                           platform_key: str, stream_title: str | None = None):
-    """يرسم بطاقة LIVE NOW السينمائية للستريمرز بلون المنصة وشعار CB الرسمي."""
+                           platform_key: str, stream_title: str | None = None,
+                           theme_color: int | None = None):
+    """يرسم بطاقة LIVE NOW بالمنصة المختارة وقالب الألوان الذي اعتمده الصانع."""
     from PIL import Image, ImageDraw
     plat_rgb = {
         "youtube":  (255, 38, 38),
@@ -10238,7 +11728,10 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
         "tiktok":   (254, 44, 85),
     }
     p_name = C.PLATFORM_META.get(platform_key, ("🔴", "YouTube"))[1]
-    accent = plat_rgb.get(platform_key, (255, 60, 60))
+    accent = (
+        ((theme_color >> 16) & 255, (theme_color >> 8) & 255, theme_color & 255)
+        if theme_color is not None else plat_rgb.get(platform_key, (255, 60, 60))
+    )
     W, H = 900, 300
     img = _make_fire_backdrop(W, H, tint=accent, darken=0.56, logo_watermark=False)
     d = ImageDraw.Draw(img)
@@ -10325,11 +11818,13 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
 
 async def make_live_card(member: discord.Member | None, platform_key: str,
                          stream_title: str | None = None,
-                         fallback_name: str = "Clan Streamer") -> io.BytesIO:
-    """توليد بطاقة LIVE NOW بمهلة آمنة لتحميل أفاتار الستريمر (3.5s max)."""
+                         fallback_name: str = "Clan Streamer",
+                         theme_color: int | None = None) -> io.BytesIO:
+    """توليد بطاقة LIVE NOW بمهلة آمنة وألوان القالب المختار (3.5s max)."""
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     sname = member.display_name if member is not None else fallback_name
-    return await asyncio.to_thread(_render_live_card_sync, sname, av_bytes, platform_key, stream_title)
+    return await asyncio.to_thread(
+        _render_live_card_sync, sname, av_bytes, platform_key, stream_title, theme_color)
 
 
 def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
@@ -10429,14 +11924,28 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
 async def setup_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     created, errors, info = await run_setup(interaction.guild)
+    private_cards_removed = 0
     if interaction.guild is not None:
-        _mark_all_updates_applied(interaction.guild.id, "مضمّن تلقائيًا في /setup")
-    msg = ("✅ **تم بناء السيرفر بالكامل! | Server built successfully**\n"
+        try:
+            private_cards_removed, private_card_errors = await _cleanup_public_personal_invite_cards(interaction.guild)
+            errors.extend(private_card_errors)
+        except Exception as ex:
+            errors.append(f"تنظيف بطاقات الدعوة العامة القديمة: {ex}")
+    heading = (
+        "✅ **تم بناء السيرفر بالكامل! | Server built successfully**\n"
+        if not errors else
+        "⚠️ **اكتمل البناء جزئيًا؛ راجع الأخطاء أدناه | Setup partially completed**\n"
+    )
+    msg = (heading +
            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
            f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
            f"| 💬 رومات: **{info['channels']}**\n"
            f"🚪 المصيدة: {info['trap']} | ✅ التفعيل: {info['verify']} "
            f"| 🎭 لوحة الرتب: {info['roles_panel']}\n"
+           f"📺 صنّاع متزامنون: **{info.get('streamers_synced', 0)}** "
+           f"| قنوات الصانع/المنصة النشطة: **{info.get('streamer_channels', 0)}**\n"
+           f"🧹 قنوات المنصات العامة القديمة حُذفت: **{info.get('stream_channels_deleted', 0)}**\n"
+           f"🔒 بطاقات الدعوة العامة القديمة أُزيلت: **{private_cards_removed}**\n"
            "🛡️ الهرم اتحط تلقائيًا تحت رتبة البوت — وكل الإعدادات متسجّلة.")
     if errors:
         msg += "\n⚠️ أخطاء: " + " | ".join(errors[:5])
@@ -10461,35 +11970,44 @@ async def setup_cmd(interaction: discord.Interaction):
             except Exception:
                 posted = False
     if should_clean and posted:
-        await interaction.followup.send(
-            f"✅ التقرير اتبعت في {target.mention} — واتمسح روم الإبقاء.")
-    else:
-        await interaction.followup.send(msg)
-    if should_clean and posted:
+        kept_channels = []
         for ch in leftovers:
             try:
-                await ch.delete(reason="setup: cleanup wipe channel")
-            except Exception:
-                pass
+                async for _message in ch.history(limit=1):
+                    kept_channels.append(ch)
+                    break
+                else:
+                    await ch.delete(reason="setup: remove empty wipe channel")
+            except Exception as ex:
+                kept_channels.append(ch)
+                log.warning("تعذّر فحص/إزالة قناة الإبقاء %s: %s", ch.id, ex)
+        if kept_channels:
+            await interaction.followup.send(
+                f"✅ التقرير اتبعت في {target.mention}. أُبقيت {len(kept_channels)} قناة إعداد كما هي لاحتوائها على رسائل أو لتعذّر فحصها؛ لم تُحذف رسائل.")
+        else:
+            await interaction.followup.send(
+                f"✅ التقرير اتبعت في {target.mention} — حُذفت قناة الإبقاء لأنها كانت خالية.")
+    else:
+        await interaction.followup.send(msg)
 
 
-async def _refresh_sticky_guides_in_place(guild: discord.Guild) -> tuple[int, list[str]]:
-    """تحديث أشرطة الدليل المسجّلة في مكانها فقط؛ لا ينشر بديلًا للرسائل المفقودة."""
+async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[str]]:
+    """يستبدل الشريط المتغيّر بعد نشر بديله، ولا يلمس رسالة غير تابعة للبوت."""
     changed, _unchanged, errors = await F.refresh_sticky_guides_diff(guild)
     return changed, errors
 
 
 async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     """تحديث حي وذكي للسيرفر بدون مسح رسائل الأعضاء:
-    يرقّي أسماء وألوان الرتب + رتبة CB Pro Bot على اليمين، يرتّب الأقسام والقنوات،
-    يحدّث أوصاف الرومات (Topics)، يحذف اللوحات والـ GIF القديمة المكررة من البوت فقط
-    قبل نشر الجديدة، ويثبّت أدلة الاختصارات للأعضاء في الأخبار والترقيات."""
+    يرقّي الرتب ويرتّب الأقسام والقنوات، ويستبدل اللوحات المتغيّرة بعد نشر النسخة الجديدة وحفظها.
+    تُنظّف نسخ البوت المكررة فقط، وتُترك الرسائل البشرية دون تعديل أو حذف."""
     errors = []
     stats = {
         "roles_renamed": 0, "bots_assigned": 0, "owner_assigned": 0,
         "cats_ordered": 0, "channels_ordered": 0, "cleaned_legacy": 0,
         "panels_refreshed": 0, "duplicates_cleaned": 0,
         "topics_updated": 0, "member_guides": 0,
+        "private_invite_cards_removed": 0,
     }
     me = guild.me
     if not me.guild_permissions.administrator:
@@ -10516,11 +12034,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             pass
     old_tr_ch = find_text_channel(guild, "🏆・𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀-البطولات")
     if old_tr_ch is not None:
-        try:
-            await old_tr_ch.delete(reason="/update — إزالة قناة البطولات الملغاة")
-            stats["cleaned_legacy"] += 1
-        except Exception:
-            pass
+        # لا نحذف قناة كاملة؛ سجلّها قد يحتوي رسائل أعضاء، وتنظيفنا يقتصر على نسخ البوت المحددة.
+        errors.append(f"تم الإبقاء على القناة القديمة {old_tr_ch.name} لحماية سجل رسائل الأعضاء")
 
     # 3) ضمان وجود كل الرتب الأساسية الجديدة (بما فيها 🔥 Veteran و 🎮 Gamer و PRO_BOT و BOTS والدول) + ترتيب الهرم
     for name, color, hoist in C.SPECIAL_ROLE_DEFS:
@@ -10563,7 +12078,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                     stats["bots_assigned"] += 1
                 except Exception:
                     pass
-    founder_r = get_role(guild, C.FOUNDER_ROLE)
+    founder_r = _trusted_staff_role(guild, C.FOUNDER_ROLE)
     if founder_r and founder_r < me.top_role:
         owner_ids = set(C.OWNER_IDS)
         if guild.owner_id:
@@ -10577,8 +12092,10 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 except Exception:
                     pass
 
-    # 4) ترقية أسماء الأقسام القديمة (البثوث + الألعاب والصوت) وإعادة تسمية قنوات البثوث بالعربي بدون كلمة «بثوث»
+    # 4) ترقية أسماء الأقسام القديمة عدا تصنيف البث الأب الذي استُبدل بأقسام منفصلة للصنّاع.
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+        if new_cat_nm == C.CAT_STREAMS:
+            continue
         if find_category(guild, new_cat_nm) is None:
             old_c = find_category(guild, old_cat_nm)
             if old_c is not None:
@@ -10588,6 +12105,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                     errors.append(f"قسم {old_cat_nm}: {ex}")
 
     for old_ch_nm, new_ch_nm in C.LEGACY_CHANNEL_RENAMES.items():
+        if new_ch_nm in C.LEGACY_STREAM_PLATFORM_CHANNELS:
+            continue  # قنوات المنصات القديمة تُحذف بالاسم ولا تُعاد تسميتها قبل الترحيل.
         if find_text_channel(guild, new_ch_nm) is None:
             old_ch = find_text_channel(guild, old_ch_nm)
             if old_ch is not None:
@@ -10597,12 +12116,20 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 except Exception as ex:
                     errors.append(f"قناة {old_ch_nm}: {ex}")
 
-    cats = {nm: find_category(guild, nm) for nm in C.MAIN_CATEGORIES}
-    ordered_cats = [cats[nm] for nm in C.MAIN_CATEGORIES if cats.get(nm) is not None]
+    cats = {
+        nm: find_category(guild, nm)
+        for nm in C.MAIN_CATEGORIES
+        if nm != C.CAT_STREAMS
+    }
+    ordered_cats = []
+    for category_name in C.MAIN_CATEGORIES:
+        if category_name == C.CAT_STREAMS:
+            ordered_cats.extend(_streamer_categories_for_guild(guild))
+        elif cats.get(category_name) is not None:
+            ordered_cats.append(cats[category_name])
 
     gw_cat = cats.get(C.CAT_GATEWAY)
     news_cat = cats.get(C.CAT_NEWS)
-    str_cat = cats.get(C.CAT_STREAMS)
     gen_cat = cats.get(C.CAT_GENERAL)
     gam_cat = cats.get(C.CAT_GAMING)
     shop_cat = cats.get(C.CAT_SHOP)
@@ -10620,6 +12147,11 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         await ensure_text(guild, gen_cat, C.CH_COMMANDS, errors)
         await ensure_text(guild, gen_cat, C.CH_INVITES, errors,
                           overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)})
+    if gam_cat is not None:
+        try:
+            await _ensure_free_games_channel(guild)
+        except Exception as ex:
+            errors.append(f"قناة الألعاب المجانية: {ex}")
 
     # 5.5) دمج قسم الصوت القديم داخل «🎮 ┇ الألعاب والصوت» وإزالة التكرار (بدون مسح رسائل بشرية)
     old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
@@ -10647,21 +12179,13 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                                    reason="/update — عزل عداد الأعضاء للموثّقين فقط داخل الألعاب والصوت")
             except Exception:
                 pass
-        # حذف قنوات التكرار الصوتية (CH_TEMP_VOICE و CH_SMART_ROOM) لأن CH_GAME_PLAY و CH_GAME_JOIN يغنيان عنهما بالكامل
+        # تُترك القنوات الصوتية/النصية القديمة كما هي؛ حذف قناة كاملة قد يمحو سجل رسائل الأعضاء.
         dup_temp = find_voice_channel(guild, C.CH_TEMP_VOICE)
-        if dup_temp is not None and not dup_temp.members:
-            try:
-                await dup_temp.delete(reason="/update — إزالة تكرار اصنع صوتك (مدمج في ادخل للعب)")
-                stats["cleaned_legacy"] += 1
-            except Exception:
-                pass
+        if dup_temp is not None:
+            errors.append(f"تم الإبقاء على قناة الصوت القديمة {dup_temp.name} لحماية سجلّها")
         dup_smart = find_text_channel(guild, C.CH_SMART_ROOM)
         if dup_smart is not None:
-            try:
-                await dup_smart.delete(reason="/update — إزالة تكرار الروومات الذكية (مدمجة في اختر لعبتك)")
-                stats["cleaned_legacy"] += 1
-            except Exception:
-                pass
+            errors.append(f"تم الإبقاء على القناة القديمة {dup_smart.name} لحماية رسائل الأعضاء")
         # لو قسم الصوت القديم بقى فاضي (أو فيه قنوات مؤقتة منتهية) نمسح القسم الفاضي فقط
         if old_voice_cat is not None and old_voice_cat.id != gam_cat.id and not old_voice_cat.channels:
             try:
@@ -10684,9 +12208,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     try:
         existing_am = {r.name for r in await guild.fetch_automod_rules()}
         if "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites" not in existing_am:
-            staff_ids = [r.id for r in guild.roles
-                         if r.name in C.STAFF_LEVELS
-                         or C.normalize_discord_name(r.name) in _STAFF_LEVELS_NORM]
+            staff_ids = [role.id for _name, _level, role in _trusted_staff_roles(guild)]
             await guild.create_automod_rule(
                 name="🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites",
                 event_type=discord.AutoModRuleEventType.message_send,
@@ -10730,14 +12252,13 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 except Exception:
                     pass
 
-    # ترتيب الأقسام الـ 7 وكل القنوات داخلها في طلب PATCH مجمّع واحد (صفر 429 Rate Limit)
+    # ترتيب الأقسام الثابتة وأقسام الصنّاع المنفصلة مع القنوات في طلب PATCH مجمّع.
     order_plan = [
         ordered_cats,
         [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
         [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
-        [find_text_channel(guild, n, cat=str_cat) for n in C.STREAM_PLATFORM_CHANNELS] if str_cat else [],
         [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
-        ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
+        ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
          + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat),
             find_voice_channel(guild, C.CH_VOICE_MAIN, cat=gam_cat),
             find_voice_channel(guild, C.CH_AFK, cat=gam_cat),
@@ -10758,10 +12279,10 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             stats["duplicates_cleaned"] += await upsert_panel(
                 guild, trap_ch, "trap_warn", snd, skip_if_unchanged=True)
             if snd._last_changed:
-                await _pin_panel(trap_ch, "trap_warn")
+                await _pin_panel(trap_ch, "trap_warn", errors=errors)
                 stats["panels_refreshed"] += 1
-        except Exception:
-            pass
+        except Exception as ex:
+            errors.append(f"لوحة المصيدة: {ex}")
 
     r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
     stats["panels_refreshed"] += r_changed
@@ -10781,28 +12302,10 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             except Exception as ex:
                 errors.append(f"لوحة {key}: {ex}")
 
-    # 8) إزالة لوحات الدليل القديمة من الأخبار (للبوت فقط — لا تمس أي إعلان) + نشر الأدلة المتغيّرة فقط
-    cfg_p = get_cfg(guild.id).get("panels", {})
-    for old_ch_nm, old_key, old_titles in (
-        (C.CH_ANNOUNCE, "announce_guide", ["📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide"]),
-        (C.GAM_NEWS, "gaming_news_guide", ["📰 دليل روم أخبار الألعاب ｜ Gaming News & Shortcuts"]),
-    ):
-        och = find_text_channel(guild, old_ch_nm)
-        if och is not None:
-            try:
-                old_rec = cfg_p.get(old_key)
-                if old_rec and old_rec.get("msg"):
-                    try:
-                        om = await och.fetch_message(old_rec["msg"])
-                        await om.delete()
-                        stats["duplicates_cleaned"] += 1
-                    except Exception:
-                        pass
-                stats["duplicates_cleaned"] += await _purge_stale_bot_panels(
-                    och, keep_ids=set(), match_titles=old_titles)
-                cfg_update(guild.id, lambda d, k=old_key: d.get("panels", {}).pop(k, None))
-            except Exception:
-                pass
+    # 8) تنظيف أدلة الأخبار القديمة التابعة للبوت فقط؛ لا تُحذف إعلانات أو رسائل أعضاء.
+    legacy_guides_cleaned, legacy_guides_errors = await _cleanup_legacy_bot_news_guides(guild)
+    stats["duplicates_cleaned"] += legacy_guides_cleaned
+    errors.extend(legacy_guides_errors)
 
     for g_ch_name, g_key, g_emb_fn, g_vw_fn in _get_guide_panel_specs():
         g_ch = find_text_channel(guild, g_ch_name)
@@ -10812,14 +12315,14 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                 stats["duplicates_cleaned"] += await upsert_panel(
                     guild, g_ch, g_key, snd, skip_if_unchanged=True)
                 if snd._last_changed:
-                    await _pin_panel(g_ch, g_key)
+                    await _pin_panel(g_ch, g_key, errors=errors)
                     stats["member_guides"] += 1
             except Exception as ex:
                 errors.append(f"دليل {g_key}: {ex}")
 
     try:
         # لا ننشر بدائل ولا نغيّر توقيت أشرطة Sticky المسجّلة.
-        sticky_changed, sticky_errors = await _refresh_sticky_guides_in_place(guild)
+        sticky_changed, sticky_errors = await _refresh_sticky_guides_safe(guild)
         stats["stickies"] = sticky_changed
         errors.extend(sticky_errors)
     except Exception as ex:
@@ -10854,7 +12357,13 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         except Exception:
             pass
 
-    _mark_all_updates_applied(guild.id, "مضمّن في صيانة شاملة (full_repair)")
+    try:
+        removed_cards, invite_card_errors = await _cleanup_public_personal_invite_cards(guild)
+        stats["private_invite_cards_removed"] = removed_cards
+        errors.extend(invite_card_errors)
+    except Exception as ex:
+        errors.append(f"تنظيف بطاقات الدعوة العامة القديمة: {ex}")
+
     return stats, errors
 
 
@@ -10875,6 +12384,7 @@ def _get_static_panel_specs():
         (C.CH_TICKETS, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
         (C.CH_SHOP, "shop", shop_panel_embed, ShopPanelView, "shop"),
         (C.CH_GAME_PLAY, "game_hub", game_hub_panel_embed, GameHubPanelView, "gaming"),
+        (C.CH_ADMIN_ROOMS, "admin_rooms", admin_rooms_panel_embed, AdminRoomManagerView, None),
         (C.CH_WELCOME, "welcome_card", _welcome_static_panel_embed, None, "welcome"),
     )
 
@@ -10888,15 +12398,18 @@ def _get_guide_panel_specs():
 
 
 async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
-    """يحدّث لوحات الرتب الثلاث فقط إذا تغيّر محتواها الفعلي (حسب SHA-1)، أو يحفظ بصمتها بصمت دون أي edit."""
+    """يستبدل لوحة الرتب المتغيّرة بعد نشر بديلها وحفظه، ويحافظ على القديمة عند الفشل."""
     changed, cleaned, errs = 0, 0, []
     roles_ch = find_text_channel(guild, C.CH_ROLES)
     if roles_ch is None:
-        return 0, 0, []
+        return 0, 0, [f"قناة لوحات الرتب غير موجودة: {C.CH_ROLES}"]
+
     cfg = get_cfg(guild.id)
     panels_ids = cfg.setdefault("panels", {})
-    roles_msgs = panels_ids.get("roles_multi") or []
-    prev_hashes = list(panels_ids.get("roles_multi_hashes") or [])
+    raw_roles_msgs = panels_ids.get("roles_multi") or []
+    roles_msgs = list(raw_roles_msgs) if isinstance(raw_roles_msgs, (list, tuple)) else []
+    prev_hashes = panels_ids.get("roles_multi_hashes") or []
+    prev_hashes = list(prev_hashes) if isinstance(prev_hashes, (list, tuple)) else []
     prev_img_sha = panels_ids.get("roles_img_sha", "")
     ems = roles_panel_embeds()
     for em in ems:
@@ -10917,65 +12430,135 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
         custom_id for view in views for custom_id in _panel_view_custom_ids(view)))
 
     if silent_fingerprint_only:
-        if len(roles_msgs) == len(ems) and not prev_hashes:
+        if len(roles_msgs) == len(ems) and all(roles_msgs) and not prev_hashes:
             panels_ids["roles_multi_hashes"] = new_hashes
             panels_ids["roles_img_sha"] = img_sha
             save_cfg(guild.id, cfg)
         return 0, 0, []
 
+    # نحتفظ بمعرّف كل لوحة في موضعه، ولا نحذف النسخة القديمة قبل نجاح البديل وحفظه.
     kept_ids: list[int] = []
-    final_hashes: list[str] = []
-    if len(roles_msgs) == len(ems):
-        ok_all = True
-        for idx, (mid, emb, vw, fp) in enumerate(zip(roles_msgs, ems, views, new_hashes, strict=False)):
-            try:
-                mm = await roles_ch.fetch_message(mid)
-                old_fp = prev_hashes[idx] if idx < len(prev_hashes) else ""
-                if old_fp == fp:
-                    kept_ids.append(mm.id)
-                    final_hashes.append(fp)
-                    continue
-                if not old_fp and _message_matches_panel(
-                        mm, None, emb, "roles" if idx == 0 else None, vw):
-                    kept_ids.append(mm.id)
-                    final_hashes.append(fp)
-                    continue
-                need_file = bool(idx == 0 and roles_path and (not mm.attachments or prev_img_sha != img_sha))
-                kw = {"attachments": [discord.File(roles_path, filename="roles.gif")]} if need_file else {}
-                await mm.edit(embed=emb, view=vw, **kw)
-                kept_ids.append(mm.id)
-                final_hashes.append(fp)
-                changed += 1
-            except Exception:
-                ok_all = False
-                break
-        if not ok_all:
-            kept_ids = []
-            final_hashes = []
+    final_hashes = [str(value or "") for value in prev_hashes[:3]]
+    for raw_id in roles_msgs[:3]:
+        try:
+            kept_ids.append(int(raw_id or 0))
+        except (TypeError, ValueError):
+            kept_ids.append(0)
+    while len(final_hashes) < len(kept_ids):
+        final_hashes.append("")
+    may_create_later_slots = True
+    replaced_messages = []
 
-    if not kept_ids:
-        cleaned += await _purge_stale_bot_panels(
-            roles_ch, keep_ids=set(), match_titles=role_titles,
-            match_filenames=["roles.gif"], match_component_ids=role_component_ids)
-        for idx, (emb, vw, fp) in enumerate(zip(ems, views, new_hashes, strict=False)):
+    for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
+        has_slot = idx < len(kept_ids)
+        message_id = kept_ids[idx] if has_slot else 0
+        if not message_id and idx > len(kept_ids):
+            # لا ننشئ فجوة وسط المصفوفة؛ المحاولة التالية ستكمل من أول خانة ناقصة.
+            break
+        if not has_slot and not may_create_later_slots:
+            break
+
+        message = None
+        if message_id:
             try:
-                f_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-                mm = await roles_ch.send(embed=emb, view=vw, file=f_arg)
-                kept_ids.append(mm.id)
-                final_hashes.append(fp)
-                changed += 1
+                message = await roles_ch.fetch_message(message_id)
+            except discord.NotFound:
+                message = None
             except Exception as ex:
-                errs.append(f"لوحة الرتب #{idx + 1}: {ex}")
+                errs.append(f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                may_create_later_slots = False
+                continue
 
+        if message is not None:
+            own_id = getattr(getattr(bot, "user", None), "id", None)
+            author_id = getattr(getattr(message, "author", None), "id", None)
+            if own_id is None:
+                errs.append(f"تعذّر التحقق من مالك لوحة الرتب #{idx + 1}")
+                continue
+            if author_id != own_id:
+                log.warning("معرّف لوحة الرتب #%d يشير إلى رسالة عضو؛ تُركت دون تعديل", idx + 1)
+                message = None
+
+        if message is not None:
+            has_roles_image = any(
+                getattr(attachment, "filename", "") == "roles.gif"
+                for attachment in getattr(message, "attachments", ())
+            )
+            need_file = bool(idx == 0 and roles_path and (not has_roles_image or prev_img_sha != img_sha))
+            content_matches = _message_matches_panel(
+                message, None, emb, "roles" if idx == 0 and roles_path else None, view,
+            )
+            if content_matches and not need_file:
+                final_hashes[idx] = fingerprint
+                continue
+
+            # عند تغيّر لوحة الرتب: أرسل نسخة جديدة أولًا، ثم احذف القديمة بعد حفظ المعرّف.
+            try:
+                file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
+                replacement = await roles_ch.send(embed=emb, view=view, file=file_arg)
+            except Exception as ex:
+                errs.append(f"تعذر استبدال لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                continue
+            if getattr(message, "pinned", False):
+                try:
+                    await replacement.pin(reason="إبقاء تثبيت لوحة الرتب بعد استبدالها")
+                except Exception as ex:
+                    try:
+                        await replacement.delete(reason="إلغاء بديل لوحة رتب تعذّر تثبيته")
+                    except Exception:
+                        pass
+                    errs.append(f"تعذر تثبيت بديل لوحة الرتب #{idx + 1}: {ex}")
+                    continue
+            kept_ids[idx] = replacement.id
+            final_hashes[idx] = fingerprint
+            replaced_messages.append(message)
+            changed += 1
+            continue
+
+        # الرسالة مفقودة/غير مملوكة للبوت، أو اللوحة جديدة: انشر بديلًا دون لمس رسالة العضو.
+        try:
+            file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
+            replacement = await roles_ch.send(embed=emb, view=view, file=file_arg)
+        except Exception as ex:
+            errs.append(f"تعذر نشر لوحة الرتب #{idx + 1}: {ex}")
+            may_create_later_slots = False
+            continue
+        if has_slot:
+            kept_ids[idx] = replacement.id
+        else:
+            kept_ids.append(replacement.id)
+        while len(final_hashes) <= idx:
+            final_hashes.append("")
+        final_hashes[idx] = fingerprint
+        changed += 1
+
+    # حفظ كل ما نجح حتى لو فشل جزء آخر؛ المعرّفات والبصمات القديمة للفاشل تبقى قابلة لإعادة المحاولة.
     if kept_ids:
         panels_ids["roles_multi"] = kept_ids
-        panels_ids["roles_multi_hashes"] = final_hashes
-        panels_ids["roles_img_sha"] = img_sha
+        panels_ids["roles_multi_hashes"] = final_hashes[:len(kept_ids)]
+        if final_hashes and final_hashes[0] == new_hashes[0]:
+            panels_ids["roles_img_sha"] = img_sha
+        elif prev_img_sha:
+            panels_ids["roles_img_sha"] = prev_img_sha
         save_cfg(guild.id, cfg)
-        # نظّف التكرارات حتى لو لم يتغيّر محتوى أي لوحة في هذا التشغيل.
+
+    # حذف النسخة القديمة لا يبدأ إلا بعد نجاح نشر البديل وحفظ معرّفه.
+    for old_message in replaced_messages:
+        try:
+            await old_message.delete(reason="استبدال لوحة رتب البوت بعد نشر النسخة المحدّثة")
+            cleaned += 1
+        except discord.NotFound:
+            pass
+        except Exception as ex:
+            errs.append(f"تعذّر حذف لوحة الرتب القديمة {getattr(old_message, 'id', '?')}: {ex}")
+
+    complete = len(kept_ids) == len(ems) and all(kept_ids[:len(ems)])
+    if complete and not errs:
+        # التنظيف لا يبدأ إلا بعد أن تكون اللوحات الثلاث سليمة؛ ويستهدف رسائل البوت فقط.
         cleaned += await _purge_stale_bot_panels(
             roles_ch, keep_ids=set(kept_ids), match_titles=role_titles,
-            match_filenames=["roles.gif"], match_component_ids=role_component_ids)
+            match_filenames=["roles.gif"], match_component_ids=role_component_ids,
+            errors=errs)
     return changed, cleaned, errs
 
 
@@ -11088,7 +12671,7 @@ async def _mig_2026_r45_fix_gateway_trap_perms(guild: discord.Guild) -> str:
 
 
 async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
-    """PR #46: تحديث النصوص الثابتة المتغيّرة فقط، وفصل وصف القنوات AR/EN دون إعادة نشر الرسائل."""
+    """PR #46: تحديث النصوص الثابتة المتغيّرة وفصل AR/EN؛ البدائل تُنشر قبل إزالة القديمة."""
     panel_stats, panel_errors = await run_panels_diff_update(guild)
     sticky_changed, sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(guild)
 
@@ -11120,7 +12703,7 @@ async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
     return (
         f"تم تحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي و{topics_changed} وصف قناة. "
         f"تم تجاوز {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا مطابقًا دون تعديل أو تغيير توقيت، "
-        "وجميع تعديلات الرسائل تمت في مكانها دون إعادة نشر."
+        "اللوحات والأشرطة المتغيّرة استُبدلت بعد نشر البدائل؛ أما المطابقة فبقيت دون إعادة نشر."
     )
 
 
@@ -11135,7 +12718,308 @@ async def _mig_2026_r47_polish_and_deduplicate_panels(guild: discord.Guild) -> s
         f"تم تنسيق وتحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي، "
         f"وحذف {panel_stats['duplicates_cleaned']} نسخة لوحة مكررة. "
         f"تم فحص {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا دون إعادة نشر. "
-        "أُبقيت الرسائل الأصلية، وحُذفت النسخ التابعة للبوت فقط."
+        "أُبقيت الرسائل المطابقة، واستُبدلت المتغيّرة بعد نجاح النشر، وحُذفت نسخ البوت المكررة فقط."
+    )
+
+
+async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, list[str]]:
+    """ينظّف رسائل أدلة الأخبار القديمة التابعة للبوت فقط، ويترك أي رسالة عضو كما هي."""
+    cleaned = 0
+    errors = []
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    targets = (
+        (C.CH_ANNOUNCE, "announce_guide", "📢 دليل روم الأخبار والإنجازات ｜ News & Shortcuts Guide"),
+        (C.GAM_NEWS, "gaming_news_guide", "📰 دليل روم أخبار الألعاب ｜ Gaming News & Shortcuts"),
+    )
+
+    def _normal_title(value: str) -> str:
+        return re.sub(r"\s+", " ", C._BIDI_CLEAN_RX.sub("", str(value or ""))).strip().casefold()
+
+    cfg = get_cfg(guild.id)
+    panel_cfg = cfg.setdefault("panels", {})
+    for channel_name, key, title in targets:
+        channel = find_text_channel(guild, channel_name)
+        if channel is None:
+            continue
+        local_errors = []
+        entry = panel_cfg.get(key)
+        if isinstance(entry, dict) and entry.get("msg"):
+            try:
+                message = await channel.fetch_message(entry["msg"])
+            except discord.NotFound:
+                message = None
+            except Exception as ex:
+                message = None
+                local_errors.append(f"تعذّر جلب سجل لوحة {key}: {ex}")
+            if message is not None:
+                author_id = getattr(getattr(message, "author", None), "id", None)
+                actual_titles = [getattr(embed, "title", "") or "" for embed in message.embeds]
+                if own_id is None or author_id != own_id:
+                    local_errors.append(f"تم حفظ معرّف غير تابع للبوت للوحة {key}؛ الرسالة تُركت دون تعديل")
+                elif not any(_normal_title(actual) == _normal_title(title) for actual in actual_titles):
+                    local_errors.append(f"رسالة اللوحة {key} لا تطابق العنوان القديم؛ تم الحفاظ عليها")
+                else:
+                    try:
+                        await message.delete(reason="إزالة دليل أخبار قديم تابع للبوت")
+                        cleaned += 1
+                    except discord.NotFound:
+                        pass
+                    except (discord.Forbidden, discord.HTTPException) as ex:
+                        local_errors.append(f"تعذّر حذف دليل البوت القديم {key}: {ex}")
+
+        cleanup_errors = []
+        cleaned += await _purge_stale_bot_panels(
+            channel, keep_ids=set(), match_titles=[title], errors=cleanup_errors)
+        local_errors.extend(cleanup_errors)
+        if local_errors:
+            errors.extend(local_errors)
+        else:
+            panel_cfg.pop(key, None)
+            save_cfg(guild.id, cfg)
+    return cleaned, errors
+
+
+async def _ensure_free_games_channel(guild: discord.Guild):
+    """ينشئ/يضبط قناة عروض الألعاب داخل Gaming مع قراءة للأعضاء فقط."""
+    gaming_category = find_category(guild, C.CAT_GAMING)
+    if gaming_category is None:
+        raise RuntimeError(f"قسم الألعاب غير موجود: {C.CAT_GAMING} — شغّل /setup أولًا")
+    expected_overwrites = {
+        **verified_ows(guild, send=False),
+        **panel_staff_ows(guild),
+    }
+    errors = []
+    channel = await ensure_text(
+        guild, gaming_category, C.GAM_FREE_GAMES, errors,
+        overwrites=expected_overwrites)
+    if channel is None:
+        detail = " | ".join(errors) or "لم تُنشأ القناة"
+        raise RuntimeError(f"تعذّر تجهيز قناة الألعاب المجانية: {detail}")
+
+    topic, slowmode = C.CHANNEL_SPECS[C.GAM_FREE_GAMES]
+    edits = {}
+    if channel.name != C.GAM_FREE_GAMES:
+        edits["name"] = C.GAM_FREE_GAMES
+    if getattr(channel, "category_id", None) != gaming_category.id:
+        edits["category"] = gaming_category
+    if (getattr(channel, "topic", None) or "") != topic:
+        edits["topic"] = topic
+    if getattr(channel, "slowmode_delay", None) != slowmode:
+        edits["slowmode_delay"] = slowmode
+    if getattr(channel, "overwrites", None) != expected_overwrites:
+        edits["overwrites"] = expected_overwrites
+    if edits:
+        await channel.edit(**edits, reason="/update r48 — تجهيز قناة عروض الألعاب المجانية")
+
+    # تحقق بعد التعديل كي لا يُسجّل الترحيل نجاحًا إذا تعذّر تطبيق الإعدادات.
+    if channel.name != C.GAM_FREE_GAMES:
+        raise RuntimeError(f"اسم قناة الألعاب المجانية لم يتحدّث: {channel.name}")
+    if getattr(channel, "category_id", None) != gaming_category.id:
+        raise RuntimeError("قناة الألعاب المجانية ليست داخل قسم Gaming")
+    if (getattr(channel, "topic", None) or "") != topic:
+        raise RuntimeError("تعذّر تثبيت وصف قناة الألعاب المجانية")
+    if getattr(channel, "overwrites", None) != expected_overwrites:
+        raise RuntimeError("تعذّر ضبط صلاحيات القراءة فقط لقناة الألعاب المجانية")
+    if getattr(channel, "slowmode_delay", None) != slowmode:
+        raise RuntimeError("تعذّر ضبط مهلة إرسال قناة الألعاب المجانية")
+    return channel
+
+
+async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[int, list[str]]:
+    """يحذف بطاقات الدعوة الشخصية القديمة التابعة للبوت فقط، ولا يلمس رسائل الأعضاء."""
+    if _db is None:
+        return 0, ["قاعدة البيانات غير مهيّأة"]
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        return 0, ["تعذّر التحقق من مالك رسائل البوت"]
+
+    rows = _db.execute(
+        "SELECT user_id, message_id, channel_id FROM personal_invites "
+        "WHERE guild_id=? AND (message_id!=0 OR channel_id!=0)",
+        (guild.id,),
+    ).fetchall()
+    guild_channels = {getattr(channel, "id", 0): channel
+                      for channel in getattr(guild, "text_channels", ())}
+    hub = find_text_channel(guild, C.CH_INVITES)
+    scan_channels: dict[int, object] = {hub.id: hub} if hub is not None else {}
+    errors: list[str] = []
+    removed = 0
+    seen: set[tuple[int, int]] = set()
+
+    async def _resolve_channel(channel_id: int):
+        channel = scan_channels.get(channel_id) or guild_channels.get(channel_id)
+        if channel is not None:
+            scan_channels[channel_id] = channel
+            return channel
+        getter = getattr(guild, "get_channel", None)
+        if callable(getter):
+            channel = getter(channel_id)
+        if channel is None:
+            fetcher = getattr(bot, "fetch_channel", None)
+            if not callable(fetcher):
+                return None
+            channel = await fetcher(channel_id)
+        if channel is not None:
+            actual_gid = getattr(getattr(channel, "guild", None), "id", guild.id)
+            if actual_gid != guild.id:
+                raise RuntimeError(f"القناة {channel_id} ليست ضمن السيرفر الحالي")
+            scan_channels[channel_id] = channel
+        return channel
+
+    for user_id, raw_message_id, raw_channel_id in rows:
+        message_id, channel_id = int(raw_message_id or 0), int(raw_channel_id or 0)
+        if not message_id or not channel_id:
+            _db.execute(
+                "UPDATE personal_invites SET message_id=0, channel_id=0 "
+                "WHERE guild_id=? AND user_id=?",
+                (guild.id, user_id),
+            )
+            continue
+        try:
+            channel = await _resolve_channel(channel_id)
+        except discord.NotFound:
+            channel = None
+        except Exception as ex:
+            errors.append(f"تعذّر جلب قناة بطاقة العضو {user_id}: {ex}")
+            continue
+        if channel is None:
+            # قناة محذوفة: الرسالة لم تعد موجودة، لذا امسح المؤشر القديم فقط.
+            _db.execute(
+                "UPDATE personal_invites SET message_id=0, channel_id=0 "
+                "WHERE guild_id=? AND user_id=?",
+                (guild.id, user_id),
+            )
+            continue
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            message = None
+        except Exception as ex:
+            errors.append(f"تعذّر فحص بطاقة العضو {user_id} ({message_id}): {ex}")
+            continue
+        if message is not None:
+            seen.add((channel_id, message_id))
+            author_id = getattr(getattr(message, "author", None), "id", None)
+            if author_id == own_id:
+                try:
+                    await message.delete(reason="إبقاء روابط الدعوة الشخصية خاصة لصاحبها فقط")
+                    removed += 1
+                except discord.NotFound:
+                    pass
+                except Exception as ex:
+                    errors.append(f"تعذّر حذف بطاقة البوت للعضو {user_id}: {ex}")
+                    continue
+            else:
+                log.warning(
+                    "مرجع بطاقة الدعوة للعضو %s يشير إلى رسالة ليست للبوت؛ تُركت كما هي",
+                    user_id,
+                )
+        _db.execute(
+            "UPDATE personal_invites SET message_id=0, channel_id=0 "
+            "WHERE guild_id=? AND user_id=?",
+            (guild.id, user_id),
+        )
+
+    def _is_personal_invite_card(message) -> bool:
+        filename_match = any(
+            re.fullmatch(r"invite_card_[0-9]+\.png", str(getattr(attachment, "filename", "")), re.IGNORECASE)
+            for attachment in getattr(message, "attachments", ())
+        )
+        footer_match = any(
+            C.SERVER_NAME in (getattr(getattr(embed, "footer", None), "text", "") or "")
+            and "Auto-updated" in (getattr(getattr(embed, "footer", None), "text", "") or "")
+            for embed in getattr(message, "embeds", ())
+        )
+        return filename_match or footer_match
+
+    for channel_id, channel in list(scan_channels.items()):
+        history = getattr(channel, "history", None)
+        if not callable(history):
+            errors.append(f"قناة الدعوات {channel_id} لا تدعم فحص السجل")
+            continue
+
+        async def _inspect(message):
+            nonlocal removed
+            message_id = getattr(message, "id", None)
+            key = (channel_id, message_id)
+            if message_id is not None and key in seen:
+                return
+            if message_id is not None:
+                seen.add(key)
+            if getattr(getattr(message, "author", None), "id", None) != own_id:
+                return
+            if not _is_personal_invite_card(message):
+                return
+            try:
+                await message.delete(reason="إزالة نسخة عامة قديمة من بطاقة دعوة شخصية")
+                removed += 1
+            except discord.NotFound:
+                pass
+            except Exception as ex:
+                errors.append(f"تعذّر حذف بطاقة الدعوة القديمة {message_id}: {ex}")
+
+        try:
+            async for message in history(limit=None):
+                await _inspect(message)
+        except Exception as ex:
+            errors.append(f"تعذّر فحص سجل قناة الدعوات {channel_id}: {ex}")
+        pins = getattr(channel, "pins", None)
+        if callable(pins):
+            try:
+                for message in await pins():
+                    await _inspect(message)
+            except Exception as ex:
+                errors.append(f"تعذّر فحص تثبيتات قناة الدعوات {channel_id}: {ex}")
+
+    _db.commit()
+    return removed, errors
+
+
+async def _mig_2026_r49_private_invite_cards(guild: discord.Guild) -> str:
+    """يحدّث واجهة الدعوات الخاصة وينظّف البطاقات العامة القديمة بأمان."""
+    errors = []
+    removed, cleanup_errors = await _cleanup_public_personal_invite_cards(guild)
+    errors.extend(cleanup_errors)
+    inv_ch = find_text_channel(guild, C.CH_INVITES)
+    if inv_ch is None:
+        errors.append(f"قناة الدعوات غير موجودة: {C.CH_INVITES}")
+    else:
+        try:
+            sender = await _panel_sender(
+                inv_ch, invite_hub_panel_embed(), InviteHubView(), image_name="invites")
+            await upsert_panel(guild, inv_ch, "invites_hub", sender, skip_if_unchanged=True)
+        except Exception as ex:
+            errors.append(f"تعذّر تحديث لوحة الدعوات الخاصة: {ex}")
+    if errors:
+        raise RuntimeError("تعذّر إكمال تحديث خصوصية الدعوات: " + " | ".join(errors[:8]))
+    return f"تم تنظيف {removed} بطاقة دعوة شخصية قديمة وتحديث اللوحة؛ الروابط والصور والإحصاءات تُعرض لصاحبها عبر رد خاص فقط."
+
+
+async def _mig_2026_r48_invite_refresh_and_free_games(guild: discord.Guild) -> str:
+    """PR #48: تحديث بطاقة الدعوات بصريًا، تدقيق اللوحات بأمان، وإضافة قناة الألعاب المجانية."""
+    channel = await _ensure_free_games_channel(guild)
+    panel_stats, panel_errors = await run_panels_diff_update(guild)
+    legacy_cleaned, legacy_errors = await _cleanup_legacy_bot_news_guides(guild)
+    sticky_changed, sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(guild)
+    errors = panel_errors + legacy_errors + sticky_errors
+    if errors:
+        raise RuntimeError("بقيت خطوات لم تكتمل؛ لم يُسجّل الترحيل نجاحًا: " + " | ".join(errors[:8]))
+
+    game_category = find_category(guild, C.CAT_GAMING)
+    await _bulk_order_positions(
+        guild,
+        [[find_text_channel(guild, name, cat=game_category)
+          for name in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
+         + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=game_category),
+            find_voice_channel(guild, C.CH_VOICE_MAIN, cat=game_category),
+            find_voice_channel(guild, C.CH_AFK, cat=game_category)]],
+        reason="/update r48 — ترتيب قناة الألعاب المجانية",
+    )
+    return (
+        f"تم تجهيز {channel.mention} داخل Gaming بصلاحيات قراءة فقط، وتحديث {panel_stats['changed']} لوحة "
+        f"وتنظيف {panel_stats['duplicates_cleaned']} نسخة لوحة و{legacy_cleaned} دليل أخبار قديم تابع للبوت. "
+        f"تم فحص {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا دون إعادة نشر، "
+        f"واستبدال {sticky_changed} شريطًا متغيرًا بعد حفظ النسخة الجديدة."
     )
 
 
@@ -11146,14 +13030,9 @@ LIVE_UPDATE_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("2026_r45_fix_gateway_trap_ov_perms", "🛡️ إصلاح صلاحيات القوانين والتفعيل والمصيدة (إصلاح bot.ov) بدون لمس الرسائل (PR #45)", _mig_2026_r45_fix_gateway_trap_perms),
     ("2026_r46_readable_bidi_copy", "🧭 تحسين وضوح كل اللوحات والأشرطة وأوصاف القنوات مع تصحيح RTL/LTR (PR #46)", _mig_2026_r46_readable_bidi_copy),
     ("2026_r47_panel_polish_and_deduplication", "✨ تنسيق بصري أوضح وتنظيف نسخ اللوحات المكررة في كل روم (PR #47)", _mig_2026_r47_polish_and_deduplicate_panels),
+    ("2026_r48_invite_refresh_and_free_games", "🎟️ تحديث لوحة الدعوات وإضافة إعلانات الألعاب المجانية التلقائية", _mig_2026_r48_invite_refresh_and_free_games),
+    ("2026_r49_private_invite_cards", "🔒 جعل بطاقات وروابط الدعوة خاصة بصاحبها وتنظيف النسخ العامة القديمة", _mig_2026_r49_private_invite_cards),
 )
-
-
-def _mark_all_updates_applied(guild_id: int, reason_summary: str = ""):
-    """يسجّل كل التحديثات (الأساسية + الجديدة) كمطبّقة (يُستدعى بعد /setup أو full_repair)."""
-    _ensure_baseline_updates(guild_id)
-    for uid, title, _ in LIVE_UPDATE_MIGRATIONS:
-        _mark_update_applied(guild_id, uid, reason_summary or title)
 
 
 async def run_delta_update(guild: discord.Guild) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -11188,13 +13067,15 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
     for ch_name, key, emb_fn, vw_fn, img_nm, should_pin in all_specs:
         ch = find_text_channel(guild, ch_name)
         if ch is None:
+            errors.append(f"لوحة {key}: القناة غير موجودة ({ch_name})")
             continue
         try:
             snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
             st["duplicates_cleaned"] += await upsert_panel(guild, ch, key, snd, skip_if_unchanged=True)
+            errors.extend(getattr(snd, "_cleanup_errors", ()))
             if snd._last_changed:
                 if should_pin:
-                    await _pin_panel(ch, key)
+                    await _pin_panel(ch, key, errors=errors)
                 st["changed"] += 1
             else:
                 st["unchanged"] += 1
@@ -11203,7 +13084,8 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
 
     r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
     st["changed"] += r_changed
-    st["unchanged"] += max(0, 3 - r_changed)
+    if find_text_channel(guild, C.CH_ROLES) is not None and not r_errs:
+        st["unchanged"] += max(0, 3 - r_changed)
     st["duplicates_cleaned"] += r_cleaned
     errors.extend(r_errs)
     return st, errors
@@ -11220,7 +13102,7 @@ def build_update_status_text(guild: discord.Guild) -> str:
         lines.append(f"⏳ **تحديثات جديدة معلّقة بانتظار التطبيق ({len(pending)}):**")
         for uid, title in pending:
             lines.append(f"◈ `{uid}` — {title}")
-        lines.append("\n💡 شغّل **`/update`** (بدون خيارات) لتطبيق هذه التحديثات الجديدة فقط دون لمس أي رسالة ثابتة.")
+        lines.append("\n💡 شغّل **`/update`** (بدون خيارات) لتطبيقها ثم مطابقة موارد /setup والقنوات لكل صانع/منصة بأمان.")
     else:
         lines.append("✅ **لا توجد أي تحديثات معلّقة — السيرفر على آخر إصدار بالكامل!**")
     done_all = list(BASELINE_APPLIED_UPDATES) + [(u, t) for u, t, _ in LIVE_UPDATE_MIGRATIONS]
@@ -11235,17 +13117,30 @@ def build_update_status_text(guild: discord.Guild) -> str:
     return C.bidi_fix("\n".join(lines))
 
 
+async def run_full_setup_repair(guild: discord.Guild):
+    """يشغّل الترحيلات ويطابق موارد /setup؛ يحذف أسماء القنوات العامة القديمة المحددة فقط ويحفظ بقية المحتوى."""
+    migrations_done, errors = await run_delta_update(guild)
+    try:
+        roles_created, setup_errors, setup_stats = await run_setup(guild)
+        errors.extend(setup_errors)
+    except Exception as ex:
+        roles_created = 0
+        setup_stats = {}
+        errors.append(f"إعادة توفيق موارد /setup: {ex}")
+    return migrations_done, roles_created, setup_stats, errors
+
+
 @bot.tree.command(name="update",
-                  description="⚡ تحديث تفاضلي ذكي: يطبّق التحديثات الجديدة المعلّقة فقط بدون لمس الرسائل الثابتة")
+                  description="🛠️ إصلاح /setup وحذف القنوات الثابتة القديمة المحددة")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
-@app_commands.describe(scope="نطاق التحديث (الافتراضي: التحديثات الجديدة المعلّقة فقط بدون لمس الثابت)")
+@app_commands.describe(scope="نطاق الإصلاح (الافتراضي يزيل القنوات العامة الثابتة القديمة ويطابق موارد /setup)")
 @app_commands.choices(scope=[
-    app_commands.Choice(name="⚡ التحديثات الجديدة المعلّقة فقط (الافتراضي — موصى به)", value="pending"),
+    app_commands.Choice(name="🛠️ إصلاح /setup وحذف القنوات القديمة المحددة (الافتراضي)", value="pending"),
     app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (بدون تعديل)", value="status"),
     app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
-    app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط (بدون لمس الرسائل)", value="perms"),
-    app_commands.Choice(name="🛠️ صيانة وإصلاح شامل يدوي (عند الطوارئ فقط)", value="full_repair"),
+    app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
+    app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل بأمان", value="full_repair"),
 ])
 @need_level(4)
 async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
@@ -11258,28 +13153,41 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
 
     await interaction.response.defer(ephemeral=True, thinking=True)
 
-    if scope == "pending":
-        done, errors = await run_delta_update(interaction.guild)
-        if not done and not errors:
-            return await interaction.followup.send(
-                C.bidi_fix(
-                    "✅ **السيرفر محدّث بالكامل على آخر إصدار!**\n"
-                    "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                    "🔒 لا توجد أي تحديثات جديدة معلّقة — **لم يتم لمس أي رسالة أو لوحة أو توقيت في السيرفر.**\n"
-                    "💡 يمكنك اختيار `scope: status` لمعاينة سجل التحديثات المثبّتة."
-                ),
-                ephemeral=True,
-            )
+    if scope in ("pending", "full_repair"):
+        migrations_done, roles_created, setup_stats, errors = await run_full_setup_repair(
+            interaction.guild,
+        )
+        status_line = (
+            "⚠️ **اكتمل جزء من الإصلاح فقط؛ راجع الملاحظات ثم أعد `/update`.**"
+            if errors else
+            "✅ **اكتملت مطابقة موارد /setup والتحديثات المعلّقة بنجاح.**"
+        )
         lines = [
-            f"⚡ **تم تطبيق التحديثات الجديدة فقط ({len(done)}) دون لمس أي رسالة قديمة أو ثابتة!**",
-            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+            status_line,
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+            f"🔄 ترحيلات إصدار جديدة اكتملت: **{len(migrations_done)}**",
+            f"🎭 رتب أُنشئت عند الحاجة: **{roles_created}**",
+            f"📂 الأقسام الموجودة: **{setup_stats.get('categories', 0)}** • "
+            f"💬 القنوات الموجودة: **{setup_stats.get('channels', 0)}**",
+            f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "
+            f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
+            f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
+            "🧹 القنوات الثابتة المتقاعدة المحددة بالاسم فقط حُذفت؛ قنوات كل صانع وبقية موارد السيرفر تُصان منفصلة.",
         ]
-        for uid, title, detail in done:
-            lines.append(f"✅ **`{uid}`** — {title}\n> {detail}")
+        if migrations_done:
+            lines.append("\n**التحديثات المطبّقة:**")
+            lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
         if errors:
-            lines.append("\n⚠️ **ملاحظات:**\n" + "\n".join(f"• {e}" for e in errors[:5]))
-        lines.append("\n🔒 *تم تسجيل التحديثات كمطبّقة — لن تتكرر مرة أخرى أبدًا عند تشغيل `/update`.*")
-        return await interaction.followup.send(C.bidi_fix("\n".join(lines)), ephemeral=True)
+            lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
+            lines.extend(f"• {error}" for error in errors[:8])
+            lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
+        else:
+            lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
+        return await interaction.followup.send(
+            C.bidi_fix("\n".join(lines)),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     if scope == "panels_diff":
         st, errors = await run_panels_diff_update(interaction.guild)
@@ -11305,25 +13213,6 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
             msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in fp_errs[:5]))
         return await interaction.followup.send(msg, ephemeral=True)
 
-    # scope == "full_repair" (يدوي للطوارئ فقط — ومع ذلك يحترم البصمات ولا يلمس اللوحات الثابتة!)
-    st, errors = await run_live_update(interaction.guild)
-    icon_line = "🛡️ أيقونة السيرفر اتحدّثت بالشعار الرسمي الجديد ✅\n" if st.get("icon_updated") else ""
-    msg = C.bidi_fix(
-        "🛠️ **اكتملت الصيانة الشاملة للسيرفر (مع حماية الرسائل الثابتة بالبصمة)!**\n"
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        f"{icon_line}"
-        f"🎭 رتب اترقّت أسماؤها: **{st['roles_renamed']}**\n"
-        f"⚡ البوتات (`Pro Bot`): **{st['bots_assigned']}** • 👑 المؤسس: **{st['owner_assigned']}**\n"
-        f"🔒 صلاحيات وقنوات محصّنة اتظبطت: **{st.get('perms_locked', 0)}**\n"
-        f"📂 أقسام رئيسية: **{st['cats_ordered']}** • 💬 قنوات اتظبط ترتيبها: **{st['channels_ordered']}**\n"
-        f"📝 أوصاف القنوات (`Topics`): **{st['topics_updated']}**\n"
-        f"🖼️ لوحات تغيّرت واتحدّثت فعلًا: **{st['panels_refreshed']}** • 🧹 مكررات اتحذفت: **{st['duplicates_cleaned']}**\n"
-        f"⌨️ لوحات أدلة تغيّرت: **{st['member_guides']}** • 📌 شرائط `Sticky` تغيّرت وحدّثت في مكانها: **{st.get('stickies', 0)}**\n"
-        f"📌 إشعارات `Pin` نظامية اتحذفت: **{st.get('pins_cleaned', 0)}** • 🗑️ بقايا قديمة: **{st['cleaned_legacy']}**"
-    )
-    if errors:
-        msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {err}" for err in errors[:5]))
-    await interaction.followup.send(msg, ephemeral=True)
 
 
 # ══════════════════════ التحديث الذاتي المباشر من GitHub (حتى لو Private) ══════════════════════
@@ -11526,6 +13415,524 @@ async def _trigger_clean_restart(summary: str):
 
 
 _LAST_UPDATER_ERR = ""
+
+
+_GAMERPOWER_HOSTS = {"gamerpower.com"}
+_STORE_HOSTS = {
+    "store.steampowered.com": "Steam",
+    "store.epicgames.com": "Epic Games Store",
+    "www.epicgames.com": "Epic Games Store",
+    "gog.com": "GOG",
+    "www.gog.com": "GOG",
+    "gaming.amazon.com": "Prime Gaming",
+    "store.ubisoft.com": "Ubisoft Store",
+    "www.humblebundle.com": "Humble Store",
+    "store.humblebundle.com": "Humble Store",
+    "itch.io": "itch.io",
+    "www.itch.io": "itch.io",
+    "shop.battle.net": "Battle.net",
+    "www.xbox.com": "Xbox Store",
+    "apps.microsoft.com": "Microsoft Store",
+    "store.playstation.com": "PlayStation Store",
+    "www.ea.com": "EA",
+    "store.rockstargames.com": "Rockstar Store",
+}
+
+
+def _gamerpower_link(value: object) -> str | None:
+    """يقبل روابط HTTPS التابعة لـGamerPower فقط كمصدر اكتشاف/تحويل."""
+    if not isinstance(value, str) or len(value) > 2048:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(value.strip())
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
+            return None
+        if host not in _GAMERPOWER_HOSTS and not host.endswith(".gamerpower.com"):
+            return None
+        if parsed.port not in (None, 443):
+            return None
+        if not parsed.path or parsed.path.rstrip("/").casefold().endswith("/n-a"):
+            return None
+        return parsed.geturl()
+    except (TypeError, ValueError):
+        return None
+
+
+def _storefront_link(value: object) -> str | None:
+    """يقبل HTTPS لمتجر رسمي معروف، ويتحقق من مسار صفحة اللعبة للمتاجر ذات المسارات المعروفة."""
+    if not isinstance(value, str) or len(value) > 2048:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(value.strip())
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
+            return None
+        if host not in _STORE_HOSTS or parsed.port not in (None, 443):
+            return None
+        path = parsed.path or ""
+        if not path.strip("/"):
+            return None
+        if host == "store.steampowered.com" and not re.match(
+            r"^/(?:agecheck/)?(?:app|sub|bundle)/[0-9]+(?:/|$)", path, flags=re.IGNORECASE
+        ):
+            return None
+        if host in {"store.epicgames.com", "www.epicgames.com"} and not re.match(
+            r"^/(?:store/)?(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:p|b)/[^/?#]+(?:/|$)",
+            path,
+            flags=re.IGNORECASE,
+        ):
+            return None
+        if host in {"gog.com", "www.gog.com"} and not re.match(
+            r"^/(?:[a-z]{2}/)?game/[^/?#]+(?:/|$)", path, flags=re.IGNORECASE
+        ):
+            return None
+        return parsed.geturl()
+    except (TypeError, ValueError):
+        return None
+
+
+def _storefront_name(url: str) -> str:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return "Official Store"
+    return _STORE_HOSTS.get(host, "Official Store")
+
+
+def _extract_storefront_link(raw: dict) -> str | None:
+    """يستخرج رابط المتجر المباشر من الحقول أو تعليمات العرض، دون قبول رابط وسيط."""
+    for key in ("store_url", "direct_url", "game_url", "url", "open_giveaway_url", "open_giveaway"):
+        direct = _storefront_link(raw.get(key))
+        if direct:
+            return direct
+    for key in ("instructions", "description"):
+        text = str(raw.get(key, ""))
+        for candidate in re.findall(r"https?://[^\s<>\"'`]+", text, flags=re.IGNORECASE):
+            direct = _storefront_link(candidate.rstrip(".,;:!?)]}"))
+            if direct:
+                return direct
+    return None
+
+
+async def _resolve_gamerpower_store_url(session, value: object) -> str | None:
+    """يتبع تحويلات GamerPower المحدودة ثم يرجع متجرًا رسميًا فقط؛ لا يتبع نطاقًا وسيطًا مجهولًا."""
+    direct = _storefront_link(value)
+    if direct:
+        return direct
+    current = _gamerpower_link(value)
+    if current is None:
+        return None
+    try:
+        for _, candidate in urllib.parse.parse_qsl(urllib.parse.urlsplit(current).query):
+            direct = _storefront_link(candidate)
+            if direct:
+                return direct
+    except ValueError:
+        return None
+
+    for _ in range(5):
+        try:
+            async with session.get(current, allow_redirects=False) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
+                    if not location:
+                        return None
+                    next_url = urllib.parse.urljoin(current, location)
+                    direct = _storefront_link(next_url)
+                    if direct:
+                        return direct
+                    next_gamerpower = _gamerpower_link(next_url)
+                    if next_gamerpower:
+                        current = next_gamerpower
+                        continue
+                    return None
+                if response.status != 200:
+                    return None
+                body = (await response.text(errors="ignore"))[:200_000]
+                candidates = re.findall(
+                    r"""(?:href|url)\s*=\s*["']([^"']+)["']""",
+                    body,
+                    flags=re.IGNORECASE,
+                )
+                candidates.extend(
+                    re.findall(r"""https?://[^\s<>'"`]+""", body, flags=re.IGNORECASE)
+                )
+                for candidate in candidates:
+                    candidate = urllib.parse.urljoin(current, candidate.strip().rstrip(".,;:!?)]}"))
+                    direct = _storefront_link(candidate)
+                    if direct:
+                        return direct
+                return None
+        except Exception as ex:
+            log.debug("تعذر تحويل رابط GamerPower إلى صفحة متجر رسمية: %s", ex)
+            return None
+    return None
+
+
+def _parse_gamerpower_date(value: object) -> float | None:
+    if not isinstance(value, str) or value.strip().casefold() in {"", "n/a", "na", "none"}:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _normalize_gamerpower_offer(raw: object) -> dict | None:
+    """يتحقق من عرض واحد ويطبّع روابطه وحقوله قبل تمريرها إلى Discord."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        offer_id = str(raw.get("id", "")).strip()
+        if not re.fullmatch(r"[0-9]{1,32}", offer_id):
+            return None
+        raw_title = raw.get("title")
+        if not isinstance(raw_title, str):
+            return None
+        title = re.sub(r"\s+", " ", raw_title.strip())
+        if not title or str(raw.get("type", "")).strip().casefold() != "game":
+            return None
+        if str(raw.get("status", "active")).strip().casefold() != "active":
+            return None
+
+        source_url = _gamerpower_link(raw.get("gamerpower_url"))
+        store_url = _extract_storefront_link(raw)
+        if not source_url or not store_url:
+            return None
+
+        details_text = " ".join(
+            str(raw.get(key, ""))
+            for key in ("title", "description", "instructions")
+        )
+        non_claimable_pattern = (
+            r"\bfree[- ]to[- ]play\b|\bfree\s+to\s+play\b|\btrial\b|\bdemo\b|"
+            r"\bdownloadable\s+content\b|\bDLC\b|\badd[- ]on\b|"
+            r"\bexpansion(?:\s+pack)?\b|"
+            r"\bin[- ]game\s+(?:loot|items?|currency|content|cosmetics?|skins?)\b|"
+            r"\b(?:free\s+)?(?:loot|cosmetic|skin|currency)\s+(?:drop|pack|bundle|items?)\b|"
+            r"\bfree\s+(?:loot|cosmetics?|skins?|items?|currency)\b"
+        )
+        free_weekend = (
+            re.search(r"\bfree\b", details_text, flags=re.IGNORECASE)
+            and re.search(r"\bweekend\b", details_text, flags=re.IGNORECASE)
+        )
+        if free_weekend or re.search(
+            non_claimable_pattern, details_text, flags=re.IGNORECASE
+        ):
+            return None
+
+        end_ts = _parse_gamerpower_date(raw.get("end_date"))
+        if end_ts is not None and end_ts <= time.time():
+            return None
+        image_url = _gamerpower_link(raw.get("image") or raw.get("thumbnail"))
+        description = str(raw.get("description", "")).strip()
+        # الروابط القابلة للنقر تقتصر على زرّي المطالبة والمصدر اللذين جرى التحقق منهما.
+        description = re.sub(r"https?://\S+", "", description, flags=re.IGNORECASE)
+        description = description.replace("@everyone", "@ everyone").replace("@here", "@ here")
+        description = re.sub(r"\n{3,}", "\n\n", description)[:1400]
+        platforms = re.sub(r"\s+", " ", str(raw.get("platforms", "")).strip())
+        store_name = _storefront_name(store_url)
+        if store_name.casefold() not in platforms.casefold():
+            platforms = f"{platforms} • {store_name}" if platforms else store_name
+        worth = str(raw.get("worth", "")).strip()
+        if worth.casefold() in {"", "n/a", "na", "unknown"}:
+            worth = ""
+        return {
+            "id": offer_id,
+            "title": title[:256],
+            "description": description[:1400],
+            "platforms": platforms[:300],
+            "store_name": store_name,
+            "store_url": store_url,
+            "worth": worth[:100],
+            "image_url": image_url,
+            "source_url": source_url,
+            "published_ts": _parse_gamerpower_date(raw.get("published_date")),
+            "end_ts": end_ts,
+        }
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+async def _fetch_free_game_offers() -> list[dict]:
+    """يستخدم GamerPower للاكتشاف فقط، ثم يحل روابط المتاجر الرسمية ويرفض غير القابل للتحقق."""
+    timeout = aiohttp.ClientTimeout(total=25)
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "ClanOfBrothers-FreeGames/1.0 (+https://www.gamerpower.com)",
+    }
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with session.get(
+            C.FREE_GAMES_API_URL,
+            params={"type": "game", "sort-by": "date"},
+        ) as response:
+            if response.status == 201:  # بحسب توثيق GamerPower: لا توجد عروض نشطة حاليًا.
+                return []
+            if response.status != 200:
+                body = (await response.text())[:300]
+                raise RuntimeError(f"GamerPower returned HTTP {response.status}: {body}")
+            payload = await response.json(content_type=None)
+    if payload is None:
+        return []
+    if not isinstance(payload, list):
+        raise RuntimeError("GamerPower API returned a non-list response")
+
+    resolve_candidates = []
+    for index, raw in enumerate(payload):
+        if (
+            isinstance(raw, dict)
+            and str(raw.get("type", "")).casefold() == "game"
+            and not _extract_storefront_link(raw)
+        ):
+            resolve_candidates.append((index, raw))
+    resolve_candidates.sort(
+        key=lambda item: _parse_gamerpower_date(item[1].get("published_date")) or 0,
+        reverse=True,
+    )
+    resolve_limit = 25
+    resolve_indices = {index for index, _ in resolve_candidates[:resolve_limit]}
+    if len(resolve_candidates) > resolve_limit:
+        log.info(
+            "[Free Games] resolving direct storefront links for the %d newest of %d offers",
+            resolve_limit,
+            len(resolve_candidates),
+        )
+
+    semaphore = asyncio.Semaphore(5)
+
+    async def _enrich_with_store_url(index, raw, resolver_session):
+        if (
+            not isinstance(raw, dict)
+            or str(raw.get("type", "")).casefold() != "game"
+            or _extract_storefront_link(raw)
+            or index not in resolve_indices
+        ):
+            return raw
+        open_url = raw.get("open_giveaway_url") or raw.get("open_giveaway")
+        async with semaphore:
+            store_url = await _resolve_gamerpower_store_url(resolver_session, open_url)
+        if store_url:
+            enriched = dict(raw)
+            enriched["store_url"] = store_url
+            return enriched
+        return raw
+
+    resolver_timeout = aiohttp.ClientTimeout(total=12)
+    async with aiohttp.ClientSession(timeout=resolver_timeout, headers=headers) as resolver_session:
+        return await asyncio.gather(
+            *(
+                _enrich_with_store_url(index, raw, resolver_session)
+                for index, raw in enumerate(payload)
+            )
+        )
+
+
+def _free_game_embed(offer: dict) -> discord.Embed:
+    """إعلان ثنائي اللغة، صورة كبيرة، معلومات انتهاء مختصرة، وإسناد واضح للمصدر."""
+    summary = offer.get("description") or "افتح صفحة المطالبة لمعرفة التفاصيل."
+    description = (
+        "🎁 **لعبة مجانية لفترة محدودة** — استخدم زر المطالبة بالأسفل.\n"
+        "🎁 **Free game for a limited time** — use the Claim button below.\n\n"
+        f"{summary}"
+    )
+    embed = discord.Embed(
+        title=f"🎮 {offer['title']}"[:256],
+        description=description[:4096],
+        color=0x35C98A,
+        timestamp=datetime.fromtimestamp(offer["published_ts"], timezone.utc)
+        if offer.get("published_ts") else discord.utils.utcnow(),
+    )
+    embed.add_field(
+        name="🕹️ المنصات | PLATFORMS",
+        value=offer.get("platforms") or "PC",
+        inline=True,
+    )
+    if offer.get("worth"):
+        embed.add_field(name="💎 القيمة | VALUE", value=offer["worth"], inline=True)
+    if offer.get("end_ts"):
+        end_ts = int(offer["end_ts"])
+        embed.add_field(
+            name="⏳ ينتهي | ENDS",
+            value=f"<t:{end_ts}:F> • <t:{end_ts}:R>",
+            inline=False,
+        )
+    if offer.get("image_url"):
+        embed.set_image(url=offer["image_url"])
+    embed.set_footer(
+        text=f"Powered by GamerPower • GP#{offer['id']} • {C.SERVER_NAME_PLAIN}"
+    )
+    return C.bidi_fix_embed(embed)
+
+
+def _free_game_view(offer: dict) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(
+        label=f"🎁 المطالبة عبر {offer.get('store_name', 'المتجر')} | Claim",
+        style=discord.ButtonStyle.link,
+        url=offer["store_url"],
+    ))
+    view.add_item(discord.ui.Button(
+        label="🔎 المصدر | GamerPower",
+        style=discord.ButtonStyle.link,
+        url=offer["source_url"],
+    ))
+    _format_outgoing_view(view)
+    return view
+
+
+async def _find_posted_free_game(channel, offer_id: str):
+    """استعادة حالة إرسال معلّقة بعد انقطاع بين Discord وحفظ SQLite، دون إعادة الإعلان."""
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        return None
+    marker_pattern = re.compile(rf"(?<![A-Za-z0-9])GP#{re.escape(offer_id)}(?![0-9])")
+    async for message in channel.history(limit=100):
+        if getattr(getattr(message, "author", None), "id", None) != own_id:
+            continue
+        for embed in getattr(message, "embeds", ()):
+            footer = getattr(getattr(embed, "footer", None), "text", "") or ""
+            if marker_pattern.search(footer):
+                return message
+    return None
+
+
+async def _process_free_game_offers(guild: discord.Guild, channel, raw_offers: list) -> dict:
+    """يمنع التكرار لكل سيرفر، ويترك العروض المعلّقة قابلة لإعادة المحاولة بعد أي خطأ."""
+    if not isinstance(raw_offers, list):
+        raise ValueError("قائمة عروض GamerPower ليست قائمة")
+    offers = []
+    seen_ids = set()
+    for raw in raw_offers:
+        offer = _normalize_gamerpower_offer(raw)
+        if offer is not None and offer["id"] not in seen_ids:
+            offers.append(offer)
+            seen_ids.add(offer["id"])
+    offers.sort(key=lambda item: item.get("published_ts") or 0, reverse=True)
+    result = {
+        "baseline": 0,
+        "posted": 0,
+        "recovered": 0,
+        "skipped": max(0, len(raw_offers) - len(offers)),
+        "errors": [],
+    }
+    if raw_offers and not offers:
+        # لا نثبت baseline على رد لا يحتوي أي رابط متجر رسمي؛ يمكن إعادة فحصه لاحقًا.
+        return result
+
+    initialized = _db.execute(
+        "SELECT 1 FROM free_game_sync_state WHERE guild_id=?", (guild.id,)
+    ).fetchone()
+    max_posts = max(1, int(C.FREE_GAMES_MAX_POSTS_PER_PASS))
+    if initialized is None:
+        # أظهر حتى 3 من أحدث العروض الحالية عند أول تشغيل؛ سجّل الباقي بصمت حتى لا يُغرق الروم.
+        now = time.time()
+        initial_live = {offer["id"] for offer in offers[:max_posts]}
+        _db.execute(
+            "INSERT OR IGNORE INTO free_game_sync_state(guild_id, initial_scan_at) VALUES(?,?)",
+            (guild.id, now),
+        )
+        _db.executemany(
+            "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
+            "VALUES(?, ?, ?, ?)",
+            ((guild.id, offer["id"], "pending" if offer["id"] in initial_live else "baseline", now)
+             for offer in offers),
+        )
+        _db.commit()
+        result["baseline"] = max(0, len(offers) - len(initial_live))
+    for offer in offers:
+        row = _db.execute(
+            "SELECT state FROM free_game_posts WHERE guild_id=? AND offer_id=?",
+            (guild.id, offer["id"]),
+        ).fetchone()
+        if row is None:
+            now = time.time()
+            _db.execute(
+                "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
+                "VALUES(?, ?, 'pending', ?)",
+                (guild.id, offer["id"], now),
+            )
+            _db.commit()
+            state = "pending"
+        else:
+            state = row[0]
+        if state in {"baseline", "posted"}:
+            continue
+        if state != "pending":
+            result["errors"].append(f"حالة غير معروفة للعرض {offer['id']}: {state}")
+            continue
+
+        try:
+            existing = await _find_posted_free_game(channel, offer["id"])
+        except Exception as ex:
+            result["errors"].append(f"تعذر فحص التكرار للعرض {offer['id']}: {ex}")
+            continue
+        if existing is not None:
+            _db.execute(
+                "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
+                "WHERE guild_id=? AND offer_id=?",
+                (existing.id, time.time(), guild.id, offer["id"]),
+            )
+            _db.commit()
+            result["recovered"] += 1
+            continue
+        if result["posted"] >= max_posts:
+            continue
+
+        try:
+            message = await channel.send(
+                embed=_free_game_embed(offer),
+                view=_free_game_view(offer),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            _db.execute(
+                "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
+                "WHERE guild_id=? AND offer_id=?",
+                (message.id, time.time(), guild.id, offer["id"]),
+            )
+            _db.commit()
+            result["posted"] += 1
+        except Exception as ex:
+            # يبقى السجل pending، وتتم المحاولة مجددًا في الدورة التالية؛ لا نسجّل نجاحًا وهميًا.
+            result["errors"].append(f"تعذر نشر العرض {offer['id']} ({offer['title']}): {ex}")
+    return result
+
+
+@tasks.loop(seconds=C.FREE_GAMES_POLL_INTERVAL)
+async def free_games_task():
+    try:
+        offers = await _fetch_free_game_offers()
+    except Exception as ex:
+        log.warning("[Free Games] تعذر جلب عروض GamerPower؛ سيُعاد الفحص لاحقًا: %s", ex)
+        return
+    for guild in list(bot.guilds):
+        channel = find_text_channel(guild, C.GAM_FREE_GAMES)
+        if channel is None:
+            continue
+        try:
+            result = await _process_free_game_offers(guild, channel, offers)
+            if result["baseline"]:
+                log.info("[Free Games] established initial baseline for guild %s (%d active games)",
+                         guild.id, result["baseline"])
+            if result["posted"] or result["recovered"]:
+                log.info("[Free Games] guild %s: posted=%d recovered=%d",
+                         guild.id, result["posted"], result["recovered"])
+            if result["skipped"]:
+                log.warning("[Free Games] guild %s: ignored %d unverified/malformed offers",
+                            guild.id, result["skipped"])
+            for err in result["errors"]:
+                log.warning("[Free Games] guild %s: %s", guild.id, err)
+        except Exception as ex:
+            log.exception("[Free Games] failed while processing guild %s: %s", guild.id, ex)
+
+
+@free_games_task.before_loop
+async def _wait_free_games_task():
+    await bot.wait_until_ready()
+    await asyncio.sleep(10)
 
 
 @tasks.loop(seconds=C.AUTO_UPDATE_INTERVAL)
@@ -12129,7 +14536,10 @@ async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
     except Exception:
         pass
     await interaction.response.send_message(
-        f"⚠️ {member.mention} إنذار رقم **{n}** — {reason}")
+        f"✅ تم تسجيل الإنذار رقم **{n}** للعضو المحدد. يُرسل إشعار له في الخاص.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "⚠️ إنذار",
                      f"{member.mention} من {interaction.user.mention} — {reason}",
                      0xE67E22)
@@ -12154,10 +14564,13 @@ async def warnings_cmd(interaction: discord.Interaction, member: discord.Member)
 
 @bot.tree.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")
 @app_commands.describe(member="العضو", warn_id="رقم الإنذار (اتركه فارغًا لحذف الكل)")
-@app_commands.default_permissions(moderate_members=True)
+@app_commands.default_permissions(kick_members=True)
 @need_level(3)
 async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
                         warn_id: int = 0):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message(
+            "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى.", ephemeral=True)
     if warn_id:
         cur = _db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
                           (interaction.guild_id, member.id, warn_id))
@@ -12168,7 +14581,10 @@ async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member
                     (interaction.guild_id, member.id))
     _db.commit()
     await interaction.response.send_message(
-        f"🧹 اتمسح {cur.rowcount} إنذار من {member.mention}.")
+        f"🧹 تم حذف {cur.rowcount} إنذار/إنذارات من سجل العضو المحدد.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🧹 مسح إنذارات",
                      f"{member.mention} من {interaction.user.mention} — {cur.rowcount}",
                      0x2ECC71)
@@ -12190,9 +14606,18 @@ async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يكتم العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+    try:
+        await member.send(
+            f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة.\n"
+            f"السبب: {reason}"
+        )
+    except (discord.Forbidden, discord.HTTPException):
+        pass
     await interaction.response.send_message(
-        f"🔇 {member.mention} مكتوم **{minutes}** دقيقة "
-        f"(ينتهي {C.discord_ts_full(until)}) — {reason}")
+        f"🔇 تم كتم العضو المحدد لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}).",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🔇 كتم",
                      f"{member.mention} {minutes}د من {interaction.user.mention} — {reason}\n"
                      f"⏳ ينتهي: {C.discord_ts_full(until)}",
@@ -12204,12 +14629,19 @@ async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
 @app_commands.default_permissions(moderate_members=True)
 @need_level(2)
 async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
+    if member.bot or staff_level(member) >= staff_level(interaction.user):
+        return await interaction.response.send_message(
+            "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى.", ephemeral=True)
     try:
         await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}")
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يفك الكتم عن العضو ده.", ephemeral=True)
-    await interaction.response.send_message(f"🔊 اترفع الكتم عن {member.mention}.")
+    await interaction.response.send_message(
+        "🔊 تم فك الكتم عن العضو المحدد.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🔊 فك كتم",
                      f"{member.mention} من {interaction.user.mention}", 0x2ECC71)
 
@@ -12231,7 +14663,11 @@ async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يطرد العضو ده (رتبته أعلى من البوت).", ephemeral=True)
-    await interaction.response.send_message(f"👢 {member.name} اتطرد.")
+    await interaction.response.send_message(
+        "👢 تم تنفيذ الطرد وإرسال إشعار خاص للعضو إن أمكن.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "👢 طرد",
                      f"{member.mention} من {interaction.user.mention} — {reason}",
                      0xE74C3C)
@@ -12254,7 +14690,11 @@ async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يحظر العضو ده (رتبته أعلى من البوت).", ephemeral=True)
-    await interaction.response.send_message(f"🔨 {member.name} اتحظر.")
+    await interaction.response.send_message(
+        "🔨 تم تنفيذ الحظر وإرسال إشعار خاص للعضو إن أمكن.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🔨 حظر",
                      f"{member.mention} من {interaction.user.mention} — {reason}",
                      0xE74C3C)
@@ -12262,8 +14702,8 @@ async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
 
 @bot.tree.command(name="clear", description="مسح رسايل")
 @app_commands.describe(count="العدد (1-100)")
-@app_commands.default_permissions(moderate_members=True)
-@need_level(2)
+@app_commands.default_permissions(manage_messages=True)
+@need_level(3)
 async def clear_cmd(interaction: discord.Interaction,
                     count: app_commands.Range[int, 1, 100] = 10):
     await interaction.response.defer(ephemeral=True)
@@ -12371,7 +14811,7 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
     if top is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
-    if (rank.value in C.STAFF_LEVELS or r.permissions.administrator) and not is_real_owner:
+    if (_is_trusted_staff_role(interaction.guild, r) or r.permissions.administrator) and not is_real_owner:
         return await interaction.response.send_message(
             "🔒 حماية ضد الغدر: منح الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
     if r.position >= top.position and not is_real_owner:
@@ -12388,7 +14828,11 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يضيف الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.response.send_message(f"✅ {member.mention} + **{rank.value}**")
+    await interaction.response.send_message(
+        f"✅ تم منح الرتبة المحددة للعضو.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🎖️ منح رتبة",
                      f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
                      0x2ECC71)
@@ -12410,7 +14854,7 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
     if top is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
-    if (rank.value in C.STAFF_LEVELS or r.permissions.administrator) and not is_real_owner:
+    if (_is_trusted_staff_role(interaction.guild, r) or r.permissions.administrator) and not is_real_owner:
         return await interaction.response.send_message(
             "🔒 حماية ضد الغدر: سحب الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
     if r.position >= top.position and not is_real_owner:
@@ -12427,251 +14871,125 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
     except discord.Forbidden:
         return await interaction.response.send_message(
             "❌ البوت مش قادر يسحب الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.response.send_message(f"✅ اتسحبت **{rank.value}**.")
+    await interaction.response.send_message(
+        "✅ تم سحب الرتبة المحددة من العضو.",
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
     await log_action(interaction.guild, "🎖️ سحب رتبة",
                      f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
                      0xE67E22)
 
 
 # ── الستريمرز ──
-# بدون default_permissions على الـ Group حتى يتمكّن الستريمرز والأعضاء من استخدام
-# /streamer connect | status | disconnect | list، بينما add/remove محميان بـ @need_level(3)!
-streamer_cmd = app_commands.Group(
-    name="streamer",
-    description="إدارة الستريمرز وربط منصات البث التلقائي")
+# إدارة أقسام صنّاع المحتوى فقط عبر Slash؛ أدوات كل صانع محتوى في قناته الخاصة.
+streamer_admin_cmd = app_commands.Group(
+    name="streamer-admin",
+    description="إدارة أقسام صنّاع المحتوى — للمشرفين فما فوق",
+    default_permissions=discord.Permissions(kick_members=True),
+    guild_only=True,
+)
 
 
-@streamer_cmd.command(name="add", description="إنشاء قسم ستريمر كامل (رتبة + 4 رومات) — للمشرفين")
-@app_commands.describe(member="الستريمر")
+@streamer_admin_cmd.command(name="add", description="إنشاء قسم لصانع محتوى معتمد")
+@app_commands.describe(member="صانع المحتوى")
 @need_level(3)
 async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
     result = await create_streamer_hub(interaction.guild, member.id)
-    await interaction.followup.send(result)
+    await interaction.followup.send(result, ephemeral=True)
 
 
-@streamer_cmd.command(name="remove", description="حذف قسم ستريمر بالكامل — للمشرفين")
-@app_commands.describe(member="الستريمر")
+@streamer_admin_cmd.command(name="remove", description="إزالة قسم صانع محتوى معتمد")
+@app_commands.describe(member="صانع المحتوى")
 @need_level(3)
 async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
-    await interaction.response.defer(ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
     result = await remove_streamer_hub(interaction.guild, member.id)
-    await interaction.followup.send(result)
+    await interaction.followup.send(result, ephemeral=True)
 
 
-@streamer_cmd.command(name="list", description="قائمة الستريمرز")
+@bot.tree.command(name="creator", description="🎛️ إدارة حساباتك وقنواتك وقالب البث — لوحة خاصة")
 @app_commands.guild_only()
-async def streamer_list_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    rows = _db.execute("SELECT user_id, category_id FROM streamers WHERE guild_id=?",
-                       (interaction.guild_id,)).fetchall()
-    if not rows:
-        return await interaction.response.send_message("مفيش ستريمرز لسه.", ephemeral=True)
-    lines = [f"• <@{u}> — <#{c}>" for u, c in rows]
-    e = discord.Embed(title="📺 الستريمرز | Streamers",
-                      description="\n".join(lines[:25]), color=0x9B59B6)
-    await interaction.response.send_message(embed=e)
-
-
-@streamer_cmd.command(name="connect",
-                      description="ربط أو تعديل منصاتك للكشف التلقائي (مجّاني بدون مفاتيح)")
-@app_commands.guild_only()
-@app_commands.describe(youtube="رابط/اسم قناة يوتيوب (يتم التحقق منه فورًا)",
-                       twitch="رابط/اسم قناة تويتش",
-                       kick="رابط/اسم قناة Kick",
-                       tiktok="رابط/اسم حساب تيك توك",
-                       facebook="رابط/اسم صفحة فيسبوك")
-async def streamer_connect_cmd(interaction: discord.Interaction,
-                               youtube: str = None, twitch: str = None,
-                               kick: str = None, tiktok: str = None,
-                               facebook: str = None):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if isinstance(interaction.user, discord.Member) and not (
-            _is_member_streamer(interaction.user) or staff_level(interaction.user) >= 3):
-        return await interaction.response.send_message(
-            "❌ الأمر ده لصنّاع المحتوى المعتمدين فقط — قدّم من 🎫 تذاكر الدعم أولًا.",
-            ephemeral=True)
-    raw = {"youtube": youtube, "twitch": twitch, "kick": kick,
-           "tiktok": tiktok, "facebook": facebook}
-    await _save_streamer_platforms(interaction, interaction.user.id, raw)
-
-
-@streamer_cmd.command(name="disconnect",
-                      description="فصل منصة (أو كل المنصات) من الكشف التلقائي")
-@app_commands.guild_only()
-@app_commands.describe(platform="اختر المنصة التي تريد فصلها")
-@app_commands.choices(platform=[
-    app_commands.Choice(name="🔴 YouTube — يوتيوب", value="youtube"),
-    app_commands.Choice(name="🟣 Twitch — تويتش", value="twitch"),
-    app_commands.Choice(name="🟢 Kick — كيك", value="kick"),
-    app_commands.Choice(name="⚫ TikTok — تيك توك", value="tiktok"),
-    app_commands.Choice(name="🔵 Facebook — فيسبوك", value="facebook"),
-    app_commands.Choice(name="🗑️ كل المنصات (فصل الكل)", value="all"),
-])
-async def streamer_disconnect_cmd(interaction: discord.Interaction,
-                                  platform: app_commands.Choice[str]):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if isinstance(interaction.user, discord.Member) and not (
-            _is_member_streamer(interaction.user) or staff_level(interaction.user) >= 3):
-        return await interaction.response.send_message(
-            "❌ الأمر ده لصنّاع المحتوى المعتمدين فقط.", ephemeral=True)
-    gid, uid = interaction.guild_id, interaction.user.id
-    row = _db.execute(
-        "SELECT platforms, live_platform FROM streamers WHERE guild_id=? AND user_id=?",
-        (gid, uid)).fetchone()
-    if not row or not row[0]:
-        return await interaction.response.send_message(
-            "ℹ️ مفيش منصات مربوطة عندك حاليًا.", ephemeral=True)
-    plats = json.loads(row[0] or "{}")
-    live_plat = row[1]
-    val = platform.value
-    if val == "all":
-        if not plats:
-            return await interaction.response.send_message(
-                "ℹ️ مفيش منصات مربوطة عندك حاليًا.", ephemeral=True)
-        for p in list(plats):
-            STREAM_DUE.pop((gid, uid, p), None)
-            STREAM_FAILS.pop((gid, uid, p), None)
-        _db.execute(
-            "UPDATE streamers SET platforms='{}', is_live=0, auto_live=0, "
-            "live_platform=NULL, last_video_id=NULL WHERE guild_id=? AND user_id=?",
-            (gid, uid))
-        _db.commit()
-        return await interaction.response.send_message(
-            "🗑️ **تم فصل كل المنصات بنجاح.** يمكنك إعادة ربطها في أي وقت بـ `/streamer connect` أو من زر قناتك.",
-            ephemeral=True)
-    if val not in plats:
-        return await interaction.response.send_message(
-            f"ℹ️ منصة **{platform.name}** غير مربوطة عندك أصلًا.", ephemeral=True)
-    old_handle = plats.pop(val)
-    STREAM_DUE.pop((gid, uid, val), None)
-    STREAM_FAILS.pop((gid, uid, val), None)
-    reset_live = (live_plat == val)
-    _db.execute(
-        "UPDATE streamers SET platforms=?, "
-        "last_video_id = CASE WHEN ?='youtube' THEN NULL ELSE last_video_id END, "
-        "is_live = CASE WHEN ? THEN 0 ELSE is_live END, "
-        "auto_live = CASE WHEN ? THEN 0 ELSE auto_live END, "
-        "live_platform = CASE WHEN ? THEN NULL ELSE live_platform END "
-        "WHERE guild_id=? AND user_id=?",
-        (json.dumps(plats, ensure_ascii=False), val,
-         int(reset_live), int(reset_live), int(reset_live), gid, uid))
-    _db.commit()
-    await interaction.response.send_message(
-        f"✅ تم فصل **{platform.name}** (`{old_handle}`) بنجاح.", ephemeral=True)
-
-
-@streamer_cmd.command(name="status",
-                      description="لوحتك الخاصة: منصاتك وحالة بثك (لا يراها أحد غيرك)")
-@app_commands.guild_only()
-async def streamer_status_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    e = _build_streamer_status_embed(interaction.guild, interaction.user.id, interaction.user)
-    if e is None:
-        return await interaction.response.send_message(
-            "❌ معندكش قسم ستريمر — قدّم من 🎫 تذاكر الدعم أولًا.",
-            ephemeral=True)
-    await interaction.response.send_message(embed=e, ephemeral=True)
-
-
-bot.tree.add_command(streamer_cmd)
-
-
-@bot.tree.command(name="live", description="إعلان بث مباشر (أو معاينة بطاقة LIVE NOW بدون نشر)")
-@app_commands.guild_only()
-@app_commands.describe(
-    platform="اختر منصة البث لتلوين الإعلان ونشره في قناتها المخصصة",
-    url="رابط البث المباشر (اختياري)",
-    preview="معاينة بطاقة LIVE NOW لك فقط بدون نشر أو منشن؟ (اختياري)",
-)
-@app_commands.choices(platform=[
-    app_commands.Choice(name="🔴 YouTube (أحمر)", value="youtube"),
-    app_commands.Choice(name="🟢 Kick (أخضر)", value="kick"),
-    app_commands.Choice(name="⚫ TikTok (أسود)", value="tiktok"),
-    app_commands.Choice(name="🔵 Facebook (أزرق)", value="facebook"),
-    app_commands.Choice(name="🟣 Twitch (بنفسجي)", value="twitch"),
-])
-@need_level(1)
-async def live_cmd(interaction: discord.Interaction,
-                   platform: app_commands.Choice[str] = None,
-                   url: str = None,
-                   preview: bool = False):
+async def creator_dashboard_cmd(interaction: discord.Interaction):
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    member = interaction.user
-    row = _db.execute("SELECT ch_live, followers_role_id, live_until, platforms "
-                      "FROM streamers WHERE guild_id=? AND user_id=?",
-                      (interaction.guild_id, member.id)).fetchone()
-    # M4: معاينة بطاقة LIVE NOW فورية بدون نشر ولا منشن ولا كولداون (للستريمرز أو Level 4+)
-    if preview:
-        if not row and staff_level(member) < 4:
-            return await interaction.response.send_message(
-                "❌ المعاينة متاحة للستريمرز المعتمدين والإدارة العليا فقط.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        plat = platform.value if platform else "youtube"
-        p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
-        p_col = C.PLATFORM_COLORS.get(plat, 0xFF0000)
-        lbuf = await make_live_card(member, plat, stream_title=f"{member.display_name} Live on {p_nm}")
-        e = discord.Embed(
-            title=f"{p_em} معاينة بطاقة البث — {C.beautify_en(p_nm)} ｜ Preview",
-            description=f"كده بالظبط هيظهر إعلان بثك على **{p_nm}** عند التشغيل الفعلي!",
-            color=p_col)
-        e.set_image(url="attachment://live_now.png")
-        return await interaction.followup.send(
-            embed=e, file=discord.File(lbuf, "live_now.png"), ephemeral=True)
+    if not _is_registered_streamer(interaction.guild_id, interaction.user.id):
+        return await interaction.response.send_message(
+            "🔒 اللوحة متاحة لصنّاع المحتوى المعتمدين فقط. قدّم من تذكرة الستريمر أولًا.",
+            ephemeral=True,
+        )
+    embed = _build_streamer_status_embed(
+        interaction.guild, interaction.user.id, interaction.user,
+    )
+    if embed is None:
+        return await interaction.response.send_message(
+            "⚠️ سجلّك غير جاهز؛ اطلب من الإدارة تشغيل `/update`.", ephemeral=True)
+    embed.description = (
+        (embed.description or "")
+        + "\n\nاستخدم الأزرار لإدارة الحسابات، معاينة البطاقة، تغيير القالب، "
+        "أو إعلان بث يدوي. كل ردود الإدارة خاصة بك."
+    )
+    await interaction.response.send_message(
+        embed=embed,
+        view=StreamerLiveButtonView(),
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
-    if not row:
+
+@bot.tree.command(name="creators", description="📺 قائمة قنوات صنّاع المحتوى حسب المنصة")
+@app_commands.guild_only()
+async def creators_cmd(interaction: discord.Interaction):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    streamers = _db.execute(
+        "SELECT user_id FROM streamers WHERE guild_id=? ORDER BY user_id",
+        (interaction.guild_id,),
+    ).fetchall()
+    if not streamers:
         return await interaction.response.send_message(
-            "❌ معندكش قسم ستريمر — قدّم في 🎫 الدعم الأول.", ephemeral=True)
-    ch_live, fr_role, live_until, plats_json = row
-    now = time.time()
-    if now < live_until:
-        return await interaction.response.send_message(
-            f"⏳ متاح الإعلان الجاي {C.discord_ts_full(live_until)} (كولداون 4 ساعات).",
-            ephemeral=True)
-    ch = interaction.guild.get_channel(ch_live) if ch_live else None
-    if not isinstance(ch, discord.TextChannel):
-        return await interaction.response.send_message("❌ روم البث مش موجود.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True)
-    plat = platform.value if platform else None
-    if plat is None:
-        try:
-            saved_p = json.loads(plats_json or "{}")
-            plat = next(iter(saved_p.keys()), "youtube")
-        except Exception:
-            plat = "youtube"
-    p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))[1]
-    fr = interaction.guild.get_role(fr_role) if fr_role else None
-    safe_url = url.strip() if (url and url.strip().startswith(("http://", "https://"))) else None
-    ok, pub = await _publish_live_alert(
-        interaction.guild, member, ch, fr, plat, safe_url=safe_url, auto_detected=False)
-    if not ok:
-        return await interaction.followup.send("⚠️ تعذّر نشر إعلان البث — تأكد من صلاحيات الروم.", ephemeral=True)
-    _db.execute("UPDATE streamers SET live_until=?, is_live=1, auto_live=0 "
-                "WHERE guild_id=? AND user_id=?",
-                (now + C.LIVE_COOLDOWN_SECONDS, interaction.guild_id, member.id))
-    _db.commit()
-    extra = f" و {pub.mention}" if pub else ""
-    await interaction.followup.send(f"🚀 اتنشر إعلان **{p_nm}** في {ch.mention}{extra}!",
-                                    ephemeral=True)
+            "لا يوجد صنّاع محتوى معتمدون بعد.", ephemeral=True,
+        )
+    lines = []
+    for (user_id,) in streamers:
+        channels = _db.execute(
+            "SELECT platform,kind,channel_id FROM streamer_channels "
+            "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
+            (interaction.guild_id, user_id),
+        ).fetchall()
+        lines.append(f"• <@{user_id}>")
+        for platform, kind, channel_id in channels:
+            platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
+            kind_name = "فيديوهات" if kind == "videos" else "بث مباشر"
+            lines.append(f"  ↳ **{platform_name} / {kind_name}:** <#{channel_id}>")
+        if not channels:
+            lines.append("  ↳ لا توجد منصة مرتبطة بعد.")
+    embed = discord.Embed(
+        title="📺 قنوات صنّاع المحتوى حسب المنصة",
+        description="\n".join(lines)[:4000],
+        color=0x9B59B6,
+    )
+    embed.set_footer(text="كل قناة تخص صانعًا ومنصة محددين؛ لا توجد قنوات عامة ثابتة للمنصات.")
+    await interaction.response.send_message(
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+bot.tree.add_command(streamer_admin_cmd)
 
 
 # ── المستويات ──
-@bot.tree.command(name="profile", description="كارت خبرتك الناري: المستوى والترتيب والشرف (لك أو لصديق)")
-@app_commands.describe(member="اختار عضو لعرض بروفايله (اختياري — الافتراضي أنت)")
+@bot.tree.command(name="profile", description="عرض بطاقة الخبرة والبيانات الشخصية لك وحدك")
 @app_commands.guild_only()
-async def profile_cmd(interaction: discord.Interaction,
-                      member: discord.Member | None = None):
+async def profile_cmd(interaction: discord.Interaction):
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    target = member or interaction.user
+    target = interaction.user
     if target.bot:
         return await interaction.response.send_message("🤖 البوتات ليس لها بروفايل خبرة!", ephemeral=True)
-    await interaction.response.defer()
+    await interaction.response.defer(ephemeral=True)
     uid, gid = target.id, interaction.guild_id
     row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
                       (gid, uid)).fetchone()
@@ -12711,7 +15029,9 @@ async def profile_cmd(interaction: discord.Interaction,
     e.add_field(name="🏁 الترتيب | Rank", value=f"**#{rank_num}**", inline=True)
     e.add_field(name="🫡 الشرف | Honor", value=f"**{ex['honor']}**", inline=True)
     e.add_field(name="❤️ GG | سهرات", value=f"**{ex['gg_points']}**", inline=True)
-    e.add_field(name="🔥 الستريك | 🎟️ الدعوات", value=f"**{daily_streak}** يوم • **`{invites_cnt}`** دعوة", inline=True)
+    invites_private = (f"**`{invites_cnt}`** دعوة" if target.id == interaction.user.id
+                       else "🔒 خاص بصاحب الحساب")
+    e.add_field(name="🔥 الستريك | 🎟️ الدعوات", value=f"**{daily_streak}** يوم • {invites_private}", inline=True)
     e.add_field(name="🤝 رفيق اللعب الأول", value=wing_txt, inline=True)
     # إخفاء عدد الإنذارات عن الغرباء — يظهر لصاحب البروفايل أو الإدارة (Level 2+) فقط
     if target.id == interaction.user.id or staff_level(interaction.user) >= 2:
@@ -12730,82 +15050,114 @@ async def profile_cmd(interaction: discord.Interaction,
         buf = await asyncio.to_thread(_encode_png, card)
         file = discord.File(buf, filename="rank.png")
         e.set_image(url="attachment://rank.png")
-        await interaction.followup.send(embed=e, file=file, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(
+            embed=e, file=file, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
     except Exception:
-        await interaction.followup.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(
+            embed=e, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
 
-def _build_leaderboard_embed(guild_id: int, period: str) -> discord.Embed:
-    """يبني إيمبد لوحة الشرف (الكل / الشهر / الأسبوع) مع عرض المستوى الإجمالي الحقيقي لكل عضو (B2+M2)."""
+def _build_leaderboard_embed(
+    guild_id: int, period: str, user_id: int,
+) -> discord.Embed:
+    """يبني بطاقة ترتيب خاصة بصاحب الطلب فقط ولا يعرض أسماء الآخرين أو نقاطهم."""
     now = C.now_cairo()
     if period == "week":
-        rows = _db.execute(
-            "SELECT w.user_id, w.xp, COALESCE(x.xp, w.xp) FROM xp_week w "
-            "LEFT JOIN xp x ON x.guild_id=w.guild_id AND x.user_id=w.user_id "
-            "WHERE w.guild_id=? AND w.week=? ORDER BY w.xp DESC LIMIT 10",
-            (guild_id, now.strftime("%G-W%V"))).fetchall()
-        title = f"⚡ أوائل الأسبوع | Weekly Top (W{now.isocalendar().week})"
-        xp_tag = "خبرة الأسبوع"
-        col = 0xFF8228
+        period_key = now.strftime("%G-W%V")
+        row = _db.execute(
+            "SELECT xp FROM xp_week WHERE guild_id=? AND user_id=? AND week=?",
+            (guild_id, user_id, period_key),
+        ).fetchone()
+        total_row = _db.execute(
+            "SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)
+        ).fetchone()
+        xp_amount = int(row[0]) if row else 0
+        total_xp = int(total_row[0]) if total_row else 0
+        higher_count = _db.execute(
+            "SELECT COUNT(*) FROM xp_week WHERE guild_id=? AND week=? AND xp>?",
+            (guild_id, period_key, xp_amount),
+        ).fetchone()[0]
+        title, xp_tag, color = "⚡ ترتيبك الأسبوعي الخاص", "خبرة هذا الأسبوع", 0xFF8228
+        period_label = f"الأسبوع {now.isocalendar().week}"
     elif period == "month":
-        rows = _db.execute(
-            "SELECT m.user_id, m.xp, COALESCE(x.xp, m.xp) FROM xp_month m "
-            "LEFT JOIN xp x ON x.guild_id=m.guild_id AND x.user_id=m.user_id "
-            "WHERE m.guild_id=? AND m.month=? ORDER BY m.xp DESC LIMIT 10",
-            (guild_id, now.strftime("%Y-%m"))).fetchall()
-        title = f"🗓️ أوائل الشهر | Monthly Top ({now.strftime('%B')})"
-        xp_tag = "خبرة الشهر"
-        col = 0xF1C40F
+        period_key = now.strftime("%Y-%m")
+        row = _db.execute(
+            "SELECT xp FROM xp_month WHERE guild_id=? AND user_id=? AND month=?",
+            (guild_id, user_id, period_key),
+        ).fetchone()
+        total_row = _db.execute(
+            "SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)
+        ).fetchone()
+        xp_amount = int(row[0]) if row else 0
+        total_xp = int(total_row[0]) if total_row else 0
+        higher_count = _db.execute(
+            "SELECT COUNT(*) FROM xp_month WHERE guild_id=? AND month=? AND xp>?",
+            (guild_id, period_key, xp_amount),
+        ).fetchone()[0]
+        title, xp_tag, color = "🗓️ ترتيبك الشهري الخاص", "خبرة هذا الشهر", 0xF1C40F
+        period_label = C.now_cairo().strftime("%B %Y")
     else:
-        rows = _db.execute(
-            "SELECT user_id, xp, xp FROM xp WHERE guild_id=? ORDER BY xp DESC LIMIT 10",
-            (guild_id,)).fetchall()
-        title = "🏆 لوحة الشرف | All-Time Leaderboard"
-        xp_tag = "إجمالي الخبرة"
-        col = 0xFFC82D
+        row = _db.execute(
+            "SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)
+        ).fetchone()
+        xp_amount = int(row[0]) if row else 0
+        total_xp = xp_amount
+        higher_count = _db.execute(
+            "SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?",
+            (guild_id, xp_amount),
+        ).fetchone()[0]
+        title, xp_tag, color = "🏆 ترتيبك الكلي الخاص", "إجمالي خبرتك", 0xFFC82D
+        period_label = "كل الأوقات"
 
-    if not rows:
-        return discord.Embed(
-            title=title,
-            description="لسه مفيش نقاط متسجّلة للفترة دي — شارك في الشات والفويس عشان تتصدّر! 🔥",
-            color=col, timestamp=discord.utils.utcnow())
-    medals = ["🥇", "🥈", "🥉"]
-    lines = [
-        f"{medals[i] if i < 3 else f'**{i + 1}.**'} <@{u}> — "
-        f"المستوى **{level_of(tot_x)}** • `{px:,}` {xp_tag}"
-        for i, (u, px, tot_x) in enumerate(rows)
-    ]
-    e = discord.Embed(
+    rank = int(higher_count) + 1
+    embed = discord.Embed(
         title=title,
-        description="╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n" + "\n".join(lines),
-        color=col, timestamp=discord.utils.utcnow())
-    e.set_footer(text="بدّل بين الفترات من الأزرار تحت • Chat & voice to climb the ranks")
-    return e
+        description=(
+            "🔒 **هذه البيانات تخصك وحدك.** لا نعرض بيانات أو أسماء بقية الأعضاء.\n\n"
+            f"**الفترة:** {period_label}\n"
+            f"**ترتيبك:** `#{rank}`\n"
+            f"**{xp_tag}:** `{xp_amount:,} XP`\n"
+            f"**مستواك الحالي:** `{level_of(total_xp)}`"
+        ),
+        color=color,
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.set_footer(text="بدّل الفترة من الأزرار — تظهر النتيجة لصاحبها فقط")
+    return C.bidi_fix_embed(embed)
 
 
 class LeaderboardView(_SafeView):
-    """أزرار تبديل هادئة في نفس الرسالة بين (الكل / الشهر / الأسبوع) — S5."""
-    def __init__(self, guild_id: int, active: str = "all"):
+    """تبديل الفترة في بطاقة ترتيب خاصة بصاحب الطلب فقط."""
+    def __init__(self, guild_id: int, user_id: int, active: str = "all"):
         super().__init__(timeout=180)
         self.guild_id = guild_id
-        for key, lbl in (("all", "🏆 الكل"), ("month", "🗓️ الشهر"), ("week", "⚡ الأسبوع")):
-            btn = discord.ui.Button(
-                label=lbl,
+        self.user_id = user_id
+        for key, label in (("all", "🏆 الكل"), ("month", "🗓️ الشهر"), ("week", "⚡ الأسبوع")):
+            button = discord.ui.Button(
+                label=label,
                 style=discord.ButtonStyle.primary if key == active else discord.ButtonStyle.secondary,
-                disabled=(key == active))
+                disabled=(key == active),
+            )
 
-            async def _cb(interaction: discord.Interaction, _k=key):
+            async def _callback(interaction: discord.Interaction, _key=key):
+                if getattr(interaction.user, "id", None) != self.user_id:
+                    return await interaction.response.send_message(
+                        "🔒 هذه البطاقة خاصة بصاحب الطلب فقط.", ephemeral=True
+                    )
                 await interaction.response.edit_message(
-                    embed=_build_leaderboard_embed(self.guild_id, _k),
-                    view=LeaderboardView(self.guild_id, active=_k))
+                    embed=_build_leaderboard_embed(self.guild_id, _key, self.user_id),
+                    view=LeaderboardView(self.guild_id, self.user_id, active=_key),
+                )
 
-            btn.callback = _cb
-            self.add_item(btn)
+            button.callback = _callback
+            self.add_item(button)
 
 
-@bot.tree.command(name="leaderboard", description="لوحة الشرف: أعلى 10 أعضاء (الكل / الشهر / الأسبوع)")
+@bot.tree.command(name="leaderboard", description="عرض ترتيبك وخبرتك لك وحدك (كل الأوقات/الشهر/الأسبوع)")
 @app_commands.guild_only()
-@app_commands.describe(period="فترة الترتيب")
+@app_commands.describe(period="الفترة التي تريد مراجعة ترتيبك فيها")
 @app_commands.choices(period=[
     app_commands.Choice(name="🏆 كل الأوقات | All time", value="all"),
     app_commands.Choice(name="🗓️ الشهر ده | This month", value="month"),
@@ -12817,8 +15169,9 @@ async def leaderboard_cmd(interaction: discord.Interaction,
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     p = period.value if period else "all"
     await interaction.response.send_message(
-        embed=_build_leaderboard_embed(interaction.guild_id, p),
-        view=LeaderboardView(interaction.guild_id, active=p),
+        embed=_build_leaderboard_embed(interaction.guild_id, p, interaction.user.id),
+        view=LeaderboardView(interaction.guild_id, interaction.user.id, active=p),
+        ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -13045,32 +15398,35 @@ async def _probe_platform(plat: str, key: str):
     return None
 
 
-def _stream_decide(was_live: bool, last_video_id, probe: dict) -> list:
-    """منطق حواف نقي: اعلان مره واحدة فقط لكل تغيّر."""
-    acts = []
-    vid = probe.get("video_id")
+def _stream_decide(was_live: bool, last_video_id, probe: dict,
+                   platform: str | None = None) -> list:
+    """منطق حواف نقي: بث مستقل لكل منصة، وإشعار فيديو جديد ليوتيوب فقط."""
+    actions = []
+    video_id = probe.get("video_id")
     if probe.get("live"):
         if not was_live:
-            acts.append("live_on")
+            actions.append("live_on")
     else:
         if was_live:
-            acts.append("live_off")
-        if vid and vid != last_video_id:
-            acts.append("video")
-    return acts
+            actions.append("live_off")
+        if video_id and video_id != last_video_id and platform in (None, "youtube"):
+            actions.append("video")
+    return actions
 
 
-async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
-    ch = guild.get_channel(ch_live) if ch_live else None
-    if not isinstance(ch, discord.TextChannel):
+async def _post_live(guild, uid, fr_id, plat, probe) -> bool:
+    channel_id = _streamer_channel_id(guild.id, uid, plat, "live")
+    channel = guild.get_channel(channel_id) if channel_id else None
+    if not isinstance(channel, discord.TextChannel):
         return False
     member = guild.get_member(uid)
-    fr = guild.get_role(fr_id) if fr_id else None
+    followers_role = guild.get_role(fr_id) if fr_id else None
     thumb = (f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
              if (plat == "youtube" and probe.get("video_id")) else None)
-    ok, _pub = await _publish_live_alert(
-        guild, member, ch, fr, plat,
-        safe_url=probe.get("url"),
+    safe_url = _safe_live_url(plat, str(probe.get("url") or ""))
+    ok, _ = await _publish_live_alert(
+        guild, member, channel, followers_role, plat,
+        safe_url=safe_url,
         stream_title=probe.get("title") or "",
         viewers=probe.get("viewers"),
         auto_detected=True,
@@ -13079,154 +15435,204 @@ async def _post_live(guild, uid, ch_live, fr_id, plat, probe) -> bool:
     return ok
 
 
-async def _post_off(guild, uid, ch_live, plat, last_video_id):
-    ch = guild.get_channel(ch_live) if ch_live else None
-    if not isinstance(ch, discord.TextChannel):
-        return
+async def _post_off(guild, uid, plat, last_video_id):
+    channel_id = _streamer_channel_id(guild.id, uid, plat, "live")
+    channel = guild.get_channel(channel_id) if channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        return False
     member = guild.get_member(uid)
     emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
-    e = discord.Embed(title=f"{emoji} انتهى البث | Stream ended — {name}",
-                      color=0x95A5A6, timestamp=discord.utils.utcnow())
+    theme_row = _db.execute(
+        "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, uid),
+    ).fetchone()
+    theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
+    theme = C.STREAMER_THEMES[theme_key]
+    color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0x95A5A6)
+    embed = discord.Embed(
+        title=f"{emoji} انتهى البث | Stream ended — {name}",
+        color=color,
+        timestamp=discord.utils.utcnow(),
+    )
     desc = "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\nلو فاتك — شوف الفيديو هنا 👇"
     if last_video_id and plat == "youtube":
         desc += f"\n📼 [مشاهدة الـ VOD](https://www.youtube.com/watch?v={last_video_id})"
-    e.description = desc
+    embed.description = desc
     if member:
-        e.set_author(name=member.display_name,
-                     icon_url=member.display_avatar.url)
-    e.set_footer(text="كشف تلقائي | Auto-detected")
+        embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+    embed.set_footer(text=f"كشف تلقائي • {theme['label']} • Auto-detected")
     try:
-        await ch.send(embed=e)
-    except Exception:
-        pass
-
-
-async def _post_video(guild, uid, ch_yt, plat, probe) -> bool:
-    ch = guild.get_channel(ch_yt) if ch_yt else None
-    if not isinstance(ch, discord.TextChannel):
-        return False
-    member = guild.get_member(uid)
-    emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
-    vid = probe.get("video_id")
-    e = discord.Embed(title=f"{emoji} فيديو جديد | New Video — {name}",
-                      color=0xFF0000, timestamp=discord.utils.utcnow())
-    e.description = (
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
-        f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})")
-    if member:
-        e.set_author(name=member.display_name,
-                     icon_url=member.display_avatar.url)
-    if vid:
-        e.set_thumbnail(
-            url=f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
-    e.set_footer(text="وصل أول بأول — في قناة الستريمر فقط بدون إزعاج | Auto-Posted")
-    try:
-        await ch.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+        await channel.send(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
         return True
     except Exception:
         return False
 
 
+async def _post_video(guild, uid, plat, probe) -> bool:
+    channel_id = _streamer_channel_id(guild.id, uid, plat, "videos")
+    channel = guild.get_channel(channel_id) if channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        return False
+    member = guild.get_member(uid)
+    emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
+    theme_row = _db.execute(
+        "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+        (guild.id, uid),
+    ).fetchone()
+    theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
+    theme = C.STREAMER_THEMES[theme_key]
+    color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
+    video_id = probe.get("video_id")
+    embed = discord.Embed(
+        title=f"{emoji} فيديو جديد | New Video — {name}",
+        color=color,
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.description = (
+        f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
+        f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})"
+    )
+    if member:
+        embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+    if video_id:
+        embed.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+    embed.set_footer(text=f"فيديوهات {name} • {theme['label']} • Auto-Posted")
+    try:
+        await channel.send(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
+    except Exception:
+        return False
+
+
+_STREAM_PLATFORM_IN_FLIGHT: set[tuple[int, int, str]] = set()
+
+
 @tasks.loop(seconds=C.STREAM_TICK)
 async def stream_watch_task():
-    """بيفحص كل ستريمر كل منصة على حدة — كشف مجاني بدون مفاتيح API."""
+    """يراقب كل حساب على حدة؛ البث المتزامن في منصتين يُنشر في قناتيهما المستقلتين."""
     try:
         rows = _db.execute(
-            "SELECT guild_id, user_id, ch_live, ch_yt, followers_role_id, "
-            "platforms, is_live, auto_live, live_platform, live_until, last_video_id "
-            "FROM streamers WHERE ch_live IS NOT NULL "
-            "AND platforms IS NOT NULL AND platforms != '{}'").fetchall()
+            "SELECT guild_id,user_id,platforms,followers_role_id "
+            "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
+        ).fetchall()
     except Exception as ex:
         print(f"[stream-watch] db: {ex}")
         return
     now = time.time()
-    for (gid, uid, ch_live, ch_yt, fr_id, plats_s, row_is_live, row_auto_live,
-         row_live_plat, live_until, row_last_vid) in rows:
-        is_live, auto_live = row_is_live, row_auto_live
-        live_plat, last_vid = row_live_plat, row_last_vid
+    for guild_id, user_id, platforms_json, followers_role_id in rows:
         try:
-            plats = json.loads(plats_s or "{}")
+            platforms = json.loads(platforms_json or "{}")
         except Exception:
             continue
-        guild = bot.get_guild(gid)
-        if guild is None or not plats:
+        guild = bot.get_guild(guild_id)
+        if guild is None:
             continue
-        # صمام أمان: إعلان قديم اتشال لوحده بعد انتهاء مهلته
-        if is_live and live_until and now > live_until:
-            try:
-                _db.execute("UPDATE streamers SET is_live=0, auto_live=0 "
-                            "WHERE guild_id=? AND user_id=?", (gid, uid))
+        for platform, key in platforms.items():
+            if platform not in C.PLATFORM_META or not key:
+                continue
+            is_live, auto_live, live_until, last_video_id = _streamer_platform_state(
+                guild_id, user_id, platform,
+            )
+            if auto_live and is_live and live_until and now > live_until:
+                _db.execute(
+                    "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
+                    "WHERE guild_id=? AND user_id=? AND platform=?",
+                    (guild_id, user_id, platform),
+                )
+                _refresh_streamer_live_summary(guild_id, user_id)
                 _db.commit()
-            except Exception:
-                pass
-            is_live, auto_live = 0, 0
-        for plat, key in plats.items():
-            if not key:
+                is_live, auto_live, live_until = 0, 0, 0
+
+            every = C.POLL_EVERY.get(platform, 120)
+            due_key = (guild_id, user_id, platform)
+            if now < STREAM_DUE.get(due_key, 0):
                 continue
-            every = C.POLL_EVERY.get(plat, 120)
-            dkey = (gid, uid, plat)
-            if now < STREAM_DUE.get(dkey, 0):
-                continue
-            fails = STREAM_FAILS.get(dkey, 0)
+            fails = STREAM_FAILS.get(due_key, 0)
             if fails >= C.STREAM_FAIL_LIMIT:
-                STREAM_DUE[dkey] = now + C.STREAM_FAIL_COOLDOWN
+                STREAM_DUE[due_key] = now + C.STREAM_FAIL_COOLDOWN
                 continue
             try:
-                probe = await _probe_platform(plat, key)
+                probe = await _probe_platform(platform, key)
                 if probe is None:
                     raise ValueError("مش متأكد — الجدار الحماية مانع")
-                STREAM_FAILS[dkey] = 0
+                STREAM_FAILS[due_key] = 0
             except Exception as ex:
-                STREAM_FAILS[dkey] = fails + 1
-                STREAM_DUE[dkey] = now + every * 2
-                if STREAM_FAILS[dkey] == C.STREAM_FAIL_LIMIT:
-                    print(f"⚠️ stream-watch {plat}:{key} — {ex} "
-                          f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)")
+                STREAM_FAILS[due_key] = fails + 1
+                STREAM_DUE[due_key] = now + every * 2
+                if STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
+                    print(
+                        f"⚠️ stream-watch {platform}:{key} — {ex} "
+                        f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)"
+                    )
                 continue
-            STREAM_DUE[dkey] = now + every
-            actions = _stream_decide(bool(is_live), last_vid, probe)
-            if not actions or (gid, uid) in _LIVE_IN_FLIGHT:
+            STREAM_DUE[due_key] = now + every
+            actions = _stream_decide(bool(is_live), last_video_id, probe, platform)
+            flight_key = (guild_id, user_id, platform)
+            if not actions or flight_key in _STREAM_PLATFORM_IN_FLIGHT:
                 continue
-            _LIVE_IN_FLIGHT.add((gid, uid))
+            _STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
             try:
-                for act in actions:
-                    if act == "live_on":
-                        ok = await _post_live(guild, uid, ch_live, fr_id,
-                                              plat, probe)
+                for action in actions:
+                    if action == "live_on":
+                        if _streamer_channel_id(guild_id, user_id, platform, "live") is None:
+                            print(f"⚠️ قناة {platform} للصانع {user_id} غير مهيأة؛ شغّل /update")
+                            continue
+                        ok = await _post_live(
+                            guild, user_id, followers_role_id, platform, probe,
+                        )
                         if ok:
                             _db.execute(
-                                "UPDATE streamers SET is_live=1, auto_live=1, "
-                                "live_platform=?, live_until=?, "
-                                "last_video_id=COALESCE(?, last_video_id) "
-                                "WHERE guild_id=? AND user_id=?",
-                                (plat, now + 12 * 3600,
-                                 probe.get("video_id"), gid, uid))
+                                "INSERT INTO streamer_platform_state "
+                                "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+                                "VALUES(?,?,?,1,1,?,?) "
+                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                "is_live=1,auto_live=1,live_until=excluded.live_until, "
+                                "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
+                                (guild_id, user_id, platform, now + 12 * 3600,
+                                 probe.get("video_id")),
+                            )
+                            _refresh_streamer_live_summary(guild_id, user_id)
                             _db.commit()
-                            is_live, auto_live, live_plat = 1, 1, plat
-                    elif act == "live_off":
-                        if auto_live and (live_plat is None
-                                          or live_plat == plat):
-                            await _post_off(guild, uid, ch_live, plat, last_vid)
-                            _db.execute(
-                                "UPDATE streamers SET is_live=0, auto_live=0, "
-                                "live_platform=NULL WHERE guild_id=? AND user_id=?",
-                                (gid, uid))
-                            _db.commit()
-                            is_live, auto_live = 0, 0
-                    elif act == "video":
-                        ok = await _post_video(guild, uid, ch_yt, plat, probe)
+                            is_live, auto_live = 1, 1
+                    elif action == "live_off":
+                        if auto_live:
+                            await _post_off(guild, user_id, platform, last_video_id)
+                        # manual announcements have no end notice, but stale status is cleared too.
+                        _db.execute(
+                            "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
+                            "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
+                            "WHERE guild_id=? AND user_id=? AND platform=?",
+                            (guild_id, user_id, platform),
+                        )
+                        _refresh_streamer_live_summary(guild_id, user_id)
+                        _db.commit()
+                        is_live, auto_live = 0, 0
+                    elif action == "video" and platform == "youtube":
+                        if _streamer_channel_id(guild_id, user_id, platform, "videos") is None:
+                            print(f"⚠️ قناة فيديوهات YouTube للصانع {user_id} غير مهيأة؛ شغّل /update")
+                            continue
+                        ok = await _post_video(guild, user_id, platform, probe)
                         if ok:
                             _db.execute(
-                                "UPDATE streamers SET last_video_id=? "
-                                "WHERE guild_id=? AND user_id=?",
-                                (probe.get("video_id"), gid, uid))
+                                "INSERT INTO streamer_platform_state "
+                                "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
+                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                "last_video_id=excluded.last_video_id",
+                                (guild_id, user_id, platform, probe.get("video_id")),
+                            )
+                            _refresh_streamer_live_summary(guild_id, user_id)
                             _db.commit()
-                            last_vid = probe.get("video_id")
+                            last_video_id = probe.get("video_id")
             except Exception as ex:
-                print(f"[stream-watch] action {gid}/{uid}/{plat}: {ex}")
+                print(f"[stream-watch] action {guild_id}/{user_id}/{platform}: {ex}")
             finally:
-                _LIVE_IN_FLIGHT.discard((gid, uid))
+                _STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
 
 
 @stream_watch_task.before_loop
@@ -13288,7 +15694,7 @@ def _detect_member_rank_info(member: discord.abc.User | None) -> tuple[int, bool
         return lvl, is_st, "👑 المؤسس ｜ Founder (Level 5)", 0xF1C40F
     if lvl == 4:
         # نفرّق بين النائب ورئيس الإدارة للعرض الدقيق
-        co_r = get_role(member.guild, C.CO_FOUNDER_ROLE)
+        co_r = _trusted_staff_role(member.guild, C.CO_FOUNDER_ROLE)
         if co_r and co_r in member.roles:
             return lvl, is_st, "⚜️ النائب ｜ Co-Founder (Level 4)", 0xE67E22
         return lvl, is_st, "🛡️ رئيس الإدارة ｜ Head Admin (Level 4)", 0xE74C3C
@@ -13470,13 +15876,13 @@ class MemberQuickGuideView(_SafeView):
     async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
         await send_quick_level_ephemeral(interaction)
 
-    @discord.ui.button(label="🏆 لوحة الشرف", style=discord.ButtonStyle.secondary, custom_id="mqg_top")
+    @discord.ui.button(label="📈 ترتيبي الخاص", style=discord.ButtonStyle.secondary, custom_id="mqg_top")
     async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None:
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         await interaction.response.send_message(
-            embed=_build_leaderboard_embed(interaction.guild_id, "all"),
-            view=LeaderboardView(interaction.guild_id, active="all"),
+            embed=_build_leaderboard_embed(interaction.guild_id, "all", interaction.user.id),
+            view=LeaderboardView(interaction.guild_id, interaction.user.id, active="all"),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
@@ -13494,13 +15900,13 @@ class LevelUpQuickView(_SafeView):
     async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
         await send_quick_level_ephemeral(interaction)
 
-    @discord.ui.button(label="🏆 لوحة الشرف", style=discord.ButtonStyle.secondary, custom_id="lvl_top")
+    @discord.ui.button(label="📈 ترتيبي الخاص", style=discord.ButtonStyle.secondary, custom_id="lvl_top")
     async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None:
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         await interaction.response.send_message(
-            embed=_build_leaderboard_embed(interaction.guild_id, "all"),
-            view=LeaderboardView(interaction.guild_id, active="all"),
+            embed=_build_leaderboard_embed(interaction.guild_id, "all", interaction.user.id),
+            view=LeaderboardView(interaction.guild_id, interaction.user.id, active="all"),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
@@ -13513,17 +15919,21 @@ def _commands_guide_embed() -> discord.Embed:
             "**طريقة الاستخدام**\n"
             "استخدم أوامر البوت في هذه القناة، أو اضغط **أوامري حسب رتبتي** لعرض المتاح لك فقط.\n\n"
             "**الحساب والتقدّم**\n"
-            "• `/profile` — ملفك ومستواك.\n"
-            "• `/daily` — المكافأة اليومية وسلسلة الحضور.\n"
-            "• `/quests` — المهام اليومية ومكافأة الإنجاز.\n"
-            "• `/leaderboard` — ترتيب الأعضاء.\n"
-            "• `/cosmetics` — إطارات الملف الشخصي والألقاب.\n"
-            "• `/gift` — إرسال نقاط الخبرة لعضو آخر.\n\n"
+            "• `/profile` — بطاقة بياناتك الخاصة ومستواك.\n"
+            "• `/daily` — مكافأتك اليومية وسلسلة الحضور (خاص).\n"
+            "• `/quests` — مهامك اليومية (خاص).\n"
+            "• `/leaderboard` — ترتيبك الشخصي فقط (خاص).\n"
+            "• `/invites` — رابط الدعوة وإحصاءاتها لك وحدك (خاص).\n"
+            "• `/cosmetics` — إطارات الملف الشخصي والألقاب (خاص).\n"
+            "• `/gift` — إهداء نقاط برسالة خاصة.\n\n"
             "**الألعاب والتواصل**\n"
-            "• `/when` — تنظيم موعد لعب.\n"
-            "• `/whenis` — تحويل وقت مصر إلى توقيتك المحلي.\n"
-            "• `/squad` و`/salute` — سجل فريقك وتزكية زميل لعب.\n"
-            "• `/gameroom` و`/team` — إدارة روم اللعب والبحث عن فريق.",
+            "• `/when` — تنظيم موعد لعب عام بمشاركة اختيارية.\n"
+            "• `/whenis` — تحويل وقت مصر إلى توقيتك المحلي (خاص).\n"
+            "• `/squad` — سجل لعبك الصوتي الخاص.\n"
+            "• `/salute` — تزكية شرف عامة ترسلها باختيارك.\n"
+            "• `/creators` — قائمة قنوات البث والفيديو حسب الصانع والمنصة.\n"
+            "• `/creator` — لوحة خاصة لصانع المحتوى المعتمد لإدارة حساباته وقوالبه.\n"
+            "• `/gameroom` — التحكم في روم اللعب الذكي.",
             "Use slash commands in this channel. Press the button below to see the commands available to your role; results are private to you.",
         ),
         color=0x00D4FF)
@@ -13539,10 +15949,10 @@ def _staff_security_matrix_embed() -> discord.Embed:
             "`/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n\n"
             "**الإدارة العليا — المستوى 4**\n"
             "أوامر الإدارة المسجّلة فقط؛ لا يمكن حذف السيرفر أو تعديل الرتب الأعلى.\n"
-            "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup` • `/streamer`\n\n"
+            "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup`\n\n"
             "**المشرف — المستوى 3**\n"
-            "إدارة يومية محدودة، مثل التحذير والكتم والطرد وإدارة رومات اللعب.\n"
-            "`/kick` • `/mute` • `/warn` • `/clear` • `/lock` • `/slowmode` • `/giverank`\n\n"
+            "إدارة يومية محدودة، مثل التحذير والكتم والطرد وإدارة رومات اللعب والستريمرز.\n"
+            "`/kick` • `/mute` • `/warn` • `/clearwarn` • `/clear` • `/lock` • `/slowmode` • `/streamer-admin`\n\n"
             "**الدعم الفني — المستوى 2**\n"
             "مساعدة الأعضاء وإدارة التذاكر، دون صلاحية الحظر أو تعديل القنوات والرتب.\n\n"
             "**الحماية التلقائية**\n"
@@ -13579,9 +15989,9 @@ class StaffOpsGuideView(_SafeView):
             title="📋 أوامر كل رتبة إدارية بالتفصيل",
             description=(
                 "**🎧 الدعم الفني (L2):**\n"
-                "`/warn` • `/warnings` • `/clearwarn` • `/mute` • `/unmute` • `/lock` • `/unlock` • `/slowmode` • `/clear`\n\n"
+                "`/warn` • `/warnings` • `/mute` • `/unmute` • `/lock` • `/unlock` • `/slowmode` • `/clear`\n\n"
                 "**🛡️ المشرف (L3):**\n"
-                "كل أوامر الدعم + `/kick` • `/giverank` • `/takerank` • `/streamer add/remove` • `/managerooms`\n\n"
+                "كل أوامر الدعم + `/clearwarn` • `/kick` • `/giverank` • `/takerank` • `/streamer-admin add/remove` • `/managerooms`\n\n"
                 "**⚔️ رئيس الإدارة والنائب (L4):**\n"
                 "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/fixperms` • `/health` • `/backup` • `/testwelcome`\n\n"
                 "**👑 المؤسس / المالك (L5):**\n"
@@ -13846,7 +16256,7 @@ def _invite_tier_for_member(guild: discord.Guild, member: discord.Member | disco
     m = member if isinstance(member, discord.Member) else guild.get_member(member.id)
     if m is None:
         return "member"
-    fr = get_role(guild, C.FOUNDER_ROLE)
+    fr = _trusted_staff_role(guild, C.FOUNDER_ROLE)
     if fr and fr in m.roles:
         return "founder"
     if staff_level(m) >= 2:
@@ -14050,48 +16460,70 @@ def _invite_share_text(
         force_dir="ltr",
     )
 
+    # Keep the raw URL on its own line with no invisible bidi control, so it can be selected and copied cleanly.
+    link_ar = f"🔗 **رابط الدعوة المباشر للنسخ:**\n{url}"
+    link_en = f"🔗 **Direct invite link (copy this):**\n{url}"
     if lang == "en":
-        return f"{en_block}\n{C._LRM}{url}"
+        return f"{en_block}\n\n{link_en}"
     if lang == "both":
-        return f"{ar_block}\n\n━━━━━━━━━━━━━━━━━━━━\n\n{en_block}\n{C._LRM}{url}"
-    return f"{ar_block}\n{C._LRM}{url}"
+        return f"{ar_block}\n\n━━━━━━━━━━━━━━━━━━━━\n\n{en_block}\n\n{link_ar}"
+    return f"{ar_block}\n\n{link_ar}"
 
 
-def _invite_card_embed(member: discord.Member, row: dict, tier_key: str) -> discord.Embed:
-    """إيمبد بطاقة الدعوة الشخصية المحفوظة في روم الدعوات."""
+def _invite_card_embed(member: discord.Member, row: dict, tier_key: str,
+                        duration_key: str = "permanent") -> discord.Embed:
+    """بطاقة الدعوة الشخصية بتقسيم واضح للرسالة والرابط والإحصاءات."""
     meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    duration = C.INVITE_DURATION_OPTIONS.get(
+        duration_key, C.INVITE_DURATION_OPTIONS["permanent"])
     code = row["code"]
     url = f"https://discord.gg/{code}"
     title = meta["title_tpl"].format(name=member.display_name)[:256]
     msg_ar = meta["msg_ar"].format(name=member.display_name)
     msg_en = meta["msg_en"].format(name=member.display_name)
-    fake_part = f" • ⚠️ مشبوه: **`{row['fake_joins']}`**" if row.get("fake_joins", 0) > 0 else ""
+    fake_part = f"\n⚠️ دعوات مشبوهة: **`{row['fake_joins']}`**" if row.get("fake_joins", 0) > 0 else ""
 
     e = discord.Embed(
         title=title,
-        description=(
-            f"### {meta['emoji']} **بطاقة دعوة شخصية — {meta['label_ar']} (`{meta['label_en']}`)**\n"
-            f"> {msg_ar}\n"
-            f"> *{msg_en}*\n\n"
-            f"🔗 **رابط الدعوة الشخصي:** {url}\n"
-            f"♾️ **صلاحية الرابط:** **دائم لا ينتهي • استخدامات بلا حدود** (`Never Expires • Unlimited`)\n"
-            f"📊 **إحصائيات الدعوات:** ✅ فعلي: **`{row['real_joins']}`** • 📥 إجمالي: **`{row['total_joins']}`** • 🚪 غادر: **`{row['left_joins']}`**{fake_part}\n"
-            f"🎁 **مميزات رتبتك:** {meta['perks_ar']}\n"
-            f"👤 **صاحب البطاقة:** {member.mention}"
-        ),
+        description=C.bilingual_text(msg_ar, msg_en),
         color=meta["color"],
         timestamp=discord.utils.utcnow(),
     )
-    e.set_footer(text=f"{C.SERVER_NAME} • رابط دائم لا ينتهي • يُحدّث تلقائيًا مع كل دعوة أو ترقية رتبة")
+    e.add_field(
+        name="🔗 رابطك | YOUR INVITE LINK",
+        value=(
+            f"[افتح الرابط | Open link]({url})\n"
+            f"نسخ مباشر | Copy: `{url}`\n"
+            f"⏳ الصلاحية: {duration[2]}\n"
+            f"⏳ Validity: {duration[3]}"
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="📊 الإحصاءات | INVITE STATS",
+        value=(
+            f"✅ دعوات حقيقية: **`{row['real_joins']}`**\n"
+            f"📥 إجمالي الانضمامات: **`{row['total_joins']}`**\n"
+            f"🚪 غادروا السيرفر: **`{row['left_joins']}`**{fake_part}"
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="🎁 مكافأة الفئة | TIER PERK",
+        value=(
+            f"{meta['perks_ar']}\n"
+            f"*{meta['label_en']} • +{meta['xp']} XP per eligible invite.*"
+        ),
+        inline=False,
+    )
+    e.set_footer(text=f"{C.SERVER_NAME} • يتحدّث تلقائيًا مع كل دعوة أو ترقية رتبة | Auto-updated")
     return C.bidi_fix_embed(e)
 
 
-async def _upsert_member_invite_card(guild: discord.Guild, member: discord.Member,
-                                     row: dict, force_image: bool = True) -> discord.Message | None:
-    """ينشر أو يحدّث بطاقة الدعوة الشخصية للعضو في 🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات بدون أي تكرار."""
-    inv_ch = find_text_channel(guild, C.CH_INVITES)
-    if inv_ch is None:
-        return None
+def _sync_personal_invite_tier(
+    guild: discord.Guild, member: discord.Member, row: dict,
+) -> str:
+    """يحدّث ثيم البطاقة في قاعدة البيانات فقط؛ لا ينشر أي بيانات شخصية في قناة عامة."""
     tier_key = _invite_tier_for_member(guild, member)
     if tier_key != row.get("tier"):
         _db.execute(
@@ -14099,61 +16531,37 @@ async def _upsert_member_invite_card(guild: discord.Guild, member: discord.Membe
             (tier_key, time.time(), guild.id, member.id))
         _db.commit()
         row["tier"] = tier_key
-
-    emb = _invite_card_embed(member, row, tier_key)
-    fname = f"invite_card_{member.id}.png"
-    buf = await make_invite_card(
-        member, tier_key, row["code"],
-        real_joins=row["real_joins"], total_joins=row["total_joins"]) if force_image else None
-    if buf is not None:
-        emb.set_image(url=f"attachment://{fname}")
-
-    # محاولة تحديث الرسالة المحفوظة في مكانها أولًا
-    if row.get("message_id") and row.get("channel_id") == inv_ch.id:
-        try:
-            old_msg = await inv_ch.fetch_message(row["message_id"])
-            kw = {"attachments": [discord.File(buf, filename=fname)]} if buf is not None else {}
-            await old_msg.edit(embed=emb, **kw)
-            return old_msg
-        except Exception:
-            pass
-
-    # نشر البطاقة لأول مرة (أو بعد حذفها يدويًا) وحفظ معرّفها في القاعدة
-    try:
-        if buf is not None:
-            buf.seek(0)
-            sent = await inv_ch.send(embed=emb, file=discord.File(buf, filename=fname))
-        else:
-            sent = await inv_ch.send(embed=emb)
-        _db.execute(
-            "UPDATE personal_invites SET message_id=?, channel_id=?, updated_at=? WHERE guild_id=? AND user_id=?",
-            (sent.id, inv_ch.id, time.time(), guild.id, member.id))
-        _db.commit()
-        row["message_id"] = sent.id
-        row["channel_id"] = inv_ch.id
-        return sent
-    except Exception:
-        return None
+    return tier_key
 
 
 def invite_hub_panel_embed() -> discord.Embed:
-    """لوحة الدعوات الشخصية؛ التعليمات والجوائز مفصولة بوضوح بين اللغتين."""
+    """لوحة مختصرة وواضحة: تعليمات، مكافآت، وقواعد العدّ في أقسام منفصلة."""
     e = discord.Embed(
-        title="🎟️ الدعوات والبطاقات الشخصية",
+        title="🎟️ بوابة الدعوات | INVITE HUB",
         description=C.bilingual_text(
-            "**بطاقتك ورابطك**\n"
-            "• أنشئ بطاقة دعوة شخصية؛ تُحفظ هنا وتتحدّث إحصاءاتها تلقائيًا.\n"
-            "• الرابط الافتراضي دائم وبلا حد استخدامات؛ ويمكنك اختيار رابط مؤقت.\n"
-            "• تُستبعد الحسابات الجديدة جدًا وعمليات إعادة الانضمام من الإحصاء.\n\n"
-            "**مكافآت الدعوات**\n"
-            "• 5 دعوات: +300 XP.\n"
-            "• 15 دعوة: +900 XP.\n"
-            "• 30 دعوة: +2000 XP.",
-            "Create a personal invite card; it is saved here and its statistics update automatically. The default link never expires and has unlimited uses. Milestones grant 300 XP at 5 invites, 900 XP at 15, and 2,000 XP at 30. New accounts and re-joins do not count.",
+            "أنشئ بطاقة دعوة مخصّصة لرتبتك. رابطك وصورتك وإحصاءاتك تظهر لك وحدك في رد خاص؛ الرابط الافتراضي دائم وبلا حد استخدامات.",
+            "Create a tier-styled invite card. Your link, image, and stats are private to you in an ephemeral reply; the default link never expires and has unlimited uses.",
         ),
         color=0xFFB830,
     )
-    e.set_footer(text="اضغط الزر أسفل اللوحة لإنشاء بطاقتك.")
+    e.add_field(
+        name="🎁 مكافآت الدعوات | INVITE MILESTONES",
+        value=(
+            "**5 دعوات**  →  `+300 XP`\n"
+            "**15 دعوة** →  `+900 XP`\n"
+            "**30 دعوة** →  `+2,000 XP`"
+        ),
+        inline=False,
+    )
+    e.add_field(
+        name="🛡️ احتساب عادل | FAIR COUNTING",
+        value=(
+            "الحسابات الأحدث من 3 أيام وإعادة الانضمام لا تُحتسب.\n"
+            "Accounts under 3 days and re-joins are excluded."
+        ),
+        inline=False,
+    )
+    e.set_footer(text="🎟️ اضغط «بطاقتي» للبدء • Press “My Card” to begin")
     return C.bidi_fix_embed(e)
 
 
@@ -14184,7 +16592,7 @@ class InviteShareToolsView(_SafeView):
     """أدوات تخصيص الرسالة الجاهزة للدعوة: تبديل اللغة/الاتجاه (عربي RTL / إنجليزي LTR / ثنائي) + اختيار المدة (الافتراضي دائم ∞)."""
     def __init__(self, owner_id: int, code: str, tier_key: str,
                  lang: str = "ar", duration_key: str = "permanent",
-                 header_note: str = ""):
+                 header_note: str = "", invite_stats: dict | None = None):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.code = code
@@ -14192,6 +16600,7 @@ class InviteShareToolsView(_SafeView):
         self.lang = lang
         self.duration_key = duration_key
         self.header_note = header_note
+        self.invite_stats = dict(invite_stats or {})
         self._refresh_styles()
         self.add_item(_InviteDurationSelect(current_key=duration_key))
 
@@ -14218,33 +16627,67 @@ class InviteShareToolsView(_SafeView):
         return C.bidi_fix(f"{top}{lang_hint}") + "\n\n" + share
 
     async def _update_view(self, interaction: discord.Interaction):
-        member = interaction.user if isinstance(interaction.user, discord.Member) else None
-        if member is None or member.id != self.owner_id:
+        member = interaction.user
+        if getattr(member, "id", None) != self.owner_id:
             return await interaction.response.send_message("❌ هذه الأداة خاصة بصاحب الطلب فقط.", ephemeral=True)
         new_view = InviteShareToolsView(
             self.owner_id, self.code, self.tier_key,
             lang=self.lang, duration_key=self.duration_key,
-            header_note=self.header_note)
+            header_note=self.header_note, invite_stats=self.invite_stats)
         await interaction.response.edit_message(content=new_view._build_content(member), view=new_view)
 
     async def switch_duration(self, interaction: discord.Interaction, new_dur: str):
-        member = interaction.user if isinstance(interaction.user, discord.Member) else None
-        if interaction.guild is None or member is None or member.id != self.owner_id:
+        member = interaction.user
+        if interaction.guild is None or getattr(member, "id", None) != self.owner_id:
             return await interaction.response.send_message("❌ هذه الأداة خاصة بصاحب الطلب فقط.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         code, err = await _create_timed_personal_invite(interaction.guild, member, new_dur)
         if err or not code:
             return await interaction.followup.send(err or "❌ تعذر تحديث مدة الرابط.", ephemeral=True)
+
         self.code = code
         self.duration_key = new_dur
+        stats = {
+            "code": code,
+            "real_joins": int(self.invite_stats.get("real_joins", 0)),
+            "total_joins": int(self.invite_stats.get("total_joins", 0)),
+            "left_joins": int(self.invite_stats.get("left_joins", 0)),
+            "fake_joins": int(self.invite_stats.get("fake_joins", 0)),
+        }
         new_view = InviteShareToolsView(
-            self.owner_id, self.code, self.tier_key,
-            lang=self.lang, duration_key=self.duration_key,
-            header_note=self.header_note)
+            self.owner_id, code, self.tier_key,
+            lang=self.lang, duration_key=new_dur,
+            header_note=self.header_note, invite_stats=self.invite_stats)
+        embed = _invite_card_embed(member, stats, self.tier_key, duration_key=new_dur)
+        filename = f"my_invite_{member.id}.png"
+        image_bytes = None
         try:
-            await interaction.edit_original_response(content=new_view._build_content(member), view=new_view)
-        except Exception:
-            await interaction.followup.send(new_view._build_content(member), view=new_view, ephemeral=True)
+            image = await make_invite_card(
+                member, self.tier_key, code,
+                real_joins=stats["real_joins"], total_joins=stats["total_joins"],
+                duration_key=new_dur,
+            )
+            if image is not None:
+                image_bytes = image.getvalue()
+        except Exception as ex:
+            log.warning("تعذّر تحديث صورة الدعوة المؤقتة للعضو %s: %s", member.id, ex)
+        if image_bytes is not None:
+            embed.set_image(url=f"attachment://{filename}")
+        attachments = [discord.File(io.BytesIO(image_bytes), filename=filename)] if image_bytes else []
+        try:
+            await interaction.edit_original_response(
+                content=new_view._build_content(member), embed=embed,
+                attachments=attachments, view=new_view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as ex:
+            log.warning("تعذّر تحديث رسالة الدعوة الخاصة للعضو %s: %s", member.id, ex)
+            fallback_file = discord.File(io.BytesIO(image_bytes), filename=filename) if image_bytes else None
+            await interaction.followup.send(
+                content=new_view._build_content(member), embed=embed,
+                file=fallback_file, view=new_view, ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
 
     @discord.ui.button(label="🇸🇦 عربي (RTL)", style=discord.ButtonStyle.success,
                        custom_id="inv_lang_ar", row=0)
@@ -14263,6 +16706,61 @@ class InviteShareToolsView(_SafeView):
     async def btn_both(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.lang = "both"
         await self._update_view(interaction)
+
+    @discord.ui.button(label="🔗 الرابط فقط للنسخ | Copy Link", style=discord.ButtonStyle.primary,
+                       custom_id="inv_copy_link", row=2)
+    async def copy_link_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        member_id = getattr(interaction.user, "id", None)
+        if member_id != self.owner_id:
+            return await interaction.response.send_message(
+                "❌ رابط الدعوة خاص بصاحب البطاقة فقط.", ephemeral=True)
+        url = f"https://discord.gg/{self.code}"
+        await interaction.response.send_message(
+            f"🔗 **رابط دعوتك فقط — اضغط مطولًا أو حدّده لنسخه:**\n```{url}```",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+async def _send_private_invite_card(
+    interaction: discord.Interaction, row: dict, *, header_note: str = "",
+    lang: str = "ar", duration_key: str = "permanent",
+):
+    """يرسل بطاقة الصورة والرابط والإحصاءات لصاحبها فقط عبر رد ephemeral."""
+    member = interaction.user
+    if interaction.guild is None or not isinstance(getattr(member, "id", None), int):
+        return
+    tier_key = _sync_personal_invite_tier(interaction.guild, member, row)
+    embed = _invite_card_embed(member, row, tier_key, duration_key=duration_key)
+    filename = f"my_invite_{member.id}.png"
+    file = None
+    try:
+        image = await make_invite_card(
+            member, tier_key, row["code"],
+            real_joins=row["real_joins"], total_joins=row["total_joins"],
+            duration_key=duration_key,
+        )
+    except Exception as ex:
+        log.warning("تعذر رسم بطاقة الدعوة الخاصة للعضو %s: %s", member.id, ex)
+        image = None
+    if image is not None:
+        image.seek(0)
+        embed.set_image(url=f"attachment://{filename}")
+        file = discord.File(image, filename=filename)
+
+    tools = InviteShareToolsView(
+        member.id, row["code"], tier_key,
+        lang=lang, duration_key=duration_key, header_note=header_note,
+        invite_stats=row,
+    )
+    await interaction.followup.send(
+        content=tools._build_content(member),
+        embed=embed,
+        file=file,
+        view=tools,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 class InviteHubView(_SafeView):
@@ -14283,24 +16781,14 @@ class InviteHubView(_SafeView):
         row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
         if err or row is None:
             return await interaction.followup.send(err or "❌ تعذر إنشاء رابط الدعوة.", ephemeral=True)
-        msg = await _upsert_member_invite_card(interaction.guild, interaction.user, row, force_image=True)
         tier = _invite_tier_for_member(interaction.guild, interaction.user)
         meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
-        jump = f"\n📌 **بطاقتك المحفوظة في الروم:** {msg.jump_url}" if msg else ""
         header = (
-            f"✅ **بطاقة دعوتك الدائمة جاهزة ومحفوظة!** ({meta['emoji']} {meta['label_ar']})\n"
-            f"♾️ **صلاحية رابطك:** دائم لا ينتهي • استخدامات بلا حدود *(ويمكنك تبديل اللغة أو إنشاء رابط مؤقت من الأسفل)*\n"
-            f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
-            f"{jump}"
+            f"🔒 **هذه بطاقتك الخاصة — لا تظهر لبقية الأعضاء.** ({meta['emoji']} {meta['label_ar']})\n"
+            "♾️ رابط دائم بلا انتهاء واستخدامات غير محدودة؛ يمكنك تغيير اللغة أو المدة من الأزرار.\n"
+            f"📊 إحصاءاتك: ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
         )
-        tools = InviteShareToolsView(
-            interaction.user.id, row["code"], tier,
-            lang="ar", duration_key="permanent", header_note=header)
-        await interaction.followup.send(
-            tools._build_content(interaction.user),
-            view=tools,
-            ephemeral=True,
-        )
+        await _send_private_invite_card(interaction, row, header_note=header)
 
     @discord.ui.button(label="📋 شارك بطاقتي | Share Copy",
                        style=discord.ButtonStyle.primary, custom_id="inv_hub_copy")
@@ -14315,23 +16803,11 @@ class InviteHubView(_SafeView):
         row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
         if err or row is None:
             return await interaction.followup.send(err or "❌ تعذر جلب رابط الدعوة.", ephemeral=True)
-        tier = _invite_tier_for_member(interaction.guild, interaction.user)
-        buf = await make_invite_card(
-            interaction.user, tier, row["code"],
-            real_joins=row["real_joins"], total_joins=row["total_joins"])
         header = (
-            "📋 **احفظ الصورة تحت وانسخ الرسالة مباشرةً — بدّل بين العربي (RTL) والإنجليزي (LTR) أو مدة الرابط من الأزرار تحت!**"
+            "🔒 **كل ما يلي ظاهر لك وحدك.** الرسالة الكاملة والرابط جاهزان للنسخ؛ "
+            "استخدم زر «الرابط فقط» أو اضغط مطولًا على النص لنسخه."
         )
-        tools = InviteShareToolsView(
-            interaction.user.id, row["code"], tier,
-            lang="ar", duration_key="permanent", header_note=header)
-        txt = tools._build_content(interaction.user)
-        if buf is not None:
-            await interaction.followup.send(
-                txt, file=discord.File(buf, filename=f"my_invite_{interaction.user.id}.png"),
-                view=tools, ephemeral=True)
-        else:
-            await interaction.followup.send(txt, view=tools, ephemeral=True)
+        await _send_private_invite_card(interaction, row, header_note=header)
 
     @discord.ui.button(label="🔄 حدّث رتبتي وعدّادي | Sync",
                        style=discord.ButtonStyle.secondary, custom_id="inv_hub_refresh")
@@ -14346,70 +16822,86 @@ class InviteHubView(_SafeView):
         row, err = await _ensure_personal_invite(interaction.guild, interaction.user)
         if err or row is None:
             return await interaction.followup.send(err or "❌ تعذر تحديث البطاقة.", ephemeral=True)
-        msg = await _upsert_member_invite_card(interaction.guild, interaction.user, row, force_image=True)
         tier = _invite_tier_for_member(interaction.guild, interaction.user)
         meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
-        jump = f" • [اذهب لبطاقتك]({msg.jump_url})" if msg else ""
-        await interaction.followup.send(
-            C.bidi_fix(
-                f"🔄 **تم تحديث بطاقة دعوتك بنجاح!**\n"
-                f"🎨 **الثيم الحالي:** {meta['emoji']} {meta['label_ar']} (`{meta['label_en']}`)\n"
-                f"📊 **إحصائياتك:** ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`{jump}"
-            ),
-            ephemeral=True,
+        header = (
+            f"🔄 **بيانات بطاقتك الخاصة محدّثة.** الثيم: {meta['emoji']} {meta['label_ar']} "
+            f"(`{meta['label_en']}`). الإحصاءات أدناه لك وحدك."
         )
+        await _send_private_invite_card(interaction, row, header_note=header)
 
-    @discord.ui.button(label="🏆 المتصدرون | Leaderboard",
+    @discord.ui.button(label="🏆 ترتيبي | My Rank",
                        style=discord.ButtonStyle.secondary, custom_id="inv_hub_top")
     async def top_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.guild is None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        rows = _db.execute(
-            "SELECT user_id, real_joins, total_joins, left_joins, tier "
-            "FROM personal_invites WHERE guild_id=? AND (real_joins > 0 OR total_joins > 0) "
-            "ORDER BY real_joins DESC, total_joins DESC LIMIT 15",
-            (interaction.guild.id,)).fetchall()
-        if not rows:
-            # fallback إلى invite_stats لو لسه مفيش بطاقات شخصية استخدمت
-            old_rows = _db.execute(
-                "SELECT user_id, uses FROM invite_stats WHERE guild_id=? AND uses > 0 "
-                "ORDER BY uses DESC LIMIT 15",
-                (interaction.guild.id,)).fetchall()
-            if not old_rows:
-                return await interaction.response.send_message(
-                    "🏆 لسه مفيش دعوات مسجّلة حاليًا — كن أول من يصدر بطاقته ويدعو أصحابه!",
-                    ephemeral=True)
-            lines = [f"**#{i}** <@{uid}> — ✅ **`{u}`** دعوة" for i, (uid, u) in enumerate(old_rows, 1)]
+        gid, uid = interaction.guild.id, interaction.user.id
+        own = _db.execute(
+            "SELECT real_joins, total_joins, left_joins, fake_joins, tier "
+            "FROM personal_invites WHERE guild_id=? AND user_id=?",
+            (gid, uid),
+        ).fetchone()
+        if own is not None:
+            real_n, total_n, left_n, fake_n, tier_key = own
+            rank_n = _db.execute(
+                "SELECT COUNT(*) FROM personal_invites WHERE guild_id=? "
+                "AND (real_joins > 0 OR total_joins > 0) AND ("
+                "real_joins > ? OR (real_joins=? AND total_joins>?) OR "
+                "(real_joins=? AND total_joins=? AND user_id<?))",
+                (gid, real_n, real_n, total_n, real_n, total_n, uid),
+            ).fetchone()[0] + 1
         else:
-            medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-            lines = []
-            for i, (uid, rj, tj, lj, tk) in enumerate(rows, 1):
-                em = C.INVITE_TIERS.get(tk, C.INVITE_TIERS["member"])["emoji"]
-                m_ic = medals.get(i, f"`#{i}`")
-                lines.append(
-                    f"{m_ic} {em} <@{uid}> — ✅ **`{rj}`** فعلي *(📥 {tj} إجمالي • 🚪 {lj} غادر)*"
-                )
-        e = C.bidi_fix_embed(discord.Embed(
-            title="🏆 متصدرين الدعوات في السيرفر ｜ 𝗧𝗼𝗽 𝗜𝗻𝘃𝗶𝘁𝗲𝗿𝘀",
-            description="\n".join(lines),
-            color=0xFFD700,
+            old = _db.execute(
+                "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                (gid, uid),
+            ).fetchone()
+            real_n = total_n = int(old[0]) if old else 0
+            left_n = fake_n = 0
+            tier_key = _invite_tier_for_member(interaction.guild, interaction.user)
+            if real_n:
+                rank_n = _db.execute(
+                    "SELECT COUNT(*) FROM invite_stats WHERE guild_id=? AND "
+                    "(uses>? OR (uses=? AND user_id<?))",
+                    (gid, real_n, real_n, uid),
+                ).fetchone()[0] + 1
+            else:
+                rank_n = 0
+        if not real_n and not total_n:
+            return await interaction.response.send_message(
+                "🔒 لا توجد دعوات مسجلة لك حتى الآن. اضغط «بطاقتي» للحصول على رابطك الخاص.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+        embed = C.bidi_fix_embed(discord.Embed(
+            title="🏆 ترتيب دعواتك الخاص | Your Private Invite Rank",
+            description=(
+                f"🔒 هذه النتيجة تخصك أنت فقط.\n"
+                f"**ترتيبك:** #{rank_n}\n"
+                f"**دعوات حقيقية:** `{real_n}` • **إجمالي:** `{total_n}`\n"
+                f"**غادروا:** `{left_n}` • **مشبوهة:** `{fake_n}`\n"
+                f"**ثيم بطاقتك:** {meta['emoji']} {meta['label_ar']}"
+            ),
+            color=meta["color"],
             timestamp=discord.utils.utcnow(),
         ))
-        e.set_footer(text=f"{C.SERVER_NAME} • الترتيب حسب الدعوات الحقيقية الفعالة")
-        await interaction.response.send_message(embed=e, ephemeral=True)
+        await interaction.response.send_message(
+            embed=embed, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
-@bot.tree.command(name="invites", description="🎟️ عرض إحصائيات الدعوات وبطاقة الدعوة الشخصية لعضو")
+@bot.tree.command(name="invites", description="🎟️ عرض رابطك وإحصاءات دعوتك الخاصة بك وحدك")
 @app_commands.guild_only()
-@app_commands.describe(member="العضو المراد عرض إحصائيات دعواته (اتركه فارغًا لنفسك)")
-async def invites_cmd(interaction: discord.Interaction, member: discord.Member | None = None):
+async def invites_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    target = member or interaction.user
+    target = interaction.user
     if not isinstance(target, discord.Member):
         return await interaction.response.send_message("العضو غير موجود.", ephemeral=True)
     row = _get_personal_invite_row(interaction.guild.id, target.id)
-    tier = _invite_tier_for_member(interaction.guild, target)
+    tier = (_sync_personal_invite_tier(interaction.guild, target, row)
+            if row is not None else _invite_tier_for_member(interaction.guild, target))
     meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
 
     if row is None:
@@ -14426,8 +16918,12 @@ async def invites_cmd(interaction: discord.Interaction, member: discord.Member |
             ),
             color=meta["color"],
         ))
-        return await interaction.response.send_message(embed=e, ephemeral=True)
+        return await interaction.response.send_message(
+            embed=e, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
+    await interaction.response.defer(ephemeral=True, thinking=True)
     invited_by = _db.execute(
         "SELECT inviter_id FROM invite_members WHERE guild_id=? AND member_id=?",
         (interaction.guild.id, target.id)).fetchone()
@@ -14444,28 +16940,44 @@ async def invites_cmd(interaction: discord.Interaction, member: discord.Member |
             parts.append(f"{st} <@{mid}>")
         rec_txt = "\n\n**آخر من انضموا عبر رابطه:**\n" + " • ".join(parts)
 
+    invite_url = f"https://discord.gg/{row['code']}"
     e = C.bidi_fix_embed(discord.Embed(
-        title=f"🎟️ سجل دعوات {target.display_name} ({meta['emoji']} {meta['label_ar']})",
+        title="🎟️ سجل دعواتك الخاصة",
         description=(
-            f"🔗 **رابط الدعوة الدائم:** \u200ehttps://discord.gg/{row['code']}\n"
+            f"🔗 **افتح رابط دعوتك:** [discord.gg/{row['code']}]({invite_url})\n"
+            f"📋 **الرابط الكامل للنسخ:** `{invite_url}`\n"
             f"♾️ **صلاحية الرابط:** دائم لا ينتهي • استخدامات بلا حدود (`Never Expires • Unlimited`)\n"
             f"📊 **الدعوات:** ✅ فعلي **`{row['real_joins']}`** • 📥 إجمالي **`{row['total_joins']}`** • "
             f"🚪 غادر **`{row['left_joins']}`** • ⚠️ مشبوه **`{row['fake_joins']}`**\n"
-            f"🎁 **مميزات رتبته:** {meta['perks_ar']}"
+            f"🎁 **مميزات رتبتك:** {meta['perks_ar']}"
             f"{by_line}{rec_txt}"
         ),
         color=meta["color"],
         timestamp=discord.utils.utcnow(),
     ))
-    if target.id == interaction.user.id:
-        tools = InviteShareToolsView(
-            interaction.user.id, row["code"], tier,
-            lang="ar", duration_key="permanent",
-            header_note="📋 **رسالة دعوتك الجاهزة للمشاركة (بدّل اللغة/الاتجاه أو مدة الرابط من الأسفل):**")
-        return await interaction.response.send_message(
-            content=tools._build_content(interaction.user),
-            embed=e, view=tools, ephemeral=True)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+    image_file = None
+    try:
+        image = await make_invite_card(
+            target, tier, row["code"],
+            real_joins=row["real_joins"], total_joins=row["total_joins"],
+        )
+    except Exception as ex:
+        log.warning("تعذّر رسم بطاقة الدعوة الخاصة للعضو %s: %s", target.id, ex)
+        image = None
+    if image is not None:
+        filename = f"my_invite_{target.id}.png"
+        image.seek(0)
+        e.set_image(url=f"attachment://{filename}")
+        image_file = discord.File(image, filename=filename)
+    tools = InviteShareToolsView(
+        interaction.user.id, row["code"], tier,
+        lang="ar", duration_key="permanent",
+        header_note="🔒 **هذه بياناتك الخاصة.** الرسالة الكاملة والرابط جاهزان للنسخ من الأزرار.",
+        invite_stats=row)
+    return await interaction.followup.send(
+        content=tools._build_content(interaction.user),
+        embed=e, file=image_file, view=tools, ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none())
 
 
 # ══════════════════════ تتبع الدعوات ══════════════════════
@@ -14644,7 +17156,7 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
             award_bonus = True
         _db.commit()
 
-    # منح مكافأة XP حسب رتبة الداعي + Milestone XP + تحديث بطاقته المحفوظة في روم الدعوات تلقائيًا
+    # منح مكافأة XP حسب رتبة الداعي مع إبقاء بيانات الرابط والإنجازات الخاصة في قاعدة البيانات/DM فقط
     inv_member = guild.get_member(owner_uid)
     tier_key = _invite_tier_for_member(guild, inv_member or inviter_obj)
     if inv_member is not None:
@@ -14665,35 +17177,21 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
                         _db.commit()
                         try:
                             await award_xp_async(guild, inv_member, bonus_xp)
-                            lvl_ch = find_text_channel(guild, C.CH_LEVELUP)
-                            if lvl_ch:
-                                me_emb = C.bidi_fix_embed(discord.Embed(
-                                    title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
-                                    description=(
-                                        f"🎉 ألف مبروك يا {inv_member.mention}!\n"
-                                        f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"
-                                    ),
-                                    color=meta["color"],
-                                ))
-                                await lvl_ch.send(embed=me_emb)
+                            me_emb = C.bidi_fix_embed(discord.Embed(
+                                title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
+                                description=(
+                                    "🔒 إشعار خاص بصاحب البطاقة.\n"
+                                    f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"
+                                ),
+                                color=meta["color"],
+                            ))
+                            await inv_member.send(
+                                embed=me_emb,
+                                allowed_mentions=discord.AllowedMentions.none(),
+                            )
                         except Exception:
                             pass
-        # تحديث البطاقة المحفوظة في 🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات فورًا
-        prow2 = _get_personal_invite_row(guild.id, owner_uid)
-        if prow2 is not None and prow2.get("message_id"):
-            try:
-                await _upsert_member_invite_card(guild, inv_member, prow2, force_image=True)
-            except Exception:
-                pass
-
     return inviter_obj, tier_key
-
-
-def _welcome_theme_for_inviter(guild: discord.Guild, inviter: discord.abc.User | None) -> str:
-    """يحدد إطار VIP لبطاقة الترحيب حسب رتبة الداعي (مؤسس / إدارة / ستريمر / VIP / بنات / كلان / أسطورة / أخوة)."""
-    if inviter is None or getattr(inviter, "bot", False):
-        return "normal"
-    return _invite_tier_for_member(guild, inviter)
 
 
 # ══════════════════════ النسخ الاحتياطي اليومي + الصيانة الأسبوعية (M7 + S4) ══════════════════════
@@ -15103,11 +17601,8 @@ async def on_member_join(member: discord.Member):
     # صد موجات الدخول + حسابات الطوارئ — لو اتحظر نكملش عليه
     if await handle_join_raid(member):
         return
-    # تحديد رابط الدعوة الشخصي أو العام اللي جاب العضو + فئة رتبة الداعي
-    inviter, inv_tier = await _track_invite(member)
-    inviter_known = inviter if (inviter is not None and not getattr(inviter, "bot", False)) else None
-    inviter_name = inviter_known.display_name if inviter_known is not None else None
-    card_theme = inv_tier or _welcome_theme_for_inviter(member.guild, inviter_known)
+    # تحديث بيانات الدعوات داخليًا فقط؛ لا نكشف هوية الداعي أو أرقامه في سجل الدخول.
+    await _track_invite(member)
 
     # سجل العودة والحسابات العريقة (ميزة #2)
     now_ts = time.time()
@@ -15139,18 +17634,11 @@ async def on_member_join(member: discord.Member):
             w_title = "🎉 عضو جديد في البيت | New Brother Joined"
             w_intro = C.welcome_text(member.mention)
 
-        extras_lines = []
-        t_meta = C.INVITE_TIERS.get(card_theme) if inviter_known is not None else None
-        if inviter_known is not None:
-            tier_tag = f" *({t_meta['emoji']} دعوة {t_meta['label_ar']})*" if t_meta else ""
-            inv_row_now = _get_personal_invite_row(member.guild.id, inviter_known.id)
-            cnt_txt = f" — دعواته الفعالة: **`{inv_row_now['real_joins']}`**" if inv_row_now else ""
-            extras_lines.append(f"> 🎟️ **بدعوة خاصة من:** {inviter_known.mention}{tier_tag}{cnt_txt}")
-        if veteran_badge:
-            extras_lines.append(f"> {veteran_badge}")
+        # لا نعرض رابط الداعي أو رتبته أو أرقام دعواته في ترحيب عام؛ بياناته تبقى خاصة.
+        extras_lines = [f"> {veteran_badge}"] if veteran_badge else []
         extras_block = ("\n" + "\n".join(extras_lines)) if extras_lines else ""
 
-        embed_col = t_meta["color"] if t_meta else 0xFF8C2A
+        embed_col = 0xFF8C2A
         e = C.bidi_fix_embed(discord.Embed(
             title=w_title,
             description=(f"{w_intro}{extras_block}\n"
@@ -15162,7 +17650,7 @@ async def on_member_join(member: discord.Member):
         w_view = WelcomeGreetView(guild=member.guild, greet_count=0)
         try:
             wbuf = await make_welcome_card(
-                member, inviter_name=inviter_name, returning=returning, theme=card_theme)
+                member, inviter_name=None, returning=returning, theme="normal")
             if wbuf is not None:
                 e.set_image(url="attachment://welcome_card.png")
                 await ch.send(content=member.mention, embed=e,
@@ -15192,7 +17680,6 @@ async def on_member_join(member: discord.Member):
     await _send_server_log(member.guild, "📥 دخول عضو | Join",
                            f"{member.mention} ({member.name})"
                            + (" 🔄 **(عائد)**" if returning else "")
-                           + (f"\n🎟️ الداعي: {inviter_known.mention}" if inviter_known else "")
                            + f"\nالعمر: {C.discord_ts(member.created_at, 'D')} "
                            f"({C.discord_ts(member.created_at, 'R')}){alt_note}",
                            log_color)
@@ -15233,13 +17720,6 @@ async def on_member_remove(member: discord.Member):
                         "WHERE guild_id=? AND user_id=?",
                         (now, member.guild.id, inv_uid))
                 _db.commit()
-                inv_m = member.guild.get_member(inv_uid)
-                prow = _get_personal_invite_row(member.guild.id, inv_uid)
-                if inv_m is not None and prow is not None and prow.get("message_id"):
-                    try:
-                        await _upsert_member_invite_card(member.guild, inv_m, prow, force_image=True)
-                    except Exception:
-                        pass
             else:
                 _db.commit()
         except Exception:
@@ -15264,59 +17744,70 @@ _last_presence_announce = {}  # (gid, uid) -> ts — منع التكرار
 
 @bot.event
 async def on_presence_update(before: discord.Member, after: discord.Member):
-    """كشف فوري: بثوث الستريمرز + تحديث اسم روومات الألعاب الذكية تلقائيًا حسب اللعبة المفتوحة."""
+    """كشف فوري للحسابات المرتبطة؛ يرسل كل منصة إلى قناة الصانع/المنصة الخاصة بها."""
     if after.bot or after.guild is None:
         return
-    # تحديث اسم روم اللعبة تلقائيًا لو تغيرت اللعبة المفتوحة (مع احترام حد 2/10د وتثبيت الاسم)
     try:
         await game_presence_track(before, after)
     except Exception as ex:
         print(f"[game-room-presence] {ex}")
-    act = next((a for a in after.activities
-                if a.type == discord.ActivityType.streaming), None)
-    if act is None:
+    activity = next((item for item in after.activities
+                     if item.type == discord.ActivityType.streaming), None)
+    if activity is None:
         return
-    row = _db.execute(
-        "SELECT ch_live, followers_role_id, is_live, platforms "
-        "FROM streamers WHERE guild_id=? AND user_id=?",
-        (after.guild.id, after.id)).fetchone()
-    if not row or not row[0]:  # من غير قسم = متجاهَل
+    url = str(getattr(activity, "url", None) or "").strip()
+    platform = None
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").casefold().rstrip(".")
+    except ValueError:
+        host = ""
+    for candidate, domains in _LIVE_URL_DOMAINS.items():
+        if any(host == domain or host.endswith("." + domain) for domain in domains):
+            platform = candidate
+            break
+    if platform is None or not _is_registered_streamer(after.guild.id, after.id):
         return
-    ch_live, fr_id, is_live, _plats = row
-    if is_live:
-        return  # متعلن بالفعل
-    key = (after.guild.id, after.id)
+    channel_id = _streamer_channel_id(after.guild.id, after.id, platform, "live")
+    if channel_id is None:
+        return
+    state_live, _state_auto, _until, _last_video = _streamer_platform_state(
+        after.guild.id, after.id, platform,
+    )
+    if state_live:
+        return
+    key = (after.guild.id, after.id, platform)
     last = _last_presence_announce.get(key, 0)
-    if time.time() - last < 300 or key in _LIVE_IN_FLIGHT:
+    if time.time() - last < 300 or key in _STREAM_PLATFORM_IN_FLIGHT:
         return
     _last_presence_announce[key] = time.time()
-    url = getattr(act, "url", None) or ""
-    plat = ("twitch" if "twitch.tv" in url else
-            "youtube" if ("youtu.be" in url or "youtube.com" in url) else
-            "discord")
-    _LIVE_IN_FLIGHT.add(key)
+    _STREAM_PLATFORM_IN_FLIGHT.add(key)
     try:
-        probe = {"live": True, "title": (act.name or "بث مباشر")[:200],
-                 "url": url or None}
-        ok = await _post_live(after.guild, after.id, ch_live, fr_id,
-                              plat, probe)
+        probe = {
+            "live": True,
+            "title": (activity.name or "بث مباشر")[:200],
+            "url": _safe_live_url(platform, url),
+        }
+        ok = await _post_live(
+            after.guild, after.id,
+            _db.execute(
+                "SELECT followers_role_id FROM streamers WHERE guild_id=? AND user_id=?",
+                (after.guild.id, after.id),
+            ).fetchone()[0],
+            platform, probe,
+        )
         if ok:
-            if plat == "discord":
-                # Go Live داخل ديسكورد — إعلان بدون كشف تلقائي للإنهاء
-                _db.execute(
-                    "UPDATE streamers SET is_live=1, auto_live=0, "
-                    "live_platform=NULL, live_until=? "
-                    "WHERE guild_id=? AND user_id=?",
-                    (time.time() + 2 * 3600, after.guild.id, after.id))
-            else:
-                _db.execute(
-                    "UPDATE streamers SET is_live=1, auto_live=1, "
-                    "live_platform=?, live_until=? "
-                    "WHERE guild_id=? AND user_id=?",
-                    (plat, time.time() + 12 * 3600, after.guild.id, after.id))
+            now = time.time()
+            _db.execute(
+                "INSERT INTO streamer_platform_state "
+                "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,1,?) "
+                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                "is_live=1,auto_live=1,live_until=excluded.live_until",
+                (after.guild.id, after.id, platform, now + 12 * 3600),
+            )
+            _refresh_streamer_live_summary(after.guild.id, after.id)
             _db.commit()
     finally:
-        _LIVE_IN_FLIGHT.discard(key)
+        _STREAM_PLATFORM_IN_FLIGHT.discard(key)
 
 
 @bot.event
@@ -15568,13 +18059,23 @@ async def on_ready():
     print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
-          "أوائل الشهر + نسخ احتياطي يومي + إشعارات حالة Pro", flush=True)
+          "أوائل الشهر + نسخ احتياطي يومي + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
     if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
     for g in list(bot.guilds):
         if not await _enforce_guild_lock(g):
             continue
+        adopted_staff_roles = _bootstrap_trusted_staff_roles(g)
+        if adopted_staff_roles:
+            log.info("تم اعتماد %s من رتب الإدارة المطابقة لمعرّفاتها في السيرفر %s",
+                     adopted_staff_roles, g.id)
+        if g.id not in _STAFF_AUTH_RECONCILED:
+            auth_errors = await _reconcile_untrusted_staff_access(g)
+            for error in auth_errors:
+                log.warning("[Staff Auth Migration] guild %s: %s", g.id, error)
+            if not auth_errors:
+                _STAFF_AUTH_RECONCILED.add(g.id)
         await _refresh_invites(g)
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
         await refresh_streamer_select(g)
