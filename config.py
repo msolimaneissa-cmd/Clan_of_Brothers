@@ -544,8 +544,8 @@ GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 # ══════════════════════ الأقسام الرئيسية (إنجليزي فقط) والرومات الداخلية (إنجليزي + عربي) ══════════════════════
 CAT_GATEWAY = "🚪 ┇ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
 CAT_NEWS = "📣 ┇ 𝗡𝗲𝘄𝘀 & 𝗔𝗰𝗵𝗶𝗲𝘃𝗲𝗺𝗲𝗻𝘁𝘀"
-CAT_STREAMS = "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀"
-CAT_CLAN = CAT_STREAMS   # مرجع متوافق لبقية الكود
+CAT_STREAMS = "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀"
+CAT_CLAN = CAT_STREAMS   # بادئة أقسام مستقلّة لكل صانع محتوى معتمد
 CAT_GENERAL = "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
 CAT_GAMING = "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
 CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
@@ -556,6 +556,7 @@ LEGACY_CATEGORY_RENAMES = {
     "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
     "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀": CAT_NEWS,
     "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+    "📺 ┇ 𝗖𝗿𝗲𝗮𝘁𝗼𝗿𝘀": CAT_STREAMS,
     "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
     "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
@@ -565,6 +566,11 @@ LEGACY_CATEGORY_RENAMES = {
 }
 LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 
+# CAT_STREAMS موضع ترتيب لأقسام الصنّاع المنفصلة؛ لا يُنشأ كتصنيف أب عام.
+LEGACY_STREAM_CATEGORY_PREFIXES = {
+    CAT_STREAMS,
+    "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀",
+}
 MAIN_CATEGORIES = [
     CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL,
     CAT_GAMING, CAT_SHOP, CAT_OPS,
@@ -587,20 +593,30 @@ CH_INVITES = "🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات"
 CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
 CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
 CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — البثوث المباشرة (إنجليزي + عربي متناسق مع السيرفر بدون كلمة «بثوث» — للبوت والإدارة فقط) —
+# — أسماء قديمة للقنوات العامة الثابتة؛ تُستخدم للكشف والحذف فقط ولا تُنشأ —
 CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
-CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-يوتيوب"      # أحمر #FF0000
-CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-تويتش"        # بنفسجي #9146FF
-CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-كيك"            # أخضر #53FC18
-CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-تيك-توك"      # أسود #111111
-CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-فيسبوك"     # أزرق #1877F2
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE          # مرجع احتياطي للتوافق
-STREAM_PLATFORM_CHANNELS = [
+CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-يوتيوب"
+CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-تويتش"
+CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-كيك"
+CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-تيك-توك"
+CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-فيسبوك"
+CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE  # توافق قديم فقط
+LEGACY_STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
 ]
+# أسماء أنشأها تطبيق الأرشفة السابق؛ تُزال أيضًا عند الترحيل ولا تُستخدم كوجهات.
+LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES = {
+    CH_STREAM_YOUTUBE: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗬𝗼𝘂𝗧𝘂𝗯𝗲",
+    CH_STREAM_TWITCH: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗧𝘄𝗶𝘁𝗰𝗵",
+    CH_STREAM_KICK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗞𝗶𝗰𝗸",
+    CH_STREAM_TIKTOK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗧𝗶𝗸𝗧𝗼𝗸",
+    CH_STREAM_FACEBOOK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸",
+}
+# القنوات الثابتة القديمة لا تُنشأ؛ القنوات الجديدة تُنشأ لكل صانع ولكل منصة مرتبطة.
+STREAM_PLATFORM_CHANNELS = []
 
-# خريطة ترقية أسماء القنوات القديمة في مكانها عند /update و /fixperms (بدون حذف ولا تكرار)
+# أسماء قديمة للتعرّف أثناء /setup؛ أسماء قنوات المنصات الثابتة تُحذف ولا تُنشأ مجددًا.
 LEGACY_CHANNEL_RENAMES = {
     "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب": CH_STREAM_YOUTUBE,
     "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش": CH_STREAM_TWITCH,
@@ -676,8 +692,14 @@ CH_GAME_PLAY = "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب"          # لوحة
 CH_GAME_JOIN = "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
 GAM_CHAT = "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب"
 GAM_NEWS = "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب"    # قناة ثابتة لأخبار الألعاب (قراءة فقط للأعضاء)
+GAM_FREE_GAMES = "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية"   # عروض ألعاب مجانية جديدة تلقائيًا (قراءة فقط)
 GAM_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب"         # قناة ثابتة للقطات وفيديوهات الألعاب
 GAM_LFG = GAM_CHAT                            # تم إلغاء روم البحث عن فريق بالكامل (مرجع داخلي للتوافق)
+
+# GamerPower مصدر اكتشاف فقط؛ تُنشر العروض عند التحقق من رابط متجر رسمي معروف.
+FREE_GAMES_API_URL = "https://www.gamerpower.com/api/giveaways"
+FREE_GAMES_POLL_INTERVAL = 15 * 60  # طلب واحد كل 15 دقيقة؛ أقل بكثير من حد 10 طلبات/ثانية.
+FREE_GAMES_MAX_POSTS_PER_PASS = 3   # يحدّ من دفعة الإعلانات عند عودة البوت بعد انقطاع.
 
 # ── روومات الألعاب الذكية عند الطلب (Dynamic Game Rooms — Voice + Built-in Chat) ──
 GAME_ROOM_EMPTY_GRACE = 10     # مهلة 10 ثوانٍ احتياطي بعد خروج آخر لاعب قبل الحذف التلقائي
@@ -770,11 +792,6 @@ CHANNEL_SPECS = {
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_STREAM_YOUTUBE:  ("🔴 يوتيوب | YouTube — إشعارات البث المباشر (LIVE NOW) فقط للبوت والإدارة (الفيديوهات الجديدة في قنوات الستريمرز الخاصة) ｜ Live Only", 0),
-    CH_STREAM_KICK:     ("🟢 قناة كيك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Kick Live (Bot & Staff Only)", 0),
-    CH_STREAM_TIKTOK:   ("⚫ قناة تيك توك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ TikTok Live (Bot & Staff Only)", 0),
-    CH_STREAM_FACEBOOK: ("🔵 قناة فيسبوك — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Facebook Live (Bot & Staff Only)", 0),
-    CH_STREAM_TWITCH:   ("🟣 قناة تويتش — إشعارات بث تلقائية للبوت والإدارة فقط (للقراءة فقط للجميع) ｜ Twitch Live (Bot & Staff Only)", 0),
     CH_VOICE_MAIN: ("🔊 رومات صوتية عامة ｜ Public Voice Rooms", 0),
     CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
     CH_TEMP_VOICE: ("➕ روم صوتي مؤقت باسمك ｜ Quick Temp Voice Room", 0),
@@ -790,6 +807,7 @@ CHANNEL_SPECS = {
     CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي ذكي تلقائيًا (باسم لعبتك أو باسمك) وتتنقل جواه فورًا ｜ Unified Smart Voice Creator", 0),
     GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
+    GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
     GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
@@ -821,9 +839,7 @@ CHANNEL_SPECS = {
 READONLY_CHANNELS = [
     CH_RULES, CH_WELCOME, CH_ROLES, CH_GAME_PLAY,
     CH_SHOP, CH_TICKETS, CH_SMART_ROOM, CH_ANNOUNCE, CH_LEVELUP,
-    GAM_NEWS,
-    CH_STREAM_YOUTUBE, CH_STREAM_KICK, CH_STREAM_TIKTOK,
-    CH_STREAM_FACEBOOK, CH_STREAM_TWITCH,
+    GAM_NEWS, GAM_FREE_GAMES,
 ]
 
 # رومات عامة لازم صلاحياتها تجي من القسم مباشرة (مفيش channel-level
@@ -1055,7 +1071,7 @@ NUKE_TIMEOUT_DAYS = 7        # مدة تايم آوت الـ Anti-Nuke
 INVITE_REPEAT_WINDOW = 3600  # تكرار رابط دعوة خلال ساعة → تايم آوت 24 ساعة
 INVITE_TIMEOUT_HOURS = 24
 
-LIVE_COOLDOWN_SECONDS = 4 * 3600     # /live كل 4 ساعات
+LIVE_COOLDOWN_SECONDS = 4 * 3600     # إعلان يدوي مستقل لكل منصة عبر لوحة /creator
 
 # ── كشف البث التلقائي (مجّاني — بدون أي API keys) ──
 STREAM_TICK = 60                     # المهمة كل كام ثانية
@@ -1077,7 +1093,15 @@ PLATFORM_COLORS = {                  # ألوان كل منصة بدقة
     "facebook": 0x1877F2,            # أزرق
     "twitch":   0x9146FF,            # بنفسجي
 }
-PLATFORM_CHANNELS = {                # قناة البث المخصصة لكل منصة
+# قوالب آمنة ومحددة يختار منها صانع المحتوى شكل بطاقة تنبيه البث.
+STREAMER_THEMES = {
+    "platform": {"label": "🌐 ألوان المنصة", "color": None},
+    "ember": {"label": "🔥 وهج ناري", "color": 0xFF7A24},
+    "ocean": {"label": "🌊 أزرق محيطي", "color": 0x3498DB},
+    "royal": {"label": "👑 بنفسجي ملكي", "color": 0x9B59B6},
+    "emerald": {"label": "💎 زمردي", "color": 0x2ECC71},
+}
+PLATFORM_CHANNELS = {                # توافق قديم فقط؛ لم تعد وجهة نشر
     "youtube":  CH_STREAM_YOUTUBE,
     "kick":     CH_STREAM_KICK,
     "tiktok":   CH_STREAM_TIKTOK,
@@ -1469,33 +1493,34 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
 # ══════════════════════ مساعدات نصوص الأوامر الذكية حسب الرتبة ══════════════════════
 # المفتاح: 1 = عضو موثّق/للجميع | "streamer" = صانع محتوى | 2 = دعم فني | 3 = مشرف | 4 = رئيس إدارة/نائب | 5 = مؤسس
 HELP_SECTIONS = [
-    (1, "✅ أوامر العضو الموثّق والجميع ｜ 𝗠𝗲𝗺𝗯𝗲𝗿 & 𝗘𝘃𝗲𝗿𝘆𝗼𝗻𝗲", [
-        ("/profile [member]", "📈 كارت خبرتك الناري، مستواك، شرفك، ستريكك، ورفيق لعبك (لك أو لصديق)"),
-        ("/daily • /quests", "🎁 مكافأة يومية بستريك متصاعد + 3 مهام يومية ببونص +150 XP"),
-        ("/leaderboard • /invites", "🏆 لوحة الشرف (الكل/الشهر/الأسبوع) بأزرار تبديل + ترتيب الدعوات"),
-        ("/salute • /squad", "🫡 تزكية أخ لعبت معاه 15+ د فويس + دفتر الدوو الذهبي"),
-        ("/when • /whenis", "🕘 تنظيم ميعاد سهرة بدون منشن + محوّل توقيت بلدك الفوري"),
-        ("/cosmetics • /gift", "🛡️ شراء حرس الستريك وزينة البروفايل + إهداء نقاط بضريبة 5%"),
-        ("/gameroom", "🎮 لوحة تحكم رومك الصوتي الذكي (قفل/اسم/عدد + تحديات 🎲 + لعبة الجاسوس 🕵️)"),
-        ("/help", "🧭 دليل أوامرك واختصاراتك الذكي حسب رتبتك الحالية"),
-        ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 إبلاغ سري للإدارة"),
+    (1, "✅ أوامر العضو ｜ 𝗠𝗲𝗺𝗯𝗲𝗿", [
+        ("/profile", "📈 بطاقتك ومستواك ومقتنياتك — بياناتك تظهر لك أنت فقط"),
+        ("/leaderboard • /invites", "🏆 ترتيبك الخاص + رابط وإحصاءات دعوتك الخاصة"),
+        ("/daily • /quests", "🎁 مكافأتك اليومية ومهامك — تظهر لك برد خاص"),
+        ("/squad", "🧬 سجل لعبك الصوتي أنت فقط"),
+        ("/salute", "🫡 أرسل تزكية شرف عامة لزميل لعبت معه 15+ دقيقة"),
+        ("/when • /whenis", "🕘 موعد عام بأعداد حضور فقط (الأسماء مخفية) + تحويل وقتك الخاص"),
+        ("/cosmetics • /gift", "🛡️ إدارة زينتك الخاصة أو إهداء نقاط برسالة خاصة"),
+        ("/gameroom", "🎮 تحكم في رومك الصوتي الذكي"),
+        ("/creators", "📺 قائمة قنوات كل صانع حسب المنصات المرتبطة"),
+        ("/help", "🧭 دليل الأوامر المتاحة لرتبتك الحالية"),
+        ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 أرسل بلاغًا سريًا للإدارة"),
     ]),
-    ("streamer", "🎥 أوامر صانع المحتوى ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿", [
-        ("/live [platform] [url]", "🔴 نشر إعلان بثك المباشر ببطاقة LIVE NOW ومنشن متابعيك (كولداون 4س)"),
-        ("/live preview:True", "👁️ معاينة بطاقة بثك LIVE NOW لك فقط بدون نشر أو كولداون"),
-        ("/streamer connect|status|disconnect", "📡 ربط منصاتك (YouTube/Twitch/Kick/TikTok/Facebook) للكشف التلقائي"),
+    ("streamer", "🎥 أدوات صانع المحتوى ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿", [
+        ("/creator", "🎛️ لوحة خاصة لربط حساباتك، معاينة التنبيهات، اختيار القالب وإعلان البث"),
+        ("/creators", "📺 عرض قنوات البث والفيديو لكل صانع ومنصة مرتبطة"),
+        ("YouTube • Twitch • Kick • TikTok • Facebook", "📡 تُنشأ القنوات عند ربط الحساب فقط؛ فيديوهات YouTube لها قناة مستقلة"),
     ]),
     (2, "🎧 أوامر الدعم الفني ｜ 𝗦𝘂𝗽𝗽𝗼𝗿𝘁", [
-        ("/warn • /warnings • /clearwarn", "⚠️ إدارة إنذارات الأعضاء وسجل المخالفات"),
-        ("/mute • /unmute", "🔇 كتم مؤقت (Timeout) وفك الكتم عن الأعضاء"),
-        ("/clear", "🧹 مسح عدد محدد من الرسائل في القناة"),
+        ("/warn • /warnings", "⚠️ إدارة الإنذارات وسجل المخالفات — الردود خاصة"),
+        ("/mute • /unmute", "🔇 كتم مؤقت (Timeout) وفك الكتم عن الأعضاء الأقل رتبة"),
         ("/lock • /unlock • /slowmode", "🔒 قفل وفتح القنوات وتحديد الوضع البطيء"),
     ]),
     (3, "⚔️ أوامر المشرف ｜ 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿", [
-        ("/kick", "👢 طرد عضو مخالف من السيرفر"),
-        ("/giverank • /takerank", "🎭 منح أو سحب الرتب المصرّح بها للأعضاء"),
-        ("/managerooms", "🛠️ لوحة إنشاء وتعديل وتنسيق القنوات والأقسام"),
-        ("/streamer add|remove|list", "📺 اعتماد أو إزالة أو استعراض صنّاع المحتوى بالسيرفر"),
+        ("/clear • /clearwarn • /kick", "🧹 مسح الرسائل وإدارة الإنذارات أو طرد عضو — النتائج خاصة"),
+        ("/giverank • /takerank", "🎭 منح أو سحب الرتب المصرّح بها"),
+        ("/managerooms", "🛠️ إدارة القنوات والأقسام دون إنشاء نسخ مكررة"),
+        ("/streamer-admin add|remove", "📺 إدارة أقسام صنّاع المحتوى المعتمدين"),
     ]),
     (4, "🛡️ أوامر رئيس الإدارة والنائب ｜ 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻 & 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
         ("/announce • /mvp", "📢 نشر إعلان رسمي + معاينة أو نشر بطاقة نجم الأسبوع والشهر بهدوء"),

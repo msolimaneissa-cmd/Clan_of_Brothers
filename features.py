@@ -7,6 +7,7 @@
 
 import asyncio
 import json
+import logging
 import random
 import re
 import time
@@ -17,6 +18,8 @@ from discord import app_commands
 from discord.ext import tasks
 
 import config as C
+
+log = logging.getLogger(__name__)
 
 # مراجع تُربط من bot.py عند التشغيل عبر register_features(...)
 _bot = None
@@ -390,10 +393,10 @@ _STICKY_DEFS = {
         "red",
         ["تابع صناع محتوى الكلان واختر من تريد متابعته.",
          "للانضمام كصانع محتوى، قدّم طلبًا عبر قناة الدعم."],
-        "# 📺 دليل البثوث\n"
-        "- اختر صانع المحتوى من لوحة الرتب لتصلك إشعارات البث.\n"
-        "- استخدم زر **لحظة** في قناة البث لحفظ مقطع للمونتاج، إذا كان الزر متاحًا.\n"
-        "- للتقديم، افتح تذكرة صانع محتوى من قناة الدعم والتذاكر.",
+        "# 📺 دليل البث وصنّاع المحتوى\n"
+        "- لكل صانع قناة منفصلة لكل منصة مرتبطة؛ فيديوهات YouTube لها قناة مستقلة عن البث المباشر.\n"
+        "- تظهر قنوات الصانع والمنصة تلقائيًا بعد ربط الحساب من `/creator`.\n"
+        "- لإدارة الحسابات والقالب ومعاينة التنبيه، استخدم `/creator`؛ وللتقديم افتح تذكرة صانع محتوى.",
     ),
 }
 
@@ -613,49 +616,50 @@ def _is_bot_sticky_msg(msg: discord.Message) -> bool:
 
 
 async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False) -> bool:
-    """يحذف أي رسالة Sticky قديمة مكررة من البوت فقط ثم يضع النسخة الأحدث نظيفة في أسفل الشات.
-    يرجع True إذا تم إرسال/تحديث الشريط فعلًا، أو False إذا كان موجودًا بالفعل ولم يُلمس."""
+    """ينشر Sticky جديدة أولًا، ويحفظها، ثم ينظف نسخ البوت القديمة فقط.
+    عند فشل الإرسال تبقى النسخة السابقة، وعند عدم وجود تغيير لا يُنشر تكرار."""
     guild = ch.guild
     old_id = _STICKY_MSG_IDS.get(ch.id)
     if not old_id:
         row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
         old_id = row[0] if row else 0
-    # S7: لو آخر رسالة في القناة هي بالفعل شريط الدليل الثابت (وليس تحديث قسري)، تخطّى الحذف (صفر وميض وصفر إشعارات)
+
     if not force_replace and old_id and ch.last_message_id == old_id:
-        _STICKY_MSG_IDS[ch.id] = old_id
-        _STICKY_COUNTERS[ch.id] = 0
-        return False
-    deleted_ids = set()
-    if old_id:
         try:
-            old_m = await ch.fetch_message(old_id)
-            await old_m.delete()
-            deleted_ids.add(old_id)
+            current = await ch.fetch_message(old_id)
         except Exception:
-            pass
-    # تنظيف أي شرائط Sticky يتيمة أو مكررة قديمة من البوت نفسه في آخر 25 رسالة (بدون لمس رسائل الأعضاء)
+            current = None
+        if current is not None and _is_bot_sticky_for_kind(current, kind):
+            _STICKY_MSG_IDS[ch.id] = old_id
+            _STICKY_COUNTERS[ch.id] = 0
+            return False
+
     try:
-        async for hm in ch.history(limit=25):
-            if hm.id not in deleted_ids and _is_bot_sticky_msg(hm):
-                try:
-                    await hm.delete()
-                    deleted_ids.add(hm.id)
-                except Exception:
-                    pass
-    except Exception:
-        pass
-    try:
-        sent = await ch.send(embed=_build_sticky_embed(kind), view=StickyGuideView(kind))
-        _STICKY_MSG_IDS[ch.id] = sent.id
-        _STICKY_COUNTERS[ch.id] = 0
+        sent = await ch.send(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind))
         _db.execute(
             "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
             "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
             (ch.id, guild.id, kind, sent.id))
         _db.commit()
-        return True
-    except Exception:
+    except Exception as ex:
+        log.warning("تعذر نشر/حفظ Sticky جديدة في %s؛ أبقينا النسخة السابقة: %s", ch.id, ex)
         return False
+
+    _STICKY_MSG_IDS[ch.id] = sent.id
+    _STICKY_COUNTERS[ch.id] = 0
+    if old_id and old_id != sent.id:
+        try:
+            old_message = await ch.fetch_message(old_id)
+            if _is_bot_sticky_for_kind(old_message, kind):
+                await old_message.delete(reason="استبدال Sticky بعد نجاح نشر النسخة الجديدة")
+        except discord.NotFound:
+            pass
+        except Exception as ex:
+            log.warning("تعذر حذف Sticky القديمة %s في %s بعد نشر البديل: %s", old_id, ch.id, ex)
+
+    # لا تُنظّف إلا نسخ Sticky التابعة للبوت والمطابقة لهذا النوع، مع إبقاء الرسالة الجديدة.
+    await _purge_duplicate_stickies(ch, kind, sent.id, limit=100)
+    return True
 
 
 def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
@@ -691,17 +695,48 @@ def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
     _STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
 
+def _is_creator_stream_channel(ch: discord.TextChannel) -> bool:
+    """لا تستهدف Sticky قنوات الصنّاع حتى لو صادف أن لها اسم قناة متقاعدة."""
+    if "creator_id=" in str(getattr(ch, "topic", "") or ""):
+        return True
+    category = getattr(ch, "category", None)
+    category_name = C.normalize_discord_name(getattr(category, "name", ""))
+    if any(
+        category_name.startswith(C.normalize_discord_name(prefix) + " —")
+        for prefix in C.LEGACY_STREAM_CATEGORY_PREFIXES
+    ):
+        return True
+    guild_id = getattr(getattr(ch, "guild", None), "id", None)
+    if _db is None or guild_id is None:
+        return False
+    try:
+        return _db.execute(
+            "SELECT 1 FROM streamer_channels WHERE guild_id=? AND channel_id=? "
+            "UNION ALL SELECT 1 FROM streamers WHERE guild_id=? "
+            "AND (ch_live=? OR ch_yt=? OR ch_fans=?) LIMIT 1",
+            (guild_id, ch.id, guild_id, ch.id, ch.id, ch.id),
+        ).fetchone() is not None
+    except Exception:
+        # عند تعذّر التحقق، نفضّل عدم لمس رسالة أو قناة قد تكون لصانع محتوى.
+        return True
+
+
 async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = False) -> int:
     """ينشر/يحدّث شريط الدليل الذكي الثابت في كل الرومات التفاعلية فقط عند النقص أو التحديث القسري (صفر إشعارات غير ضرورية)."""
     done = 0
     for ch in guild.text_channels:
+        if _is_creator_stream_channel(ch):
+            continue
         kind = _sticky_kind_for_channel(ch)
         if kind:
             if await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
                 done += 1
                 await asyncio.sleep(0.35)
-        elif ch.name in C.STREAM_PLATFORM_CHANNELS or ch.name in C.LEGACY_CHANNEL_RENAMES:
-            # قنوات البثوث للقراءة فقط (للبوت والستريمرز) — نحذف أي sticky قديمة تخص البوت فقط
+        elif (ch.name in C.STREAM_PLATFORM_CHANNELS
+              or ch.name in C.LEGACY_STREAM_PLATFORM_CHANNELS
+              or ch.name in C.LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES.values()
+              or ch.name in C.LEGACY_CHANNEL_RENAMES):
+            # قنوات متقاعدة يجري حذفها؛ نظّف فقط حالة Sticky التابعة للبوت إن تعذّر حذف القناة.
             try:
                 async for m in ch.history(limit=25):
                     if _is_bot_sticky_msg(m):
@@ -716,12 +751,18 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = F
     return done
 
 
-def _sticky_view_matches(msg: discord.Message, kind: str) -> bool:
-    """يقارن مكوّنات شريط الدليل المسجّل بالواجهة المطلوبة دون اعتبار رسالة مختلفة مطابقة."""
-    expected_view = StickyGuideView(kind)
+def _build_sticky_view(kind: str) -> discord.ui.View:
+    """يبني واجهة Sticky بنفس تنسيق RTL/LTR المستخدم عند إرسال اللوحات الأخرى."""
+    view = StickyGuideView(kind)
     formatter = _hooks.get("format_outgoing_view")
     if formatter:
-        formatter(expected_view)
+        formatter(view)
+    return view
+
+
+def _sticky_view_matches(msg: discord.Message, kind: str) -> bool:
+    """يقارن مكوّنات شريط الدليل المسجّل بالواجهة المطلوبة دون اعتبار رسالة مختلفة مطابقة."""
+    expected_view = _build_sticky_view(kind)
     actual = [
         child for row in (getattr(msg, "components", ()) or ())
         for child in (getattr(row, "children", ()) or ())
@@ -833,7 +874,7 @@ async def _find_existing_sticky(channel: discord.TextChannel, kind: str, *, limi
 
 
 async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, list[str]]:
-    """يحدّث Sticky في مكانها، يتبنّى نسخة بوت موجودة عند فقدان المعرّف، وينظّف التكرارات دون إعادة نشر."""
+    """يستبدل Sticky المتغيّرة بعد حفظ البديل، ويتبنّى النسخ التابعة للبوت وينظّف التكرار فقط."""
     changed = 0
     unchanged = 0
     errors: list[str] = []
@@ -841,6 +882,8 @@ async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, li
         return 0, 0, ["قاعدة بيانات الخصائص غير مهيّأة"]
 
     for channel in guild.text_channels:
+        if _is_creator_stream_channel(channel):
+            continue
         kind = _sticky_kind_for_channel(channel)
         if kind is None:
             continue
@@ -859,10 +902,17 @@ async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, li
                 errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
                 continue
 
+        bad_saved_message = message is not None and not _is_bot_sticky_for_kind(message, kind)
+        if bad_saved_message:
+            log.warning("sticky_state for %s points to a non-sticky/non-bot message; leaving it untouched", channel.id)
+            message = None
+
         if message is None:
-            # لا ننشئ رسالة من ترحيل نصوص؛ إن وُجدت نسخة يتيمة نختار الأحدث ونعتمدها.
+            # لا ننشئ رسالة من ترحيل نصوص؛ نعتمد فقط نسخة Sticky موجودة ومملوكة للبوت.
             message = await _find_existing_sticky(channel, kind)
             if message is None:
+                if bad_saved_message:
+                    errors.append(f"{channel.name}: المعرّف المحفوظ ليس رسالة Sticky للبوت؛ تُركت الرسالة كما هي")
                 continue
             _db.execute(
                 "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
@@ -874,29 +924,43 @@ async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, li
 
         try:
             desired = _build_sticky_embed(kind)
-            if len(message.embeds) == 1:
-                current_payload = message.embeds[0].to_dict()
-                desired_payload = desired.to_dict()
-                for payload in (current_payload, desired_payload):
-                    payload.pop("type", None)
-                    payload.pop("flags", None)
-                if current_payload == desired_payload and _sticky_view_matches(message, kind):
-                    unchanged += 1
-                    _STICKY_MSG_IDS[channel.id] = message.id
-                else:
-                    await message.edit(embed=desired, view=StickyGuideView(kind))
-                    _STICKY_MSG_IDS[channel.id] = message.id
-                    changed += 1
-                    await asyncio.sleep(0.25)
-            else:
-                await message.edit(embed=desired, view=StickyGuideView(kind))
+            current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
+            desired_payload = desired.to_dict()
+            for payload in (current_payload, desired_payload):
+                payload.pop("type", None)
+                payload.pop("flags", None)
+            if current_payload == desired_payload and _sticky_view_matches(message, kind):
+                unchanged += 1
                 _STICKY_MSG_IDS[channel.id] = message.id
+            else:
+                old_message = message
+                replacement = await channel.send(
+                    embed=desired,
+                    view=_build_sticky_view(kind),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                _db.execute(
+                    "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
+                    "ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id, "
+                    "kind=excluded.kind, message_id=excluded.message_id",
+                    (channel.id, guild.id, kind, replacement.id),
+                )
+                _db.commit()
+                message = replacement
+                _STICKY_MSG_IDS[channel.id] = replacement.id
                 changed += 1
+                try:
+                    await old_message.delete(reason="استبدال Sticky بعد نشر النسخة المحدّثة")
+                except discord.NotFound:
+                    pass
+                except Exception as ex:
+                    errors.append(f"{channel.name}: نُشرت Sticky الجديدة لكن تعذّر حذف القديمة: {ex}")
                 await asyncio.sleep(0.25)
         except Exception as ex:
             errors.append(f"{channel.name}: {ex}")
+            continue
 
-        # هذا المسار يُستدعى من /update أيضًا عندما تكون البصمة مطابقة؛ التنظيف لا يعتمد على التغيير.
+        # التنظيف يستهدف نسخ Sticky التابعة للبوت فقط، ويُبقي المعرّف الجديد.
         await _purge_duplicate_stickies(channel, kind, message.id)
     return changed, unchanged, errors
 
@@ -909,7 +973,7 @@ async def send_quests_ephemeral(interaction: discord.Interaction):
 # ══════════════════════ 2) التزكية الموثّقة (/salute) + دفتر الدوو (/squad) ══════════════════════
 class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّقة | Verified Salute"):
     reason_in = discord.ui.TextInput(
-        label="سبب التزكية (سطر واحد) | Reason",
+        label="السبب — سينشر مع اسمي واسم المستلم علنًا",
         placeholder="مثال: أحلى قائد سكواد ومش بيسيب صحابه!",
         max_length=160)
 
@@ -943,60 +1007,65 @@ class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّ
             embed=e, allowed_mentions=discord.AllowedMentions.none())
 
 
-async def _send_squad_response(interaction: discord.Interaction, target: discord.Member | discord.User):
+async def _send_squad_response(interaction: discord.Interaction):
     guild = interaction.guild
-    if guild is None:
+    member = interaction.user
+    if guild is None or not isinstance(member, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     rows = _db.execute(
         "SELECT CASE WHEN user_a=? THEN user_b ELSE user_a END AS partner, minutes "
         "FROM voice_pairs WHERE guild_id=? AND (user_a=? OR user_b=?) "
         "ORDER BY minutes DESC LIMIT 5",
-        (target.id, guild.id, target.id, target.id)).fetchall()
-    top_duo = _db.execute(
-        "SELECT user_a, user_b, minutes FROM voice_pairs WHERE guild_id=? "
-        "ORDER BY minutes DESC LIMIT 1", (guild.id,)).fetchone()
+        (member.id, guild.id, member.id, member.id)).fetchall()
     if rows:
         lines = []
         for idx, (pid, mins) in enumerate(rows, 1):
-            pm = guild.get_member(pid)
-            nm = pm.display_name if pm else f"عضو #{pid}"
-            hrs = f"{mins // 60} س {mins % 60} د" if mins >= 60 else f"{mins} دقيقة"
-            lines.append(f"`{idx}.` **{nm}** — ⏱️ `{hrs}` سوا")
+            partner = guild.get_member(pid)
+            name = partner.display_name if partner else "عضو سابق"
+            duration = f"{mins // 60} س {mins % 60} د" if mins >= 60 else f"{mins} دقيقة"
+            lines.append(f"**{idx}. {name}** — `{duration}` لعبتماها سويًا")
         body = "\n".join(lines)
     else:
-        body = "لسه مفيش دقائق فويس مسجّلة سوا — ادخل أي روم صوتي مع الإخوة وهتبدأ تتحسب تلقائيًا!"
+        body = "لا توجد دقائق لعب مشتركة مسجّلة لك بعد."
+    personal_duo = _db.execute(
+        "SELECT CASE WHEN user_a=? THEN user_b ELSE user_a END AS partner, minutes "
+        "FROM voice_pairs WHERE guild_id=? AND (user_a=? OR user_b=?) "
+        "ORDER BY minutes DESC LIMIT 1",
+        (member.id, guild.id, member.id, member.id),
+    ).fetchone()
     duo_line = ""
-    if top_duo and top_duo[2] >= 5:
-        m1 = guild.get_member(top_duo[0])
-        m2 = guild.get_member(top_duo[1])
-        n1 = m1.display_name if m1 else f"#{top_duo[0]}"
-        n2 = m2.display_name if m2 else f"#{top_duo[1]}"
-        duo_line = f"\n\n👑 **ثنائي السيرفر الذهبي:** `{n1}` × `{n2}` (`{top_duo[2]}` دقيقة)"
-    e = discord.Embed(
+    if personal_duo and personal_duo[1] >= 5:
+        partner = guild.get_member(personal_duo[0])
+        name = partner.display_name if partner else "عضو سابق"
+        duo_line = f"\n\n👑 **أقرب زميل لعب لك:** {name} (`{personal_duo[1]}` دقيقة)"
+    embed = discord.Embed(
+        title="🧬 سجل فريقك الخاص",
         description=(
-            f"## 🧬 دفتر الدوو الذهبي — {target.display_name}\n"
-            f"{body}{duo_line}\n"
-            "-# ✦ 15 دقيقة فويس سوا تفتحلك تزكية الشرف `/salute`"
+            "🔒 هذه الإحصاءات تخصك أنت فقط.\n\n"
+            f"{body}{duo_line}\n\n"
+            "-# 15 دقيقة لعب مشتركة تتيح لك إرسال تزكية `/salute`."
         ),
-        color=0x00D4FF)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+        color=0x00D4FF,
+    )
+    await interaction.response.send_message(
+        embed=embed, ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 # ══════════════════════ 3) الميعاد (/when) — بدون منشن مزعج! ══════════════════════
-def _session_embed(guild: discord.Guild, host_id: int, game: str, start_ts: float,
+def _session_embed(host_id: int, game: str, start_ts: float,
                    going: list[int], maybe: list[int], closed: bool = False) -> discord.Embed:
     dt = datetime.fromtimestamp(start_ts, tz=C.BOT_TZ)
-    g_names = ", ".join((guild.get_member(u).display_name if guild.get_member(u) else f"#{u}") for u in going) or "لا أحد بعد"
-    m_names = ", ".join((guild.get_member(u).display_name if guild.get_member(u) else f"#{u}") for u in maybe) or "—"
-    status_line = "🟢 **الروم اتفتحت!**" if closed else "⏳ التذكير هيوصل للمسجلين فقط قبل الميعاد بـ 10 دقايق"
+    status_line = "🟢 بدأت السهرة." if closed else "⏳ التذكير خاص بالمشاركين قبل الموعد بـ 10 دقائق."
     return discord.Embed(
         description=(
             f"## 🕘 ميعاد سهرة: {game}\n"
-            f"{C.ansi_box('تنظيم سهرة بدون إزعاج • Zero-Noise Session', [f'اللعبة: {game}', f'المسجلين: {len(going)} جاي | {len(maybe)} يمكن'], 'green')}\n"
+            f"{C.ansi_box('تنظيم سهرة بدون إزعاج • Zero-Noise Session', [f'اللعبة: {game}', f'عدد المهتمين: {len(going)} حاضر | {len(maybe)} ربما'], 'green')}\n"
             f"👑 **المنظّم:** <@{host_id}>\n"
             f"🕒 **الميعاد بتوقيتك:** {C.discord_ts_full(dt)}\n"
-            f"✅ **جاي ({len(going)}):** {g_names}\n"
-            f"🤔 **يمكن ({len(maybe)}):** {m_names}\n"
+            f"✅ **حاضر:** `{len(going)}` • 🤔 **ربما:** `{len(maybe)}`\n"
+            f"🔒 أسماء المشاركين لا تظهر في الإعلان العام.\n"
             f"-# ✦ {status_line}"
         ),
         color=0x2ECC71 if not closed else 0x95A5A6)
@@ -1033,6 +1102,11 @@ class SessionRSVPView(discord.ui.View):
             if uid in going:
                 going.remove(uid)
             else:
+                if len(going) >= 25:
+                    return await interaction.response.send_message(
+                        "ℹ️ اكتمل الحد الآمن للمشاركين في هذه السهرة (25 شخصًا).",
+                        ephemeral=True,
+                    )
                 going.append(uid)
                 if uid in maybe:
                     maybe.remove(uid)
@@ -1041,6 +1115,11 @@ class SessionRSVPView(discord.ui.View):
             if uid in maybe:
                 maybe.remove(uid)
             else:
+                if len(maybe) >= 25:
+                    return await interaction.response.send_message(
+                        "ℹ️ اكتمل حد قائمة «ربما» (25 شخصًا).",
+                        ephemeral=True,
+                    )
                 maybe.append(uid)
                 if uid in going:
                     going.remove(uid)
@@ -1048,7 +1127,7 @@ class SessionRSVPView(discord.ui.View):
             "UPDATE scheduled_sessions SET going_json=?, maybe_json=? WHERE id=?",
             (json.dumps(going), json.dumps(maybe), sid))
         _db.commit()
-        emb = _session_embed(interaction.guild, host_id, game, start_ts, going, maybe)
+        emb = _session_embed(host_id, game, start_ts, going, maybe)
         await interaction.response.edit_message(embed=emb, view=self)
 
     @discord.ui.button(label="✅ جاي", style=discord.ButtonStyle.success, custom_id="when_going")
@@ -1078,7 +1157,7 @@ async def _create_scheduled_session(interaction: discord.Interaction, game: str,
         return await interaction.response.send_message("❌ مش لاقي قناة مناسبة لنشر الميعاد.", ephemeral=True)
     await interaction.response.defer(ephemeral=True)
     going = [interaction.user.id]
-    emb = _session_embed(guild, interaction.user.id, game.strip()[:50], dt.timestamp(), going, [])
+    emb = _session_embed(interaction.user.id, game.strip()[:50], dt.timestamp(), going, [])
     sent = await ch.send(embed=emb, view=SessionRSVPView(), allowed_mentions=discord.AllowedMentions.none())
     _db.execute(
         "INSERT INTO scheduled_sessions (guild_id, channel_id, message_id, host_id, game, start_ts, going_json) "
@@ -1091,9 +1170,29 @@ async def _create_scheduled_session(interaction: discord.Interaction, game: str,
         ephemeral=True)
 
 
+async def _notify_session_members(guild: discord.Guild, member_ids: list[int], content: str):
+    """يرسل تذكيرات اختيارية على الخاص دون نشر أسماء المشاركين في القناة أو الثريد."""
+    semaphore = asyncio.Semaphore(4)
+
+    async def _send_one(member_id: int):
+        member = guild.get_member(member_id)
+        if member is None:
+            return
+        async with semaphore:
+            try:
+                await member.send(
+                    content,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
+    await asyncio.gather(*(_send_one(member_id) for member_id in member_ids[:25]))
+
+
 @tasks.loop(seconds=45)
 async def session_scheduler_task():
-    """تذكير المسجلين قبل الميعاد بـ 10 دقايق في ثريد + فتح روم اللعبة تلقائيًا وقت الميعاد."""
+    """يرسل تذكيرًا خاصًا للمشاركين قبل الموعد ويفتح روم اللعبة عند بدايته."""
     if _bot is None or _db is None:
         return
     now = time.time()
@@ -1108,20 +1207,17 @@ async def session_scheduler_task():
         ch = guild.get_channel(cid)
         going = json.loads(gj or "[]")
         maybe = json.loads(mj or "[]")
-        # 1) تذكير قبل 10 دقايق للمسجلين فقط داخل ثريد الرسالة
+        # 1) تذكير خاص لمن اختار «حاضر»؛ لا نكشف المشاركين بمنشن داخل القناة.
         if not reminded and start_ts - now <= 600 and start_ts > now - 60:
             _db.execute("UPDATE scheduled_sessions SET reminded=1 WHERE id=?", (sid,))
             _db.commit()
-            if isinstance(ch, discord.TextChannel) and going:
-                try:
-                    msg = await ch.fetch_message(mid)
-                    th = msg.thread or await msg.create_thread(name=f"🕘 سهرة {game}"[:90])
-                    mentions = " ".join(f"<@{u}>" for u in going[:15])
-                    await th.send(
-                        f"⏰ **فاضل 10 دقايق على سهرة {game}!**\n{mentions}\nجهّزوا نفسكم — الروم هتتفتح أوتوماتيك وقت الميعاد!",
-                        allowed_mentions=discord.AllowedMentions(users=True))
-                except Exception:
-                    pass
+            if going:
+                await _notify_session_members(
+                    guild,
+                    going,
+                    f"⏰ فاضل 10 دقائق على سهرة **{game}** في {ch.mention if ch else 'السيرفر'}. "
+                    "التذكير خاص بك لأنك اخترت «حاضر»؛ ستُفتح روم اللعب عند الموعد.",
+                )
         # 2) فتح gameroom تلقائيًا وقت الميعاد
         if start_ts <= now:
             _db.execute("UPDATE scheduled_sessions SET opened=1 WHERE id=?", (sid,))
@@ -1138,16 +1234,20 @@ async def session_scheduler_task():
                 try:
                     msg = await ch.fetch_message(mid)
                     await msg.edit(
-                        embed=_session_embed(guild, host_id, game, start_ts, going, maybe, closed=True),
-                        view=None)
-                    th = msg.thread or await msg.create_thread(name=f"🕘 سهرة {game}"[:90])
-                    mentions = " ".join(f"<@{u}>" for u in going[:15])
-                    link = f"🔊 ادخلوا الآن: {vc.mention}" if vc else "🔊 ادخلوا `➕ ادخل للعب` الآن!"
-                    await th.send(
-                        f"🚀 **بدأت سهرة {game} الآن!**\n{mentions}\n{link}",
-                        allowed_mentions=discord.AllowedMentions(users=True))
-                except Exception:
+                        embed=_session_embed(host_id, game, start_ts, going, maybe, closed=True),
+                        view=None,
+                    )
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                     pass
+            if going:
+                voice_link = f"🔊 روم اللعب جاهزة: {vc.mention}" if vc else "🔊 افتح روم اللعب من لوحة الرومات الذكية."
+                await _notify_session_members(
+                    guild,
+                    going,
+                    f"🚀 بدأت سهرة **{game}** الآن!\n"
+                    f"{voice_link}\n"
+                    f"الإعلان: {ch.mention if ch else 'غير متاح'}",
+                )
 
 
 @session_scheduler_task.before_loop
@@ -1572,7 +1672,7 @@ def register_features(bot, db, hooks: dict):
     _hooks.update(hooks)
     init_feature_tables(db)
 
-    @bot.tree.command(name="salute", description="🫡 تزكية شرف موثّقة لأخ لعبت معاه 15+ دقيقة فويس")
+    @bot.tree.command(name="salute", description="🫡 أرسل تزكية شرف عامة لزميل لعبت معه 15+ دقيقة")
     @app_commands.guild_only()
     @app_commands.describe(member="الأخ اللي عايز تزكّيه")
     async def salute_cmd(interaction: discord.Interaction, member: discord.Member):
@@ -1598,13 +1698,12 @@ def register_features(bot, db, hooks: dict):
                 f"⏳ زكّيت **{member.display_name}** خلال آخر 30 يوم — تقدر تزكّي أخ تاني!", ephemeral=True)
         await interaction.response.send_modal(SaluteReasonModal(member))
 
-    @bot.tree.command(name="squad", description="🧬 دفتر الدوو الذهبي: أقرب إخوة لعبت معاهم وثنائي السيرفر")
+    @bot.tree.command(name="squad", description="🧬 سجل لعبك الصوتي الخاص — لا يعرض بيانات عضو آخر")
     @app_commands.guild_only()
-    @app_commands.describe(member="(اختياري) شوف فريق عضو معيّن")
-    async def squad_cmd(interaction: discord.Interaction, member: discord.Member = None):
-        await _send_squad_response(interaction, member or interaction.user)
+    async def squad_cmd(interaction: discord.Interaction):
+        await _send_squad_response(interaction)
 
-    @bot.tree.command(name="when", description="🕘 اعمل ميعاد سهرة ألعاب بدون منشن — ويفتح الروم تلقائيًا وقت الميعاد")
+    @bot.tree.command(name="when", description="🕘 انشر سهرة عامة؛ تظهر الأعداد فقط ولا تُكشف أسماء المشاركين")
     @app_commands.guild_only()
     @app_commands.describe(game="اسم اللعبة", time_cairo="الساعة بتوقيت مصر (مثل 10pm أو 22:30)")
     async def when_cmd(interaction: discord.Interaction, game: str, time_cairo: str):
@@ -1656,13 +1755,35 @@ def register_features(bot, db, hooks: dict):
             "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET amount = gift_daily.amount + excluded.amount",
             (gid, uid, day, amount))
         _db.commit()
-        e = discord.Embed(
+        receipt = discord.Embed(
+            title="🎁 تم إرسال الهدية",
             description=(
-                f"🎁 **{interaction.user.display_name}** أهدى **`{net:,} XP`** إلى **{member.display_name}**!\n"
-                f"-# 🔥 ضريبة حماية الاقتصاد (5%): `{tax:,} XP` تم حرقها تلقائيًا"
+                f"أُرسل إلى **{member.display_name}** صافي **`{net:,} XP`**.\n"
+                f"**المخصوم من رصيدك:** `{amount:,} XP`\n"
+                f"**ضريبة حماية الاقتصاد:** `{tax:,} XP`"
             ),
-            color=0x2ECC71)
-        await interaction.response.send_message(embed=e, allowed_mentions=discord.AllowedMentions.none())
+            color=0x2ECC71,
+        )
+        recipient_notice = discord.Embed(
+            title="🎁 وصلتك هدية نقاط",
+            description=(
+                f"أرسل لك **{interaction.user.display_name}** صافي **`{net:,} XP`**.\n"
+                "🔒 تفاصيل رصيدك لا تظهر للآخرين."
+            ),
+            color=0x2ECC71,
+        )
+        await interaction.response.send_message(
+            embed=receipt,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        try:
+            await member.send(
+                embed=recipient_notice,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            pass
 
     @bot.tree.command(name="whenis", description="⏰ حوّل أي وقت بتوقيت مصر لتوقيت ديسكورد يظهر لكل عضو بتوقيت بلده")
     @app_commands.describe(time_cairo="الوقت بتوقيت مصر (مثال: 9pm أو 21:30)")
