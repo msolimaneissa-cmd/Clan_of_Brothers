@@ -1,91 +1,268 @@
 # -*- coding: utf-8 -*-
-"""نقطة التشغيل الافتراضية لمواقع الاستضافة مع نظام إصلاح ذاتي قبل الإقلاع (Pre-Boot Self-Heal)."""
+"""Startup supervisor and file-only update recovery; no database access."""
+import hashlib
+import json
 import os
+import signal
+import stat
+import subprocess
 import sys
+import tempfile
 import traceback
-import urllib.request
+import uuid
+from pathlib import Path
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_PENDING = ".cb_update_pending.json"
+_HEARTBEAT = ".cb_update_heartbeat.json"
+_BLOCKED = ".cb_update_blocked.json"
+_ALERT = ".cb_update_alert.json"
+_CORE = ("config.py", "features.py", "bot.py", "main.py")
 
 
-def _load_dotenv_minimal():
-    """يقرأ متغيرات .env الخفيفة عند غيابها من البيئة حتى يعمل الإصلاح الذاتي قبل الإقلاع."""
-    env_path = os.path.join(_BASE_DIR, ".env")
-    if not os.path.isfile(env_path):
-        return
+class RecoveryRequired(RuntimeError):
+    """Partial installation needs supervisor recovery."""
+
+
+def _atomic_write(path, data):
+    directory = os.path.dirname(path)
+    fd, temp = tempfile.mkstemp(prefix=".cb-update-", dir=directory)
     try:
-        with open(env_path, "r", encoding="utf-8") as fh:
-            for raw_line in fh:
-                line = raw_line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
+        if os.path.isfile(path) and not os.path.islink(path):
+            os.fchmod(fd, stat.S_IMODE(os.stat(path).st_mode))
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def _write_json(path, obj):
+    _atomic_write(path, json.dumps(obj, sort_keys=True).encode("utf-8"))
+
+
+def _load_json(path):
+    try:
+        info = os.lstat(path)
+        if os.path.islink(path) or info.st_nlink != 1:
+            raise RuntimeError("Unsafe updater metadata")
+        with open(path, encoding="utf-8") as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return None
+
+
+def _safe_target(base, rel, db_path):
+    base = os.path.realpath(base)
+    if not rel or os.path.isabs(rel) or ".." in Path(rel).parts:
+        raise ValueError("Unsafe update path")
+    path = os.path.join(base, rel)
+    if os.path.exists(path) and os.stat(path).st_nlink != 1:
+        raise ValueError("Hard-linked update target")
+    if os.path.commonpath((base, os.path.realpath(path))) != base:
+        raise ValueError("Update path escapes project")
+    current = base
+    for part in Path(rel).parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ValueError("Symlink in update path")
+    protected = [os.path.abspath(db_path), os.path.abspath(db_path) + "-wal",
+                 os.path.abspath(db_path) + "-shm", os.path.join(base, ".env")]
+    for item in protected:
+        if os.path.realpath(path) == os.path.realpath(item):
+            raise ValueError("Update target is protected")
+        if os.path.exists(path) and os.path.exists(item) and os.path.samefile(path, item):
+            raise ValueError("Update target aliases protected file")
+    return path
+
+
+def _saved_sha_path():
+    return os.path.abspath(".last_commit_sha")
+
+
+def prepare_update(base, staged, db_path, sha):
+    """Snapshot all replaced files before installing any; never overwrite backups."""
+    base = os.path.realpath(base)
+    boot_id = os.environ.get("CB_UPDATER_BOOT_ID", "")
+    if os.environ.get("CB_UPDATER_WORKER") != "1" or not boot_id:
+        raise RuntimeError("Update requires the supervised startup path")
+    pending = os.path.join(base, _PENDING)
+    state = _load_json(pending)
+    if state and state.get("phase") not in ("healthy", "rolled_back"):
+        raise RuntimeError("Previous update is not settled")
+    blocked = _load_json(os.path.join(base, _BLOCKED)) or {}
+    if blocked.get("sha") == sha:
+        raise RuntimeError("Previously failed update is blocked")
+    names = sorted(set(_CORE) | set(staged))
+    paths = {name: _safe_target(base, name, db_path) for name in names}
+    if any(not os.path.isfile(paths[name]) for name in _CORE):
+        raise RuntimeError("Missing core file; cannot take last-good snapshot")
+    backup_root = os.path.join(base, "backups", "last_good")
+    if os.path.islink(os.path.join(base, "backups")) or os.path.islink(backup_root):
+        raise RuntimeError("Backup directory must not be a symlink")
+    os.makedirs(backup_root, mode=0o700, exist_ok=True)
+    backup = os.path.join(backup_root, uuid.uuid4().hex)
+    os.mkdir(backup, 0o700)
+    manifest = {}
+    for rel in names:
+        target = paths[rel]
+        if os.path.exists(target):
+            with open(target, "rb") as stream:
+                contents = stream.read()
+            backup_path = os.path.join(backup, rel)
+            os.makedirs(os.path.dirname(backup_path), mode=0o700, exist_ok=True)
+            _atomic_write(backup_path, contents)
+            manifest[rel] = hashlib.sha256(contents).hexdigest()
+        else:
+            manifest[rel] = None
+    previous_sha_path = _saved_sha_path()
+    if os.path.islink(previous_sha_path):
+        raise RuntimeError("Update state must not be a symlink")
+    for protected in (os.path.abspath(db_path), os.path.abspath(db_path) + "-wal",
+                      os.path.abspath(db_path) + "-shm", os.path.join(base, ".env")):
+        if (os.path.realpath(previous_sha_path) == os.path.realpath(protected)
+                or (os.path.exists(previous_sha_path) and os.path.exists(protected)
+                    and os.path.samefile(previous_sha_path, protected))):
+            raise RuntimeError("Update state aliases a protected file")
+    try:
+        with open(previous_sha_path, encoding="utf-8") as stream:
+            previous_sha = stream.read().strip()
+    except FileNotFoundError:
+        previous_sha = ""
+    state = {"phase": "installing", "sha": sha, "attempts": 0, "backup": backup,
+             "origin_boot": boot_id,
+             "manifest": manifest,
+             "installed": {name: hashlib.sha256(raw).hexdigest() for name, raw in staged.items()},
+             "db_path": os.path.abspath(db_path),
+             "saved_sha_path": previous_sha_path, "previous_sha": previous_sha}
+    _write_json(pending, state)
+    try:
+        for rel, content in staged.items():
+            target = paths[rel]
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            _atomic_write(target, content)
+        _atomic_write(previous_sha_path, (sha + "\n").encode("utf-8"))
+        state["phase"] = "pending"
+        _write_json(pending, state)
     except Exception:
-        pass
-
-
-def _emergency_github_sync() -> bool:
-    """يسحب أحدث نسخة سليمة من ملفات الكود من GitHub إذا فشل الإقلاع لمنع تعليق الاستضافة."""
-    _load_dotenv_minimal()
-    token = (
-        os.environ.get("AUTO_UPDATE_TOKEN")
-        or os.environ.get("GH_TOKEN")
-        or os.environ.get("GIT_TOKEN", "")
-    ).strip()
-    repo = os.environ.get("AUTO_UPDATE_REPO", "msolimaneissa-cmd/Clan_of_Brothers").strip()
-    branch = os.environ.get("AUTO_UPDATE_BRANCH", "main").strip()
-    if not token or not repo:
-        return False
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github.raw+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "ClanOfBrothers-PreBootHeal",
-    }
-    updated = False
-    for rel in ("config.py", "features.py", "bot.py", "main.py"):
-        url = f"https://api.github.com/repos/{repo}/contents/{rel}?ref={branch}"
         try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                raw = resp.read()
-            compile(raw.decode("utf-8"), rel, "exec")
-            dst = os.path.join(_BASE_DIR, rel)
-            old_bytes = b""
-            if os.path.isfile(dst):
-                with open(dst, "rb") as fh:
-                    old_bytes = fh.read()
-            if raw != old_bytes:
-                tmp = f"{dst}.heal.tmp"
-                with open(tmp, "wb") as fh:
-                    fh.write(raw)
-                os.replace(tmp, dst)
-                updated = True
-                print(f"🩹 [Pre-Boot Heal] تم تحديث {rel} من GitHub ({branch})!", flush=True)
-        except Exception as ex:
-            print(f"⚠️ [Pre-Boot Heal] تعذّر تحديث {rel}: {ex}", flush=True)
-    return updated
+            restore_update(base, state)
+        except Exception as error:
+            raise RecoveryRequired("Update needs supervisor recovery") from error
+        raise
+    return state
 
 
-def _run():
+def restore_update(base, state):
+    """Restore verified snapshots; failed rollback leaves pending state in place."""
+    base = os.path.realpath(base)
+    root = os.path.realpath(os.path.join(base, "backups", "last_good"))
+    backup = os.path.realpath(state["backup"])
+    if os.path.commonpath((root, backup)) != root or backup == root:
+        raise RuntimeError("Invalid backup directory")
+    contents = {}
+    for rel, digest in state["manifest"].items():
+        _safe_target(base, rel, state["db_path"])
+        if digest is not None:
+            source = os.path.join(backup, rel)
+            if os.path.islink(source) or os.path.commonpath((backup, os.path.realpath(source))) != backup:
+                raise RuntimeError("Invalid snapshot path")
+            with open(source, "rb") as stream:
+                raw = stream.read()
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise RuntimeError("Snapshot integrity check failed")
+            contents[rel] = raw
+    # Refuse to overwrite unrelated changes made after the snapshot.
+    for rel, original in state["manifest"].items():
+        dest = _safe_target(base, rel, state["db_path"])
+        if os.path.isfile(dest):
+            with open(dest, "rb") as stream:
+                current = hashlib.sha256(stream.read()).hexdigest()
+        else:
+            current = None
+        allowed = {original, state["installed"].get(rel, original)}
+        if current not in allowed:
+            raise RuntimeError("Updated file changed outside recovery; manual review needed")
+    for rel, digest in state["manifest"].items():
+        dest = _safe_target(base, rel, state["db_path"])
+        if digest is None:
+            if os.path.isfile(dest):
+                os.unlink(dest)
+        else:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            _atomic_write(dest, contents[rel])
+    _atomic_write(state["saved_sha_path"], (state["previous_sha"] + "\n").encode())
+    _write_json(os.path.join(base, _BLOCKED), {"sha": state["sha"]})
+    _write_json(os.path.join(base, _ALERT), {"sha": state["sha"]})
+    state["phase"] = "rolled_back"
+    _write_json(os.path.join(base, _PENDING), state)
+
+
+def record_failed_boot(base):
+    path = os.path.join(base, _PENDING)
+    state = _load_json(path)
+    if not state or state.get("phase") != "pending":
+        return False
+    state["attempts"] += 1
+    _write_json(path, state)
+    if state["attempts"] >= 2:
+        restore_update(base, state)
+        return True
+    return False
+
+
+def mark_ready(base):
+    path = os.path.join(base, _PENDING)
+    state = _load_json(path)
+    _write_json(os.path.join(base, _HEARTBEAT), {"sha": (state.get("previous_sha", "")
+                if state and state.get("phase") == "rolled_back" else
+                state.get("sha", "") if state else "")})
+    if (state and state.get("phase") == "pending"
+            and os.environ.get("CB_UPDATER_BOOT_ID") != state.get("origin_boot")):
+        state["phase"] = "healthy"
+        _write_json(path, state)
+
+
+def _run_worker():
+    os.environ["CB_UPDATER_BOOT_ID"] = uuid.uuid4().hex
     try:
         from bot import start_bot
     except Exception:
-        print("❌ [Pre-Boot] فشل تحميل البوت عند الإقلاع:", flush=True)
         traceback.print_exc()
-        if os.environ.get("_CB_HEALED_ONCE") != "1":
-            print("🔄 [Pre-Boot Heal] جاري سحب أحدث نسخة سليمة من GitHub وإعادة التشغيل...", flush=True)
-            if _emergency_github_sync():
-                os.environ["_CB_HEALED_ONCE"] = "1"
-                os.execv(sys.executable, [sys.executable, *sys.argv])
         raise
     start_bot()
 
 
+def _run():
+    if os.environ.get("CB_UPDATER_WORKER") == "1":
+        return _run_worker()
+    env = dict(os.environ, CB_UPDATER_WORKER="1")
+    while True:
+        state = _load_json(os.path.join(_BASE_DIR, _PENDING))
+        if state and state.get("phase") == "installing":
+            restore_update(_BASE_DIR, state)
+        child = subprocess.Popen([sys.executable, os.path.join(_BASE_DIR, "main.py")], env=env)
+        previous = signal.getsignal(signal.SIGTERM)
+        stopping = [False]
+
+        def stop_child(_sig, _frame, running=child, stop_flag=stopping):
+            stop_flag[0] = True
+            running.terminate()
+
+        signal.signal(signal.SIGTERM, stop_child)
+        try:
+            result = child.wait()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        state = _load_json(os.path.join(_BASE_DIR, _PENDING))
+        if stopping[0] or not state or state.get("phase") not in ("installing", "pending"):
+            return result
+        if state.get("phase") == "pending":
+            record_failed_boot(_BASE_DIR)
+
+
 if __name__ == "__main__":
-    _run()
+    sys.exit(_run() or 0)
