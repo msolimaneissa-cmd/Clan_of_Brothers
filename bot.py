@@ -41,28 +41,17 @@ import main as update_recovery
 log = logging.getLogger(__name__)
 
 
+# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة.
+_AUTO_UPDATER_ENABLED = False
+# النسخ الحالية خام أو gzip وليست مشفّرة، وقد تحذف نسخًا سابقة؛ لا تُفعّل قبل بديل مُتحقق.
+_LEGACY_PLAINTEXT_BACKUP_ENABLED = False
+
+
 def _bootstrap_features_module():
-    """لو التحديث الذاتي جاب bot.py قبل features.py لأول مرة: يحمّل features.py تلقائيًا من GitHub."""
+    """توقف بأمان إن نقص ملف الميزات؛ لا تنزّل أو تستبدل كودًا عند الاستيراد."""
     fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "features.py")
-    if os.path.isfile(fpath) or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
-        return
-    try:
-        url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
-               f"/contents/features.py?ref={C.AUTO_UPDATE_BRANCH}")
-        req = urllib.request.Request(url, headers={
-            "Authorization": f"Bearer {C.AUTO_UPDATE_TOKEN}",
-            "Accept": "application/vnd.github.raw+json",
-            "User-Agent": "ClanOfBrothers-AutoUpdater",
-        })
-        with urllib.request.urlopen(req, timeout=15) as r:
-            raw = r.read()
-        compile(raw.decode("utf-8"), "features.py", "exec")
-        with open(fpath + ".tmp", "wb") as fh:
-            fh.write(raw)
-        os.replace(fpath + ".tmp", fpath)
-        print("✅ [Auto-Updater] تم تنزيل features.py تلقائيًا!", flush=True)
-    except Exception as ex:
-        print(f"⚠️ تعذّر تنزيل features.py تلقائيًا: {ex}", flush=True)
+    if not os.path.isfile(fpath):
+        raise FileNotFoundError("features.py missing; restore a verified project copy")
 
 
 _bootstrap_features_module()
@@ -3381,7 +3370,8 @@ class SamBot(commands.Bot):
         smart_room_cleanup.start()
         game_room_cleanup.start()
         voice_xp_task.start()
-        daily_backup.start()
+        if _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+            daily_backup.start()
         stats_task.start()
         auto_slow_task.start()
         stream_watch_task.start()
@@ -3389,7 +3379,7 @@ class SamBot(commands.Bot):
         memory_janitor_task.start()
         presence_rotator_task.start()
         free_games_task.start()
-        if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
+        if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
             auto_update_task.start()
 
     async def close(self):
@@ -13641,6 +13631,8 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
     """يفحص مستودع GitHub (حتى لو Private باستخدام AUTO_UPDATE_TOKEN).
     يرجع (updated: bool, summary: str). يتحقق من صحة الكود قبل الكتابة ولا يلمس DB أبدًا."""
     global _LAST_UPDATE_ETAG
+    if not _AUTO_UPDATER_ENABLED:
+        return False, "التحديث الذاتي معطّل للمراجعة | Self-update disabled."
     if not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
         return False, "لم يتم ضبط AUTO_UPDATE_TOKEN."
     if _UPDATER_LOCK.locked():
@@ -14331,6 +14323,10 @@ async def _wait_auto_update():
 @app_commands.default_permissions(administrator=True)
 @need_level(5)
 async def selfupdate_cmd(interaction: discord.Interaction):
+    if not _AUTO_UPDATER_ENABLED:
+        return await interaction.response.send_message(
+            "⚠️ التحديث الذاتي معطّل للمراجعة | Self-update disabled.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
     if not C.AUTO_UPDATE_TOKEN:
         return await interaction.response.send_message(
             "⚠️ حط التوكن في متغير **`AUTO_UPDATE_TOKEN`** في لوحة الاستضافة عشان يشتغل التحديث التلقائي.",
@@ -14505,7 +14501,7 @@ async def health_cmd(interaction: discord.Interaction):
     ]
     running_cnt = sum(1 for _, t in all_tasks if t.is_running())
     task_lines = [
-        f"{'🟢' if t.is_running() else ('🟡' if nm == 'AutoUpdate' and not C.AUTO_UPDATE_TOKEN else '🔴')} `{nm}`"
+        f"{'🟢' if t.is_running() else ('🟡' if (nm == 'AutoUpdate' and (not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN)) or (nm == 'Backup' and not _LEGACY_PLAINTEXT_BACKUP_ENABLED) else '🔴')} `{nm}`"
         for nm, t in all_tasks
     ]
     ram_pct = min(999, round((rss_mb / 256.0) * 100)) if rss_mb else 0
@@ -14531,8 +14527,10 @@ async def health_cmd(interaction: discord.Interaction):
         name=f"⚙️ المهام المجدولة ({running_cnt}/{len(all_tasks)})",
         value=" • ".join(task_lines),
         inline=False)
-    upd_state = f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else (
-        "مفعّل 🔄 (بانتظار أول فحص)" if C.AUTO_UPDATE_TOKEN else "غير مفعّل (`AUTO_UPDATE_TOKEN` فارغ)")
+    upd_state = ("معطّل للمراجعة | Disabled for review" if not _AUTO_UPDATER_ENABLED else
+                 f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else
+                 "مفعّل 🔄 (بانتظار أول فحص)" if C.AUTO_UPDATE_TOKEN else
+                 "غير مفعّل (`AUTO_UPDATE_TOKEN` فارغ)")
     lock_txt = f"🔒 مقفول على سيرفرك فقط (`{len(C.ALLOWED_GUILD_IDS)}`)" if C.STRICT_GUILD_LOCK else "🔓 مفتوح"
     e.add_field(
         name="🔄 Auto-Updater & 🔒 Security",
@@ -16060,6 +16058,11 @@ async def _before_stream_watch():
 @app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def backup_cmd(interaction: discord.Interaction):
+    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        return await interaction.response.send_message(
+            "⚠️ النسخ غير المشفّر معطّل؛ جهّز نسخة مشفّرة قابلة للاستعادة خارج البوت | "
+            "Plaintext backup disabled; use a verified encrypted backup.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     await interaction.response.defer(ephemeral=True)
     try:
         stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
@@ -17611,7 +17614,9 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
 
 # ══════════════════════ النسخ الاحتياطي اليومي + الصيانة الأسبوعية (M7 + S4) ══════════════════════
 def _run_backup_and_compress_sync(dest: str, compress_gz: bool) -> bytes | None:
-    """ينشئ نسخة احتياطية آمنة عبر SQLite backup API ويحذف النسخ الأقدم، واختياريًا يضغطها gzip."""
+    """المسار القديم غير مشفّر؛ يبقى معطّلًا حتى تتوافر استعادة مشفّرة متحقق منها."""
+    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        raise RuntimeError("Plaintext backup and retention cleanup are disabled")
     os.makedirs(C.BACKUP_DIR, exist_ok=True)
     _sqlite_backup_sync(dest)
     files = sorted(f for f in os.listdir(C.BACKUP_DIR) if f.endswith(".db"))
@@ -17633,7 +17638,9 @@ def _run_backup_and_compress_sync(dest: str, compress_gz: bool) -> bytes | None:
 
 @tasks.loop(hours=24)
 async def daily_backup():
-    """نسخة احتياطية يومية + تنظيف جداول >30 يوم + PRAGMA optimize + نسخة .db.gz أسبوعية لـ CH_SERVER_LOG."""
+    """المسار القديم معطّل إلى حين وجود نسخة مشفّرة قابلة للاستعادة."""
+    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        return
     try:
         now = C.now_cairo()
         stamp = now.strftime("%Y%m%d_%H%M%S")
@@ -17663,7 +17670,7 @@ async def daily_backup():
                     continue
                 try:
                     await log_ch.send(
-                        content=(f"🗄️ **نسخة احتياطية أسبوعية مشفّرة-مضغوطة لقاعدة البيانات (`{wkey}`)**\n"
+                        content=(f"🗄️ **نسخة احتياطية أسبوعية مضغوطة غير مشفّرة لقاعدة البيانات (`{wkey}`)**\n"
                                  f"-# الحجم المضغوط: `{len(gz_bytes) / 1024:.1f} KB` • احتفظ بها للاستعادة في أي وقت"),
                         file=discord.File(io.BytesIO(gz_bytes), filename=fname),
                         allowed_mentions=discord.AllowedMentions.none())
@@ -18474,8 +18481,10 @@ async def on_ready():
     print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
-          "أوائل الشهر + نسخ احتياطي يومي + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
-    if C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
+          "أوائل الشهر + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
+    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        print("⚠️ النسخ الاحتياطي القديم غير المشفّر معطّل؛ يلزم نسخ مشفّر متحقق منه خارج البوت.", flush=True)
+    if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
     for g in list(bot.guilds):
