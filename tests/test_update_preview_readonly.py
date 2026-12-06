@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 _dir = tempfile.TemporaryDirectory(prefix="cb-preview-tests-")
 atexit.register(_dir.cleanup)
@@ -32,3 +32,27 @@ class UpdatePreviewTests(unittest.TestCase):
               patch.object(bot, "LIVE_UPDATE_MIGRATIONS", ())):
             text = C._BIDI_CLEAN_RX.sub("", bot.build_update_status_text(SimpleNamespace(id=17)))
         self.assertIn("لم نتحقق", text)
+
+
+class DefaultUpdatePreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_update_only_previews_and_never_runs_repair(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=22),
+                                      response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()))
+        with (patch.object(bot, "_get_applied_updates", return_value={}),
+              patch.object(bot, "run_full_setup_repair", new=AsyncMock()) as repair,
+              patch.object(bot, "run_panels_diff_update", new=AsyncMock()) as panels,
+              patch.object(bot, "run_fixperms", new=AsyncMock()) as perms):
+            await bot.update_cmd.callback(interaction)
+        repair.assert_not_awaited()
+        panels.assert_not_awaited()
+        perms.assert_not_awaited()
+        interaction.response.defer.assert_not_awaited()
+        kwargs = interaction.response.send_message.await_args.kwargs
+        self.assertTrue(kwargs["ephemeral"])
+        self.assertFalse(kwargs["allowed_mentions"].everyone)
+
+    async def test_disabled_duplicate_cleanup_never_marks_migration_success(self):
+        with (patch.object(bot, "run_panels_diff_update", new=AsyncMock()) as panels,
+              self.assertRaisesRegex(RuntimeError, "disabled")):
+            await bot._mig_2026_r47_polish_and_deduplicate_panels(SimpleNamespace(id=22))
+        panels.assert_not_awaited()

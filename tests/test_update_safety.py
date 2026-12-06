@@ -545,7 +545,7 @@ class _FakeMessage:
             self.components = [SimpleNamespace(children=children)] if children else []
         return self
 
-    async def delete(self, **kwargs):
+    async def delete(self, *, delay=None):
         self.deleted = True
         if self.channel is not None:
             self.channel.messages.pop(self.id, None)
@@ -858,7 +858,8 @@ class PersonalInviteCardPrivacyTests(unittest.TestCase):
         )
         bot._db.commit()
 
-        removed, errors = asyncio.run(bot._cleanup_public_personal_invite_cards(self.guild))
+        with patch.object(bot, "_LEGACY_MESSAGE_CLEANUP_ENABLED", True):
+            removed, errors = asyncio.run(bot._cleanup_public_personal_invite_cards(self.guild))
 
         self.assertEqual(removed, 2)
         self.assertEqual(errors, [])
@@ -1006,7 +1007,8 @@ class LegacyNewsPanelCleanupTests(unittest.TestCase):
             "hash": "legacy",
         }}})
 
-        cleaned, errors = asyncio.run(bot._cleanup_legacy_bot_news_guides(guild))
+        with patch.object(bot, "_LEGACY_MESSAGE_CLEANUP_ENABLED", True):
+            cleaned, errors = asyncio.run(bot._cleanup_legacy_bot_news_guides(guild))
 
         self.assertEqual(cleaned, 2)
         self.assertEqual(errors, [])
@@ -1721,7 +1723,8 @@ class LiveAlertSafetyTests(unittest.TestCase):
         creator_channel.guild = guild
         errors = []
 
-        removed = asyncio.run(bot._delete_legacy_stream_platform_channels(guild, errors))
+        with patch.object(bot, "_LEGACY_CHANNEL_CLEANUP_ENABLED", True):
+            removed = asyncio.run(bot._delete_legacy_stream_platform_channels(guild, errors))
 
         self.assertEqual(removed, 3)
         self.assertTrue(all(channel.deleted for channel in channels[:3]))

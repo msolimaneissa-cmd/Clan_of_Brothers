@@ -5002,12 +5002,21 @@ def _tracked_streamer_channel_ids(guild_id: int) -> set[int]:
     return ids
 
 
+# مسارات حذف القنوات القديمة لا تعمل افتراضيًا، حتى لو بدأ /setup أو التوفيق التلقائي.
+_LEGACY_CHANNEL_CLEANUP_ENABLED = False
+
+
 async def _delete_legacy_stream_platform_channels(
     guild: discord.Guild,
     errors: list[str],
 ) -> int:
     """يحذف أسماء قنوات المنصات العامة المتقاعدة صراحةً، بما فيها أرشيفات النسخة القديمة."""
     legacy_aliases = _legacy_stream_platform_channel_aliases()
+    if not _LEGACY_CHANNEL_CLEANUP_ENABLED:
+        if any(C.normalize_discord_name(channel.name) in legacy_aliases
+               for channel in getattr(guild, "text_channels", ())):
+            errors.append("حذف قنوات المنصات القديمة معطّل؛ أُبقيت القنوات | Legacy channel cleanup disabled")
+        return 0
     protected_ids = _tracked_streamer_channel_ids(guild.id)
     creator_category_prefixes = {
         C.normalize_discord_name(prefix) + " —"
@@ -5114,6 +5123,10 @@ async def _archive_streamer_channel(
     return True
 
 
+# لا يُفعّل تنظيف رسائل البوت القديمة تلقائيًا قبل تجربة معتمدة ومراجعة مستقلة.
+_LEGACY_MESSAGE_CLEANUP_ENABLED = False
+
+
 async def _purge_stale_bot_panels(
     channel: discord.TextChannel | None,
     keep_ids: set[int] | None = None,
@@ -5124,6 +5137,10 @@ async def _purge_stale_bot_panels(
     errors: list[str] | None = None,
 ) -> int:
     """يحذف النسخ القديمة التابعة للبوت فقط، حتى لو تغيّر عنوان اللوحة أو نصها."""
+    if not _LEGACY_MESSAGE_CLEANUP_ENABLED:
+        if errors is not None:
+            errors.append("تنظيف اللوحات القديمة معطّل | Legacy panel cleanup disabled")
+        return 0
     own_id = getattr(getattr(bot, "user", None), "id", None)
     if channel is None or own_id is None:
         return 0
@@ -5538,8 +5555,8 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
 
 
 async def _clean_pin_system_msgs(channel, limit: int = 30) -> int:
-    """يحذف رسائل نظام ديسكورد «pinned a message to this channel» فقط (لا يمس أي رسالة بشرية أو لوحة)."""
-    if channel is None:
+    """يحذف إشعارات التثبيت فقط عندما يُعتمد التنظيف القديم بعد تجربة مستقلة."""
+    if not _LEGACY_MESSAGE_CLEANUP_ENABLED or channel is None:
         return 0
     removed = 0
     try:
@@ -12076,7 +12093,7 @@ async def setup_cmd(interaction: discord.Interaction):
                 posted = True
             except Exception:
                 posted = False
-    if should_clean and posted:
+    if should_clean and posted and _LEGACY_CHANNEL_CLEANUP_ENABLED:
         kept_channels = []
         for ch in leftovers:
             try:
@@ -12294,7 +12311,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         if dup_smart is not None:
             errors.append(f"تم الإبقاء على القناة القديمة {dup_smart.name} لحماية رسائل الأعضاء")
         # لو قسم الصوت القديم بقى فاضي (أو فيه قنوات مؤقتة منتهية) نمسح القسم الفاضي فقط
-        if old_voice_cat is not None and old_voice_cat.id != gam_cat.id and not old_voice_cat.channels:
+        if (old_voice_cat is not None and old_voice_cat.id != gam_cat.id and not old_voice_cat.channels
+                and _LEGACY_CHANNEL_CLEANUP_ENABLED):
             try:
                 await old_voice_cat.delete(reason="/update — حذف قسم الصوت القديم بعد الدمج")
                 stats["cleaned_legacy"] += 1
@@ -12789,12 +12807,14 @@ async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
     return (
         f"تم تحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي و{topics_changed} وصف قناة. "
         f"تم تجاوز {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا مطابقًا دون تعديل أو تغيير توقيت، "
-        "اللوحات والأشرطة المتغيّرة استُبدلت بعد نشر البدائل؛ أما المطابقة فبقيت دون إعادة نشر."
+        "تعدّلت الرسائل المسجّلة في مكانها؛ لم تُحذف النسخ الملتبسة."
     )
 
 
 async def _mig_2026_r47_polish_and_deduplicate_panels(guild: discord.Guild) -> str:
-    """PR #47: يوحّد التنسيق المرئي ويضمن لوحة واحدة من البوت لكل روم، حتى لو لم تتغير البصمة."""
+    """PR #47: يبقى معلّقًا إذا تعذر إجراء تنظيف النسخ القديمة بأمان."""
+    if not _LEGACY_MESSAGE_CLEANUP_ENABLED:
+        raise RuntimeError("تنظيف التكرارات معطّل ولم يُسجّل الترحيل | Duplicate cleanup disabled")
     panel_stats, panel_errors = await run_panels_diff_update(guild)
     sticky_changed, sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(guild)
     errors = panel_errors + sticky_errors
@@ -12804,12 +12824,14 @@ async def _mig_2026_r47_polish_and_deduplicate_panels(guild: discord.Guild) -> s
         f"تم تنسيق وتحديث {panel_stats['changed']} لوحة و{sticky_changed} شريط إرشادي، "
         f"وحذف {panel_stats['duplicates_cleaned']} نسخة لوحة مكررة. "
         f"تم فحص {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا دون إعادة نشر. "
-        "أُبقيت الرسائل المطابقة، واستُبدلت المتغيّرة بعد نجاح النشر، وحُذفت نسخ البوت المكررة فقط."
+        "أُبقيت الرسائل المطابقة، وتعدّلت الرسائل المسجّلة في مكانها."
     )
 
 
 async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, list[str]]:
     """ينظّف رسائل أدلة الأخبار القديمة التابعة للبوت فقط، ويترك أي رسالة عضو كما هي."""
+    if not _LEGACY_MESSAGE_CLEANUP_ENABLED:
+        return 0, ["تنظيف الأدلة القديمة معطّل حتى اختباره والموافقة | Legacy cleanup disabled"]
     cleaned = 0
     errors = []
     own_id = getattr(getattr(bot, "user", None), "id", None)
@@ -12846,7 +12868,7 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
                     local_errors.append(f"رسالة اللوحة {key} لا تطابق العنوان القديم؛ تم الحفاظ عليها")
                 else:
                     try:
-                        await message.delete(reason="إزالة دليل أخبار قديم تابع للبوت")
+                        await message.delete()
                         cleaned += 1
                     except discord.NotFound:
                         pass
@@ -12913,6 +12935,8 @@ async def _ensure_free_games_channel(guild: discord.Guild):
 
 async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[int, list[str]]:
     """يحذف بطاقات الدعوة الشخصية القديمة التابعة للبوت فقط، ولا يلمس رسائل الأعضاء."""
+    if not _LEGACY_MESSAGE_CLEANUP_ENABLED:
+        return 0, ["تنظيف بطاقات الدعوة العامة معطّل؛ قد تبقى روابط قديمة مكشوفة | Invite cleanup disabled"]
     if _db is None:
         return 0, ["قاعدة البيانات غير مهيّأة"]
     own_id = getattr(getattr(bot, "user", None), "id", None)
@@ -12988,7 +13012,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
             author_id = getattr(getattr(message, "author", None), "id", None)
             if author_id == own_id:
                 try:
-                    await message.delete(reason="إبقاء روابط الدعوة الشخصية خاصة لصاحبها فقط")
+                    await message.delete()
                     removed += 1
                 except discord.NotFound:
                     pass
@@ -13037,7 +13061,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
             if not _is_personal_invite_card(message):
                 return
             try:
-                await message.delete(reason="إزالة نسخة عامة قديمة من بطاقة دعوة شخصية")
+                await message.delete()
                 removed += 1
             except discord.NotFound:
                 pass
@@ -13105,7 +13129,7 @@ async def _mig_2026_r48_invite_refresh_and_free_games(guild: discord.Guild) -> s
         f"تم تجهيز {channel.mention} داخل Gaming بصلاحيات قراءة فقط، وتحديث {panel_stats['changed']} لوحة "
         f"وتنظيف {panel_stats['duplicates_cleaned']} نسخة لوحة و{legacy_cleaned} دليل أخبار قديم تابع للبوت. "
         f"تم فحص {panel_stats['unchanged']} لوحة و{sticky_unchanged} شريطًا دون إعادة نشر، "
-        f"واستبدال {sticky_changed} شريطًا متغيرًا بعد حفظ النسخة الجديدة."
+        f"وتعديل {sticky_changed} شريطًا مسجّلًا في مكانه."
     )
 
 
@@ -13192,6 +13216,8 @@ def build_update_status_text(guild: discord.Guild) -> str:
                      "Execution may change or delete resources; this is not a live diff.")
     else:
         lines.append("✅ **لا توجد ترحيلات معلّقة في السجل؛ لم نتحقق من حالة السيرفر الفعلية.**")
+        lines.append("⚠️ الإصلاح الشامل قد يغيّر القنوات والصلاحيات؛ هذه ليست مقارنة فعلية. | "
+                     "Full repair may change resources; this is not a live diff.")
     done_all = list(BASELINE_APPLIED_UPDATES) + [(u, t) for u, t, _ in LIVE_UPDATE_MIGRATIONS]
     done_lines = []
     for uid, title in done_all:
@@ -13266,26 +13292,132 @@ async def text_catalog_cmd(interaction: discord.Interaction, item: str):
         embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-@bot.tree.command(name="update",
-                  description="🛠️ إصلاح /setup وحذف القنوات الثابتة القديمة المحددة")
+_PANEL_AUDIT_LOCKS: dict[int, asyncio.Lock] = {}
+_PANEL_AUDIT_LIMIT = 500
+
+
+def _panel_audit_signatures(guild) -> dict[str, tuple[set[str], str]]:
+    """بصمات استدلالية للمعاينة فقط؛ التطابق لا يثبت الملكية أو يسمح بالحذف."""
+    specs = [(key, factory, view) for _ch, key, factory, view, _img in _get_static_panel_specs()]
+    specs.extend((key, factory, view) for _ch, key, factory, view in _get_guide_panel_specs())
+    signatures = {}
+    for key, factory, view_factory in specs:
+        embed = factory()
+        view = view_factory() if view_factory else None
+        title = C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold()
+        signatures[key] = (set(_panel_view_custom_ids(view)), title)
+    trap = C.trap_warning_embed()
+    signatures["trap_warn"] = (set(), C._BIDI_CLEAN_RX.sub("", trap.title or "").strip().casefold())
+    for key, embed, view in zip(
+        ("roles_countries", "roles_ranks", "roles_alerts"), roles_panel_embeds(),
+        (NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)), strict=True,
+    ):
+        signatures[key] = (set(_panel_view_custom_ids(view)),
+                           C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold())
+    for kind in F._STICKY_DEFS:
+        embed = F._build_sticky_embed(kind)
+        signatures[f"sticky_{kind}"] = (
+            set(_panel_view_custom_ids(F._build_sticky_view(kind))),
+            C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold())
+    return signatures
+
+
+async def _audit_managed_messages(guild) -> tuple[list[tuple[str, int, int, bool]], int]:
+    """فحص محدود للقراءة فقط؛ لا يتبنى الرسائل ولا يعدّلها أو يحذفها."""
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        raise RuntimeError("تعذّر التحقق من هوية البوت | Bot identity unavailable")
+    signatures = _panel_audit_signatures(guild)
+    results = []
+    failed = 0
+    seen_channels = set()
+    for channel in (*getattr(guild, "text_channels", ()), *getattr(guild, "threads", ())):
+        if channel.id in seen_channels:
+            continue
+        seen_channels.add(channel.id)
+        matches = ambiguous = seen = 0
+        try:
+            async for message in channel.history(limit=_PANEL_AUDIT_LIMIT + 1):
+                seen += 1
+                if seen > _PANEL_AUDIT_LIMIT:
+                    break
+                if getattr(getattr(message, "author", None), "id", None) != own_id:
+                    continue
+                ids = {str(child.custom_id) for row in (getattr(message, "components", ()) or ())
+                       for child in (getattr(row, "children", ()) or ())
+                       if getattr(child, "custom_id", None)}
+                titles = {C._BIDI_CLEAN_RX.sub("", getattr(embed, "title", "") or "").strip().casefold()
+                          for embed in getattr(message, "embeds", ())}
+                keys = {key for key, (expected_ids, title) in signatures.items()
+                        if (ids & expected_ids) or (title and title in titles)}
+                if keys:
+                    matches += 1
+                    ambiguous += len(keys) > 1
+            if matches or seen > _PANEL_AUDIT_LIMIT:
+                results.append((str(getattr(channel, "name", "channel")), matches, ambiguous,
+                                seen > _PANEL_AUDIT_LIMIT))
+        except (discord.HTTPException, OSError, AttributeError):
+            failed += 1
+    return results, failed
+
+
+@bot.tree.command(name="panel_audit", description="🔎 معاينة مرشّحات اللوحات بدون أي تعديل أو حذف")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
-@app_commands.describe(scope="نطاق الإصلاح (الافتراضي يزيل القنوات العامة الثابتة القديمة ويطابق موارد /setup)")
+@need_level(4)
+async def panel_audit_cmd(interaction: discord.Interaction):
+    guild = interaction.guild
+    if guild is None:
+        return await interaction.response.send_message("❌ للسيرفرات فقط | Servers only.", ephemeral=True)
+    lock = _PANEL_AUDIT_LOCKS.setdefault(guild.id, asyncio.Lock())
+    if lock.locked():
+        return await interaction.response.send_message(
+            "⏳ الفحص شغّال | Audit already running.", ephemeral=True)
+    async with lock:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            results, failed = await _audit_managed_messages(guild)
+        except Exception:
+            log.exception("Panel audit failed")
+            return await interaction.followup.send(
+                "❌ تعذّر الفحص | Audit failed.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        lines = ["🔎 **مرشّحات فقط — لم نعدّل أو نحذف شيئًا | Read-only candidates**",
+                 f"آخر {_PANEL_AUDIT_LIMIT} رسالة لكل قناة وثريد نشط؛ الثريدات المؤرشفة غير مشمولة.",
+                 "الأسماء الحالية والأزرار علامات استدلالية وليست إثباتًا؛ قد تفوت النسخ الأقدم."]
+        for name, count, ambiguous, limited in results:
+            safe_name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:80]
+            line = f"• {safe_name}: {count} مرشّح، {ambiguous} ملتبس" + (" ⚠️ سجل مقطوع" if limited else "")
+            if len("\n".join(lines + [line])) > 1600:
+                lines.append("⚠️ باقي النتائج لم تُعرض لضيق المساحة.")
+                break
+            lines.append(line)
+        lines.append(f"⚠️ قنوات تعذّر فحصها: {failed}. لا يُعتمد هذا التقرير للحذف.")
+        await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                        allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="update",
+                  description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(scope="الافتراضي معاينة فقط؛ اختر نطاقًا آخر للتنفيذ")
 @app_commands.choices(scope=[
-    app_commands.Choice(name="🛠️ إصلاح /setup وحذف القنوات القديمة المحددة (الافتراضي)", value="pending"),
-    app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (بدون تعديل)", value="status"),
+    app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
+    app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
     app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
     app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
-    app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل بأمان", value="full_repair"),
+    app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
 ])
 @need_level(4)
-async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
+async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
 
     if scope == "status":
         return await interaction.response.send_message(
-            build_update_status_text(interaction.guild), ephemeral=True)
+            build_update_status_text(interaction.guild), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
     await interaction.response.defer(ephemeral=True, thinking=True)
 
@@ -13308,7 +13440,7 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "pending"):
             f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "
             f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
             f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
-            "🧹 القنوات الثابتة المتقاعدة المحددة بالاسم فقط حُذفت؛ قنوات كل صانع وبقية موارد السيرفر تُصان منفصلة.",
+            "ℹ️ حذف قنوات المنصات القديمة والتنظيف التلقائي للرسائل القديمة معطّل في هذا الإصدار.",
         ]
         if migrations_done:
             lines.append("\n**التحديثات المطبّقة:**")

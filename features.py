@@ -808,10 +808,15 @@ def _is_bot_sticky_for_kind(message: discord.Message, kind: str) -> bool:
     return _is_bot_sticky_msg(message)
 
 
+_LEGACY_STICKY_CLEANUP_ENABLED = False
+
+
 async def _purge_duplicate_stickies(
     channel: discord.TextChannel, kind: str, keep_id: int, *, limit: int = 100
 ) -> int:
     """يحذف أشرطة Sticky المكررة من البوت فقط، ويبقي الرسالة المعتمدة كما هي."""
+    if not _LEGACY_STICKY_CLEANUP_ENABLED:
+        return 0
     removed = 0
     inspected_ids: set[int] = set()
 
