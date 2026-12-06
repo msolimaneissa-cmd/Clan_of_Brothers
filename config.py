@@ -1281,11 +1281,11 @@ def gate_embed():
         description=bilingual_text(
             "**خطوات التفعيل**\n"
             "1. اضغط زر **تفعيل عضويتي**.\n"
-            "2. أدخل رمز التحقق المكوّن من 4 أرقام.\n"
+            "2. أدخل الكود المكوّن من 5 حروف وأرقام الظاهر في الصورة.\n"
             "3. ستظهر قنوات السيرفر بعد نجاح التحقق.",
             "**Verify in three steps**\n"
             "1. Press **Verify**.\n"
-            "2. Enter the 4-digit verification code.\n"
+            "2. Enter the 5-character code shown in the image.\n"
             "3. Server channels unlock after verification.",
         ),
         color=0x2ECC71)
