@@ -5510,7 +5510,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
         content = C.bidi_fix(content)
     _format_outgoing_view(view)
     img_path = asset_path(image_name) if image_name else None
-    img_sha = _asset_file_sha1(img_path)
+    img_sha = await asyncio.to_thread(_asset_file_sha1, img_path)
     if img_path and embed is not None:
         embed.set_image(url=f"attachment://{image_name}.gif")
 
@@ -13201,6 +13201,57 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
     return st, errors
 
 
+async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
+    """معاينة القراءة فقط للوحات المفردة المسجّلة؛ لا تُنشئ أو تعدّل أو تحذف شيئًا."""
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        raise RuntimeError("تعذّر التحقق من هوية البوت | Bot identity unavailable")
+    cfg = get_cfg(guild.id)
+    panels = cfg.get("panels", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(panels, dict):
+        raise TypeError("إعداد اللوحات غير صالح | Invalid panel configuration")
+    specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
+             *_get_static_panel_specs(),
+             *((ch, key, factory, view, None) for ch, key, factory, view in _get_guide_panel_specs())]
+    results = []
+    for ch_name, key, factory, view_factory, image_name in specs:
+        channel = find_text_channel(guild, ch_name)
+        if channel is None:
+            results.append((key, "channel_missing"))
+            continue
+        entry = panels.get(key)
+        if not isinstance(entry, dict) or not entry.get("msg"):
+            results.append((key, "untracked"))
+            continue
+        if entry.get("ch") and entry["ch"] != channel.id:
+            results.append((key, "different_channel"))
+            continue
+        try:
+            message = await channel.fetch_message(entry["msg"])
+        except discord.NotFound:
+            results.append((key, "message_missing"))
+            continue
+        except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
+            results.append((key, "unavailable"))
+            continue
+        if getattr(getattr(message, "author", None), "id", None) != own_id:
+            results.append((key, "not_bot"))
+            continue
+        try:
+            sender = await _panel_sender(channel, factory(), view_factory() if view_factory else None,
+                                         image_name=image_name)
+            meta = sender._meta
+            img_sha = meta.get("img_sha", "")
+            expected_image = meta.get("image_name") if img_sha else None
+            same_image = not expected_image or entry.get("img_sha", "") == img_sha
+            same = same_image and _message_matches_panel(
+                message, meta.get("content"), meta.get("embed"), expected_image, meta.get("view"))
+            results.append((key, "unchanged" if same else "different"))
+        except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
+            results.append((key, "unavailable"))
+    return results
+
+
 def build_update_status_text(guild: discord.Guild) -> str:
     """يعرض حالة التحديثات المعلّقة والمطبّقة للسيرفر بدون تعديل أي شيء."""
     applied = _get_applied_updates(guild.id)
@@ -13405,6 +13456,7 @@ async def panel_audit_cmd(interaction: discord.Interaction):
 @app_commands.choices(scope=[
     app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
     app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
+    app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
     app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
     app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
     app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
@@ -13420,6 +13472,25 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
             allowed_mentions=discord.AllowedMentions.none())
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if scope == "preview_panels":
+        try:
+            results = await preview_tracked_panels(interaction.guild)
+        except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
+            log.exception("Tracked panel preview failed")
+            return await interaction.followup.send(
+                "❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        labels = {"unchanged": "مطابقة | Unchanged", "different": "مختلفة | Different",
+                  "untracked": "غير مسجّلة | Untracked", "channel_missing": "القناة غير موجودة",
+                  "different_channel": "مسجّلة بقناة أخرى", "message_missing": "الرسالة مفقودة",
+                  "not_bot": "ليست رسالة البوت", "unavailable": "تعذّر الفحص"}
+        lines = ["🔎 **معاينة اللوحات المسجّلة فقط — بدون تعديل | Read-only preview**"]
+        lines.extend(f"• `{key}`: {labels[state]}" for key, state in results)
+        lines.append("⚠️ لا تشمل لوحات الرتب أو Sticky أو النسخ القديمة أو الصلاحيات؛ "
+                     "لا تثبت إمكانية التنفيذ أو سلامة حذف أي رسالة.")
+        return await interaction.followup.send(
+            "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     if scope in ("pending", "full_repair"):
         migrations_done, roles_created, setup_stats, errors = await run_full_setup_repair(
