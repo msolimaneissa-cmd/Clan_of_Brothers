@@ -207,7 +207,7 @@ class UpsertPanelCleanupTests(unittest.TestCase):
     def _message_components(self, view):
         return [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
 
-    def test_unchanged_panel_run_still_removes_old_bot_copy_but_not_member_message(self):
+    def test_unchanged_panel_leaves_duplicates_and_member_messages_untouched(self):
         view = self._view()
         bot._format_outgoing_view(view)
         embed = discord.Embed(title="Current panel")
@@ -236,13 +236,13 @@ class UpsertPanelCleanupTests(unittest.TestCase):
 
         cleaned = asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
-        self.assertEqual(cleaned, 1)
+        self.assertEqual(cleaned, 0)
         self.assertFalse(sender._last_changed)
         self.assertEqual(channel.sends, [])
         self.assertFalse(canonical.deleted)
-        self.assertTrue(duplicate.deleted)
+        self.assertFalse(duplicate.deleted)
         self.assertFalse(member_copy.deleted)
-        self.assertEqual(set(channel.messages), {canonical.id, member_copy.id})
+        self.assertEqual(set(channel.messages), {canonical.id, duplicate.id, member_copy.id})
 
     def test_panel_cleanup_does_not_delete_untitled_bot_messages(self):
         unrelated_bot_message = _FakeMessage(
@@ -282,9 +282,9 @@ class UpsertPanelCleanupTests(unittest.TestCase):
 
         asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
-        self.assertTrue(old_message.deleted)
-        self.assertFalse(old_message.edits)
-        self.assertEqual(len(channel.sends), 1)
+        self.assertFalse(old_message.deleted)
+        self.assertEqual(len(old_message.edits), 1)
+        self.assertEqual(len(channel.sends), 0)
         replacement_title = channel.messages[
             bot.get_cfg(self.guild_id)["panels"]["sample"]["msg"]
         ].embeds[0].title
@@ -333,12 +333,12 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
         self.assertEqual(channel.sends, [])
 
-    def test_failed_replacement_preserves_the_old_panel_for_retry(self):
+    def test_failed_edit_preserves_the_old_panel_for_retry(self):
         old_message = _FakeMessage(
             101, discord.Embed(title="Old panel"), author_id=self.BOT_ID,
         )
         channel = _FakePanelChannel(self.channel_id, [old_message])
-        channel.fail_send = True
+        old_message.fail_edit = True
         guild = SimpleNamespace(id=self.guild_id)
         sender = asyncio.run(bot._panel_sender(
             channel, discord.Embed(title="Refreshed panel"), self._view()))
@@ -349,13 +349,13 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             "img_sha": "",
         }}})
 
-        with self.assertRaisesRegex(RuntimeError, "فشل تحديث أو استبدال"):
+        with self.assertRaisesRegex(RuntimeError, "فشل تعديل اللوحة"):
             asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
         self.assertFalse(old_message.deleted)
         self.assertIn(old_message.id, channel.messages)
-        self.assertEqual(len(channel.sends), 1)
+        self.assertEqual(len(channel.sends), 0)
 
-    def test_pinned_panel_replacement_is_pinned_before_old_copy_is_deleted(self):
+    def test_pinned_panel_edit_preserves_pin_and_id(self):
         old_message = _FakeMessage(
             100, discord.Embed(title="Old pinned panel"), author_id=self.BOT_ID,
         )
@@ -372,16 +372,18 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
         new_id = bot.get_cfg(self.guild_id)["panels"]["sample"]["msg"]
+        self.assertEqual(new_id, old_message.id)
         self.assertTrue(channel.messages[new_id].pinned)
-        self.assertTrue(old_message.deleted)
+        self.assertFalse(old_message.deleted)
+        self.assertEqual(len(old_message.edits), 1)
 
-    def test_pin_failure_keeps_old_panel_and_retries_later(self):
+    def test_pinned_panel_edit_failure_keeps_old_panel(self):
         old_message = _FakeMessage(
             100, discord.Embed(title="Old pinned panel"), author_id=self.BOT_ID,
         )
         old_message.pinned = True
         channel = _FakePanelChannel(self.channel_id, [old_message])
-        channel.fail_pin = True
+        old_message.fail_edit = True
         guild = SimpleNamespace(id=self.guild_id)
         sender = asyncio.run(bot._panel_sender(
             channel, discord.Embed(title="New pinned panel"), self._view()))
@@ -390,14 +392,14 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             "hash": "old-hash", "img_sha": "",
         }}})
 
-        with self.assertRaisesRegex(RuntimeError, "تعذّر تثبيتها"):
+        with self.assertRaisesRegex(RuntimeError, "فشل تعديل اللوحة"):
             asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
         self.assertFalse(old_message.deleted)
         self.assertTrue(old_message.pinned)
         self.assertEqual(set(channel.messages), {old_message.id})
 
-    def test_changed_panel_posts_replacement_then_deletes_tracked_old_copy(self):
+    def test_changed_panel_is_edited_without_replacement(self):
         old_message = _FakeMessage(
             101, discord.Embed(title="Pre-redesign title"),
             author_id=self.BOT_ID,
@@ -416,16 +418,53 @@ class UpsertPanelCleanupTests(unittest.TestCase):
 
         cleaned = asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
-        self.assertEqual(cleaned, 1)
+        self.assertEqual(cleaned, 0)
         self.assertTrue(sender._last_changed)
-        self.assertFalse(old_message.edits)
-        self.assertTrue(old_message.deleted)
-        self.assertEqual(len(channel.sends), 1)
+        self.assertEqual(len(old_message.edits), 1)
+        self.assertFalse(old_message.deleted)
+        self.assertEqual(len(channel.sends), 0)
         saved = bot.get_cfg(self.guild_id)["panels"]["sample"]
-        self.assertNotEqual(saved["msg"], old_message.id)
+        self.assertEqual(saved["msg"], old_message.id)
         self.assertEqual(set(channel.messages), {saved["msg"]})
 
-    def test_roles_sync_cleans_duplicates_even_when_all_three_hashes_match(self):
+    def test_tracked_panel_in_another_channel_does_not_spawn_duplicate(self):
+        channel = _FakePanelChannel(self.channel_id, [])
+        guild = SimpleNamespace(id=self.guild_id)
+        sender = asyncio.run(bot._panel_sender(channel, discord.Embed(title="Panel"), self._view()))
+        bot.save_cfg(self.guild_id, {"panels": {"sample": {
+            "ch": self.channel_id + 1, "msg": 102, "hash": "", "img_sha": ""}}})
+        with self.assertRaisesRegex(RuntimeError, "قناة أخرى"):
+            asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
+        self.assertEqual(channel.sends, [])
+
+    def test_concurrent_upserts_make_only_one_message(self):
+        async def exercise():
+            guild = SimpleNamespace(id=self.guild_id)
+            channel = _FakePanelChannel(self.channel_id, [])
+            bot.save_cfg(self.guild_id, {"panels": {}})
+            first = await bot._panel_sender(channel, discord.Embed(title="Panel"), self._view())
+            second = await bot._panel_sender(channel, discord.Embed(title="Panel"), self._view())
+            entered, release = asyncio.Event(), asyncio.Event()
+            original_send = channel.send
+
+            async def delayed_send(**kwargs):
+                entered.set()
+                await release.wait()
+                return await original_send(**kwargs)
+
+            channel.send = delayed_send
+            one = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", first))
+            await entered.wait()
+            two = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", second))
+            await asyncio.sleep(0)
+            self.assertFalse(two.done())
+            release.set()
+            await asyncio.gather(one, two)
+            self.assertEqual(len(channel.sends), 1)
+            self.assertEqual(len(channel.messages), 1)
+        asyncio.run(exercise())
+
+    def test_roles_sync_does_not_delete_duplicates_when_all_hashes_match(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
         for embed in embeds:
@@ -470,8 +509,8 @@ class UpsertPanelCleanupTests(unittest.TestCase):
 
         changed, cleaned, errors = asyncio.run(bot._sync_roles_panels(guild))
 
-        self.assertEqual((changed, cleaned, errors), (0, 3, []))
-        self.assertEqual(set(channel.messages), set(tracked_ids))
+        self.assertEqual((changed, cleaned, errors), (0, 0, []))
+        self.assertEqual(len(channel.messages), 6)
 
 
 class _FakeMessage:
@@ -851,7 +890,7 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
         bot._db.execute("DELETE FROM guild_cfg WHERE guild_id=?", (self.guild_id,))
         bot._db.commit()
 
-    def test_failed_role_replacement_keeps_that_panel_and_retry_cleans_duplicates(self):
+    def test_failed_role_edit_keeps_panel_and_retry_leaves_duplicates(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
         for embed in embeds:
@@ -897,22 +936,8 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
         )
         messages.append(member_copy)
 
-        class FailOneRoleReplacementChannel(_FakePanelChannel):
-            def __init__(self, channel_id, initial_messages, failed_title):
-                super().__init__(channel_id, initial_messages)
-                self.failed_title = failed_title
-                self.has_failed = False
-
-            async def send(self, **kwargs):
-                if not self.has_failed and kwargs.get("embed").title == self.failed_title:
-                    self.sends.append(kwargs)
-                    self.has_failed = True
-                    raise RuntimeError("simulated replacement failure")
-                return await super().send(**kwargs)
-
-        channel = FailOneRoleReplacementChannel(
-            self.channel_id, messages, failed_title=embeds[1].title,
-        )
+        tracked_messages[1].fail_edit = True
+        channel = _FakePanelChannel(self.channel_id, messages)
         channel.name = C.CH_ROLES
         guild.text_channels = [channel]
         bot.save_cfg(self.guild_id, {
@@ -926,25 +951,21 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
         changed, cleaned, errors = asyncio.run(bot._sync_roles_panels(guild))
 
         self.assertEqual(changed, 2)
-        self.assertEqual(cleaned, 2)
+        self.assertEqual(cleaned, 0)
         self.assertEqual(len(errors), 1)
-        self.assertEqual(len(channel.sends), 3)
-        self.assertTrue(tracked_messages[0].deleted)
-        self.assertFalse(tracked_messages[1].deleted)
-        self.assertTrue(tracked_messages[2].deleted)
-        self.assertTrue(all(not duplicate.deleted for duplicate in duplicates))
+        self.assertEqual(channel.sends, [])
+        self.assertTrue(all(not message.deleted for message in tracked_messages + duplicates))
         saved = bot.get_cfg(self.guild_id)["panels"]
-        self.assertNotEqual(saved["roles_multi"][0], tracked_ids[0])
-        self.assertEqual(saved["roles_multi"][1], tracked_ids[1])
-        self.assertNotEqual(saved["roles_multi"][2], tracked_ids[2])
+        self.assertEqual(saved["roles_multi"], tracked_ids)
         self.assertEqual(saved["roles_multi_hashes"], [new_hashes[0], "stale", new_hashes[2]])
 
-        # بعد زوال الخطأ تُستبدل اللوحة المتبقية، ثم تُزال نسخ البوت الأقدم فقط.
+        # Retry only the failed edit. Ambiguous duplicates and member messages remain untouched.
+        tracked_messages[1].fail_edit = False
         changed, cleaned, errors = asyncio.run(bot._sync_roles_panels(guild))
-        self.assertEqual((changed, cleaned, errors), (1, 4, []))
-        self.assertTrue(tracked_messages[1].deleted)
-        self.assertTrue(all(duplicate.deleted for duplicate in duplicates))
+        self.assertEqual((changed, cleaned, errors), (1, 0, []))
+        self.assertTrue(all(not message.deleted for message in tracked_messages + duplicates))
         self.assertFalse(member_copy.deleted)
+
 
 
 class LegacyNewsPanelCleanupTests(unittest.TestCase):
@@ -1371,7 +1392,7 @@ class FullRepairStickySafetyTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_sticky_replaces_changed_copy_only_after_success_and_skips_identical(self):
+    def test_sticky_edit_failure_and_retry_preserve_message(self):
         guild_id = 90000001
         channel_id = 90000002
         message_id = 90000003
@@ -1401,39 +1422,32 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         F._STICKY_MSG_IDS.pop(channel_id, None)
 
         try:
-            channel.fail_send = True
+            message.fail_edit = True
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual(changed, 0)
             self.assertEqual(len(errors), 1)
             self.assertFalse(message.deleted)
-            self.assertEqual(len(channel.sends), 1)
+            self.assertEqual(channel.sends, [])
 
-            channel.fail_send = False
+            message.fail_edit = False
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual((changed, errors), (1, []))
-            self.assertTrue(message.deleted)
-            self.assertEqual(len(channel.sends), 2)
-            replacement_id = F._db.execute(
+            self.assertFalse(message.deleted)
+            self.assertEqual(channel.sends, [])
+            stored_id = F._db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,),
             ).fetchone()[0]
-            replacement = channel.messages[replacement_id]
-            self.assertFalse(replacement.edits)
+            self.assertEqual(stored_id, message.id)
 
-            # An identical second pass preserves the replacement without another send.
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual((changed, errors), (0, []))
-            self.assertEqual(len(channel.sends), 2)
-
-            # A component-only change also posts a new copy and then stabilizes.
-            replacement.components[0].children[0].label = "Stale button label"
+            message.components[0].children[0].label = "Stale button label"
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual((changed, errors), (1, []))
-            self.assertTrue(replacement.deleted)
-            self.assertEqual(len(channel.sends), 3)
-
+            self.assertFalse(message.deleted)
+            self.assertEqual(channel.sends, [])
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual((changed, errors), (0, []))
-            self.assertEqual(len(channel.sends), 3)
         finally:
             F.deploy_all_sticky_guides = old_deploy
             F._bot = old_bot
@@ -1441,7 +1455,7 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             F._db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)
 
-    def test_automatic_sticky_replacement_sends_first_and_preserves_member_messages(self):
+    def test_automatic_sticky_refresh_never_reposts_or_deletes(self):
         guild_id = 90000021
         channel_id = 90000022
         bot_id = 70000003
@@ -1480,26 +1494,73 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         F._STICKY_MSG_IDS.pop(channel_id, None)
 
         try:
-            channel.fail_send = True
-            sent = asyncio.run(F._post_or_refresh_sticky(channel, "chat", force_replace=True))
-            self.assertFalse(sent)
+            canonical.fail_edit = True
+            changed = asyncio.run(F._post_or_refresh_sticky(channel, "chat", force_replace=True))
+            self.assertFalse(changed)
             self.assertFalse(canonical.deleted)
             self.assertFalse(duplicate.deleted)
 
-            channel.fail_send = False
-            sent = asyncio.run(F._post_or_refresh_sticky(channel, "chat", force_replace=True))
-            self.assertTrue(sent)
-            self.assertTrue(canonical.deleted)
-            self.assertTrue(duplicate.deleted)
+            canonical.fail_edit = False
+            changed = asyncio.run(F._post_or_refresh_sticky(channel, "chat", force_replace=True))
+            self.assertTrue(changed)
+            self.assertFalse(canonical.deleted)
+            self.assertFalse(duplicate.deleted)
             self.assertFalse(member_message.deleted)
-            self.assertEqual(len(channel.sends), 2)
+            self.assertEqual(channel.sends, [])
         finally:
             F._bot = old_bot
             F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
             F._db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)
 
-    def test_sticky_refresh_keeps_one_bot_copy_and_never_reposts(self):
+    def test_untracked_sticky_is_never_reposted_or_automatically_adopted(self):
+        guild_id, channel_id, bot_id = 91000021, 91000022, 71000003
+        old_bot = F._bot
+        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+        view = F._build_sticky_view("chat")
+        components = [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
+        old = _FakeMessage(102, discord.Embed(description="Old"), author_id=bot_id, components=components)
+        channel = _FakeChannel(channel_id, old)
+        channel.guild = SimpleNamespace(id=guild_id)
+        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F._db.commit()
+        F._STICKY_MSG_IDS.pop(channel_id, None)
+        try:
+            self.assertFalse(asyncio.run(F._post_or_refresh_sticky(channel, "chat")))
+            self.assertEqual(channel.sends, [])
+            self.assertFalse(old.deleted)
+            self.assertEqual(old.edits, [])
+            self.assertIsNone(F._db.execute(
+                "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,)).fetchone())
+        finally:
+            F._bot = old_bot
+            F._STICKY_MSG_IDS.pop(channel_id, None)
+            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F._db.commit()
+
+    def test_sticky_history_error_does_not_trigger_a_blind_send(self):
+        guild_id, channel_id = 91000031, 91000032
+        old_bot = F._bot
+        F._bot = SimpleNamespace(user=SimpleNamespace(id=71000004))
+        class NoHistoryChannel(_FakeChannel):
+            async def history(self, limit=100):
+                raise RuntimeError("history unavailable")
+                yield  # pragma: no cover
+        channel = NoHistoryChannel(channel_id, _FakeMessage(103, None))
+        channel.guild = SimpleNamespace(id=guild_id)
+        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F._db.commit()
+        F._STICKY_MSG_IDS.pop(channel_id, None)
+        try:
+            self.assertFalse(asyncio.run(F._post_or_refresh_sticky(channel, "chat")))
+            self.assertEqual(channel.sends, [])
+        finally:
+            F._bot = old_bot
+            F._STICKY_MSG_IDS.pop(channel_id, None)
+            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F._db.commit()
+
+    def test_sticky_refresh_edits_tracked_and_leaves_duplicates(self):
         guild_id = 90000011
         channel_id = 90000012
         message_id = 90000013
@@ -1551,21 +1612,21 @@ class FullRepairStickySafetyTests(unittest.TestCase):
                 F.refresh_sticky_guides_diff(stream_guild),
             )
             self.assertEqual((changed, unchanged, errors), (1, 0, []))
-            self.assertTrue(canonical.deleted)
-            self.assertTrue(duplicate.deleted)
+            self.assertFalse(canonical.deleted)
+            self.assertFalse(duplicate.deleted)
             self.assertFalse(member_message.deleted)
             current_id = F._db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,),
             ).fetchone()[0]
             current_message = channel.messages[current_id]
-            self.assertNotEqual(current_message.id, canonical.id)
-            self.assertEqual(set(channel.messages), {current_message.id, member_message.id})
-            self.assertEqual(len(channel.sends), 1)
+            self.assertEqual(current_message.id, canonical.id)
+            self.assertEqual(set(channel.messages), {canonical.id, duplicate.id, member_message.id})
+            self.assertEqual(len(channel.sends), 0)
 
             changed, unchanged, errors = asyncio.run(F.refresh_sticky_guides_diff(guild))
             self.assertEqual((changed, unchanged, errors), (0, 1, []))
-            self.assertEqual(len(current_message.edits), 0)
-            self.assertEqual(len(channel.sends), 1)
+            self.assertEqual(len(current_message.edits), 1)
+            self.assertEqual(len(channel.sends), 0)
         finally:
             F._bot = old_feature_bot
             F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))

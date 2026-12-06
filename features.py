@@ -615,55 +615,73 @@ def _is_bot_sticky_msg(msg: discord.Message) -> bool:
     return False
 
 
+_STICKY_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+
+
 async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False) -> bool:
-    """ينشر Sticky جديدة أولًا، ويحفظها، ثم ينظف نسخ البوت القديمة فقط.
-    عند فشل الإرسال تبقى النسخة السابقة، وعند عدم وجود تغيير لا يُنشر تكرار."""
-    guild = ch.guild
-    old_id = _STICKY_MSG_IDS.get(ch.id)
-    if not old_id:
-        row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
-        old_id = row[0] if row else 0
-
-    if not force_replace and old_id and ch.last_message_id == old_id:
-        try:
-            current = await ch.fetch_message(old_id)
-        except Exception:
-            current = None
-        if current is not None and _is_bot_sticky_for_kind(current, kind):
-            _STICKY_MSG_IDS[ch.id] = old_id
-            _STICKY_COUNTERS[ch.id] = 0
+    """يحافظ على الشريط المسجّل ويعدّله في مكانه دون حذف أو إعادة نشر تلقائية."""
+    lock = _STICKY_REFRESH_LOCKS.setdefault(ch.id, asyncio.Lock())
+    async with lock:
+        guild = ch.guild
+        old_id = _STICKY_MSG_IDS.get(ch.id)
+        if not old_id:
+            row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
+                              (ch.id, guild.id)).fetchone()
+            old_id = row[0] if row else 0
+        if old_id:
+            try:
+                current = await ch.fetch_message(old_id)
+            except discord.NotFound:
+                current = None
+            except Exception as ex:
+                log.warning("تعذّر جلب Sticky المسجّلة في %s؛ لم تُنشر نسخة: %s", ch.id, ex)
+                return False
+            if current is not None:
+                if not _is_bot_sticky_for_kind(current, kind):
+                    log.warning("Sticky المسجّلة في %s غير مؤكّدة؛ تُركت دون تغيير", ch.id)
+                    return False
+                _STICKY_MSG_IDS[ch.id] = old_id
+                _STICKY_COUNTERS[ch.id] = 0
+                if not force_replace:
+                    return False
+                try:
+                    await current.edit(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind),
+                                       allowed_mentions=discord.AllowedMentions.none())
+                    return True
+                except Exception as ex:
+                    log.warning("تعذّر تعديل Sticky في %s؛ بقيت القديمة: %s", ch.id, ex)
+                    return False
+        # لا ننشئ رسالة بناء على معرّف مفقود: نسخ قديمة غير مسجّلة قد تكون موجودة.
+        if old_id:
+            log.warning("Sticky المسجّلة في %s مفقودة؛ لم تُنشر نسخة تلقائيًا", ch.id)
             return False
-
-    try:
-        sent = await ch.send(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind))
-        _db.execute(
-            "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
-            "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
-            (ch.id, guild.id, kind, sent.id))
-        _db.commit()
-    except Exception as ex:
-        log.warning("تعذر نشر/حفظ Sticky جديدة في %s؛ أبقينا النسخة السابقة: %s", ch.id, ex)
-        return False
-
-    _STICKY_MSG_IDS[ch.id] = sent.id
-    _STICKY_COUNTERS[ch.id] = 0
-    if old_id and old_id != sent.id:
+        # إذا ضاعت قاعدة الحالة، لا ننشئ نسخة ثانية من شريط قديم؛ الفحص الفاشل يغلق المسار.
         try:
-            old_message = await ch.fetch_message(old_id)
-            if _is_bot_sticky_for_kind(old_message, kind):
-                await old_message.delete(reason="استبدال Sticky بعد نجاح نشر النسخة الجديدة")
-        except discord.NotFound:
-            pass
+            async for candidate in ch.history(limit=None):
+                if _is_bot_sticky_for_kind(candidate, kind):
+                    log.warning("وُجد شريط غير مسجّل في %s؛ يحتاج مراجعة دون نشر أو حذف", ch.id)
+                    return False
         except Exception as ex:
-            log.warning("تعذر حذف Sticky القديمة %s في %s بعد نشر البديل: %s", old_id, ch.id, ex)
-
-    # لا تُنظّف إلا نسخ Sticky التابعة للبوت والمطابقة لهذا النوع، مع إبقاء الرسالة الجديدة.
-    await _purge_duplicate_stickies(ch, kind, sent.id, limit=100)
-    return True
+            log.warning("تعذّر فحص سجل Sticky في %s؛ لم تُنشر نسخة: %s", ch.id, ex)
+            return False
+        try:
+            sent = await ch.send(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind),
+                                 allowed_mentions=discord.AllowedMentions.none())
+            _db.execute(
+                "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
+                "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
+                (ch.id, guild.id, kind, sent.id))
+            _db.commit()
+        except Exception as ex:
+            log.warning("تعذر نشر/حفظ Sticky في %s: %s", ch.id, ex)
+            return False
+        _STICKY_MSG_IDS[ch.id] = sent.id
+        _STICKY_COUNTERS[ch.id] = 0
+        return True
 
 
 def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
-    """Debounce ذكي: يجدّد الـ Sticky تحت آخر رسالة بدون أي سبام أو Rate Limit."""
+    """جدولة فحص الشريط دون إعادة نشره أو حذف النسخ تلقائيًا."""
     kind = _sticky_kind_for_channel(ch)
     if kind is None:
         return
@@ -728,26 +746,9 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = F
         if _is_creator_stream_channel(ch):
             continue
         kind = _sticky_kind_for_channel(ch)
-        if kind:
-            if await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
-                done += 1
-                await asyncio.sleep(0.35)
-        elif (ch.name in C.STREAM_PLATFORM_CHANNELS
-              or ch.name in C.LEGACY_STREAM_PLATFORM_CHANNELS
-              or ch.name in C.LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES.values()
-              or ch.name in C.LEGACY_CHANNEL_RENAMES):
-            # قنوات متقاعدة يجري حذفها؛ نظّف فقط حالة Sticky التابعة للبوت إن تعذّر حذف القناة.
-            try:
-                async for m in ch.history(limit=25):
-                    if _is_bot_sticky_msg(m):
-                        try:
-                            await m.delete()
-                        except Exception:
-                            pass
-                _db.execute("DELETE FROM sticky_state WHERE channel_id=?", (ch.id,))
-                _db.commit()
-            except Exception:
-                pass
+        if kind and await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
+            done += 1
+            await asyncio.sleep(0.35)
     return done
 
 
@@ -874,7 +875,7 @@ async def _find_existing_sticky(channel: discord.TextChannel, kind: str, *, limi
 
 
 async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, list[str]]:
-    """يستبدل Sticky المتغيّرة بعد حفظ البديل، ويتبنّى النسخ التابعة للبوت وينظّف التكرار فقط."""
+    """يعدّل أشرطة البوت المسجّلة في مكانها، دون حذف النسخ الملتبسة."""
     changed = 0
     unchanged = 0
     errors: list[str] = []
@@ -887,81 +888,54 @@ async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, li
         kind = _sticky_kind_for_channel(channel)
         if kind is None:
             continue
-        row = _db.execute(
-            "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
-            (channel.id, guild.id),
-        ).fetchone()
-        message_id = int(row[0]) if row and row[0] else _STICKY_MSG_IDS.get(channel.id, 0)
-        message = None
-        if message_id:
-            try:
-                message = await channel.fetch_message(message_id)
-            except discord.NotFound:
-                message = None
-            except Exception as ex:
-                errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
-                continue
-
-        bad_saved_message = message is not None and not _is_bot_sticky_for_kind(message, kind)
-        if bad_saved_message:
-            log.warning("sticky_state for %s points to a non-sticky/non-bot message; leaving it untouched", channel.id)
+        lock = _STICKY_REFRESH_LOCKS.setdefault(channel.id, asyncio.Lock())
+        async with lock:
+            row = _db.execute(
+                "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
+                (channel.id, guild.id),
+            ).fetchone()
+            message_id = int(row[0]) if row and row[0] else _STICKY_MSG_IDS.get(channel.id, 0)
             message = None
-
-        if message is None:
-            # لا ننشئ رسالة من ترحيل نصوص؛ نعتمد فقط نسخة Sticky موجودة ومملوكة للبوت.
-            message = await _find_existing_sticky(channel, kind)
-            if message is None:
-                if bad_saved_message:
-                    errors.append(f"{channel.name}: المعرّف المحفوظ ليس رسالة Sticky للبوت؛ تُركت الرسالة كما هي")
-                continue
-            _db.execute(
-                "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
-                "ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id, "
-                "kind=excluded.kind, message_id=excluded.message_id",
-                (channel.id, guild.id, kind, message.id),
-            )
-            _db.commit()
-
-        try:
-            desired = _build_sticky_embed(kind)
-            current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
-            desired_payload = desired.to_dict()
-            for payload in (current_payload, desired_payload):
-                payload.pop("type", None)
-                payload.pop("flags", None)
-            if current_payload == desired_payload and _sticky_view_matches(message, kind):
-                unchanged += 1
-                _STICKY_MSG_IDS[channel.id] = message.id
-            else:
-                old_message = message
-                replacement = await channel.send(
-                    embed=desired,
-                    view=_build_sticky_view(kind),
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-                _db.execute(
-                    "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
-                    "ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id, "
-                    "kind=excluded.kind, message_id=excluded.message_id",
-                    (channel.id, guild.id, kind, replacement.id),
-                )
-                _db.commit()
-                message = replacement
-                _STICKY_MSG_IDS[channel.id] = replacement.id
-                changed += 1
+            if message_id:
                 try:
-                    await old_message.delete(reason="استبدال Sticky بعد نشر النسخة المحدّثة")
+                    message = await channel.fetch_message(message_id)
                 except discord.NotFound:
-                    pass
+                    message = None
                 except Exception as ex:
-                    errors.append(f"{channel.name}: نُشرت Sticky الجديدة لكن تعذّر حذف القديمة: {ex}")
-                await asyncio.sleep(0.25)
-        except Exception as ex:
-            errors.append(f"{channel.name}: {ex}")
-            continue
+                    errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
+                    continue
 
-        # التنظيف يستهدف نسخ Sticky التابعة للبوت فقط، ويُبقي المعرّف الجديد.
-        await _purge_duplicate_stickies(channel, kind, message.id)
+            bad_saved_message = message is not None and not _is_bot_sticky_for_kind(message, kind)
+            if bad_saved_message:
+                log.warning("sticky_state for %s points to a non-sticky/non-bot message; leaving it untouched", channel.id)
+                message = None
+
+            if message is None:
+                # المعرف المفقود أو الملتبس يحتاج مراجعة؛ المطابقة بالنص/الأزرار وحدها غير كافية.
+                if message_id or bad_saved_message:
+                    errors.append(f"{channel.name}: الشريط المسجّل غير متاح أو لا يطابق البوت؛ لم نغيّره")
+                continue
+
+            try:
+                desired = _build_sticky_embed(kind)
+                current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
+                desired_payload = desired.to_dict()
+                for payload in (current_payload, desired_payload):
+                    payload.pop("type", None)
+                    payload.pop("flags", None)
+                if current_payload == desired_payload and _sticky_view_matches(message, kind):
+                    unchanged += 1
+                    _STICKY_MSG_IDS[channel.id] = message.id
+                else:
+                    await message.edit(embed=desired, view=_build_sticky_view(kind),
+                                       allowed_mentions=discord.AllowedMentions.none())
+                    _STICKY_MSG_IDS[channel.id] = message.id
+                    changed += 1
+            except Exception as ex:
+                errors.append(f"{channel.name}: {ex}")
+                continue
+
+            # لا نفعّل تنظيف النسخ المكتشفة قبل اختبار وموافقة صريحة.
     return changed, unchanged, errors
 
 

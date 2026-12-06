@@ -28,6 +28,7 @@ import re
 import sqlite3
 import time
 from datetime import timedelta, datetime, timezone
+from contextlib import closing
 
 import aiohttp
 import discord
@@ -466,7 +467,7 @@ _STAFF_AUTH_RECONCILED: set[int] = set()
 
 def _sqlite_backup_sync(dest: str):
     """نسخ احتياطي آمن لـ SQLite (WAL) داخل thread منفصل بدون تعطيل event loop."""
-    with sqlite3.connect(C.DB_FILE, timeout=10) as src, sqlite3.connect(dest) as out:
+    with closing(sqlite3.connect(C.DB_FILE, timeout=10)) as src, closing(sqlite3.connect(dest)) as out:
         src.backup(out)
 
 
@@ -1060,6 +1061,7 @@ async def _captcha_send(interaction):
 async def _captcha_timeout(interaction):
     member = interaction.user
     result = "تم تطبيق العقوبة | Timeout applied"
+    timeout_failed = False
     try:
         until = discord.utils.utcnow() + timedelta(minutes=10)
         if member.timed_out_until is None or member.timed_out_until < until:
@@ -1067,19 +1069,20 @@ async def _captcha_timeout(interaction):
     except (discord.Forbidden, discord.HTTPException):
         log.warning("Could not apply CAPTCHA timeout for member %s", member.id)
         result = "تعذر تطبيق العقوبة | Timeout failed"
+        timeout_failed = True
     try:
         channel = await log_channel(interaction.guild, C.CH_SERVER_LOG)
         if channel is None:
             log.warning("CAPTCHA server log channel unavailable")
         else:
             embed = discord.Embed(title="🔒 محاولات تحقق | Verification attempts",
-                                  description=f"Member ID: {member.id}\n{result}", color=0xE74C3C)
+                                  description=f"<@{member.id}>\n{result}", color=0xE74C3C)
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except (discord.Forbidden, discord.HTTPException):
         log.warning("Could not send CAPTCHA server log")
     await interaction.followup.send(
         "🔒 محاولات كتير. كلم الإدارة | Too many attempts; contact staff."
-        if "failed" in result else
+        if timeout_failed else
         "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.", ephemeral=True)
 
 
@@ -5373,10 +5376,23 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
     return True
 
 
+_PANEL_UPSERT_LOCKS: dict[int, asyncio.Lock] = {}
+
+
 async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
                        *, skip_if_unchanged: bool = True) -> int:
+    # أقفال العملية الواحدة فقط؛ لا تُغني عن منع تشغيل أكثر من نسخة من البوت.
+    lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        return await _upsert_panel_locked(
+            guild, channel, key, sender, extra_titles, extra_files,
+            skip_if_unchanged=skip_if_unchanged)
+
+
+async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, extra_files=None,
+                               *, skip_if_unchanged: bool = True) -> int:
     """
-    يحتفظ باللوحة المطابقة، ويستبدل المتغيّرة بنشر البديل وحفظه قبل حذف القديمة.
+    يحتفظ باللوحة المطابقة، ويعدّل المتغيّرة في مكانها دون حذف النسخ المكتشفة.
     أخطاء الجلب لا تؤدي إلى نشر نسخة عمياء، ورسائل الأعضاء لا تُعدّل أو تُحذف.
     """
     sender._last_changed = False
@@ -5385,36 +5401,16 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
     if channel is None:
         raise RuntimeError("القناة غير موجودة؛ تعذّر تحديث اللوحة")
     meta = getattr(sender, "_meta", {}) or {}
-    m_titles = list(meta.get("titles") or ()) + list(extra_titles or ())
-    m_files = list(meta.get("files") or ()) + list(extra_files or ())
-    component_ids = list(meta.get("component_ids") or ())
     fp = meta.get("fingerprint", "")
     img_sha = meta.get("img_sha", "")
-
-    async def _clean_duplicates(keep_ids: set[int]) -> int:
-        cleanup_errors = []
-        removed = await _purge_stale_bot_panels(
-            channel,
-            keep_ids=keep_ids,
-            match_titles=m_titles,
-            match_filenames=m_files,
-            match_component_ids=component_ids,
-            limit=100,
-            errors=cleanup_errors,
-        )
-        sender._cleanup_errors.extend(cleanup_errors)
-        if sender._cleanup_errors:
-            raise RuntimeError(
-                "تعذّر تأكيد تنظيف كل نسخ البوت القديمة: "
-                + " | ".join(sender._cleanup_errors[:4])
-            )
-        return removed
 
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
     entry = panels.get(key)
     tracked_msg = None
     if entry and isinstance(entry, dict) and entry.get("msg"):
+        if entry.get("ch") and entry["ch"] != channel.id:
+            raise RuntimeError(f"اللوحة المسجّلة {key} في قناة أخرى؛ لم يُنشر بديل")
         try:
             candidate = await channel.fetch_message(entry["msg"])
         except discord.NotFound:
@@ -5436,26 +5432,6 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
                 log.warning("معرّف اللوحة %s يشير إلى رسالة ليست للبوت؛ تُركت دون تعديل", key)
 
     if tracked_msg is not None:
-        # التقط هوية النسخة القديمة قبل استبدالها كي تُنظّف نسخها المكررة بعد نجاح البديل.
-        m_titles.extend(
-            getattr(embed, "title", "") for embed in getattr(tracked_msg, "embeds", ())
-            if getattr(embed, "title", "")
-        )
-        m_files.extend(
-            getattr(attachment, "filename", "")
-            for attachment in getattr(tracked_msg, "attachments", ())
-            if getattr(attachment, "filename", "")
-        )
-        component_ids.extend(
-            getattr(component, "custom_id", "")
-            for row in (getattr(tracked_msg, "components", ()) or ())
-            for component in (getattr(row, "children", ()) or ())
-            if getattr(component, "custom_id", None)
-        )
-        m_titles = list(dict.fromkeys(m_titles))
-        m_files = list(dict.fromkeys(m_files))
-        component_ids = list(dict.fromkeys(component_ids))
-        # حتى عندما تكون البصمة مطابقة، نفحص ونحذف النسخ التابعة للبوت فقط.
         expected_image = meta.get("image_name") if img_sha else None
         image_is_present = (
             not expected_image
@@ -5479,42 +5455,21 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
                     "hash": fp, "img_sha": img_sha,
                 }
                 save_cfg(guild.id, cfg)
-            return await _clean_duplicates({tracked_msg.id})
+            return 0
 
-        # المحتوى تغيّر: انشر النسخة الجديدة أولًا؛ لا تحذف المعتمدة حتى ينجح الإرسال والحفظ.
-        replacement = await sender(None)
-        if replacement is None:
-            detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
-            raise RuntimeError(f"فشل تحديث أو استبدال اللوحة {key}: {detail}")
-        if getattr(tracked_msg, "pinned", False):
-            try:
-                await replacement.pin(reason="إبقاء تثبيت اللوحة بعد استبدالها")
-            except Exception as ex:
-                try:
-                    await replacement.delete(reason="إلغاء بديل لوحة تعذّر تثبيته")
-                except Exception:
-                    pass
-                raise RuntimeError(
-                    f"نُشرت اللوحة {key} لكن تعذّر تثبيتها؛ أُبقيت النسخة القديمة: {ex}"
-                ) from ex
-
+        # التعديل في مكان الرسالة يحافظ على التثبيت والمعرّف ولا ينشئ نسخة ثانية.
+        updated = await sender(tracked_msg)
+        if updated is None:
+            detail = " | ".join(sender._upsert_errors[-4:]) or "تعذّر تعديل الرسالة"
+            raise RuntimeError(f"فشل تعديل اللوحة {key}; أُبقيت القديمة: {detail}")
         sender._last_changed = True
         panels[key] = {
-            "ch": channel.id, "msg": replacement.id,
+            "ch": channel.id, "msg": tracked_msg.id,
             "hash": fp, "img_sha": img_sha,
         }
         save_cfg(guild.id, cfg)
-        cleaned = 0
-        if replacement.id != tracked_msg.id:
-            try:
-                await tracked_msg.delete(reason="استبدال لوحة بوت قديمة بعد نجاح نشر البديل")
-                cleaned += 1
-            except discord.NotFound:
-                pass
-            except Exception as ex:
-                sender._cleanup_errors.append(f"تعذّر حذف اللوحة القديمة {tracked_msg.id}: {ex}")
-        cleaned += await _clean_duplicates({replacement.id})
-        return cleaned
+        # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
+        return 0
 
     # لوحة غير موجودة، أو أن الإعداد كان يشير إلى رسالة عضو؛ أنشئ/اعتمد لوحة البوت فقط.
     replacement = await sender(None)
@@ -5527,12 +5482,11 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
         "hash": fp, "img_sha": img_sha,
     }
     save_cfg(guild.id, cfg)
-    cleaned = await _clean_duplicates({replacement.id})
-    return cleaned
+    return 0
 
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None):
-    """يبني لوحة بديلة جديدة؛ upsert يحفظها أولًا ثم يحذف نسخة البوت القديمة عند تغيّر المحتوى."""
+    """يحدّث رسالة البوت في مكانها، أو ينشئ لوحة عندما لا توجد رسالة مسجّلة."""
     if embed is not None:
         C.bidi_fix_embed(embed)
     if content:
@@ -5546,12 +5500,21 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None):
     def _make_file():
         return discord.File(img_path, filename=f"{image_name}.gif") if img_path else None
 
-    async def sender(_existing=None):
+    async def sender(existing=None):
         try:
-            return await channel.send(content=content, embed=embed,
-                                      view=view, file=_make_file())
+            if existing is not None:
+                file = _make_file()
+                try:
+                    return await existing.edit(content=content, embed=embed, view=view,
+                                               attachments=[file] if file else [],
+                                               allowed_mentions=discord.AllowedMentions.none())
+                finally:
+                    if file is not None:
+                        file.close()
+            return await channel.send(content=content, embed=embed, view=view,
+                                      file=_make_file(), allowed_mentions=discord.AllowedMentions.none())
         except Exception as ex:
-            sender._upsert_errors.append(f"تعذّر إرسال الرسالة البديلة: {ex}")
+            sender._upsert_errors.append(f"تعذّر تحديث اللوحة: {ex}")
             return None
 
     titles = []
@@ -12542,7 +12505,13 @@ def _get_guide_panel_specs():
 
 
 async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
-    """يستبدل لوحة الرتب المتغيّرة بعد نشر بديلها وحفظه، ويحافظ على القديمة عند الفشل."""
+    lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        return await _sync_roles_panels_locked(guild, silent_fingerprint_only=silent_fingerprint_only)
+
+
+async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
+    """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف."""
     changed, cleaned, errs = 0, 0, []
     roles_ch = find_text_channel(guild, C.CH_ROLES)
     if roles_ch is None:
@@ -12569,9 +12538,6 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
         _panel_fingerprint(None, emb, vw, img_sha if idx == 0 else "")
         for idx, (emb, vw) in enumerate(zip(ems, views, strict=False))
     ]
-    role_titles = [em.title for em in ems if em.title]
-    role_component_ids = list(dict.fromkeys(
-        custom_id for view in views for custom_id in _panel_view_custom_ids(view)))
 
     if silent_fingerprint_only:
         if len(roles_msgs) == len(ems) and all(roles_msgs) and not prev_hashes:
@@ -12591,7 +12557,6 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
     while len(final_hashes) < len(kept_ids):
         final_hashes.append("")
     may_create_later_slots = True
-    replaced_messages = []
 
     for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
         has_slot = idx < len(kept_ids)
@@ -12636,26 +12601,20 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
                 final_hashes[idx] = fingerprint
                 continue
 
-            # عند تغيّر لوحة الرتب: أرسل نسخة جديدة أولًا، ثم احذف القديمة بعد حفظ المعرّف.
+            # نحافظ على المعرّف والتثبيت؛ لا ننشر بديلًا إذا فشل التعديل.
+            file_arg = None
             try:
                 file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-                replacement = await roles_ch.send(embed=emb, view=view, file=file_arg)
+                await message.edit(content=None, embed=emb, view=view,
+                                   attachments=[file_arg] if file_arg else [],
+                                   allowed_mentions=discord.AllowedMentions.none())
             except Exception as ex:
-                errs.append(f"تعذر استبدال لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                errs.append(f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {ex}")
                 continue
-            if getattr(message, "pinned", False):
-                try:
-                    await replacement.pin(reason="إبقاء تثبيت لوحة الرتب بعد استبدالها")
-                except Exception as ex:
-                    try:
-                        await replacement.delete(reason="إلغاء بديل لوحة رتب تعذّر تثبيته")
-                    except Exception:
-                        pass
-                    errs.append(f"تعذر تثبيت بديل لوحة الرتب #{idx + 1}: {ex}")
-                    continue
-            kept_ids[idx] = replacement.id
+            finally:
+                if file_arg is not None:
+                    file_arg.close()
             final_hashes[idx] = fingerprint
-            replaced_messages.append(message)
             changed += 1
             continue
 
@@ -12686,23 +12645,6 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
             panels_ids["roles_img_sha"] = prev_img_sha
         save_cfg(guild.id, cfg)
 
-    # حذف النسخة القديمة لا يبدأ إلا بعد نجاح نشر البديل وحفظ معرّفه.
-    for old_message in replaced_messages:
-        try:
-            await old_message.delete(reason="استبدال لوحة رتب البوت بعد نشر النسخة المحدّثة")
-            cleaned += 1
-        except discord.NotFound:
-            pass
-        except Exception as ex:
-            errs.append(f"تعذّر حذف لوحة الرتب القديمة {getattr(old_message, 'id', '?')}: {ex}")
-
-    complete = len(kept_ids) == len(ems) and all(kept_ids[:len(ems)])
-    if complete and not errs:
-        # التنظيف لا يبدأ إلا بعد أن تكون اللوحات الثلاث سليمة؛ ويستهدف رسائل البوت فقط.
-        cleaned += await _purge_stale_bot_panels(
-            roles_ch, keep_ids=set(kept_ids), match_titles=role_titles,
-            match_filenames=["roles.gif"], match_component_ids=role_component_ids,
-            errors=errs)
     return changed, cleaned, errs
 
 
@@ -13082,7 +13024,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
             errors.append(f"قناة الدعوات {channel_id} لا تدعم فحص السجل")
             continue
 
-        async def _inspect(message):
+        async def _inspect(message, channel_id=channel_id):
             nonlocal removed
             message_id = getattr(message, "id", None)
             key = (channel_id, message_id)
@@ -13237,7 +13179,6 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
 
 def build_update_status_text(guild: discord.Guild) -> str:
     """يعرض حالة التحديثات المعلّقة والمطبّقة للسيرفر بدون تعديل أي شيء."""
-    _ensure_baseline_updates(guild.id)
     applied = _get_applied_updates(guild.id)
     pending = [(uid, title) for uid, title, _ in LIVE_UPDATE_MIGRATIONS if uid not in applied]
     lines = ["📋 **حالة تحديثات السيرفر (معاينة فقط — لم يتم تعديل أي شيء):**",
@@ -13246,9 +13187,11 @@ def build_update_status_text(guild: discord.Guild) -> str:
         lines.append(f"⏳ **تحديثات جديدة معلّقة بانتظار التطبيق ({len(pending)}):**")
         for uid, title in pending:
             lines.append(f"◈ `{uid}` — {title}")
-        lines.append("\n💡 شغّل **`/update`** (بدون خيارات) لتطبيقها ثم مطابقة موارد /setup والقنوات لكل صانع/منصة بأمان.")
+        lines.append("\n⚠️ التنفيذ قد يغيّر الصلاحيات واللوحات والقنوات ويحذف موارد محددة؛ "
+                     "المعاينة لا تفحص الفروق الفعلية ولا تضمن النتيجة. | "
+                     "Execution may change or delete resources; this is not a live diff.")
     else:
-        lines.append("✅ **لا توجد أي تحديثات معلّقة — السيرفر على آخر إصدار بالكامل!**")
+        lines.append("✅ **لا توجد ترحيلات معلّقة في السجل؛ لم نتحقق من حالة السيرفر الفعلية.**")
     done_all = list(BASELINE_APPLIED_UPDATES) + [(u, t) for u, t, _ in LIVE_UPDATE_MIGRATIONS]
     done_lines = []
     for uid, title in done_all:
@@ -13272,6 +13215,55 @@ async def run_full_setup_repair(guild: discord.Guild):
         setup_stats = {}
         errors.append(f"إعادة توفيق موارد /setup: {ex}")
     return migrations_done, roles_created, setup_stats, errors
+
+
+# كتالوج عرض فقط: لا يستدعي إرسال اللوحات أو تحديث إعدادات السيرفر.
+_TEXT_CATALOG_CHOICES = (
+    ("القوانين | Rules", "rules"), ("التفعيل | Verification", "gate"),
+    ("الدعوات | Invites", "invites_hub"), ("التذاكر | Tickets", "tickets"),
+    ("السوق | Shop", "shop"), ("الألعاب | Games", "game_hub"),
+    ("رومات الإدارة | Admin rooms", "admin_rooms"), ("الترحيب | Welcome", "welcome_card"),
+    ("دليل الأوامر | Commands", "commands_guide"), ("دليل الترقيات | Levels", "levelup_guide"),
+    ("دليل الإدارة | Staff guide", "staff_ops_guide"), ("تحذير المصيدة | Trap", "trap_warn"),
+    ("الدول | Countries", "roles_countries"), ("الرتب | Ranks", "roles_ranks"),
+    ("التنبيهات | Alerts", "roles_alerts"),
+    ("شريط الشات | Chat bar", "sticky_chat"), ("شريط التعارف | Intro bar", "sticky_intro"),
+    ("شريط الاقتراحات | Suggestions bar", "sticky_suggestions"),
+    ("شريط الوسائط | Media bar", "sticky_media"), ("شريط الكلان | Clan bar", "sticky_clan"),
+    ("شريط الألعاب | Gaming bar", "sticky_gaming"), ("شريط البث | Streams bar", "sticky_streams"),
+)
+
+
+def _text_catalog_embed(key: str) -> discord.Embed | None:
+    """النصوص الحالية المبنية محليًا فقط؛ لا يقرأ الرسائل المنشورة أو يطابقها."""
+    factories = {key: factory for _channel, key, factory, _view, _image in _get_static_panel_specs()}
+    factories.update({key: factory for _channel, key, factory, _view in _get_guide_panel_specs()})
+    factories["trap_warn"] = C.trap_warning_embed
+    if key in factories:
+        return C.bidi_fix_embed(factories[key]())
+    role_keys = ("roles_countries", "roles_ranks", "roles_alerts")
+    if key in role_keys:
+        return C.bidi_fix_embed(roles_panel_embeds()[role_keys.index(key)])
+    if key.startswith("sticky_") and key[7:] in F._STICKY_DEFS:
+        return F._build_sticky_embed(key[7:])
+    return None
+
+
+@bot.tree.command(name="text_catalog", description="📖 عرض النصوص الحالية للّوحات والأشرطة — قراءة فقط")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(item="النص المطلوب | Text to preview")
+@app_commands.choices(item=[app_commands.Choice(name=name, value=value) for name, value in _TEXT_CATALOG_CHOICES])
+@need_level(4)
+async def text_catalog_cmd(interaction: discord.Interaction, item: str):
+    embed = _text_catalog_embed(item)
+    if embed is None:
+        return await interaction.response.send_message(
+            "❌ النص مش موجود | Text not found.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.response.send_message(
+        content="📖 معاينة النص الحالي فقط؛ لا تتضمن الأزرار أو الصور | Text preview only.",
+        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.command(name="update",
@@ -13402,18 +13394,6 @@ def _write_saved_sha(sha: str):
 
 
 _UPDATER_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-async def _notify_updater_requirements():
-    """Notify owners without automatically installing changed dependencies."""
-    text = ("⚠️ المتطلبات اتغيّرت، راجعها يدويًا | "
-            "Dependencies changed; review them manually.")
-    for owner_id in C.OWNER_IDS:
-        try:
-            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
-            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            log.warning("Could not notify an owner about dependency changes")
 
 
 async def _notify_updater_requirements():
@@ -14488,6 +14468,7 @@ class WipeConfirmView(_SafeView):
         self.requester_id = requester_id
         self.parent = None       # interaction بتاعة /wipe — بيتيح تعديل الرسالة 15 دقيقة
         self._started = False    # ضد الضغط المتكرر أثناء المسح
+        self._cancelled = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.requester_id:
@@ -14497,6 +14478,7 @@ class WipeConfirmView(_SafeView):
 
     async def on_timeout(self):
         """لو مفيش تأكيد في دقيقتين — نقفل الأزرار ونقول يكتب /wipe تاني."""
+        self._cancelled = True
         for c in self.children:
             c.disabled = True
         try:
@@ -14509,27 +14491,19 @@ class WipeConfirmView(_SafeView):
 
     @discord.ui.button(label="✅ أيوه امسح كله", style=discord.ButtonStyle.danger)
     async def yes(self, interaction: discord.Interaction, button):
-        # الضغطة المتأخرة ما نردش عليها (هتفشل 404) — الزر لسه شغال فالضغطة الجاية تمام
         if _stale_click(interaction):
             return
-        if self._started:                # ممنوع مسحين في نفس الوقت
-            try:
-                await interaction.response.send_message(
-                    "⏳ المسح شغّال بالفعل — استنى شوية.", ephemeral=True)
-            except Exception:
-                pass
-            return
-        self._started = True
-        try:
-            await interaction.response.defer(ephemeral=True)
-        except discord.NotFound:         # أمان إضافي لو التوكن انتهى في اللحظة الأخيرة
-            self._started = False
-            print("⚠️ توكن تأكيد المسح انتهى قبل الرد — اضغط الزر تاني.")
-            return
+        if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
+                or interaction.user.id != self.requester_id or staff_level(interaction.user) < 5):
+            return await interaction.response.send_message(
+                "❌ مش مصرح | Not authorized.", ephemeral=True)
+        if self._started:
+            return await interaction.response.send_message(
+                "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
+        await interaction.response.send_modal(WipeNameModal(self, interaction.guild.id))
+
+    async def _execute_wipe(self, interaction: discord.Interaction):
         guild = interaction.guild
-        if guild is None:
-            self._started = False
-            return await interaction.followup.send("❌ للسيرفرات فقط.")
         deleted, skipped = 0, 0
 
         # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
@@ -14684,6 +14658,7 @@ class WipeConfirmView(_SafeView):
 
     @discord.ui.button(label="❌ لأ استنى", style=discord.ButtonStyle.secondary)
     async def no(self, interaction: discord.Interaction, button):
+        self._cancelled = True
         if _stale_click(interaction):
             try:
                 if self.parent is not None:
@@ -14694,6 +14669,60 @@ class WipeConfirmView(_SafeView):
             return
         await interaction.response.edit_message(content="تم الإلغاء.", view=None)
         self.stop()
+
+
+class WipeNameModal(_SafeModal, title="⚠️ تأكيد المسح | Confirm wipe"):
+    server_name = discord.ui.Label(
+        text="اكتب اسم السيرفر بالضبط | Exact server name",
+        component=discord.ui.TextInput(max_length=100))
+
+    def __init__(self, view: WipeConfirmView, guild_id: int):
+        super().__init__(timeout=120)
+        self.wipe_view = view
+        self.guild_id = guild_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        view = self.wipe_view
+        if (guild is None or guild.id != self.guild_id
+                or not isinstance(interaction.user, discord.Member)
+                or interaction.user.id != view.requester_id or staff_level(interaction.user) < 5
+                or view._cancelled or view.is_finished()):
+            return await interaction.response.send_message(
+                "❌ التأكيد غير صالح | Confirmation invalid.", ephemeral=True)
+        if self.server_name.component.value != guild.name:
+            view._cancelled = True
+            view.stop()
+            return await interaction.response.send_message(
+                "❌ الاسم غلط؛ اتلغى | Name mismatch; cancelled.", ephemeral=True)
+        if view._started:
+            return await interaction.response.send_message(
+                "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
+        view._started = True
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            channel = await log_channel(guild, C.CH_SERVER_LOG)
+            if channel is None:
+                view._started = False
+                return await interaction.followup.send(
+                    "❌ سجل السيرفر مش متاح؛ اتلغى | Log unavailable; cancelled.", ephemeral=True)
+            embed = discord.Embed(
+                title="⚠️ تأكيد مسح السيرفر | Server wipe confirmed",
+                description=f"<@{interaction.user.id}>", color=0xE74C3C,
+                timestamp=discord.utils.utcnow())
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, OSError):
+            view._started = False
+            log.warning("Wipe cancelled because the confirmation log could not be sent")
+            if interaction.response.is_done():
+                return await interaction.followup.send(
+                    "❌ تعذر التسجيل؛ اتلغى | Logging failed; cancelled.", ephemeral=True)
+            raise
+        if view._cancelled or view.is_finished() or staff_level(interaction.user) < 5:
+            view._started = False
+            return await interaction.followup.send(
+                "❌ التأكيد انتهى؛ اتلغى | Confirmation expired; cancelled.", ephemeral=True)
+        await view._execute_wipe(interaction)
 
 
 # ── الإشراف ──
@@ -15012,7 +15041,7 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
         return await interaction.response.send_message(
             "❌ البوت مش قادر يضيف الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
     await interaction.response.send_message(
-        f"✅ تم منح الرتبة المحددة للعضو.",
+        "✅ تم منح الرتبة المحددة للعضو.",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )

@@ -123,6 +123,7 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(abs((until - discord.utils.utcnow()) - timedelta(minutes=10)), timedelta(seconds=5))
         find_log.assert_awaited_once_with(self.guild, bot.C.CH_SERVER_LOG)
         channel.send.assert_awaited_once()
+        self.assertIn("<@42>", channel.send.await_args.kwargs["embed"].description)
         self.assertFalse(channel.send.await_args.kwargs["allowed_mentions"].users)
         self.member.add_roles.assert_not_awaited()
 
