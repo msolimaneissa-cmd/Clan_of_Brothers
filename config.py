@@ -288,7 +288,6 @@ TIMEZONE = os.environ.get("BOT_TIMEZONE", "Africa/Cairo")
 AUTO_UPDATE_REPO = os.environ.get("AUTO_UPDATE_REPO", "msolimaneissa-cmd/Clan_of_Brothers").strip()
 AUTO_UPDATE_BRANCH = os.environ.get("AUTO_UPDATE_BRANCH", "main").strip()
 AUTO_UPDATE_TAG = os.environ.get("AUTO_UPDATE_TAG", "").strip()
-AUTO_UPDATE_TAG = os.environ.get("AUTO_UPDATE_TAG", "").strip()
 AUTO_UPDATE_TOKEN = (
     os.environ.get("AUTO_UPDATE_TOKEN")
     or os.environ.get("GH_TOKEN")

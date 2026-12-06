@@ -66,7 +66,8 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
             old_cwd = os.getcwd()
             os.chdir(base)
             try:
-                with (patch.dict(os.environ, {"CB_UPDATER_WORKER": "1", "CB_UPDATER_BOOT_ID": "boot"}),
+                with (patch.object(bot, "_AUTO_UPDATER_ENABLED", True),
+                      patch.dict(os.environ, {"CB_UPDATER_WORKER": "1", "CB_UPDATER_BOOT_ID": "boot"}),
                       patch.object(bot.C, "DB_FILE", str(base / "synthetic.db")),
                       patch.object(bot.C, "AUTO_UPDATE_TOKEN", "test-token"),
                       patch.object(bot.C, "AUTO_UPDATE_TAG", "release-test"),
@@ -85,6 +86,30 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
                 notify.assert_awaited_once()
             finally:
                 os.chdir(old_cwd)
+
+    async def test_updater_is_disabled_before_any_network_or_file_operation(self):
+        with (patch.object(bot.C, "AUTO_UPDATE_TOKEN", "synthetic-token"),
+              patch.object(bot, "_AUTO_UPDATER_ENABLED", False),
+              patch.object(bot.aiohttp, "ClientSession", side_effect=AssertionError("network")),
+              patch.object(bot.update_recovery, "prepare_update", side_effect=AssertionError("write"))):
+            updated, status = await bot._check_and_apply_github_update(force=True)
+        self.assertFalse(updated)
+        self.assertIn("disabled", status)
+
+    async def test_selfupdate_reports_disabled_without_network(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()))
+        with (patch.object(bot, "_AUTO_UPDATER_ENABLED", False),
+              patch.object(bot, "_check_and_apply_github_update", new=AsyncMock()) as update):
+            await bot.selfupdate_cmd.callback(interaction)
+        update.assert_not_awaited()
+        interaction.response.defer.assert_not_awaited()
+        self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
+
+    async def test_missing_features_fails_closed_without_download(self):
+        with (patch.object(bot.os.path, "isfile", return_value=False),
+              patch.object(bot.urllib.request, "urlopen", side_effect=AssertionError("network")),
+              self.assertRaises(FileNotFoundError)):
+            bot._bootstrap_features_module()
 
     async def test_owner_notification_has_no_mentions(self):
         owner = SimpleNamespace(send=AsyncMock())

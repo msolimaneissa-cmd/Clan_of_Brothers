@@ -435,15 +435,15 @@ def _build_sticky_embed(kind: str) -> discord.Embed:
 
 
 class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | Introduce Yourself"):
-    name_in = discord.ui.TextInput(label="اسمك أو لقبك | Name / Nickname",
-                                   placeholder="مثال: سام / Sam", max_length=50)
-    country_in = discord.ui.TextInput(label="بلدك | Country",
-                                      placeholder="مثال: مصر 🇪🇬", max_length=40)
-    games_in = discord.ui.TextInput(label="ألعابك المفضلة | Favorite Games",
-                                    placeholder="مثال: Valorant, CS2, Minecraft, FC", max_length=120)
-    bio_in = discord.ui.TextInput(label="نبذة سريعة عنك | Short Bio",
+    name_in = discord.ui.Label(text="اسمك أو لقبك | Name / Nickname", component=discord.ui.TextInput(
+                                   placeholder="مثال: سام / Sam", max_length=50))
+    country_in = discord.ui.Label(text="بلدك | Country", component=discord.ui.TextInput(
+                                      placeholder="مثال: مصر 🇪🇬", max_length=40))
+    games_in = discord.ui.Label(text="ألعابك المفضلة | Favorite Games", component=discord.ui.TextInput(
+                                    placeholder="مثال: Valorant, CS2, Minecraft, FC", max_length=120))
+    bio_in = discord.ui.Label(text="نبذة سريعة عنك | Short Bio", component=discord.ui.TextInput(
                                   style=discord.TextStyle.paragraph,
-                                  placeholder="قول كلمة حلوة للإخوة...", max_length=300)
+                                  placeholder="قول كلمة حلوة للإخوة...", max_length=300))
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -455,9 +455,9 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
         e = discord.Embed(
             description=(
                 f"# 👋 أهلاً بـ {member.mention} في **Clan of Brothers**!\n"
-                f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {self.name_in.value}', f'البلد: {self.country_in.value}'], 'green')}"
-                f"🎮 **الألعاب:** {self.games_in.value}\n"
-                f"💬 **نبذة:** {self.bio_in.value}\n"
+                f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {self.name_in.component.value}', f'البلد: {self.country_in.component.value}'], 'green')}"
+                f"🎮 **الألعاب:** {self.games_in.component.value}\n"
+                f"💬 **نبذة:** {self.bio_in.component.value}\n"
                 "-# ✦ رحّبوا بأخوكم الجديد بـ ❤️"
             ),
             color=0x1ABC9C, timestamp=discord.utils.utcnow())
@@ -490,11 +490,11 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
 
 
 class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد | New Suggestion"):
-    title_in = discord.ui.TextInput(label="عنوان الفكرة | Idea Title",
-                                    placeholder="مثال: إضافة روم للعبة جديدة", max_length=90)
-    body_in = discord.ui.TextInput(label="تفاصيل الاقتراح | Details",
+    title_in = discord.ui.Label(text="عنوان الفكرة | Idea Title", component=discord.ui.TextInput(
+                                    placeholder="مثال: إضافة روم للعبة جديدة", max_length=90))
+    body_in = discord.ui.Label(text="تفاصيل الاقتراح | Details", component=discord.ui.TextInput(
                                    style=discord.TextStyle.paragraph,
-                                   placeholder="اشرح فكرتك ببساطة...", max_length=600)
+                                   placeholder="اشرح فكرتك ببساطة...", max_length=600))
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -504,8 +504,8 @@ class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد 
         await interaction.response.defer(ephemeral=True)
         e = discord.Embed(
             description=(
-                f"## 💡 {self.title_in.value}\n"
-                f"> {self.body_in.value}\n\n"
+                f"## 💡 {self.title_in.component.value}\n"
+                f"> {self.body_in.component.value}\n\n"
                 f"👤 **مقترح من:** {interaction.user.mention}\n"
                 "-# ✦ صوّت تحت — أعلى الاقتراحات بتتنفّذ من الإدارة"
             ),
@@ -517,7 +517,7 @@ class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد 
             _db.execute(
                 "INSERT OR IGNORE INTO suggestions (guild_id, message_id, author_id, text, up, down) "
                 "VALUES (?,?,?,?,0,0)",
-                (guild.id, sent.id, interaction.user.id, f"{self.title_in.value}: {self.body_in.value}"))
+                (guild.id, sent.id, interaction.user.id, f"{self.title_in.component.value}: {self.body_in.component.value}"))
             _db.commit()
         except Exception:
             pass
@@ -527,13 +527,13 @@ class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد 
 
 
 class QuickWhenModal(discord.ui.Modal, title="🕘 اعمل ميعاد سهرة | Schedule Gaming Session"):
-    game_in = discord.ui.TextInput(label="اسم اللعبة | Game Name",
-                                   placeholder="مثال: Valorant أو PUBG أو Minecraft", max_length=50)
-    time_in = discord.ui.TextInput(label="الساعة بتوقيت مصر | Time (Cairo)",
-                                   placeholder="مثال: 10pm أو 22:30", max_length=30)
+    game_in = discord.ui.Label(text="اسم اللعبة | Game Name", component=discord.ui.TextInput(
+                                   placeholder="مثال: Valorant أو PUBG أو Minecraft", max_length=50))
+    time_in = discord.ui.Label(text="الساعة بتوقيت مصر | Time (Cairo)", component=discord.ui.TextInput(
+                                   placeholder="مثال: 10pm أو 22:30", max_length=30))
 
     async def on_submit(self, interaction: discord.Interaction):
-        await _create_scheduled_session(interaction, self.game_in.value, self.time_in.value)
+        await _create_scheduled_session(interaction, self.game_in.component.value, self.time_in.component.value)
 
 
 class StickyGuideView(discord.ui.View):
@@ -615,55 +615,73 @@ def _is_bot_sticky_msg(msg: discord.Message) -> bool:
     return False
 
 
+_STICKY_REFRESH_LOCKS: dict[int, asyncio.Lock] = {}
+
+
 async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False) -> bool:
-    """ينشر Sticky جديدة أولًا، ويحفظها، ثم ينظف نسخ البوت القديمة فقط.
-    عند فشل الإرسال تبقى النسخة السابقة، وعند عدم وجود تغيير لا يُنشر تكرار."""
-    guild = ch.guild
-    old_id = _STICKY_MSG_IDS.get(ch.id)
-    if not old_id:
-        row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=?", (ch.id,)).fetchone()
-        old_id = row[0] if row else 0
-
-    if not force_replace and old_id and ch.last_message_id == old_id:
-        try:
-            current = await ch.fetch_message(old_id)
-        except Exception:
-            current = None
-        if current is not None and _is_bot_sticky_for_kind(current, kind):
-            _STICKY_MSG_IDS[ch.id] = old_id
-            _STICKY_COUNTERS[ch.id] = 0
+    """يحافظ على الشريط المسجّل ويعدّله في مكانه دون حذف أو إعادة نشر تلقائية."""
+    lock = _STICKY_REFRESH_LOCKS.setdefault(ch.id, asyncio.Lock())
+    async with lock:
+        guild = ch.guild
+        old_id = _STICKY_MSG_IDS.get(ch.id)
+        if not old_id:
+            row = _db.execute("SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
+                              (ch.id, guild.id)).fetchone()
+            old_id = row[0] if row else 0
+        if old_id:
+            try:
+                current = await ch.fetch_message(old_id)
+            except discord.NotFound:
+                current = None
+            except Exception as ex:
+                log.warning("تعذّر جلب Sticky المسجّلة في %s؛ لم تُنشر نسخة: %s", ch.id, ex)
+                return False
+            if current is not None:
+                if not _is_bot_sticky_for_kind(current, kind):
+                    log.warning("Sticky المسجّلة في %s غير مؤكّدة؛ تُركت دون تغيير", ch.id)
+                    return False
+                _STICKY_MSG_IDS[ch.id] = old_id
+                _STICKY_COUNTERS[ch.id] = 0
+                if not force_replace:
+                    return False
+                try:
+                    await current.edit(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind),
+                                       allowed_mentions=discord.AllowedMentions.none())
+                    return True
+                except Exception as ex:
+                    log.warning("تعذّر تعديل Sticky في %s؛ بقيت القديمة: %s", ch.id, ex)
+                    return False
+        # لا ننشئ رسالة بناء على معرّف مفقود: نسخ قديمة غير مسجّلة قد تكون موجودة.
+        if old_id:
+            log.warning("Sticky المسجّلة في %s مفقودة؛ لم تُنشر نسخة تلقائيًا", ch.id)
             return False
-
-    try:
-        sent = await ch.send(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind))
-        _db.execute(
-            "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
-            "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
-            (ch.id, guild.id, kind, sent.id))
-        _db.commit()
-    except Exception as ex:
-        log.warning("تعذر نشر/حفظ Sticky جديدة في %s؛ أبقينا النسخة السابقة: %s", ch.id, ex)
-        return False
-
-    _STICKY_MSG_IDS[ch.id] = sent.id
-    _STICKY_COUNTERS[ch.id] = 0
-    if old_id and old_id != sent.id:
+        # إذا ضاعت قاعدة الحالة، لا ننشئ نسخة ثانية من شريط قديم؛ الفحص الفاشل يغلق المسار.
         try:
-            old_message = await ch.fetch_message(old_id)
-            if _is_bot_sticky_for_kind(old_message, kind):
-                await old_message.delete(reason="استبدال Sticky بعد نجاح نشر النسخة الجديدة")
-        except discord.NotFound:
-            pass
+            async for candidate in ch.history(limit=None):
+                if _is_bot_sticky_for_kind(candidate, kind):
+                    log.warning("وُجد شريط غير مسجّل في %s؛ يحتاج مراجعة دون نشر أو حذف", ch.id)
+                    return False
         except Exception as ex:
-            log.warning("تعذر حذف Sticky القديمة %s في %s بعد نشر البديل: %s", old_id, ch.id, ex)
-
-    # لا تُنظّف إلا نسخ Sticky التابعة للبوت والمطابقة لهذا النوع، مع إبقاء الرسالة الجديدة.
-    await _purge_duplicate_stickies(ch, kind, sent.id, limit=100)
-    return True
+            log.warning("تعذّر فحص سجل Sticky في %s؛ لم تُنشر نسخة: %s", ch.id, ex)
+            return False
+        try:
+            sent = await ch.send(embed=_build_sticky_embed(kind), view=_build_sticky_view(kind),
+                                 allowed_mentions=discord.AllowedMentions.none())
+            _db.execute(
+                "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
+                "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
+                (ch.id, guild.id, kind, sent.id))
+            _db.commit()
+        except Exception as ex:
+            log.warning("تعذر نشر/حفظ Sticky في %s: %s", ch.id, ex)
+            return False
+        _STICKY_MSG_IDS[ch.id] = sent.id
+        _STICKY_COUNTERS[ch.id] = 0
+        return True
 
 
 def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
-    """Debounce ذكي: يجدّد الـ Sticky تحت آخر رسالة بدون أي سبام أو Rate Limit."""
+    """جدولة فحص الشريط دون إعادة نشره أو حذف النسخ تلقائيًا."""
     kind = _sticky_kind_for_channel(ch)
     if kind is None:
         return
@@ -728,26 +746,9 @@ async def deploy_all_sticky_guides(guild: discord.Guild, force_replace: bool = F
         if _is_creator_stream_channel(ch):
             continue
         kind = _sticky_kind_for_channel(ch)
-        if kind:
-            if await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
-                done += 1
-                await asyncio.sleep(0.35)
-        elif (ch.name in C.STREAM_PLATFORM_CHANNELS
-              or ch.name in C.LEGACY_STREAM_PLATFORM_CHANNELS
-              or ch.name in C.LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES.values()
-              or ch.name in C.LEGACY_CHANNEL_RENAMES):
-            # قنوات متقاعدة يجري حذفها؛ نظّف فقط حالة Sticky التابعة للبوت إن تعذّر حذف القناة.
-            try:
-                async for m in ch.history(limit=25):
-                    if _is_bot_sticky_msg(m):
-                        try:
-                            await m.delete()
-                        except Exception:
-                            pass
-                _db.execute("DELETE FROM sticky_state WHERE channel_id=?", (ch.id,))
-                _db.commit()
-            except Exception:
-                pass
+        if kind and await _post_or_refresh_sticky(ch, kind, force_replace=force_replace):
+            done += 1
+            await asyncio.sleep(0.35)
     return done
 
 
@@ -807,10 +808,15 @@ def _is_bot_sticky_for_kind(message: discord.Message, kind: str) -> bool:
     return _is_bot_sticky_msg(message)
 
 
+_LEGACY_STICKY_CLEANUP_ENABLED = False
+
+
 async def _purge_duplicate_stickies(
     channel: discord.TextChannel, kind: str, keep_id: int, *, limit: int = 100
 ) -> int:
     """يحذف أشرطة Sticky المكررة من البوت فقط، ويبقي الرسالة المعتمدة كما هي."""
+    if not _LEGACY_STICKY_CLEANUP_ENABLED:
+        return 0
     removed = 0
     inspected_ids: set[int] = set()
 
@@ -874,7 +880,7 @@ async def _find_existing_sticky(channel: discord.TextChannel, kind: str, *, limi
 
 
 async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, list[str]]:
-    """يستبدل Sticky المتغيّرة بعد حفظ البديل، ويتبنّى النسخ التابعة للبوت وينظّف التكرار فقط."""
+    """يعدّل أشرطة البوت المسجّلة في مكانها، دون حذف النسخ الملتبسة."""
     changed = 0
     unchanged = 0
     errors: list[str] = []
@@ -887,81 +893,54 @@ async def refresh_sticky_guides_diff(guild: discord.Guild) -> tuple[int, int, li
         kind = _sticky_kind_for_channel(channel)
         if kind is None:
             continue
-        row = _db.execute(
-            "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
-            (channel.id, guild.id),
-        ).fetchone()
-        message_id = int(row[0]) if row and row[0] else _STICKY_MSG_IDS.get(channel.id, 0)
-        message = None
-        if message_id:
-            try:
-                message = await channel.fetch_message(message_id)
-            except discord.NotFound:
-                message = None
-            except Exception as ex:
-                errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
-                continue
-
-        bad_saved_message = message is not None and not _is_bot_sticky_for_kind(message, kind)
-        if bad_saved_message:
-            log.warning("sticky_state for %s points to a non-sticky/non-bot message; leaving it untouched", channel.id)
+        lock = _STICKY_REFRESH_LOCKS.setdefault(channel.id, asyncio.Lock())
+        async with lock:
+            row = _db.execute(
+                "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
+                (channel.id, guild.id),
+            ).fetchone()
+            message_id = int(row[0]) if row and row[0] else _STICKY_MSG_IDS.get(channel.id, 0)
             message = None
-
-        if message is None:
-            # لا ننشئ رسالة من ترحيل نصوص؛ نعتمد فقط نسخة Sticky موجودة ومملوكة للبوت.
-            message = await _find_existing_sticky(channel, kind)
-            if message is None:
-                if bad_saved_message:
-                    errors.append(f"{channel.name}: المعرّف المحفوظ ليس رسالة Sticky للبوت؛ تُركت الرسالة كما هي")
-                continue
-            _db.execute(
-                "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
-                "ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id, "
-                "kind=excluded.kind, message_id=excluded.message_id",
-                (channel.id, guild.id, kind, message.id),
-            )
-            _db.commit()
-
-        try:
-            desired = _build_sticky_embed(kind)
-            current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
-            desired_payload = desired.to_dict()
-            for payload in (current_payload, desired_payload):
-                payload.pop("type", None)
-                payload.pop("flags", None)
-            if current_payload == desired_payload and _sticky_view_matches(message, kind):
-                unchanged += 1
-                _STICKY_MSG_IDS[channel.id] = message.id
-            else:
-                old_message = message
-                replacement = await channel.send(
-                    embed=desired,
-                    view=_build_sticky_view(kind),
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-                _db.execute(
-                    "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?) "
-                    "ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id, "
-                    "kind=excluded.kind, message_id=excluded.message_id",
-                    (channel.id, guild.id, kind, replacement.id),
-                )
-                _db.commit()
-                message = replacement
-                _STICKY_MSG_IDS[channel.id] = replacement.id
-                changed += 1
+            if message_id:
                 try:
-                    await old_message.delete(reason="استبدال Sticky بعد نشر النسخة المحدّثة")
+                    message = await channel.fetch_message(message_id)
                 except discord.NotFound:
-                    pass
+                    message = None
                 except Exception as ex:
-                    errors.append(f"{channel.name}: نُشرت Sticky الجديدة لكن تعذّر حذف القديمة: {ex}")
-                await asyncio.sleep(0.25)
-        except Exception as ex:
-            errors.append(f"{channel.name}: {ex}")
-            continue
+                    errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
+                    continue
 
-        # التنظيف يستهدف نسخ Sticky التابعة للبوت فقط، ويُبقي المعرّف الجديد.
-        await _purge_duplicate_stickies(channel, kind, message.id)
+            bad_saved_message = message is not None and not _is_bot_sticky_for_kind(message, kind)
+            if bad_saved_message:
+                log.warning("sticky_state for %s points to a non-sticky/non-bot message; leaving it untouched", channel.id)
+                message = None
+
+            if message is None:
+                # المعرف المفقود أو الملتبس يحتاج مراجعة؛ المطابقة بالنص/الأزرار وحدها غير كافية.
+                if message_id or bad_saved_message:
+                    errors.append(f"{channel.name}: الشريط المسجّل غير متاح أو لا يطابق البوت؛ لم نغيّره")
+                continue
+
+            try:
+                desired = _build_sticky_embed(kind)
+                current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
+                desired_payload = desired.to_dict()
+                for payload in (current_payload, desired_payload):
+                    payload.pop("type", None)
+                    payload.pop("flags", None)
+                if current_payload == desired_payload and _sticky_view_matches(message, kind):
+                    unchanged += 1
+                    _STICKY_MSG_IDS[channel.id] = message.id
+                else:
+                    await message.edit(embed=desired, view=_build_sticky_view(kind),
+                                       allowed_mentions=discord.AllowedMentions.none())
+                    _STICKY_MSG_IDS[channel.id] = message.id
+                    changed += 1
+            except Exception as ex:
+                errors.append(f"{channel.name}: {ex}")
+                continue
+
+            # لا نفعّل تنظيف النسخ المكتشفة قبل اختبار وموافقة صريحة.
     return changed, unchanged, errors
 
 
@@ -972,10 +951,9 @@ async def send_quests_ephemeral(interaction: discord.Interaction):
 
 # ══════════════════════ 2) التزكية الموثّقة (/salute) + دفتر الدوو (/squad) ══════════════════════
 class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّقة | Verified Salute"):
-    reason_in = discord.ui.TextInput(
-        label="السبب — سينشر مع اسمي واسم المستلم علنًا",
+    reason_in = discord.ui.Label(text="السبب — سينشر مع اسمي واسم المستلم علنًا", component=discord.ui.TextInput(
         placeholder="مثال: أحلى قائد سكواد ومش بيسيب صحابه!",
-        max_length=160)
+        max_length=160))
 
     def __init__(self, target: discord.Member):
         super().__init__()
@@ -988,7 +966,7 @@ class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّ
         now = time.time()
         _db.execute(
             "INSERT INTO salutes (guild_id, from_id, to_id, reason, created_at) VALUES (?,?,?,?,?)",
-            (guild.id, interaction.user.id, self.target.id, self.reason_in.value.strip(), now))
+            (guild.id, interaction.user.id, self.target.id, self.reason_in.component.value.strip(), now))
         _db.commit()
         mark_quest_done(guild.id, interaction.user.id, 3)
         total = _db.execute(
@@ -999,7 +977,7 @@ class SaluteReasonModal(discord.ui.Modal, title="🫡 تزكية شرف موثّ
         e = discord.Embed(
             description=(
                 f"## 🫡 تزكية شرف موثّقة!\n"
-                f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {self.reason_in.value.strip()}'], 'gold')}"
+                f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {self.reason_in.component.value.strip()}'], 'gold')}"
                 f"🎖️ إجمالي شرف **{self.target.display_name}**: **`{total}`**{unlock_txt}"
             ),
             color=0xF1C40F, timestamp=discord.utils.utcnow())
@@ -1569,9 +1547,8 @@ async def _send_quests_response(interaction: discord.Interaction):
 
 
 class CustomTitleModal(discord.ui.Modal, title="🏷️ لقبك الخاص على البروفايل"):
-    title_in = discord.ui.TextInput(
-        label="اكتب لقبك الجديد (حد 22 حرف)",
-        placeholder="مثال: أسطورة السكواد 🔥", max_length=22)
+    title_in = discord.ui.Label(text="اكتب لقبك الجديد (حد 22 حرف)", component=discord.ui.TextInput(
+        placeholder="مثال: أسطورة السكواد 🔥", max_length=22))
 
     async def on_submit(self, interaction: discord.Interaction):
         gid, uid = interaction.guild_id, interaction.user.id
@@ -1582,10 +1559,10 @@ class CustomTitleModal(discord.ui.Modal, title="🏷️ لقبك الخاص عل
         _hooks["db_add_xp"](gid, uid, -C.CUSTOM_TITLE_PRICE)
         _ensure_cosmetics_row(gid, uid)
         _db.execute("UPDATE user_cosmetics SET custom_title=? WHERE guild_id=? AND user_id=?",
-                    (self.title_in.value.strip(), gid, uid))
+                    (self.title_in.component.value.strip(), gid, uid))
         _db.commit()
         await interaction.response.send_message(
-            f"✅ تم شراء وتفعيل لقبك الخاص: **`{self.title_in.value.strip()}`**! شوفه الآن بـ `/profile`.",
+            f"✅ تم شراء وتفعيل لقبك الخاص: **`{self.title_in.component.value.strip()}`**! شوفه الآن بـ `/profile`.",
             ephemeral=True)
 
 
