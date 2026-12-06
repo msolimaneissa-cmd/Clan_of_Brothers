@@ -52,11 +52,10 @@ def _as_message_component(component):
 
 
 class _SampleModal(discord.ui.Modal, title="النموذج | Example Form"):
-    name = discord.ui.TextInput(
-        label="اكتب اسمك | Enter your name",
+    name = discord.ui.Label(text="اكتب اسمك | Enter your name", component=discord.ui.TextInput(
         placeholder="اسمك أو لقبك | Name or nickname",
         max_length=50,
-    )
+    ))
 
 
 class BidiFormattingTests(unittest.TestCase):
@@ -129,10 +128,10 @@ class BidiFormattingTests(unittest.TestCase):
             warnings.simplefilter("ignore", DeprecationWarning)
             bot._format_outgoing_modal(modal)
             self.assertLessEqual(len(modal.title), 45)
-            self.assertLessEqual(len(modal.name.label), 45)
-            self.assertLessEqual(len(modal.name.placeholder), 100)
+            self.assertLessEqual(len(modal.name.text), 45)
+            self.assertLessEqual(len(modal.name.component.placeholder), 100)
             self.assertEqual(C.bidi_fix(modal.title), modal.title)
-            self.assertEqual(C.bidi_fix(modal.name.label), modal.name.label)
+            self.assertEqual(C.bidi_fix(modal.name.text), modal.name.text)
         self.assertTrue(getattr(discord.InteractionResponse.send_modal, "_cb_bidi_wrapped", False))
 
 
@@ -2464,7 +2463,7 @@ class PrivacyBoundaryTests(unittest.TestCase):
         self.assertIn("creators", command_names)
         salute = bot.bot.tree.get_command("salute")
         self.assertIn("عامة", salute.description)
-        self.assertIn("سينشر", F.SaluteReasonModal.reason_in.label)
+        self.assertIn("سينشر", F.SaluteReasonModal.reason_in.text)
 
 
 if __name__ == "__main__":

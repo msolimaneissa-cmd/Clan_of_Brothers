@@ -128,7 +128,12 @@ def _format_outgoing_modal(modal) -> None:
     except Exception:
         return
     for item in children:
-        for attr, limit in (("label", 45), ("placeholder", 100)):
+        if isinstance(item, discord.ui.Label):
+            fixed_text = C.bidi_fix(item.text)
+            if len(fixed_text) <= 45:
+                item.text = fixed_text
+            item = item.component
+        for attr, limit in (("placeholder", 100),):
             try:
                 value = getattr(item, attr, None)
             except Exception:
@@ -1083,9 +1088,8 @@ class CaptchaModal(_SafeModal):
         super().__init__(title="🔒 التحقق ضد البوتات | Captcha")
         self.user_id = user_id
         self.challenge_id = challenge_id
-        self.code_input = discord.ui.TextInput(
-            label="اكتب الكود اللي في الصورة | Enter the code",
-            placeholder="ABCDE", min_length=5, max_length=5)
+        self.code_input = discord.ui.Label(text="اكتب الكود اللي في الصورة | Enter the code", component=discord.ui.TextInput(
+            placeholder="ABCDE", min_length=5, max_length=5))
         self.add_item(self.code_input)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -1094,7 +1098,7 @@ class CaptchaModal(_SafeModal):
             return await interaction.response.send_message(
                 "⚠️ الكود مش ليك | This code isn't yours.", ephemeral=True)
         result = _captcha_check(self.user_id, interaction.guild.id, self.challenge_id,
-                                str(self.code_input.value).strip(), time.monotonic())
+                                str(self.code_input.component.value).strip(), time.monotonic())
         if result == "timeout":
             await interaction.response.defer(ephemeral=True, thinking=True)
             return await _captcha_timeout(interaction)
@@ -1603,29 +1607,28 @@ class StreamerPanelView(_SafeView):
 
 # ── التذاكر ──
 class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات | Girls App"):
-    about = discord.ui.TextInput(label="عرّفي بنفسك | About you",
+    about = discord.ui.Label(text="عرّفي بنفسك | About you", component=discord.ui.TextInput(
                                  style=discord.TextStyle.paragraph,
-                                 max_length=500)
+                                 max_length=500))
 
     async def on_submit(self, interaction: discord.Interaction):
         await _create_ticket(interaction, "princess", "🌸 تقديم رتبة بنات (Girls)",
-                             intro=str(self.about.value))
+                             intro=str(self.about.component.value))
 
 
 class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Streamer App"):
-    channel_url = discord.ui.TextInput(label="رابط قناتك | Channel URL",
-                                       placeholder="https://youtube.com/@...")
-    followers = discord.ui.TextInput(label="عدد المتابعين | Followers",
-                                     placeholder="1000")
-    platforms_url = discord.ui.TextInput(
-        label="روابط منصاتك (سطر لكل منصة)",
+    channel_url = discord.ui.Label(text="رابط قناتك | Channel URL", component=discord.ui.TextInput(
+                                       placeholder="https://youtube.com/@..."))
+    followers = discord.ui.Label(text="عدد المتابعين | Followers", component=discord.ui.TextInput(
+                                     placeholder="1000"))
+    platforms_url = discord.ui.Label(text="روابط منصاتك (سطر لكل منصة)", component=discord.ui.TextInput(
         placeholder="twitch.tv/اسمك  •  kick.com/اسمك  •  tiktok.com/@اسمك",
-        required=False, style=discord.TextStyle.paragraph, max_length=500)
+        required=False, style=discord.TextStyle.paragraph, max_length=500))
 
     async def on_submit(self, interaction: discord.Interaction):
         # حفظ المنصات فورًا (الكشف التلقائي يبدأ أول ما الإدارة تقبل)
         try:
-            text = f"{self.channel_url.value}\n{self.platforms_url.value or ''}"
+            text = f"{self.channel_url.component.value}\n{self.platforms_url.component.value or ''}"
             found = parse_platforms(text)
             if found:
                 row = _db.execute(
@@ -1642,43 +1645,39 @@ class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Stre
                 _db.commit()
         except Exception:
             pass
-        intro = f"🔗 {self.channel_url.value}\n👥 Followers: {self.followers.value}"
-        if self.platforms_url.value:
-            intro += f"\n📡 منصات: {self.platforms_url.value}"
+        intro = f"🔗 {self.channel_url.component.value}\n👥 Followers: {self.followers.component.value}"
+        if self.platforms_url.component.value:
+            intro += f"\n📡 منصات: {self.platforms_url.component.value}"
         await _create_ticket(interaction, "streamer", "📺 تقديم ستريمر", intro=intro)
 
 
 class TicketAppealModal(_SafeModal, title="⚖️ استئناف عقوبة | Appeal"):
-    punishment = discord.ui.TextInput(
-        label="عقوبتك الحالية (كتم/طرد/حظر؟)", max_length=200)
-    story = discord.ui.TextInput(
-        label="ليه تستاهل تفك العقوبة؟ احكِ حالك بصدق",
-        style=discord.TextStyle.paragraph, max_length=800)
+    punishment = discord.ui.Label(text="عقوبتك الحالية (كتم/طرد/حظر؟)", component=discord.ui.TextInput(
+         max_length=200))
+    story = discord.ui.Label(text="ليه تستاهل تفك العقوبة؟ احكِ حالك بصدق", component=discord.ui.TextInput(
+        style=discord.TextStyle.paragraph, max_length=800))
 
     async def on_submit(self, interaction: discord.Interaction):
         await _create_ticket(
             interaction, "appeal", "⚖️ استئناف عقوبة",
-            intro=(f"**العقوبة الحالية:** {self.punishment.value}\n"
-                   f"**كلمة صاحب الحالة:**\n{self.story.value}"))
+            intro=(f"**العقوبة الحالية:** {self.punishment.component.value}\n"
+                   f"**كلمة صاحب الحالة:**\n{self.story.component.value}"))
 
 
 class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر | Deal Ticket"):
-    seller_ref = discord.ui.TextInput(
-        label="اسم أو ID البائع | Seller username / ID",
-        placeholder="مثال: username أو 123456789", max_length=80)
-    details = discord.ui.TextInput(
-        label="تفاصيل الخدمة والاتفاق | Deal details",
-        style=discord.TextStyle.paragraph, max_length=500)
-    price_pay = discord.ui.TextInput(
-        label="السعر وطريقة الدفع | Price & payment method",
-        placeholder="مثال: 200 جنيه — فودافون كاش / انستاباي", max_length=120)
+    seller_ref = discord.ui.Label(text="اسم أو ID البائع | Seller username / ID", component=discord.ui.TextInput(
+        placeholder="مثال: username أو 123456789", max_length=80))
+    details = discord.ui.Label(text="تفاصيل الخدمة والاتفاق | Deal details", component=discord.ui.TextInput(
+        style=discord.TextStyle.paragraph, max_length=500))
+    price_pay = discord.ui.Label(text="السعر وطريقة الدفع | Price & payment method", component=discord.ui.TextInput(
+        placeholder="مثال: 200 جنيه — فودافون كاش / انستاباي", max_length=120))
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         # محاولة العثور على البائع بالـ ID أو الاسم
-        ref = str(self.seller_ref.value).strip()
+        ref = str(self.seller_ref.component.value).strip()
         seller = None
         m_id = re.search(r"(\d{15,22})", ref)
         if m_id:
@@ -1697,8 +1696,8 @@ class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر | Dea
             seller_label=seller.mention if seller else f"`{ref}` (غير محدد بالـ ID)",
             service_id=0,
             service_title="صفقة مخصصة | Custom Deal",
-            details=str(self.details.value),
-            price=str(self.price_pay.value),
+            details=str(self.details.component.value),
+            price=str(self.price_pay.component.value),
         )
 
 
@@ -2051,12 +2050,11 @@ class StreamerLiveModal(_SafeModal):
         super().__init__(title="🔴 إعلان بث مباشر")
         self.target_uid = target_uid
         self.platform_key = platform_key
-        self.stream_url = discord.ui.TextInput(
-            label="رابط البث المباشر (اختياري)",
+        self.stream_url = discord.ui.Label(text="رابط البث المباشر (اختياري)", component=discord.ui.TextInput(
             placeholder="https://…",
             required=False,
             max_length=300,
-        )
+        ))
         self.add_item(self.stream_url)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -2095,7 +2093,7 @@ class StreamerLiveModal(_SafeModal):
                 "❌ قناة المنصة غير موجودة؛ أعد مزامنتها باستخدام `/update` أو أبلغ الإدارة.",
                 ephemeral=True,
             )
-        raw_url = (self.stream_url.value or "").strip()
+        raw_url = (self.stream_url.component.value or "").strip()
         safe_url = _safe_live_url(self.platform_key, raw_url) if raw_url else None
         if raw_url and safe_url is None:
             return await interaction.response.send_message(
@@ -2328,26 +2326,21 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
         super().__init__()
         self.target_uid = target_uid
         ex = existing or {}
-        self.yt_in = discord.ui.TextInput(
-            label="🔴 يوتيوب (رابط أو @handle)",
+        self.yt_in = discord.ui.Label(text="🔴 يوتيوب (رابط أو @handle)", component=discord.ui.TextInput(
             placeholder="https://youtube.com/@handle",
-            default=ex.get("youtube", ""), required=False, max_length=120)
-        self.tw_in = discord.ui.TextInput(
-            label="🟣 تويتش (رابط أو اسم القناة)",
+            default=ex.get("youtube", ""), required=False, max_length=120))
+        self.tw_in = discord.ui.Label(text="🟣 تويتش (رابط أو اسم القناة)", component=discord.ui.TextInput(
             placeholder="twitch.tv/username",
-            default=ex.get("twitch", ""), required=False, max_length=120)
-        self.kk_in = discord.ui.TextInput(
-            label="🟢 كيك Kick (رابط أو اسم القناة)",
+            default=ex.get("twitch", ""), required=False, max_length=120))
+        self.kk_in = discord.ui.Label(text="🟢 كيك Kick (رابط أو اسم القناة)", component=discord.ui.TextInput(
             placeholder="kick.com/username",
-            default=ex.get("kick", ""), required=False, max_length=120)
-        self.tt_in = discord.ui.TextInput(
-            label="⚫ تيك توك (رابط أو @handle)",
+            default=ex.get("kick", ""), required=False, max_length=120))
+        self.tt_in = discord.ui.Label(text="⚫ تيك توك (رابط أو @handle)", component=discord.ui.TextInput(
             placeholder="tiktok.com/@username",
-            default=ex.get("tiktok", ""), required=False, max_length=120)
-        self.fb_in = discord.ui.TextInput(
-            label="🔵 فيسبوك (رابط أو اسم الصفحة)",
+            default=ex.get("tiktok", ""), required=False, max_length=120))
+        self.fb_in = discord.ui.Label(text="🔵 فيسبوك (رابط أو اسم الصفحة)", component=discord.ui.TextInput(
             placeholder="facebook.com/pagename",
-            default=ex.get("facebook", ""), required=False, max_length=120)
+            default=ex.get("facebook", ""), required=False, max_length=120))
         for item in (self.yt_in, self.tw_in, self.kk_in, self.tt_in, self.fb_in):
             self.add_item(item)
 
@@ -2357,11 +2350,11 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
                 "🔒 هذا النموذج خاص بصاحب حساب صانع المحتوى.", ephemeral=True
             )
         raw = {
-            "youtube": self.yt_in.value,
-            "twitch": self.tw_in.value,
-            "kick": self.kk_in.value,
-            "tiktok": self.tt_in.value,
-            "facebook": self.fb_in.value,
+            "youtube": self.yt_in.component.value,
+            "twitch": self.tw_in.component.value,
+            "kick": self.kk_in.component.value,
+            "tiktok": self.tt_in.component.value,
+            "facebook": self.fb_in.component.value,
         }
         await _save_streamer_platforms(interaction, self.target_uid, raw)
 
@@ -2867,12 +2860,10 @@ async def _create_deal_ticket(interaction: discord.Interaction, *,
 
 
 class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة | Open Deal Ticket"):
-    details_f = discord.ui.TextInput(
-        label="تفاصيل طلبك للخدمة | Order details",
-        style=discord.TextStyle.paragraph, max_length=400)
-    pay_f = discord.ui.TextInput(
-        label="طريقة الدفع المفضلة | Payment method",
-        placeholder="مثال: فودافون كاش / انستاباي / PayPal", max_length=100)
+    details_f = discord.ui.Label(text="تفاصيل طلبك للخدمة | Order details", component=discord.ui.TextInput(
+        style=discord.TextStyle.paragraph, max_length=400))
+    pay_f = discord.ui.Label(text="طريقة الدفع المفضلة | Payment method", component=discord.ui.TextInput(
+        placeholder="مثال: فودافون كاش / انستاباي / PayPal", max_length=100))
 
     def __init__(self, service_id: int, seller_id: int, title: str, price: str):
         super().__init__()
@@ -2890,8 +2881,8 @@ class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة | Open
             seller_label=seller.mention if seller else f"<@{self.seller_id}>",
             service_id=self.service_id,
             service_title=self.service_title,
-            details=str(self.details_f.value),
-            price=f"{self.service_price} — {self.pay_f.value}",
+            details=str(self.details_f.component.value),
+            price=f"{self.service_price} — {self.pay_f.component.value}",
         )
 
 
@@ -3032,11 +3023,11 @@ class DealTicketView(_SafeView):
 
 
 class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service"):
-    title_f = discord.ui.TextInput(label="اسم الخدمة | Title", max_length=80)
-    desc_f = discord.ui.TextInput(label="الوصف | Description",
-                                  style=discord.TextStyle.paragraph, max_length=500)
-    price_f = discord.ui.TextInput(label="السعر | Price", max_length=40)
-    contact_f = discord.ui.TextInput(label="طريقة التواصل | Contact", max_length=80)
+    title_f = discord.ui.Label(text="اسم الخدمة | Title", component=discord.ui.TextInput(max_length=80))
+    desc_f = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
+                                  style=discord.TextStyle.paragraph, max_length=500))
+    price_f = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(max_length=40))
+    contact_f = discord.ui.Label(text="طريقة التواصل | Contact", component=discord.ui.TextInput(max_length=80))
 
     async def on_submit(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -3047,7 +3038,7 @@ class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service")
         if not ok:
             return await interaction.response.send_message(
                 embed=_shop_level_denied_embed(lvl, xp), ephemeral=True)
-        combined = f"{self.title_f.value} {self.desc_f.value} {self.price_f.value} {self.contact_f.value}"
+        combined = f"{self.title_f.component.value} {self.desc_f.component.value} {self.price_f.component.value} {self.contact_f.component.value}"
         if staff_level(member) < 3:
             if profanity_hit(combined) is not None:
                 return await interaction.response.send_message(
@@ -3064,11 +3055,11 @@ class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service")
         await interaction.response.defer(ephemeral=True)
         ch = discord.utils.get(guild.text_channels, name=C.CH_SHOP) or interaction.channel
         now = time.time()
-        e = discord.Embed(title=f"🛒 {self.title_f.value}",
-                          description=str(self.desc_f.value), color=0x2ECC71,
+        e = discord.Embed(title=f"🛒 {self.title_f.component.value}",
+                          description=str(self.desc_f.component.value), color=0x2ECC71,
                           timestamp=discord.utils.utcnow())
-        e.add_field(name="💰 السعر", value=str(self.price_f.value), inline=True)
-        e.add_field(name="📞 التواصل", value=str(self.contact_f.value), inline=True)
+        e.add_field(name="💰 السعر", value=str(self.price_f.component.value), inline=True)
+        e.add_field(name="📞 التواصل", value=str(self.contact_f.component.value), inline=True)
         e.add_field(name="👤 البائع", value=f"{member.mention} (⭐ لفل {lvl})", inline=True)
         e.add_field(name="🛡️ أمان الصفقة",
                     value="اضغط **🤝 تذكرة صفقة** لفتح روم محمية بإشراف الإدارة", inline=False)
@@ -3080,13 +3071,13 @@ class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service")
                 f"❌ مقدرتش أنشر: {err}", ephemeral=True)
         _db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
                     "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (guild.id, member.id, str(self.title_f.value),
-                     str(self.desc_f.value), str(self.price_f.value),
-                     str(self.contact_f.value), m.id, ch.id, now))
+                    (guild.id, member.id, str(self.title_f.component.value),
+                     str(self.desc_f.component.value), str(self.price_f.component.value),
+                     str(self.contact_f.component.value), m.id, ch.id, now))
         _db.commit()
         push_presence_alert(
             "shop",
-            f"🛒 عرض جديد في المتجر: {str(self.title_f.value)[:40]}",
+            f"🛒 عرض جديد في المتجر: {str(self.title_f.component.value)[:40]}",
             ttl_seconds=2 * 3600,
         )
         await interaction.followup.send(
@@ -7051,7 +7042,7 @@ async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceC
 
 
 class TempVoiceNameModal(_SafeModal, title="✏️ تغيير اسم الروم"):
-    new_name = discord.ui.TextInput(label="الاسم الجديد", max_length=32)
+    new_name = discord.ui.Label(text="الاسم الجديد", component=discord.ui.TextInput(max_length=32))
 
     def __init__(self, channel_id: int):
         super().__init__()
@@ -7062,7 +7053,7 @@ class TempVoiceNameModal(_SafeModal, title="✏️ تغيير اسم الروم"
         if ch is None:
             return await interaction.response.send_message("❌ الروم مش موجود.",
                                                            ephemeral=True)
-        val = str(self.new_name.value).strip()
+        val = str(self.new_name.component.value).strip()
         if not val:
             return await interaction.response.send_message("❌ الاسم فاضي.", ephemeral=True)
         if staff_level(interaction.user) < 3 and (
@@ -8254,8 +8245,8 @@ class SmartTransferSelectView(_SafeView):
 
 
 class SmartRenameModal(_SafeModal, title="✏️ اسم الروم الجديد"):
-    new_name = discord.ui.TextInput(label="الاسم (للتصنيف والفويسين)",
-                                    max_length=30)
+    new_name = discord.ui.Label(text="الاسم (للتصنيف والفويسين)", component=discord.ui.TextInput(
+                                    max_length=30))
 
     def __init__(self, cat_id: int):
         super().__init__()
@@ -8270,7 +8261,7 @@ class SmartRenameModal(_SafeModal, title="✏️ اسم الروم الجديد"
                 staff_level(interaction.user) < 3:
             return await interaction.response.send_message(
                 "❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
-        value = str(self.new_name.value).strip()
+        value = str(self.new_name.component.value).strip()
         if not value:
             return await interaction.response.send_message(
                 "❌ الاسم فاضي.", ephemeral=True)
@@ -9884,7 +9875,7 @@ class GameModeSwitchView(_SafeView):
 
 
 class GameRenameModal(_SafeModal, title="✏️ تغيير اسم الروم | Rename Room"):
-    new_name = discord.ui.TextInput(label="الاسم الجديد | New name", max_length=40)
+    new_name = discord.ui.Label(text="الاسم الجديد | New name", component=discord.ui.TextInput(max_length=40))
 
     def __init__(self, channel_id: int):
         super().__init__()
@@ -9896,7 +9887,7 @@ class GameRenameModal(_SafeModal, title="✏️ تغيير اسم الروم | R
             return await interaction.response.send_message("❌ الروم اتقفلت.", ephemeral=True)
         if interaction.user.id != room["owner_id"] and staff_level(interaction.user) < 3:
             return await interaction.response.send_message("❌ لصاحب الروم فقط.", ephemeral=True)
-        val = str(self.new_name.value).strip()
+        val = str(self.new_name.component.value).strip()
         if not val:
             return await interaction.response.send_message("❌ الاسم فاضي.", ephemeral=True)
         if staff_level(interaction.user) < 3 and (
@@ -9924,9 +9915,9 @@ class GameRenameModal(_SafeModal, title="✏️ تغيير اسم الروم | R
 
 
 class GameStatusModal(_SafeModal, title="💬 حالة الفويس الحيّة | Voice Status"):
-    status_f = discord.ui.TextInput(
-        label="الحالة (تظهر تحت اسم الروم)", max_length=80,
-        placeholder="مثال: 🎯 Ranked • محتاجين +2 مايك")
+    status_f = discord.ui.Label(text="الحالة (تظهر تحت اسم الروم)", component=discord.ui.TextInput(
+         max_length=80,
+        placeholder="مثال: 🎯 Ranked • محتاجين +2 مايك"))
 
     def __init__(self, channel_id: int):
         super().__init__()
@@ -9938,7 +9929,7 @@ class GameStatusModal(_SafeModal, title="💬 حالة الفويس الحيّة
             return await interaction.response.send_message("❌ الروم اتقفلت.", ephemeral=True)
         if interaction.user.id != room["owner_id"] and staff_level(interaction.user) < 3:
             return await interaction.response.send_message("❌ لصاحب الروم فقط.", ephemeral=True)
-        val = str(self.status_f.value).strip()
+        val = str(self.status_f.component.value).strip()
         if staff_level(interaction.user) < 3 and (
                 profanity_hit(val) is not None or _has_blocked_link(val)):
             return await interaction.response.send_message("❌ النص ده غير مسموح به.", ephemeral=True)
@@ -10609,22 +10600,18 @@ def _parse_color_input(raw: str, default: int = 0x5865F2) -> int:
 
 
 class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة وتنسيق محتواها"):
-    room_name = discord.ui.TextInput(
-        label="اسم الروم | Room Name",
+    room_name = discord.ui.Label(text="اسم الروم | Room Name", component=discord.ui.TextInput(
         placeholder="مثال: 🎮・valorant-فالورانت أو 📰・عروض-الألعاب",
-        max_length=90)
-    room_topic = discord.ui.TextInput(
-        label="وصف الروم (Topic) — يظهر أعلى القناة",
+        max_length=90))
+    room_topic = discord.ui.Label(text="وصف الروم (Topic) — يظهر أعلى القناة", component=discord.ui.TextInput(
         placeholder="مثال: كل أخبار وتحديثات لعبة فالورانت",
-        required=False, max_length=250)
-    content_title = discord.ui.TextInput(
-        label="عنوان اللوحة المثبتة جوه الروم (اختياري)",
+        required=False, max_length=250))
+    content_title = discord.ui.Label(text="عنوان اللوحة المثبتة جوه الروم (اختياري)", component=discord.ui.TextInput(
         placeholder="مثال: مرحبًا بك في ساحة فالورانت",
-        required=False, max_length=120)
-    content_body = discord.ui.TextInput(
-        label="محتوى وتفاصيل الروم (يُنسّق ويُثبّت تلقائيًا)",
+        required=False, max_length=120))
+    content_body = discord.ui.Label(text="محتوى وتفاصيل الروم (يُنسّق ويُثبّت تلقائيًا)", component=discord.ui.TextInput(
         placeholder="اكتب كل التفاصيل أو القواعد أو المعلومات — سطر لكل نقطة...",
-        style=discord.TextStyle.paragraph, required=False, max_length=2000)
+        style=discord.TextStyle.paragraph, required=False, max_length=2000))
 
     def __init__(self, category_id: int, room_kind: str, color_key: str):
         super().__init__()
@@ -10644,10 +10631,10 @@ class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة �
         if not isinstance(cat, discord.CategoryChannel):
             cat = None
         name = C.beautify_channel_name(
-            str(self.room_name.value), is_voice=(self.room_kind == "voice"))
-        topic = C.proper_english_case(str(self.room_topic.value or "").strip())[:250]
-        c_title = str(self.content_title.value or "").strip()
-        c_body = str(self.content_body.value or "").strip()
+            str(self.room_name.component.value), is_voice=(self.room_kind == "voice"))
+        topic = C.proper_english_case(str(self.room_topic.component.value or "").strip())[:250]
+        c_title = str(self.content_title.component.value or "").strip()
+        c_body = str(self.content_body.component.value or "").strip()
         color_int = _parse_color_input(self.color_key, 0x5865F2)
         sows = staff_ows(guild)
 
@@ -10764,16 +10751,16 @@ class AdminRoomWizardView(_SafeView):
 
 
 class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف الروم"):
-    new_name = discord.ui.TextInput(label="الاسم الجديد | New Name", max_length=95)
-    new_topic = discord.ui.TextInput(
-        label="الوصف الجديد (Topic)", required=False, max_length=250)
+    new_name = discord.ui.Label(text="الاسم الجديد | New Name", component=discord.ui.TextInput(max_length=95))
+    new_topic = discord.ui.Label(text="الوصف الجديد (Topic)", component=discord.ui.TextInput(
+         required=False, max_length=250))
 
     def __init__(self, channel: discord.abc.GuildChannel):
         super().__init__()
         self.channel_id = channel.id
-        self.new_name.default = channel.name[:95]
+        self.new_name.component.default = channel.name[:95]
         if isinstance(channel, discord.TextChannel) and channel.topic:
-            self.new_topic.default = channel.topic[:250]
+            self.new_topic.component.default = channel.topic[:250]
 
     async def on_submit(self, interaction: discord.Interaction):
         if interaction.guild is None or staff_level(interaction.user) < 3:
@@ -10783,9 +10770,9 @@ class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف ال
             return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         is_v = isinstance(ch, discord.VoiceChannel)
-        edits = {"name": C.beautify_channel_name(str(self.new_name.value), is_voice=is_v)}
+        edits = {"name": C.beautify_channel_name(str(self.new_name.component.value), is_voice=is_v)}
         if isinstance(ch, discord.TextChannel):
-            edits["topic"] = C.proper_english_case(str(self.new_topic.value or "").strip())[:250]
+            edits["topic"] = C.proper_english_case(str(self.new_topic.component.value or "").strip())[:250]
         try:
             await ch.edit(**edits, reason=f"AdminRoomManager edit by {interaction.user}")
             await interaction.followup.send(f"✅ تم تحديث {ch.mention}!", ephemeral=True)
@@ -10794,16 +10781,14 @@ class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف ال
 
 
 class AdminPostContentModal(_SafeModal, title="🎨 نشر وتنسيق محتوى احترافي للروم"):
-    title_in = discord.ui.TextInput(
-        label="العنوان الرئيسي | Title", max_length=120)
-    subtitle_in = discord.ui.TextInput(
-        label="سطر تمهيدي مختصر (اختياري)", required=False, max_length=180)
-    body_in = discord.ui.TextInput(
-        label="التفاصيل والمحتوى (سطر لكل نقطة)",
-        style=discord.TextStyle.paragraph, max_length=2500)
-    color_in = discord.ui.TextInput(
-        label="اللون (أحمر/أخضر/أزرق/ذهبي/بنفسجي أو Hex)",
-        default="أزرق", required=False, max_length=20)
+    title_in = discord.ui.Label(text="العنوان الرئيسي | Title", component=discord.ui.TextInput(
+         max_length=120))
+    subtitle_in = discord.ui.Label(text="سطر تمهيدي مختصر (اختياري)", component=discord.ui.TextInput(
+         required=False, max_length=180))
+    body_in = discord.ui.Label(text="التفاصيل والمحتوى (سطر لكل نقطة)", component=discord.ui.TextInput(
+        style=discord.TextStyle.paragraph, max_length=2500))
+    color_in = discord.ui.Label(text="اللون (أحمر/أخضر/أزرق/ذهبي/بنفسجي أو Hex)", component=discord.ui.TextInput(
+        default="أزرق", required=False, max_length=20))
 
     def __init__(self, channel_id: int):
         super().__init__()
@@ -10816,12 +10801,12 @@ class AdminPostContentModal(_SafeModal, title="🎨 نشر وتنسيق محتو
         if not isinstance(ch, discord.TextChannel):
             return await interaction.response.send_message("❌ اختار قناة نصية.", ephemeral=True)
         await interaction.response.defer(ephemeral=True)
-        col = _parse_color_input(str(self.color_in.value or ""), 0x5865F2)
+        col = _parse_color_input(str(self.color_in.component.value or ""), 0x5865F2)
         emb = C.format_discord_showcase(
-            title=str(self.title_in.value).strip(),
-            body=str(self.body_in.value).strip(),
+            title=str(self.title_in.component.value).strip(),
+            body=str(self.body_in.component.value).strip(),
             color=col,
-            subtitle=str(self.subtitle_in.value or "").strip(),
+            subtitle=str(self.subtitle_in.component.value or "").strip(),
             footer=f"نُشر بواسطة {interaction.user.display_name} • {C.SERVER_NAME_PLAIN}")
         try:
             msg = await ch.send(embed=emb)
@@ -11084,8 +11069,8 @@ async def _update_vouch_footer(guild: discord.Guild, service_id: int):
 
 # ── 6) قائمة الإبلاغ السري (Context Menu) ──
 class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة | Report"):
-    reason = discord.ui.TextInput(label="إيه اللي حصل؟ | What happened?",
-                                  style=discord.TextStyle.paragraph, max_length=500)
+    reason = discord.ui.Label(text="إيه اللي حصل؟ | What happened?", component=discord.ui.TextInput(
+                                  style=discord.TextStyle.paragraph, max_length=500))
 
     def __init__(self, target: discord.Message):
         super().__init__()
@@ -11103,7 +11088,7 @@ class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة | Rep
                 description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
                              f"**الروم:** {self.target.channel.mention}\n"
                              f"**النص:** `{(self.target.content or '<بدون نص>')[:300]}`\n"
-                             f"**سبب البلاغ:** {self.reason.value}\n"
+                             f"**سبب البلاغ:** {self.reason.component.value}\n"
                              f"[اقفز على الرسالة]({self.target.jump_url})"),
                 color=0xE74C3C, timestamp=discord.utils.utcnow())
             e.set_footer(text=f"بلاغ من: {interaction.user} | id:{interaction.user.id}")

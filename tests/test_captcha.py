@@ -91,7 +91,7 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
 
     def modal(self, challenge, value):
         modal = bot.CaptchaModal(42, challenge)
-        modal.code_input._value = value
+        modal.code_input.component._value = value
         return modal
 
     async def test_correct_modal_grants_verified_role(self):
