@@ -24,6 +24,7 @@ import urllib.request
 import math
 import os
 import random
+import secrets
 import re
 import sqlite3
 import time
@@ -940,21 +941,168 @@ class _SafeModal(discord.ui.Modal):
         return True
 
 
+# CAPTCHA state is process-local; restarting the bot invalidates active challenges.
+_CAPTCHA_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_CAPTCHA_STATES = {}
+_CAPTCHA_LIFETIME = 120.0
+_CAPTCHA_COOLDOWN = 5.0
+_CAPTCHA_LOCKOUT = 600.0
+
+
+def _captcha_state(user_id, now):
+    state = _CAPTCHA_STATES.get(user_id)
+    if state and now >= state["retain_until"] and now >= state["locked_until"]:
+        _CAPTCHA_STATES.pop(user_id, None)
+        state = None
+    return state
+
+
+def _captcha_issue(user_id, guild_id, now):
+    # Expired, inactive entries are discarded on future challenge requests.
+    for key in list(_CAPTCHA_STATES):
+        _captcha_state(key, now)
+    state = _captcha_state(user_id, now)
+    if state and now < state["locked_until"]:
+        return "locked", None
+    if state and now < state["issued_at"] + _CAPTCHA_COOLDOWN:
+        return "cooldown", None
+    if state is None:
+        state = {"failures": 0, "locked_until": 0.0}
+        _CAPTCHA_STATES[user_id] = state
+    code = "".join(secrets.choice(_CAPTCHA_ALPHABET) for _ in range(5))
+    state.update(code=code, guild_id=guild_id, challenge_id=secrets.token_hex(16),
+                 issued_at=now, expires_at=now + _CAPTCHA_LIFETIME,
+                 retain_until=now + _CAPTCHA_LOCKOUT)
+    return "ok", state["challenge_id"]
+
+
+def _captcha_expire(user_id, challenge_id):
+    state = _CAPTCHA_STATES.get(user_id)
+    if state and state["challenge_id"] == challenge_id:
+        state.pop("code", None)
+
+
+def _captcha_check(user_id, guild_id, challenge_id, entered, now):
+    state = _captcha_state(user_id, now)
+    if state and now < state["locked_until"]:
+        return "locked"
+    if (not state or state["guild_id"] != guild_id
+            or state["challenge_id"] != challenge_id or now >= state["expires_at"]
+            or "code" not in state):
+        return "expired"
+    if entered.isascii() and secrets.compare_digest(entered.upper(), state["code"]):
+        _CAPTCHA_STATES.pop(user_id, None)
+        return "ok"
+    state["failures"] += 1
+    state["retain_until"] = now + _CAPTCHA_LOCKOUT
+    if state["failures"] >= 3:
+        state["locked_until"] = now + _CAPTCHA_LOCKOUT
+        state["code"] = ""
+        return "timeout"
+    return "wrong"
+
+
+def _render_captcha(code):
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (360, 110), (245, 247, 250))
+    draw = ImageDraw.Draw(image)
+    for _ in range(4):
+        points = [(secrets.randbelow(360), secrets.randbelow(110)) for _ in range(2)]
+        draw.line(points, fill=(170, 180, 190), width=1)
+    for _ in range(90):
+        draw.point((secrets.randbelow(360), secrets.randbelow(110)), fill=(145, 155, 165))
+    font_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "assets", "fonts", "DejaVuSans-Bold.ttf")
+    font = ImageFont.truetype(font_path, 58)
+    for index, char in enumerate(code):
+        tile = Image.new("RGBA", (66, 90), (0, 0, 0, 0))
+        ImageDraw.Draw(tile).text((7, 4), char, font=font, fill=(20, 35, 55, 255))
+        tile = tile.rotate(secrets.randbelow(17) - 8, resample=Image.Resampling.BICUBIC)
+        image.paste(tile, (18 + index * 66, 10), tile)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    out.seek(0)
+    return out
+
+
+async def _captcha_send(interaction):
+    now = time.monotonic()
+    status, challenge_id = _captcha_issue(interaction.user.id, interaction.guild.id, now)
+    if status != "ok":
+        text = ("⏳ استنى 5 ثواني | Wait 5 seconds." if status == "cooldown"
+                else "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.")
+        return await interaction.response.send_message(text, ephemeral=True)
+    code = _CAPTCHA_STATES[interaction.user.id]["code"]
+    asyncio.get_running_loop().call_later(
+        _CAPTCHA_LIFETIME, _captcha_expire, interaction.user.id, challenge_id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        image = await asyncio.to_thread(_render_captcha, code)
+    except (OSError, ValueError):
+        log.exception("Unable to render CAPTCHA image")
+        return await interaction.followup.send(
+            "⚠️ الصورة مش جاهزة، حاول تاني | Image unavailable, try again.", ephemeral=True)
+    e = discord.Embed(title="🔑 كود التحقق | Verification code",
+                      description="اكتب اللي في الصورة | Enter the code in the image.",
+                      color=0x3498DB)
+    e.set_image(url="attachment://captcha.png")
+    await interaction.followup.send(embed=e, file=discord.File(image, filename="captcha.png"),
+                                    view=AskCodeView(interaction.user.id, challenge_id),
+                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def _captcha_timeout(interaction):
+    member = interaction.user
+    result = "تم تطبيق العقوبة | Timeout applied"
+    try:
+        until = discord.utils.utcnow() + timedelta(minutes=10)
+        if member.timed_out_until is None or member.timed_out_until < until:
+            await member.timeout(until, reason="Three incorrect verification attempts")
+    except (discord.Forbidden, discord.HTTPException):
+        log.warning("Could not apply CAPTCHA timeout for member %s", member.id)
+        result = "تعذر تطبيق العقوبة | Timeout failed"
+    try:
+        channel = await log_channel(interaction.guild, C.CH_SERVER_LOG)
+        if channel is None:
+            log.warning("CAPTCHA server log channel unavailable")
+        else:
+            embed = discord.Embed(title="🔒 محاولات تحقق | Verification attempts",
+                                  description=f"Member ID: {member.id}\n{result}", color=0xE74C3C)
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.Forbidden, discord.HTTPException):
+        log.warning("Could not send CAPTCHA server log")
+    await interaction.followup.send(
+        "🔒 محاولات كتير. كلم الإدارة | Too many attempts; contact staff."
+        if "failed" in result else
+        "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.", ephemeral=True)
+
+
 class CaptchaModal(_SafeModal):
-    def __init__(self, expected: str):
+    def __init__(self, user_id: int, challenge_id: str):
         super().__init__(title="🔒 التحقق ضد البوتات | Captcha")
-        self.expected = expected
+        self.user_id = user_id
+        self.challenge_id = challenge_id
         self.code_input = discord.ui.TextInput(
-            label="اكتب الكود اللي فوق | Type the code above",
-            placeholder="0000", min_length=4, max_length=4)
+            label="اكتب الكود اللي في الصورة | Enter the code",
+            placeholder="ABCDE", min_length=5, max_length=5)
         self.add_item(self.code_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        entered = str(self.code_input.value).strip()
-        if entered != self.expected:
+        if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
+                or interaction.user.id != self.user_id):
             return await interaction.response.send_message(
-                "❌ كود غلط — اضغط التفعيل تاني | Wrong code, try again.",
-                ephemeral=True)
+                "⚠️ الكود مش ليك | This code isn't yours.", ephemeral=True)
+        result = _captcha_check(self.user_id, interaction.guild.id, self.challenge_id,
+                                str(self.code_input.value).strip(), time.monotonic())
+        if result == "timeout":
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            return await _captcha_timeout(interaction)
+        if result != "ok":
+            text = {"wrong": "❌ كود غلط | Wrong code.",
+                    "expired": "⌛ الكود انتهى، اطلب واحد جديد | Code expired; get a new one.",
+                    "locked": "🔒 حاول بعد 10 دقايق | Try again after 10 minutes."}[result]
+            return await interaction.response.send_message(text, ephemeral=True)
         guild = interaction.guild
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         if guild is None or member is None:
@@ -1110,15 +1258,34 @@ class WelcomeGreetView(_SafeView):
 
 
 class AskCodeView(_SafeView):
-    """بيعرض الكود إبدائيًا (خاص بالعضو) قبل فتح المودال."""
-    def __init__(self, code: str):
+    def __init__(self, user_id: int, challenge_id: str):
         super().__init__(timeout=120)
-        self.code = code
+        self.user_id = user_id
+        self.challenge_id = challenge_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not await super().interaction_check(interaction):
+            return False
+        if interaction.user.id != self.user_id or interaction.guild is None:
+            await interaction.response.send_message(
+                "⚠️ الكود مش ليك | This code isn't yours.", ephemeral=True)
+            return False
+        return True
 
     @discord.ui.button(label="🚀 أنا جاهز — افتح الكابتشا | Continue",
                        style=discord.ButtonStyle.success)
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(CaptchaModal(self.code))
+        state = _captcha_state(self.user_id, time.monotonic())
+        if (not state or state["guild_id"] != interaction.guild.id
+                or state["challenge_id"] != self.challenge_id
+                or time.monotonic() >= state["expires_at"]):
+            return await interaction.response.send_message(
+                "⌛ الكود انتهى، اطلب واحد جديد | Code expired; get a new one.", ephemeral=True)
+        await interaction.response.send_modal(CaptchaModal(self.user_id, self.challenge_id))
+
+    @discord.ui.button(label="🔄 كود جديد | New code", style=discord.ButtonStyle.secondary)
+    async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _captcha_send(interaction)
 
 
 class GateView(_SafeView):
@@ -1129,23 +1296,15 @@ class GateView(_SafeView):
                        style=discord.ButtonStyle.success, custom_id="gate_verify")
     async def enter(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            return await interaction.response.send_message("للسيرفرات فقط | Server only.", ephemeral=True)
         role = get_role(interaction.guild, C.VERIFIED_ROLE)
         if role is None:
             return await interaction.response.send_message(
-                "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
+                "⚠️ السيرفر متجهزش — شغّل `/setup` | Run `/setup` first.", ephemeral=True)
         if role in interaction.user.roles:
             return await interaction.response.send_message(
                 "✅ عضويتك مفعّلة بالفعل | Already verified.", ephemeral=True)
-        code = str(random.randint(1000, 9999))
-        e = discord.Embed(
-            title="🔑 كود التحقق بتاعك | Your code",
-            description=(f"### `{code}`\n"
-                         "احفظه واضغط الزر تحت عشان تدخله في الكابتشا.\n"
-                         "Memorize it, then press the button below to enter it."),
-            color=0x3498DB)
-        await interaction.response.send_message(embed=e, view=AskCodeView(code),
-                                                ephemeral=True)
+        await _captcha_send(interaction)
 
 
 # ── منطق اختيار الجنسيات والألعاب ──
