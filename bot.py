@@ -34,6 +34,7 @@ from discord.ext import commands, tasks
 
 import config as C
 import main as update_recovery
+import panel_publish_store
 
 log = logging.getLogger(__name__)
 
@@ -14110,7 +14111,7 @@ async def panel_audit_cmd(interaction: discord.Interaction):
                                         allowed_mentions=discord.AllowedMentions.none())
 
 
-# نشر جديد يحتاج حجزًا ذريًا متعدد العمليات واختبار تكامل قبل التفعيل.
+# نشر جديد يظل معطّلًا حتى مراجعة الترحيل واختبار تكامل بموافقة منفصلة.
 _PANEL_NEW_PUBLICATION_ENABLED = False
 # Stable footer markers identify newer panels; older panels use conservative heuristics.
 _PANEL_ROLE_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
@@ -14193,6 +14194,15 @@ async def _scan_panel_candidates(guild, key):
     return results, failures, truncated
 
 
+async def _panel_attempt_status(guild_id, key):
+    try:
+        return await asyncio.to_thread(panel_publish_store.get_attempt, C.DB_FILE, guild_id, key)
+    except sqlite3.OperationalError as ex:
+        if not _PANEL_NEW_PUBLICATION_ENABLED and str(ex) == "no such table: panel_publish_attempts":
+            return None
+        raise
+
+
 async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference):
     """Revalidate everything after confirmation; only the stored reference is changed."""
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
@@ -14226,39 +14236,20 @@ async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_
         if (getattr(getattr(message, "author", None), "id", None) != getattr(getattr(bot, "user", None), "id", None)
                 or _panel_candidate_identity(message, key, signatures) != identity):
             raise RuntimeError("المرشح تغيّر | Candidate changed")
-        cfg = get_cfg(guild.id)
-        panels = cfg.get("panels", {})
-        if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != expected_reference:
-            raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد | Record changed; preview again")
-        # Avoid two keys pointing to the same message, including role panel slots.
-        used = [item.get("msg") for name, item in panels.items()
-                if name != key and isinstance(item, dict)]
-        roles = panels.get("roles_multi") or []
-        if not isinstance(roles, (list, tuple)):
-            raise TypeError("سجل الرتب غير صالح | Invalid role panel record")
-        used.extend(value for i, value in enumerate(roles)
-                    if key not in _PANEL_ROLE_KEYS or i != _PANEL_ROLE_KEYS.index(key))
-        if message_id in used:
-            raise RuntimeError("الرسالة مسجّلة للوحة أخرى | Message already tracked")
-        if key in _PANEL_ROLE_KEYS:
-            index = _PANEL_ROLE_KEYS.index(key)
-            roles = list(roles)
-            while len(roles) <= index:
-                roles.append(0)
-            roles[index] = message_id
-            panels["roles_multi"] = roles
-            hashes = list(panels.get("roles_multi_hashes") or [])
-            while len(hashes) <= index:
-                hashes.append("")
-            hashes[index] = ""
-            panels["roles_multi_hashes"] = hashes
-        else:
-            panels[key] = {"ch": channel_id, "msg": message_id, "hash": "", "img_sha": ""}
-        cfg["panels"] = panels
-        pending = cfg.get("panel_publish_pending", {})
-        if isinstance(pending, dict):
-            pending.pop(key, None)
-        save_cfg(guild.id, cfg)
+        # When the optional ledger is provisioned, reference adoption and send reservations
+        # share one transaction across processes; never hold it while contacting Discord.
+        try:
+            await asyncio.to_thread(panel_publish_store.adopt, C.DB_FILE, guild.id, key,
+                                    channel_id, message_id, expected_reference)
+            return
+        except sqlite3.OperationalError as ex:
+            if _PANEL_NEW_PUBLICATION_ENABLED or str(ex) != "no such table: panel_publish_attempts":
+                raise
+        # Fail-closed compatibility path: the ledger must still be absent inside
+        # the same write transaction, and any legacy pending send blocks adoption.
+        await asyncio.to_thread(panel_publish_store.adopt_without_ledger, C.DB_FILE, guild.id,
+                                key, channel_id, message_id, expected_reference)
+
 
 
 class PanelRecoveryConfirmView(_SafeView):
@@ -14304,8 +14295,11 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
         target = _panel_recovery_target(guild, key)
         if target is None:
             raise ValueError("Unknown key or missing channel")
-        panels = get_cfg(guild.id).get("panels", {})
+        cfg = get_cfg(guild.id)
+        panels = cfg.get("panels", {})
         reference = _panel_recovery_reference(panels, key)
+        legacy_pending = cfg.get("panel_publish_pending", {})
+        attempt = await _panel_attempt_status(guild.id, key)
         candidates, failed, truncated = await _scan_panel_candidates(guild, key)
     except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
         return await interaction.followup.send("❌ تعذّر الفحص أو المفتاح غير صالح | Preview failed.",
@@ -14321,11 +14315,14 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
     view = None
     if len(candidates) == 1 and not failed and not truncated:
         ch_id, msg_id, identity = candidates[0]
-        if identity in ("marker", "legacy") and ch_id == target.id:
+        ledger_allows = attempt is None or (attempt[1] in ("recorded", "adopted")
+                                            and attempt[0] == ch_id and attempt[2] == msg_id)
+        legacy_allows = isinstance(legacy_pending, dict) and key not in legacy_pending
+        if identity in ("marker", "legacy") and ch_id == target.id and ledger_allows and legacy_allows:
             view = PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference)
             lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق ولن نعدّل الرسالة. | Review before approval.")
     if view is None:
-        lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو خارج القناة المخصصة | Approval unavailable.")
+        lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو وجود محاولة معلّقة | Approval unavailable.")
     await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
                                     allowed_mentions=discord.AllowedMentions.none())
 
@@ -14367,34 +14364,15 @@ async def _publish_new_panel(guild, key):
         if candidates or failed or truncated:
             raise RuntimeError("الفحص غير مكتمل أو وجد مرشحًا؛ النشر متوقف | Candidate or incomplete scan")
         sender = await _prepare_new_panel(guild, key, channel)
-        # Refresh configuration after network reads; no network while writing SQLite.
-        cfg = get_cfg(guild.id)
-        panels = cfg.get("panels", {})
-        if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != ref:
-            raise RuntimeError("السجل تغيّر | Record changed")
-        pending = cfg.setdefault("panel_publish_pending", {})
-        if not isinstance(pending, dict) or key in pending:
-            raise RuntimeError("محاولة نشر غير محسومة | Unresolved previous send")
-        pending[key] = {"ch": channel.id}
-        save_cfg(guild.id, cfg)
+        # Reservation and final reference are transactional across processes; the
+        # pending row survives crashes and no database lock is held across Discord.
+        await asyncio.to_thread(panel_publish_store.reserve, C.DB_FILE, guild.id, key, channel.id, ref)
         sent = await sender(None)
         if sent is None:
             raise RuntimeError("نتيجة الإرسال غير معروفة؛ راجعها قبل إعادة المحاولة | Send outcome unknown")
-        cfg = get_cfg(guild.id)
-        panels = cfg.setdefault("panels", {})
-        if _panel_recovery_reference(panels, key) != ref:
-            raise RuntimeError("السجل تغيّر بعد الإرسال؛ راجع المحاولة | Review send outcome")
-        if key in _PANEL_ROLE_KEYS:
-            index = _PANEL_ROLE_KEYS.index(key)
-            roles = list(panels.get("roles_multi") or [])
-            while len(roles) <= index:
-                roles.append(0)
-            roles[index] = sent.id
-            panels["roles_multi"] = roles
-        else:
-            panels[key] = {"ch": channel.id, "msg": sent.id, "hash": "", "img_sha": ""}
-        del cfg["panel_publish_pending"][key]
-        save_cfg(guild.id, cfg)
+        await asyncio.to_thread(panel_publish_store.record_sent, C.DB_FILE, guild.id, key,
+                                channel.id, sent.id, ref)
+
 
 
 class PanelPublishConfirmView(_SafeView):
@@ -14445,9 +14423,10 @@ async def panel_publish_cmd(interaction: discord.Interaction, key: str):
         panels = cfg.get("panels", {})
         ref = _panel_recovery_reference(panels, key)
         pending = cfg.get("panel_publish_pending", {})
+        attempt = await _panel_attempt_status(guild.id, key)
         candidates, failed, truncated = await _scan_panel_candidates(guild, key)
         eligible = (channel is not None and not (ref and (key in _PANEL_ROLE_KEYS or ref[1]))
-                    and isinstance(pending, dict) and key not in pending
+                    and isinstance(pending, dict) and key not in pending and attempt is None
                     and not candidates and not failed and not truncated)
     except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
         return await interaction.followup.send("❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,

@@ -48,12 +48,16 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.cfg = {"panels": {}}
         self.guild = SimpleNamespace(id=11, text_channels=[self.channel], threads=[],
                                      get_channel_or_thread=lambda cid: self.channel if cid == 10 else None)
-        self.patches = [patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True),
+        self.patches = [patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False),
                         patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
                         patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:verify"}, "gate")}),
                         patch.object(bot, "_panel_recovery_target", return_value=self.channel),
                         patch.object(bot, "get_cfg", side_effect=lambda _id: copy.deepcopy(self.cfg)),
-                        patch.object(bot, "save_cfg", side_effect=self.save)]
+                        patch.object(bot, "save_cfg", side_effect=self.save),
+                        patch.object(bot.panel_publish_store, "reserve", side_effect=self.reserve),
+                        patch.object(bot.panel_publish_store, "record_sent", side_effect=self.record_sent),
+                        patch.object(bot.panel_publish_store, "adopt", side_effect=self.adopt),
+                        patch.object(bot.panel_publish_store, "adopt_without_ledger", side_effect=self.adopt_legacy)]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -62,6 +66,33 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def save(self, _guild, cfg):
         self.saves += 1
         self.cfg = copy.deepcopy(cfg)
+
+    def adopt(self, _path, guild_id, key, channel_id, message_id, expected_ref):
+        raise bot.sqlite3.OperationalError("no such table: panel_publish_attempts")
+
+    def adopt_legacy(self, _path, guild_id, key, channel_id, message_id, expected_ref):
+        cfg = bot.get_cfg(guild_id)
+        if key in cfg.get("panel_publish_pending", {}):
+            raise RuntimeError("Legacy send outcome needs manual review")
+        panels = cfg.setdefault("panels", {})
+        if bot._panel_recovery_reference(panels, key) != expected_ref:
+            raise RuntimeError("Panel reference changed")
+        bot.panel_publish_store._store_ref(cfg, key, channel_id, message_id)
+        bot.save_cfg(guild_id, cfg)
+
+    def reserve(self, _path, guild_id, key, channel_id, expected_ref):
+        cfg = bot.get_cfg(guild_id)
+        pending = cfg.setdefault("panel_publish_pending", {})
+        if key in pending:
+            raise RuntimeError("Unresolved previous send")
+        pending[key] = {"ch": channel_id}
+        bot.save_cfg(guild_id, cfg)
+
+    def record_sent(self, _path, guild_id, key, channel_id, message_id, expected_ref):
+        cfg = bot.get_cfg(guild_id)
+        cfg["panels"][key] = {"ch": channel_id, "msg": message_id, "hash": "", "img_sha": ""}
+        del cfg["panel_publish_pending"][key]
+        bot.save_cfg(guild_id, cfg)
 
     async def test_preview_only_and_confirm_registers_without_message_edits(self):
         found, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
@@ -131,6 +162,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saves, 0)
 
     async def test_unknown_send_outcome_remains_pending_and_blocks_retry(self):
+        self.enterContext(patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True))
         self.channel.messages = []
         sender = AsyncMock(side_effect=OSError("connection lost"))
         with patch.object(bot, "_prepare_new_panel", new=AsyncMock(return_value=sender)):
@@ -143,6 +175,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("gate", self.cfg["panels"])
 
     async def test_send_succeeded_but_reference_save_failed_leaves_intent(self):
+        self.enterContext(patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True))
         self.channel.messages = []
         sender = AsyncMock(return_value=self.item)
         calls = 0
@@ -161,11 +194,14 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_count, 1)
         self.assertIn("gate", self.cfg["panel_publish_pending"])
         self.channel.messages = [self.item]
-        await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
-        self.assertEqual(self.cfg["panels"]["gate"]["msg"], 50)
-        self.assertNotIn("gate", self.cfg["panel_publish_pending"])
+        with (patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False),
+              self.assertRaises(RuntimeError)):
+            await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
+        self.assertNotIn("gate", self.cfg["panels"])
+        self.assertIn("gate", self.cfg["panel_publish_pending"])
 
     async def test_explicit_new_publication_records_intent_then_reference(self):
+        self.enterContext(patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True))
         self.channel.messages = []
         sender = AsyncMock(return_value=self.item)
         with patch.object(bot, "_prepare_new_panel", new=AsyncMock(return_value=sender)):
@@ -202,6 +238,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saves, 0)
 
     async def test_publish_refuses_any_candidate(self):
+        self.enterContext(patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True))
         with (patch.object(bot, "_prepare_new_panel", new=AsyncMock()) as prepare,
               self.assertRaises(RuntimeError)):
             await bot._publish_new_panel(self.guild, "gate")
@@ -209,6 +246,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.saves, 0)
 
     async def test_simultaneous_publications_send_at_most_once_in_one_process(self):
+        self.enterContext(patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True))
         import asyncio
         self.channel.messages = []
         entered, release = asyncio.Event(), asyncio.Event()
