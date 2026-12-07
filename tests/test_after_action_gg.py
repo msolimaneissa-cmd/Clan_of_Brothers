@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -142,14 +143,22 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
             fetch_automod_rules=AsyncMock(return_value=[]),
         )
         interaction = SimpleNamespace(
+            id=(10 << 22),
             guild=guild,
             channel=kept,
             user=admin,
             followup=SimpleNamespace(send=AsyncMock()),
         )
 
-        with patch.object(bot, "_db", self.db):
-            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+        for name in ("phase6_gift_transfers.sql", "phase7_xp_receipts_and_epoch.sql"):
+            self.db.executescript((Path(__file__).resolve().parents[1] / "migrations" / name).read_text())
+        for table in bot.wipe_store.TABLES:
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (guild_id INTEGER)")
+        self.db.commit()
+        with patch.object(bot.C, "DB_FILE", self.db_path):
+            view = bot.WipeConfirmView(admin.id)
+            view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view._execute_wipe(interaction)
 
         self.assertEqual(
             self.db.execute("SELECT COUNT(*) FROM after_action_reports").fetchone()[0],

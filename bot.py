@@ -45,6 +45,11 @@ import content_outbox
 import content_game_preferences
 import migration_readiness
 import runtime_health
+from cogs.welcome_preview import WelcomePreview
+from db import daily as daily_claim
+from db import xp as xp_store
+from db import xp_actions
+from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
 
@@ -1291,25 +1296,24 @@ class WelcomeGreetView(_SafeView):
         if msg.mentions and msg.mentions[0].id == interaction.user.id:
             return await interaction.response.send_message(
                 "😄 ما ينفعش ترحّب بنفسك — استنى الإخوة يرحّبوا بيك!", ephemeral=True)
-        # مرة واحدة فقط لكل عضو على نفس رسالة الترحيب
-        exists = _db.execute(
-            "SELECT 1 FROM welcome_greets WHERE guild_id=? AND msg_id=? AND greeter_id=?",
-            (guild.id, msg.id, interaction.user.id)).fetchone()
-        if exists:
-            return await interaction.response.send_message(
-                "✅ إنت بالفعل رحّبت بالعضو ده قبل كده — شكراً على ذوقك!", ephemeral=True)
-        day_key = C.now_cairo().strftime("%Y-%m-%d")
-        daily_cnt = _db.execute(
-            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND greeter_id=? AND day_key=?",
-            (guild.id, interaction.user.id, day_key)).fetchone()[0]
-        _db.execute(
-            "INSERT OR IGNORE INTO welcome_greets (guild_id, msg_id, greeter_id, day_key, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (guild.id, msg.id, interaction.user.id, day_key, time.time()))
-        _db.commit()
-        total_greets = _db.execute(
-            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND msg_id=?",
-            (guild.id, msg.id)).fetchone()[0]
+        now = C.now_cairo()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            status, daily_cnt, total_greets, old, new = await asyncio.to_thread(
+                xp_actions.welcome, C.DB_FILE, guild.id, msg.id, interaction.user.id,
+                now.strftime("%Y-%m-%d"), time.time(), _WELCOME_GREET_DAILY_CAP, _WELCOME_GREET_XP,
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.exception("Welcome reward outcome unknown")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+        if status == "duplicate":
+            return await interaction.followup.send("✅ إنت بالفعل رحّبت بالعضو ده قبل كده!", ephemeral=True)
+        if status == "awarded" and level_of(new) > level_of(old):
+            try:
+                await grant_level_roles(interaction.user, level_of(new))
+            except Exception:
+                log.exception("Welcome role update failed after commit")
         # تحديث العدّاد في نفس رسالة الترحيب بدون إرسال أي رسالة زيادة في الشات
         try:
             new_view = WelcomeGreetView(guild=guild, greet_count=total_greets)
@@ -1328,15 +1332,14 @@ class WelcomeGreetView(_SafeView):
             F.mark_quest_done(guild.id, interaction.user.id, 1)
         except Exception:
             pass
-        if daily_cnt < _WELCOME_GREET_DAILY_CAP:
-            await award_xp_async(guild, interaction.user, _WELCOME_GREET_XP)
+        if status == "awarded":
             rem = _WELCOME_GREET_DAILY_CAP - daily_cnt - 1
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"👋 تسلم! رحّبت بالعضو الجديد واخدت **+{_WELCOME_GREET_XP} XP** "
                 f"(متبقي لك **{rem}** مكافآت ترحيب اليوم).",
                 ephemeral=True)
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "👋 تسلم على الترحيب! (وصلت للحد اليومي لمكافأة XP الترحيب — 5/يوم لمنع التفريم).",
                 ephemeral=True)
 
@@ -3603,6 +3606,8 @@ class SamBot(commands.Bot):
         )
 
     async def setup_hook(self):
+        await self.add_cog(WelcomePreview(staff_level=staff_level, make_card=make_welcome_card,
+                                          view_factory=WelcomeGreetView, server_name=C.SERVER_NAME))
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
         async def _verified_slash_guard(interaction: discord.Interaction) -> bool:
@@ -11244,32 +11249,14 @@ CHAT_XP_COOLDOWN = C.CHAT_XP_COOLDOWN
 
 def db_add_xp(guild_id, user_id, amount) -> tuple:
     """يضيف/يخصم خبرة إجمالية (ويسجّل الإضافات الموجبة في الشهري والأسبوعي) ويرجع (old, new)."""
-    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
-                      (guild_id, user_id)).fetchone()
-    old = row[0] if row else 0
-    new = max(0, old + amount)
-    _db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?) "
-                "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp=excluded.xp",
-                (guild_id, user_id, new))
-    if amount > 0:
-        now_c = C.now_cairo()
-        month = now_c.strftime("%Y-%m")
-        week = now_c.strftime("%G-W%V")
-        _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id, user_id, month) "
-                    "DO UPDATE SET xp = xp_month.xp + excluded.xp",
-                    (guild_id, user_id, month, amount))
-        _db.execute("INSERT INTO xp_week (guild_id, user_id, week, xp) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id, user_id, week) "
-                    "DO UPDATE SET xp = xp_week.xp + excluded.xp",
-                    (guild_id, user_id, week, amount))
-    _db.commit()
-    return old, new
+    now = C.now_cairo()
+    return xp_store.adjust(C.DB_FILE, guild_id, user_id, amount,
+                           now.strftime("%Y-%m"), now.strftime("%G-W%V"))
 
 
 async def award_xp_async(guild: discord.Guild, member: discord.Member, amount: int) -> tuple[int, int]:
     """مسار موحّد لمنح الخبرة: يحدّث XP + الشهري/الأسبوعي + يمنح رتب المستوى التلقائية عند الترقية."""
-    old, new = db_add_xp(guild.id, member.id, amount)
+    old, new = await _give_passive_xp(guild.id, member.id, amount)
     if amount > 0 and level_of(new) > level_of(old):
         try:
             await grant_level_roles(member, level_of(new))
@@ -11353,6 +11340,13 @@ def _levelup_target(guild, fallback):
     return ch if isinstance(ch, discord.TextChannel) else fallback
 
 
+async def _give_passive_xp(guild_id: int, user_id: int, amount: int):
+    """Serialize an ordinary passive credit on a worker, with no network in SQLite."""
+    now = C.now_cairo()
+    return await asyncio.to_thread(xp_store.adjust, C.DB_FILE, guild_id, user_id, amount,
+                                   now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+
+
 async def give_chat_xp(message: discord.Message, member: discord.Member):
     now = time.time()
     key = (message.guild.id, member.id)
@@ -11361,7 +11355,7 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
         return
     XP_COOLDOWN[key] = now
     amount = random.randint(C.XP_MIN, C.XP_MAX)
-    old, new = db_add_xp(message.guild.id, member.id, amount)
+    old, new = await _give_passive_xp(message.guild.id, member.id, amount)
     old_lvl, new_lvl = level_of(old), level_of(new)
     if new_lvl > old_lvl:
         target = _levelup_target(message.guild, message.channel)
@@ -11410,7 +11404,7 @@ async def voice_xp_task():
                             continue
                         VOICE_XP[key] = now
                         amount = random.randint(C.XP_MIN, C.XP_MAX)
-                        old, new = db_add_xp(guild.id, m.id, amount)
+                        old, new = await _give_passive_xp(guild.id, m.id, amount)
                         if level_of(new) > level_of(old):
                             try:
                                 await grant_level_roles(m, level_of(new))
@@ -11440,14 +11434,21 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
     content = (message.content or "").strip()
     if len(content) < 10:          # تعريف حقيقي مش "hi" أو كلمة واحدة
         return
-    row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
-                      (message.guild.id, member.id)).fetchone()
-    if row:
+    now = C.now_cairo()
+    try:
+        claimed, old, new = await asyncio.to_thread(
+            xp_actions.intro, C.DB_FILE, message.guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
+            now.strftime("%Y-%m"), now.strftime("%G-W%V"), message.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Intro reward outcome unknown")
         return
-    _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id, created_at) "
-                "VALUES (?,?,?)", (message.guild.id, member.id, time.time()))
-    _db.commit()
-    await award_xp_async(message.guild, member, C.INTRO_XP_BONUS)
+    if not claimed:
+        return
+    if level_of(new) > level_of(old):
+        try:
+            await grant_level_roles(member, level_of(new))
+        except Exception:
+            log.exception("Intro role update failed after commit")
     try:
         await message.reply(
             f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت\n"
@@ -11464,40 +11465,27 @@ async def daily_cmd(interaction: discord.Interaction):
     if not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     now = C.now_cairo()
-    today = now.strftime("%Y-%m-%d")
-    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-    two_days_ago = (now - timedelta(days=2)).strftime("%Y-%m-%d")
     next_mid = datetime.combine(now.date() + timedelta(days=1),
-                                datetime.min.time(),
-                                tzinfo=C.BOT_TZ)
-    row = _db.execute("SELECT last_claim, streak, total FROM daily_streak "
-                      "WHERE guild_id=? AND user_id=?",
-                      (interaction.guild.id, interaction.user.id)).fetchone()
-    if row and row[0] == today:
+                                datetime.min.time(), tzinfo=C.BOT_TZ)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
+            daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
+            C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Daily claim failed or outcome unknown")
+        return await interaction.followup.send(
+            "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة | Outcome unknown.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    if status == "already":
         e = discord.Embed(
             title="🎁 المكافأة اليومية — استلمتها النهارده!",
-            description=(f"🔥 ستريكك الحالي: **{row[1]} يوم متواصل**\n"
+            description=(f"🔥 ستريكك الحالي: **{streak} يوم متواصل**\n"
                          f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
                          "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
             color=0xF1C40F)
-        return await interaction.response.send_message(embed=e, ephemeral=True)
-    shield_used = False
-    if row and row[0] == yesterday:
-        streak = row[1] + 1
-    elif row and row[0] == two_days_ago and row[1] > 0 and F.consume_streak_shield(interaction.guild.id, interaction.user.id):
-        streak = row[1] + 1
-        shield_used = True
-    else:
-        streak = 1
-    xp = min(C.DAILY_BASE_XP + (streak - 1) * C.DAILY_STEP_XP, C.DAILY_MAX_XP)
-    old, new = await award_xp_async(interaction.guild, interaction.user, xp)
-    _db.execute(
-        "INSERT INTO daily_streak (guild_id, user_id, last_claim, streak, total) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
-        "last_claim=excluded.last_claim, streak=excluded.streak, total=excluded.total",
-        (interaction.guild.id, interaction.user.id, today, streak,
-         (row[2] if row else 0) + xp))
-    _db.commit()
+        return await interaction.followup.send(embed=e, ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
     # فحص ترقية الاستمرارية بعد تحديث الستريك (قد يرقّي العضو فورًا في سلّم Gamer → Legend!)
     promo_line = ""
     try:
@@ -11521,7 +11509,7 @@ async def daily_cmd(interaction: discord.Interaction):
             f"Daily streak: day **{streak}** — come back tomorrow!"),
         color=0x2ECC71)
     e.set_thumbnail(url=interaction.user.display_avatar.url)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+    await interaction.followup.send(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 # ── 3) تم إلغاء أمر البحث عن فريق (/team / /lfg) — اللعب مباشر عبر روومات الألعاب الذكية ──
@@ -16345,48 +16333,6 @@ async def selfupdate_cmd(interaction: discord.Interaction):
         await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
 
 
-@bot.tree.command(name="testwelcome",
-                  description="معاينة بطاقة الترحيب السينمائية بكل ثيماتها (للإدارة)")
-@app_commands.describe(
-    member="اختار عضو لمعاينة بطاقته (اختياري — الافتراضي أنت)",
-    style="اختار ثيم البطاقة للمعاينة (عادي / دعوة المؤسس / دعوة ستريمر / عضو عائد)",
-)
-@app_commands.choices(style=[
-    app_commands.Choice(name="🔥 عادي | Normal", value="normal"),
-    app_commands.Choice(name="👑 دعوة المؤسس VIP | Founder Invite", value="founder"),
-    app_commands.Choice(name="🎬 دعوة ستريمر VIP | Streamer Invite", value="streamer"),
-    app_commands.Choice(name="🔄 عضو عائد | Welcome Back", value="returning"),
-])
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def testwelcome_cmd(interaction: discord.Interaction,
-                          member: discord.Member | None = None,
-                          style: app_commands.Choice[str] | None = None):
-    if not isinstance(interaction.user, discord.Member) or interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    target = member or interaction.user
-    st_val = style.value if style else "normal"
-    theme = st_val if st_val in ("normal", "founder", "streamer") else "normal"
-    returning = (st_val == "returning")
-    inv_nm = interaction.user.display_name if st_val in ("founder", "streamer") else None
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    wbuf = await make_welcome_card(
-        target, inviter_name=inv_nm, returning=returning, theme=theme)
-    if wbuf is None:
-        return await interaction.followup.send("❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.", ephemeral=True)
-    e = discord.Embed(
-        title="🎉 معاينة بطاقة الترحيب | Welcome Card Preview",
-        description=f"كده بالظبط هيظهر الترحيب للعضو {target.mention} (ثيم: **{st_val}**) في **{C.SERVER_NAME}**!",
-        color=0xFFD700 if theme == "founder" else (0xA855F7 if theme == "streamer" else 0xFF8C2A))
-    e.set_image(url="attachment://welcome_card.png")
-    await interaction.followup.send(
-        embed=e,
-        file=discord.File(wbuf, "welcome_card.png"),
-        view=WelcomeGreetView(guild=interaction.guild, greet_count=0),
-        ephemeral=True)
-
-
 @bot.tree.command(name="mvp",
                   description="معاينة أو نشر بطاقة نجم الأسبوع/الشهر بهدوء بدون منشن جماعي (للإدارة)")
 @app_commands.describe(
@@ -16725,6 +16671,21 @@ class WipeConfirmView(_SafeView):
     async def _execute_wipe(self, interaction: discord.Interaction):
         guild = interaction.guild
         deleted, skipped = 0, 0
+        command_id = getattr(self.parent, "id", None)
+        confirmation_id = getattr(interaction, "id", None)
+        if (type(command_id) is not int or type(confirmation_id) is not int
+                or not (1 << 22) <= command_id < (1 << 63)
+                or not (1 << 22) <= confirmation_id < (1 << 63)):
+            return await interaction.followup.send(
+                "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
+        wipe_id = max(command_id, confirmation_id)
+        try:
+            await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
+        except (sqlite3.Error, OSError, ValueError):
+            log.exception("Wipe schema preflight failed")
+            return await interaction.followup.send(
+                "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
+
 
         # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
         kept = (interaction.channel
@@ -16823,46 +16784,13 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (32 جدول: 21 أساسي + 11 ميزات V2 — استعلامات ثابتة) ──
-        for sql in (
-            "DELETE FROM guild_cfg WHERE guild_id=?",
-            "DELETE FROM warnings WHERE guild_id=?",
-            "DELETE FROM xp WHERE guild_id=?",
-            "DELETE FROM xp_month WHERE guild_id=?",
-            "DELETE FROM xp_week WHERE guild_id=?",
-            "DELETE FROM member_history WHERE guild_id=?",
-            "DELETE FROM welcome_greets WHERE guild_id=?",
-            "DELETE FROM services WHERE guild_id=?",
-            "DELETE FROM streamers WHERE guild_id=?",
-            "DELETE FROM suggestions WHERE guild_id=?",
-            "DELETE FROM temp_voices WHERE guild_id=?",
-            "DELETE FROM smart_rooms WHERE guild_id=?",
-            "DELETE FROM game_rooms WHERE guild_id=?",
-            "DELETE FROM game_room_presets WHERE guild_id=?",
-            "DELETE FROM invite_cache WHERE guild_id=?",
-            "DELETE FROM invite_stats WHERE guild_id=?",
-            "DELETE FROM intro_done WHERE guild_id=?",
-            "DELETE FROM daily_streak WHERE guild_id=?",
-            "DELETE FROM vouches WHERE guild_id=?",
-            "DELETE FROM profanity_strikes WHERE guild_id=?",
-            "DELETE FROM shop_deals WHERE guild_id=?",
-            "DELETE FROM clip_marks WHERE guild_id=?",
-            "DELETE FROM after_action_reports WHERE guild_id=?",
-            "DELETE FROM after_action_gg_votes WHERE guild_id=?",
-            "DELETE FROM daily_quests WHERE guild_id=?",
-            "DELETE FROM gift_daily WHERE guild_id=?",
-            "DELETE FROM salutes WHERE guild_id=?",
-            "DELETE FROM scheduled_sessions WHERE guild_id=?",
-            "DELETE FROM sticky_state WHERE guild_id=?",
-            "DELETE FROM user_cosmetics WHERE guild_id=?",
-            "DELETE FROM mvp_period_runs WHERE guild_id=?",
-            "DELETE FROM voice_pairs WHERE guild_id=?",
-        ):
-            try:
-                _db.execute(sql, (guild.id,))
-            except Exception:
-                pass
-        _db.commit()
+        # Database reset and receipt fence commit together, without Discord I/O.
+        try:
+            await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
+        except (sqlite3.Error, OSError, ValueError):
+            log.exception("Wipe database transaction failed")
+            return await interaction.followup.send(
+                "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
 
         # ── 6) الرد ──
         try:
@@ -19544,20 +19472,20 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
         if len(vanished) == 1:
             best_code = vanished[0]
 
+    fresh_snapshot = []
     for inv in fresh:
         prev_o = cached_owners.get(inv.code, 0)
         if prev_o == bot_uid:
             prev_o = 0
         owner_uid_c = personal_map.get(inv.code) or prev_o or (inv.inviter.id if inv.inviter else 0)
-        _db.execute("INSERT OR REPLACE INTO invite_cache "
-                    "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                    (guild.id, inv.code, inv.uses, owner_uid_c))
-    for stale_c in list(cached):
-        if stale_c not in fresh_codes:
-            _db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
-    _db.commit()
+        fresh_snapshot.append((inv.code, inv.uses, owner_uid_c))
 
     if best_code is None:
+        try:
+            await asyncio.to_thread(xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
+                                    cached_rows, fresh_snapshot)
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.exception("Invite cache refresh failed or became stale")
         return None, None
 
     # تحديد صاحب الرابط الحقيقي: أولوية لجدول الروابط الشخصية ← ثم كاش الروابط المؤقتة ← ثم المنشئ المباشر
@@ -19568,6 +19496,11 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
     if not owner_uid and best_inv is not None and best_inv.inviter and not getattr(best_inv.inviter, "bot", False):
         owner_uid = best_inv.inviter.id
     if not owner_uid or owner_uid == member.id:
+        try:
+            await asyncio.to_thread(xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
+                                    cached_rows, fresh_snapshot)
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.exception("Invite cache refresh failed or became stale")
         return None, None
 
     inviter_obj: discord.abc.User | None = guild.get_member(owner_uid) or (best_inv.inviter if best_inv else None)
@@ -19581,81 +19514,36 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
     now = time.time()
     age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 999
     is_fake = 1 if age_days < C.INVITE_MIN_ACCOUNT_AGE_DAYS else 0
-    prev_join = _db.execute(
-        "SELECT inviter_id, is_left, is_fake FROM invite_members WHERE guild_id=? AND member_id=?",
-        (guild.id, member.id)).fetchone()
-
-    award_bonus = False
-    if prev_join is not None:
-        # عضو عائد: لو كان غادر من قبل، نرجّعه للفعلي بدون تكرار مكافأة XP
-        prev_inv_id, was_left, was_fake = prev_join
-        if was_left:
-            _db.execute(
-                "UPDATE invite_members SET is_left=0, joined_at=? WHERE guild_id=? AND member_id=?",
-                (now, guild.id, member.id))
-            if not was_fake:
-                _db.execute(
-                    "UPDATE personal_invites SET real_joins=real_joins+1, left_joins=MAX(left_joins-1, 0), updated_at=? "
-                    "WHERE guild_id=? AND user_id=?",
-                    (now, guild.id, prev_inv_id))
-            _db.commit()
-    else:
-        _db.execute(
-            "INSERT INTO invite_members (guild_id, member_id, inviter_id, code, joined_at, is_left, is_fake) "
-            "VALUES (?,?,?,?,?,0,?)",
-            (guild.id, member.id, owner_uid, best_code, now, is_fake))
-        _db.execute(
-            "INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
-            "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
-            (guild.id, owner_uid))
-        if is_fake:
-            _db.execute(
-                "UPDATE personal_invites SET total_joins=total_joins+1, fake_joins=fake_joins+1, updated_at=? "
-                "WHERE guild_id=? AND user_id=?",
-                (now, guild.id, owner_uid))
-        else:
-            _db.execute(
-                "UPDATE personal_invites SET total_joins=total_joins+1, real_joins=real_joins+1, updated_at=? "
-                "WHERE guild_id=? AND user_id=?",
-                (now, guild.id, owner_uid))
-            award_bonus = True
-        _db.commit()
-
-    # منح مكافأة XP حسب رتبة الداعي مع إبقاء بيانات الرابط والإنجازات الخاصة في قاعدة البيانات/DM فقط
     inv_member = guild.get_member(owner_uid)
     tier_key = _invite_tier_for_member(guild, inv_member or inviter_obj)
-    if inv_member is not None:
-        if award_bonus:
-            meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    now_c = C.now_cairo()
+    try:
+        milestones, levels = await asyncio.to_thread(
+            xp_actions.invite, C.DB_FILE, guild.id, member.id, owner_uid, best_code, now, bool(is_fake),
+            int(meta.get("xp", 50)) if inv_member is not None else None,
+            C.INVITE_MILESTONES, now_c.strftime("%Y-%m"), now_c.strftime("%G-W%V"),
+            cached_rows, fresh_snapshot)
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+        log.exception("Invite tracking outcome unknown")
+        return inviter_obj, tier_key
+    if inv_member is not None and levels is not None:
+        old, new = levels
+        if level_of(new) > level_of(old):
             try:
-                await award_xp_async(guild, inv_member, int(meta.get("xp", 50)))
+                await grant_level_roles(inv_member, level_of(new))
             except Exception:
-                pass
-            # فحص أهداف الدعوات (Milestones: 5 / 15 / 30)
-            prow = _get_personal_invite_row(guild.id, owner_uid)
-            if prow is not None:
-                for target_n, bonus_xp, title_lbl in C.INVITE_MILESTONES:
-                    if prow["real_joins"] >= target_n and prow["milestone_awarded"] < target_n:
-                        _db.execute(
-                            "UPDATE personal_invites SET milestone_awarded=? WHERE guild_id=? AND user_id=?",
-                            (target_n, guild.id, owner_uid))
-                        _db.commit()
-                        try:
-                            await award_xp_async(guild, inv_member, bonus_xp)
-                            me_emb = C.bidi_fix_embed(discord.Embed(
-                                title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
-                                description=(
-                                    "🔒 إشعار خاص بصاحب البطاقة.\n"
-                                    f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"
-                                ),
-                                color=meta["color"],
-                            ))
-                            await inv_member.send(
-                                embed=me_emb,
-                                allowed_mentions=discord.AllowedMentions.none(),
-                            )
-                        except Exception:
-                            pass
+                log.exception("Invite role update failed after commit")
+        for target_n, bonus_xp, title_lbl in milestones:
+            try:
+                me_emb = C.bidi_fix_embed(discord.Embed(
+                    title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
+                    description=("🔒 إشعار خاص بصاحب البطاقة.\n"
+                                 f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"),
+                    color=meta["color"]))
+                await inv_member.send(embed=me_emb, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Invite milestone notification failed after commit")
     return inviter_obj, tier_key
 
 

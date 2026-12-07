@@ -1,8 +1,7 @@
 """Atomic, idempotent XP gifts. No Discord or network access."""
-import os
-import sqlite3
 from contextlib import closing
-from urllib.parse import quote
+
+from db import xp
 
 
 class GiftConflict(RuntimeError):
@@ -22,12 +21,10 @@ def transfer(path, guild_id, interaction_id, sender_id, recipient_id, amount, ne
             or sender_id == recipient_id or net > amount or amount > daily_limit
             or not all(isinstance(value, str) and value for value in (day, month, week))):
         raise ValueError('Invalid gift parameters')
-    if not isinstance(path, str) or not path or path == ':memory:':
-        raise ValueError('Explicit existing database path required')
-    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=rw'
-    with closing(sqlite3.connect(uri, uri=True, timeout=15, isolation_level=None)) as conn:
+    with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
             receipt = conn.execute(
                 'SELECT sender_id,recipient_id,amount,net FROM gift_transfers '
                 'WHERE guild_id=? AND interaction_id=?', (guild_id, interaction_id)).fetchone()
@@ -52,27 +49,15 @@ def transfer(path, guild_id, interaction_id, sender_id, recipient_id, amount, ne
             if balance < amount:
                 conn.rollback()
                 return 'balance', balance, 0, 0
-            receiver = conn.execute('SELECT xp FROM xp WHERE guild_id=? AND user_id=?',
-                                    (guild_id, recipient_id)).fetchone()
-            old = receiver[0] if receiver else 0
-            if type(old) is not int or old < 0:
-                raise GiftConflict('Invalid recipient balance')
-            conn.execute('UPDATE xp SET xp=xp-? WHERE guild_id=? AND user_id=?',
-                         (amount, guild_id, sender_id))
-            conn.execute('INSERT INTO xp (guild_id,user_id,xp) VALUES (?,?,?) '
-                         'ON CONFLICT(guild_id,user_id) DO UPDATE SET xp=xp.xp+excluded.xp',
-                         (guild_id, recipient_id, net))
-            for table, column, period in (('xp_month', 'month', month), ('xp_week', 'week', week)):
-                conn.execute(f'INSERT INTO {table} (guild_id,user_id,{column},xp) VALUES (?,?,?,?) '
-                             f'ON CONFLICT(guild_id,user_id,{column}) DO UPDATE SET xp={table}.xp+excluded.xp',
-                             (guild_id, recipient_id, period, net))
+            xp.adjust_locked(conn, guild_id, sender_id, -amount, month, week)
+            old, new = xp.adjust_locked(conn, guild_id, recipient_id, net, month, week)
             conn.execute('INSERT INTO gift_daily (guild_id,user_id,day_key,amount) VALUES (?,?,?,?) '
                          'ON CONFLICT(guild_id,user_id,day_key) DO UPDATE SET amount=gift_daily.amount+excluded.amount',
                          (guild_id, sender_id, day, amount))
             conn.execute('INSERT INTO gift_transfers VALUES (?,?,?,?,?,?,?)',
                          (guild_id, interaction_id, sender_id, recipient_id, amount, net, day))
             conn.commit()
-            return 'sent', 0, old, old + net
+            return 'sent', 0, old, new
         except BaseException:
             if conn.in_transaction:
                 conn.rollback()

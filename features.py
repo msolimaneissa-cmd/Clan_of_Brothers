@@ -19,7 +19,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 import config as C
-from db import gifts
+from db import gifts, xp, xp_actions
 
 log = logging.getLogger(__name__)
 
@@ -552,20 +552,22 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
             pass
         # مكافأة التعريف مرة واحدة
         got_bonus = ""
-        row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
-                          (guild.id, member.id)).fetchone()
-        if not row:
-            _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id) VALUES (?,?)",
-                        (guild.id, member.id))
-            _db.commit()
-            award_async = _hooks.get("award_xp_async")
-            if award_async:
-                await award_async(guild, member, C.INTRO_XP_BONUS)
-            else:
-                add_xp = _hooks.get("db_add_xp")
-                if add_xp:
-                    add_xp(guild.id, member.id, C.INTRO_XP_BONUS)
+        now = C.now_cairo()
+        try:
+            claimed, old, new = await asyncio.to_thread(
+                xp_actions.intro, C.DB_FILE, guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.exception("Intro reward outcome unknown")
+            return await interaction.followup.send(
+                "⚠️ البطاقة نُشرت لكن تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+        if claimed:
             got_bonus = f" واخدت **+{C.INTRO_XP_BONUS} XP** مكافأة التعريف!"
+            try:
+                if _hooks["level_of"](new) > _hooks["level_of"](old):
+                    await _hooks["grant_level_roles"](member, _hooks["level_of"](new))
+            except Exception:
+                log.exception("Intro role update failed after commit")
         mark_quest_done(guild.id, member.id, 1)
         schedule_sticky_refresh(ch, immediate=True)
         await interaction.followup.send(f"✅ نزّلت بطاقة تعريفك بنجاح{got_bonus}", ephemeral=True)
@@ -1348,16 +1350,26 @@ class WildcardDoneView(discord.ui.View):
             need = max(1, (len(humans) + 1) // 2)
         if len(st["voters"]) >= need:
             st["done"] = True
-            award = _hooks.get("award_xp_async")
-            add_xp = _hooks.get("db_add_xp")
+            await interaction.response.defer()
+            now = C.now_cairo()
+            try:
+                rewards = await asyncio.to_thread(
+                    xp_actions.wildcard, C.DB_FILE, st["guild_id"], sorted(st["voters"]), interaction.id,
+                    now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+            except xp.StaleInteraction:
+                return await interaction.followup.send("❌ التفاعل قبل المسح | Interaction predates wipe.", ephemeral=True)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Wildcard reward outcome unknown")
+                return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
             guild = interaction.guild
-            for uid in st["voters"]:
-                m_obj = guild.get_member(uid) if guild else None
-                if award and guild and m_obj:
-                    await award(guild, m_obj, 25)
-                elif add_xp:
-                    add_xp(st["guild_id"], uid, 25)
-            await interaction.response.edit_message(
+            for uid, old, new in rewards:
+                member = guild.get_member(uid) if guild else None
+                try:
+                    if member and _hooks["level_of"](new) > _hooks["level_of"](old):
+                        await _hooks["grant_level_roles"](member, _hooks["level_of"](new))
+                except Exception:
+                    log.exception("Wildcard role update failed after commit")
+            await interaction.edit_original_response(
                 content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
                 view=None)
         else:
@@ -1639,27 +1651,27 @@ class QuestsClaimView(discord.ui.View):
         self.add_item(btn)
 
     async def _claim(self, interaction: discord.Interaction):
-        day = _today_key()
-        row = _db.execute(
-            "SELECT q1_done, q2_done, q3_done, bonus_claimed FROM daily_quests "
-            "WHERE guild_id=? AND user_id=? AND day_key=?",
-            (interaction.guild_id, interaction.user.id, day)).fetchone()
-        if not row or not (row[0] and row[1] and row[2]):
-            return await interaction.response.send_message("❌ لسه ما كمّلتش الـ 3 مهام!", ephemeral=True)
-        if row[3]:
-            return await interaction.response.send_message("ℹ️ استلمت بونص النهارده بالفعل!", ephemeral=True)
-        _db.execute(
-            "UPDATE daily_quests SET bonus_claimed=1 WHERE guild_id=? AND user_id=? AND day_key=?",
-            (interaction.guild_id, interaction.user.id, day))
-        _db.commit()
-        award_async = _hooks.get("award_xp_async")
-        if award_async and interaction.guild and isinstance(interaction.user, discord.Member):
-            await award_async(interaction.guild, interaction.user, 150)
-        else:
-            _hooks["db_add_xp"](interaction.guild_id, interaction.user.id, 150)
-        await interaction.response.edit_message(
-            content="🎉 **مبروك!** أكملت مهامك الـ 3 واستلمت **+150 XP** بونص يومي!",
-            embed=None, view=None)
+        now = C.now_cairo()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            status, old, new = await asyncio.to_thread(
+                xp_actions.quest, C.DB_FILE, interaction.guild_id, interaction.user.id,
+                now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.exception("Quest claim outcome unknown")
+            return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+        if status != "ok":
+            return await interaction.followup.send(
+                "❌ لسه ما كمّلتش المهام!" if status == "incomplete" else "ℹ️ استلمت البونص بالفعل!",
+                ephemeral=True)
+        if interaction.guild and isinstance(interaction.user, discord.Member):
+            try:
+                if _hooks["level_of"](new) > _hooks["level_of"](old):
+                    await _hooks["grant_level_roles"](interaction.user, _hooks["level_of"](new))
+            except Exception:
+                log.exception("Quest role update failed after commit")
+        await interaction.followup.send("🎉 أكملت مهامك واستلمت **+150 XP**!", ephemeral=True)
+
 
 
 async def _send_quests_response(interaction: discord.Interaction):
@@ -1695,24 +1707,36 @@ async def _send_quests_response(interaction: discord.Interaction):
         embed=e, view=QuestsClaimView(done_cnt == 3 and not claimed), ephemeral=True)
 
 
+async def _purchase_cosmetic(interaction, kind, value, price):
+    now = C.now_cairo()
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        result = await asyncio.to_thread(xp_actions.purchase, C.DB_FILE, interaction.guild_id,
+                                         interaction.user.id, kind, value, price,
+                                         now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
+    except xp.StaleInteraction:
+        await interaction.followup.send("❌ العملية قبل المسح | Interaction predates wipe.", ephemeral=True)
+        return False, None
+    except xp.InsufficientXP:
+        await interaction.followup.send("❌ رصيد XP غير كافٍ | Insufficient XP.", ephemeral=True)
+        return False, None
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Cosmetic purchase outcome unknown")
+        await interaction.followup.send("⚠️ تعذّر تأكيد الشراء؛ راجع رصيدك وزينتك | Outcome unknown.", ephemeral=True)
+        return False, None
+    return True, result
+
+
 class CustomTitleModal(discord.ui.Modal, title="🏷️ لقبك الخاص على البروفايل"):
     title_in = discord.ui.Label(text="اكتب لقبك الجديد (حد 22 حرف)", component=discord.ui.TextInput(
         placeholder="مثال: أسطورة السكواد 🔥", max_length=22))
 
     async def on_submit(self, interaction: discord.Interaction):
-        gid, uid = interaction.guild_id, interaction.user.id
-        xp = _hooks["get_xp"](gid, uid)
-        if xp < C.CUSTOM_TITLE_PRICE:
-            return await interaction.response.send_message(
-                f"❌ رصيدك `{xp:,} XP` — اللقب الخاص تمنه **`{C.CUSTOM_TITLE_PRICE} XP`**.", ephemeral=True)
-        _hooks["db_add_xp"](gid, uid, -C.CUSTOM_TITLE_PRICE)
-        _ensure_cosmetics_row(gid, uid)
-        _db.execute("UPDATE user_cosmetics SET custom_title=? WHERE guild_id=? AND user_id=?",
-                    (self.title_in.component.value.strip(), gid, uid))
-        _db.commit()
-        await interaction.response.send_message(
-            f"✅ تم شراء وتفعيل لقبك الخاص: **`{self.title_in.component.value.strip()}`**! شوفه الآن بـ `/profile`.",
-            ephemeral=True)
+        title = self.title_in.component.value.strip()
+        ok, _ = await _purchase_cosmetic(interaction, "title", title, C.CUSTOM_TITLE_PRICE)
+        if ok:
+            await interaction.followup.send(f"✅ تم شراء وتفعيل لقبك: **`{title}`**!", ephemeral=True)
+
 
 
 class CosmeticsView(discord.ui.View):
@@ -1729,20 +1753,9 @@ class CosmeticsView(discord.ui.View):
     @discord.ui.button(label=f"🛡️ اشتري حرس الستريك ({C.STREAK_SHIELD_PRICE} XP)",
                        style=discord.ButtonStyle.success, row=1)
     async def buy_shield(self, interaction: discord.Interaction, button: discord.ui.Button):
-        gid, uid = interaction.guild_id, interaction.user.id
-        xp = _hooks["get_xp"](gid, uid)
-        if xp < C.STREAK_SHIELD_PRICE:
-            return await interaction.response.send_message(
-                f"❌ رصيدك `{xp:,} XP` — حرس الستريك تمنه **`{C.STREAK_SHIELD_PRICE} XP`**.", ephemeral=True)
-        _hooks["db_add_xp"](gid, uid, -C.STREAK_SHIELD_PRICE)
-        _ensure_cosmetics_row(gid, uid)
-        _db.execute("UPDATE user_cosmetics SET streak_shield = streak_shield + 1 WHERE guild_id=? AND user_id=?",
-                    (gid, uid))
-        _db.commit()
-        c = _ensure_cosmetics_row(gid, uid)
-        await interaction.response.send_message(
-            f"🛡️ **تم شراء حرس الستريك!** معاك دلوقتي **`{c['streak_shield']}`** درع — هيحمي ستريك `/daily` أوتوماتيك لو غبت يوم!",
-            ephemeral=True)
+        ok, shields = await _purchase_cosmetic(interaction, "shield", "", C.STREAK_SHIELD_PRICE)
+        if ok:
+            await interaction.followup.send(f"🛡️ تم شراء حرس الستريك! معاك **`{shields}`** درع.", ephemeral=True)
 
     @discord.ui.button(label=f"🏷️ لقب مخصّص ({C.CUSTOM_TITLE_PRICE} XP)",
                        style=discord.ButtonStyle.primary, row=1)
@@ -1750,24 +1763,14 @@ class CosmeticsView(discord.ui.View):
         await interaction.response.send_modal(CustomTitleModal())
 
     async def _pick_frame(self, interaction: discord.Interaction):
-        gid, uid = interaction.guild_id, interaction.user.id
         key = interaction.data["values"][0]
+        if key not in C.PROFILE_FRAMES:
+            return await interaction.response.send_message("❌ إطار غير معروف.", ephemeral=True)
         label, price, _ = C.PROFILE_FRAMES[key]
-        c = _ensure_cosmetics_row(gid, uid)
-        owned = list(c["owned_frames"])
-        if key not in owned:
-            xp = _hooks["get_xp"](gid, uid)
-            if xp < price:
-                return await interaction.response.send_message(
-                    f"❌ رصيدك `{xp:,} XP` — الإطار **{label}** تمنه **`{price} XP`**.", ephemeral=True)
-            _hooks["db_add_xp"](gid, uid, -price)
-            owned.append(key)
-        _db.execute(
-            "UPDATE user_cosmetics SET frame_style=?, owned_frames=? WHERE guild_id=? AND user_id=?",
-            (key, json.dumps(owned), gid, uid))
-        _db.commit()
-        await interaction.response.send_message(
-            f"🎨 تم تفعيل إطار **{label}** على كارتك! جرّب `/profile` دلوقتي وشوف الفخامة!", ephemeral=True)
+        ok, _ = await _purchase_cosmetic(interaction, "frame", key, price)
+        if ok:
+            await interaction.followup.send(f"🎨 تم تفعيل إطار **{label}**!", ephemeral=True)
+
 
 
 async def _send_cosmetics_response(interaction: discord.Interaction):
@@ -1863,6 +1866,10 @@ def register_features(bot, db, hooks: dict):
                 gifts.transfer, C.DB_FILE, interaction.guild_id, interaction.id,
                 interaction.user.id, member.id, amount, net, C.GIFT_DAILY_LIMIT,
                 now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except xp.StaleInteraction:
+            return await interaction.followup.send(
+                "❌ الهدية قبل المسح | Interaction predates wipe.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
         except (sqlite3.Error, OSError, ValueError, gifts.GiftConflict):
             log.exception("Gift transaction failed or outcome unknown")
             return await interaction.followup.send(
