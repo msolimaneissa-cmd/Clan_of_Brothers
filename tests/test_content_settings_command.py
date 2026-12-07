@@ -133,3 +133,42 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         publish.assert_not_awaited()
         self.assertIn('ولا يفعّل', interaction.followup.send.await_args.args[0])
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_selected_only_news_does_not_fetch_when_unselected_or_unavailable(self):
+        import sqlite3
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        for outcome in (False, sqlite3.OperationalError('missing table')):
+            with self.subTest(outcome=type(outcome).__name__):
+                with (patch.object(bot.content_game_preferences, 'read',
+                                   side_effect=outcome if isinstance(outcome, Exception) else None,
+                                   return_value=outcome),
+                      patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock()) as fetch):
+                    await bot.news_preview_cmd.callback(interaction, selected_only=True)
+                fetch.assert_not_awaited()
+                self.assertIn('لم نتصل بالمصدر', interaction.followup.send.await_args.args[0])
+
+    async def test_selected_only_news_fetches_but_never_publishes(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        payload = {'appnews': {'appid': 730, 'newsitems': []}}
+        with (patch.object(bot.content_game_preferences, 'read', return_value=True) as read,
+              patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)) as fetch,
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.news_preview_cmd.callback(interaction, selected_only=True)
+        self.assertEqual(read.call_args.args[-2:], (1, 'cs2'))
+        fetch.assert_awaited_once()
+        publish.assert_not_awaited()
+        self.assertIn('لا نشر أو تخزين', interaction.followup.send.await_args.args[0])
+
+    async def test_selected_games_command_is_ephemeral_and_read_only(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.content_game_preferences, 'list_selected', return_value=['cs2', 'valorant']),
+              patch.object(bot.content_game_preferences, 'configure') as write):
+            await bot.content_games_cmd.callback(interaction)
+        write.assert_not_called()
+        sent = interaction.followup.send.await_args
+        self.assertIn('`cs2`', sent.args[0])
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)

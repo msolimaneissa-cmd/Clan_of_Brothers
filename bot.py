@@ -14889,6 +14889,24 @@ async def content_game_cmd(interaction: discord.Interaction, game: str, action: 
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+@bot.tree.command(name="content_games", description="📋 عرض ألعاب المحتوى المختارة للسيرفر")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def content_games_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        games = await asyncio.to_thread(content_game_preferences.list_selected, C.DB_FILE, interaction.guild.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return await interaction.followup.send(
+            "⚠️ تفضيلات الألعاب غير متاحة أو ملتبسة | Preferences unavailable.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    listing = ", ".join(f"`{game}`" for game in games) if games else "لا توجد ألعاب مختارة | None selected"
+    return await interaction.followup.send(
+        f"🎮 الألعاب المختارة: {listing}\nلا يُفعّل ذلك النشر | Publishing remains disabled.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 @bot.tree.command(name="content_preview", description="🔎 فحص مبدئي للعروض بدون نشر أو تخزين")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
@@ -14912,9 +14930,21 @@ async def content_preview_cmd(interaction: discord.Interaction):
 @bot.tree.command(name="news_preview", description="🔎 معاينة أخبار CS2 من Steam بدون نشر")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
+@app_commands.describe(selected_only="افحص فقط لو لعبة CS2 مختارة للسيرفر")
 @need_level(4)
-async def news_preview_cmd(interaction: discord.Interaction):
+async def news_preview_cmd(interaction: discord.Interaction, selected_only: bool = False):
     await interaction.response.defer(ephemeral=True, thinking=True)
+    if selected_only:
+        try:
+            selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, "cs2")
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return await interaction.followup.send(
+                "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if not selected:
+            return await interaction.followup.send(
+                "⏸️ CS2 غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     try:
         payload = await safe_source_fetch.fetch_steam_news()
         candidates, skipped = safe_source_fetch.summarize_steam_news(payload)

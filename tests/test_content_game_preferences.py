@@ -47,3 +47,16 @@ class ContentGamePreferencesTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             prefs.configure(self.path, 1, 'valorant', False)
         self.assertTrue(prefs.read(self.path, 1, 'valorant'))
+
+    def test_list_selected_is_guild_filtered_sorted_and_detects_corruption(self):
+        prefs.configure(self.path, 1, 'valorant', True)
+        prefs.configure(self.path, 1, 'cs2', True)
+        prefs.configure(self.path, 1, 'minecraft', False)
+        prefs.configure(self.path, 2, 'minecraft', True)
+        self.assertEqual(prefs.list_selected(self.path, 1), ['cs2', 'valorant'])
+        self.assertEqual(prefs.list_selected(self.path, 2), ['minecraft'])
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO guild_content_game_preferences VALUES(1,'invalid-game',1,1)")
+        with self.assertRaises(ValueError):
+            prefs.list_selected(self.path, 1)
+        self.assertEqual(prefs.list_selected(self.path, 2), ['minecraft'])

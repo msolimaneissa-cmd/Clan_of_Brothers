@@ -1,6 +1,6 @@
 """Draft per-guild game selections; no network, schema creation or publishing.
 
-These selections are not connected to any task. Only stable IDs explicitly
+Selections can optionally limit a manual news preview, not scheduled tasks. Only stable IDs explicitly
 listed by game_room_identity are accepted, never a fuzzy match or arbitrary URL.
 """
 import os
@@ -36,6 +36,25 @@ def read(path, guild_id, game_id):
     if row[0] not in (0, 1):
         raise ValueError('Invalid stored preference')
     return bool(row[0])
+
+
+def list_selected(path, guild_id):
+    """Read a bounded list; reject corrupt or unrecognized rows rather than hiding them."""
+    if not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0:
+        raise ValueError('Invalid guild')
+    known = game_room_identity.known_ids()
+    with closing(_connect(path)) as conn:
+        rows = conn.execute('SELECT game_id,selected FROM guild_content_game_preferences '
+                            'WHERE guild_id=? ORDER BY game_id LIMIT ?', (guild_id, len(known) + 1)).fetchall()
+    if len(rows) > len(known):
+        raise ValueError('Too many game preference records')
+    selected = []
+    for game_id, flag in rows:
+        if game_id not in known or flag not in (0, 1):
+            raise ValueError('Invalid stored preference')
+        if flag == 1:
+            selected.append(game_id)
+    return selected
 
 
 def configure(path, guild_id, game_id, selected):
