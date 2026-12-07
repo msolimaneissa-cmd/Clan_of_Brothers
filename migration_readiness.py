@@ -5,6 +5,7 @@ approval to migrate. Existing objects with different SQL require review even if
 SQLite would consider them equivalent. No production path is opened at import.
 """
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -13,7 +14,7 @@ from urllib.parse import quote
 _MIGRATIONS = (
     'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
     'phase3_content_outbox.sql', 'phase4_content_settings.sql',
-    'phase5_content_game_preferences.sql',
+    'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -24,6 +25,7 @@ _OBJECTS = {
     'content_outbox_message_unique': 'index',
     'guild_content_settings': 'table',
     'guild_content_game_preferences': 'table',
+    'gift_transfers': 'table',
 }
 
 
@@ -34,6 +36,25 @@ def _proposed_schema():
             conn.executescript((directory / name).read_text(encoding='utf-8'))
         return {name: (kind, sql) for name, kind, sql in conn.execute(
             "SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL") if name in _OBJECTS}
+
+
+# Preserve quoted strings/identifiers exactly: their case and whitespace can
+# change semantics. Unquoted ASCII words are case-insensitive to SQLite.
+_SQL_TOKEN = re.compile(r"(?:'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\[[^]]*\]|--[^\n]*|/\*[\s\S]*?\*/|[A-Za-z0-9_]+|[^\s])")
+
+
+def _sql_tokens(sql):
+    if not isinstance(sql, str):
+        return None
+    tokens = []
+    for match in _SQL_TOKEN.finditer(sql):
+        token = match.group()
+        if token.startswith(('--', '/*')):
+            continue
+        if token[0] not in "'\"`[":
+            token = token.translate(str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
+        tokens.append(token)
+    return tuple(tokens)
 
 
 def inspect(path):
@@ -61,5 +82,7 @@ def inspect(path):
             raise
     actual = {name.casefold(): (name, kind, sql) for name, kind, sql in rows}
     return [(name, 'missing' if name.casefold() not in actual else
-             'matching' if actual[name.casefold()] == (name, *expected[name]) else 'review')
+             'matching' if (actual[name.casefold()][0].lower() == name.lower()
+                           and actual[name.casefold()][1] == expected[name][0]
+                           and _sql_tokens(actual[name.casefold()][2]) == _sql_tokens(expected[name][1])) else 'review')
             for name in _OBJECTS]

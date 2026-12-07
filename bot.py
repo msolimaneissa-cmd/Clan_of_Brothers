@@ -86,38 +86,42 @@ def _format_outgoing_view(view) -> None:
         return
     try:
         items = getattr(view, "children", ()) or ()
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
+        log.warning("Unable to read UI formatting properties")
         return
     for item in items:
         for attr, limit in (("label", 80), ("placeholder", 150)):
             try:
                 value = getattr(item, attr, None)
-            except Exception:
+            except (AttributeError, TypeError, ValueError):
+                log.warning("Unable to read UI formatting property")
                 continue
             if isinstance(value, str):
                 fixed = C.bidi_fix(value)
                 if len(fixed) <= limit:
                     try:
                         setattr(item, attr, fixed)
-                    except Exception:
-                        pass
+                    except (AttributeError, TypeError, ValueError):
+                        log.warning("Unable to update UI formatting property")
         try:
             options = getattr(item, "options", ()) or ()
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
+            log.warning("Unable to read UI formatting options")
             options = ()
         for option in options:
             for attr in ("label", "description"):
                 try:
                     value = getattr(option, attr, None)
-                except Exception:
+                except (AttributeError, TypeError, ValueError):
+                    log.warning("Unable to read UI formatting option")
                     continue
                 if isinstance(value, str):
                     fixed = C.bidi_fix(value)
                     if len(fixed) <= 100:
                         try:
                             setattr(option, attr, fixed)
-                        except Exception:
-                            pass
+                        except (AttributeError, TypeError, ValueError):
+                            log.warning("Unable to update UI formatting option")
 
 
 def _format_outgoing_modal(modal) -> None:
@@ -131,7 +135,8 @@ def _format_outgoing_modal(modal) -> None:
             if len(fixed) <= 45:
                 modal.title = fixed
         children = getattr(modal, "children", ()) or ()
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
+        log.warning("Unable to read UI formatting properties")
         return
     for item in children:
         if isinstance(item, discord.ui.Label):
@@ -142,27 +147,29 @@ def _format_outgoing_modal(modal) -> None:
         for attr, limit in (("placeholder", 100),):
             try:
                 value = getattr(item, attr, None)
-            except Exception:
+            except (AttributeError, TypeError, ValueError):
+                log.warning("Unable to read UI formatting property")
                 continue
             if isinstance(value, str):
                 fixed = C.bidi_fix(value)
                 if len(fixed) <= limit:
                     try:
                         setattr(item, attr, fixed)
-                    except Exception:
-                        pass
+                    except (AttributeError, TypeError, ValueError):
+                        log.warning("Unable to update UI formatting property")
         try:
             default = getattr(item, "default", None)
             max_length = int(getattr(item, "max_length", 4000) or 4000)
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
+            log.warning("Unable to read UI formatting property")
             continue
         if isinstance(default, str):
             fixed_default = C.bidi_fix(default)
             if len(fixed_default) <= max_length:
                 try:
                     item.default = fixed_default
-                except Exception:
-                    pass
+                except (AttributeError, TypeError, ValueError):
+                    log.warning("Unable to update UI formatting property")
 
 
 def _install_outbound_bidi_formatting() -> None:
@@ -14897,6 +14904,10 @@ async def content_settings_cmd(interaction: discord.Interaction, action: str = "
         return await interaction.response.send_message(
             "❌ اختر قناة نصية متاحة من السيرفر | Choose a visible local text channel.", ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
+    if action == "set_channel" and not guild_content_settings.can_send_embeds(interaction.guild, channel):
+        return await interaction.response.send_message(
+            "❌ البوت محتاج عرض القناة وإرسال الرسائل والإيمبد | Missing channel permissions.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         if action in ("set_channel", "clear_channel"):
@@ -20948,6 +20959,8 @@ def _get_xp_sync(guild_id: int, user_id: int) -> int:
 F.register_features(bot, _db, {
     "db_add_xp": db_add_xp,
     "award_xp_async": award_xp_async,
+    "level_of": level_of,
+    "grant_level_roles": grant_level_roles,
     "get_xp": _get_xp_sync,
     "staff_level": staff_level,
     "find_text_channel": find_text_channel,

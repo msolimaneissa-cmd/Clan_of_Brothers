@@ -10,6 +10,7 @@ import json
 import logging
 import random
 import re
+import sqlite3
 import time
 from datetime import datetime, timedelta
 
@@ -18,6 +19,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 import config as C
+from db import gifts
 
 log = logging.getLogger(__name__)
 
@@ -1852,33 +1854,41 @@ def register_features(bot, db, hooks: dict):
         if amount < 50 or amount > C.GIFT_DAILY_LIMIT:
             return await interaction.response.send_message(
                 f"❌ الكمية لازم تكون بين `50` و `{C.GIFT_DAILY_LIMIT}` XP.", ephemeral=True)
-        gid, uid = interaction.guild_id, interaction.user.id
-        day = _today_key()
-        gd_row = _db.execute(
-            "SELECT amount FROM gift_daily WHERE guild_id=? AND user_id=? AND day_key=?",
-            (gid, uid, day)).fetchone()
-        sent_today = int(gd_row[0]) if gd_row else 0
-        if sent_today + amount > C.GIFT_DAILY_LIMIT:
-            return await interaction.response.send_message(
-                f"⏳ الحد اليومي للإهداء `{C.GIFT_DAILY_LIMIT} XP` — فاضلك اليوم `{C.GIFT_DAILY_LIMIT - sent_today} XP`.",
-                ephemeral=True)
-        bal = _hooks["get_xp"](gid, uid)
-        if bal < amount:
-            return await interaction.response.send_message(
-                f"❌ رصيدك الحالي `{bal:,} XP` أقل من المبلغ المطلوب.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        now = C.now_cairo()
         tax = max(1, int(round(amount * C.GIFT_TAX_RATE)))
         net = amount - tax
-        _hooks["db_add_xp"](gid, uid, -amount)
-        award_async = _hooks.get("award_xp_async")
-        if award_async and interaction.guild:
-            await award_async(interaction.guild, member, net)
-        else:
-            _hooks["db_add_xp"](gid, member.id, net)
-        _db.execute(
-            "INSERT INTO gift_daily (guild_id, user_id, day_key, amount) VALUES (?,?,?,?) "
-            "ON CONFLICT(guild_id, user_id, day_key) DO UPDATE SET amount = gift_daily.amount + excluded.amount",
-            (gid, uid, day, amount))
-        _db.commit()
+        try:
+            status, detail, old, new = await asyncio.to_thread(
+                gifts.transfer, C.DB_FILE, interaction.guild_id, interaction.id,
+                interaction.user.id, member.id, amount, net, C.GIFT_DAILY_LIMIT,
+                now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except (sqlite3.Error, OSError, ValueError, gifts.GiftConflict):
+            log.exception("Gift transaction failed or outcome unknown")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد الهدية؛ راجع الإدارة قبل تكرارها | Outcome unknown; check before retry.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if status == "limit":
+            return await interaction.followup.send(
+                f"⏳ الحد اليومي للإهداء `{C.GIFT_DAILY_LIMIT} XP` — فاضلك `{detail} XP`.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if status == "balance":
+            return await interaction.followup.send(
+                f"❌ رصيدك الحالي `{detail:,} XP` أقل من المبلغ المطلوب.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if status == "replay":
+            return await interaction.followup.send(
+                "✅ الهدية دي مسجلة بالفعل | Gift already recorded.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        # Role updates are external and happen only after commit; failures do not
+        # roll back XP and must not trigger a second transfer.
+        level_of = _hooks.get("level_of")
+        grant_roles = _hooks.get("grant_level_roles")
+        if level_of and grant_roles and level_of(new) > level_of(old):
+            try:
+                await grant_roles(member, level_of(new))
+            except (discord.HTTPException, discord.ClientException):
+                log.exception("Gift committed but level role update failed")
         receipt = discord.Embed(
             title="🎁 تم إرسال الهدية",
             description=(
@@ -1896,7 +1906,7 @@ def register_features(bot, db, hooks: dict):
             ),
             color=0x2ECC71,
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=receipt,
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),

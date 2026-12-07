@@ -250,6 +250,42 @@ def reserve_reviewed(path, guild_id, game_id, owner_id, max_per_owner, max_activ
             raise
 
 
+def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
+    """Release both locks after an authorized human verifies no channel exists.
+
+    The caller must independently establish Discord absence, no in-flight create,
+    and a failed/rolled-back DB record. Cache misses, timeouts and database errors
+    do not prove absence. This DB-only operation performs no Discord deletion.
+    """
+    key = _key(guild_id, game_id)
+    if (type(owner_id) is not int or owner_id <= 0 or not isinstance(nonce, str)
+            or not re.fullmatch(r'[0-9a-f]{32}', nonce)):
+        raise ValueError('Invalid owner or nonce')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _ensure_reviewed(conn, guild_id)
+            _ensure_owner_intents(conn, guild_id)
+            intent = conn.execute(
+                'SELECT state,attempt_nonce,channel_id FROM game_room_reservations '
+                'WHERE guild_id=? AND game_id=?', key).fetchone()
+            owner = conn.execute(
+                'SELECT owner_id,attempt_nonce FROM game_room_owner_reservations '
+                'WHERE guild_id=? AND game_id=?', key).fetchone()
+            if (intent not in (('reserved', nonce, None), ('unknown', nonce, None))
+                    or owner != (owner_id, nonce)):
+                raise RoomReservationConflict('Reservation changed or was already recorded')
+            conn.execute('DELETE FROM game_room_owner_reservations '
+                         'WHERE guild_id=? AND game_id=? AND attempt_nonce=?', (*key, nonce))
+            conn.execute('DELETE FROM game_room_reservations '
+                         'WHERE guild_id=? AND game_id=? AND attempt_nonce=?', (*key, nonce))
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
 def record_created(path, guild_id, game_id, nonce, room):
     """Atomically insert an initial room and finish its intent, with no network I/O.
 
@@ -281,7 +317,7 @@ def record_created(path, guild_id, game_id, nonce, room):
             ).fetchone()
             owner = conn.execute('SELECT owner_id,attempt_nonce FROM game_room_owner_reservations '
                                  'WHERE guild_id=? AND game_id=?', key).fetchone()
-            if row != ('reserved', nonce) or owner != (room.get('owner_id'), nonce):
+            if row not in (('reserved', nonce), ('unknown', nonce)) or owner != (room.get('owner_id'), nonce):
                 raise RoomReservationConflict('Room or owner intent changed or requires review')
             if conn.execute('SELECT 1 FROM game_room_reservations WHERE guild_id=? AND channel_id=?',
                             (guild_id, channel_id)).fetchone():
@@ -298,7 +334,7 @@ def record_created(path, guild_id, game_id, nonce, room):
                  int(room['joined_ever']), float(room['empty_since']), float(room['created_at'])))
             changed = conn.execute(
                 "UPDATE game_room_reservations SET state='recorded', channel_id=?, updated_at=? "
-                "WHERE guild_id=? AND game_id=? AND state='reserved' AND attempt_nonce=?",
+                "WHERE guild_id=? AND game_id=? AND state IN ('reserved','unknown') AND attempt_nonce=?",
                 (channel_id, time.time(), *key, nonce)).rowcount
             if changed != 1:
                 raise RoomReservationConflict('Room intent changed')

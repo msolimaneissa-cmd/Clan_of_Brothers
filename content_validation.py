@@ -62,8 +62,12 @@ def validate_offer(record, *, now=None):
     title = record.get('title')
     if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity):
         return None
-    if (not isinstance(title, str)
-            or any(unicodedata.category(c) in ('Cc', 'Cf') for c in title)):
+    if not isinstance(title, str):
+        return None
+    # Strip directional marks emitted by bidi_fix; reject overrides, embeddings,
+    # zero-width characters and other controls rather than silently trusting them.
+    title = title.translate(str.maketrans('', '', '\u200e\u200f\u2066\u2067\u2069'))
+    if any(unicodedata.category(c) in ('Cc', 'Cf') for c in title):
         return None
     title = ' '.join(unicodedata.normalize('NFKC', title).split())
     if not title or len(title) > 200 or any(unicodedata.category(c) in ('Cc', 'Cf') for c in title):

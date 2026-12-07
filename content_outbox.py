@@ -98,6 +98,31 @@ def mark_unknown(path, guild_id, source, external_id, nonce):
     _transition(path, guild_id, source, external_id, nonce, 'unknown', None, ('reserved',))
 
 
+def release_known_unsent(path, guild_id, source, external_id, nonce):
+    """Release a reserved intent only when the caller can prove no send occurred.
+
+    Caller must authorize and establish that no request is in flight. Ambiguous
+    results, timeouts, crashes and unknown intents are never safe for release.
+    This primitive is not connected to a publisher or automated retry.
+    """
+    key = _key(guild_id, source, external_id)
+    if not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce):
+        raise ValueError('Invalid nonce')
+    with closing(_connection(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            removed = conn.execute(
+                "DELETE FROM content_outbox WHERE guild_id=? AND source=? AND external_id=? "
+                "AND state='reserved' AND message_id IS NULL AND attempt_nonce=?",
+                (*key, nonce)).rowcount
+            if removed != 1:
+                raise OutboxConflict('Intent changed or is not safely releasable')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def mark_sent(path, guild_id, source, external_id, nonce, channel_id, message_id):
     """Record a known send after external verification; caller owns authorization."""
     if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
@@ -139,8 +164,9 @@ def _transition(path, guild_id, source, external_id, nonce, state, message_id, a
 def audit(path, guild_id, *, limit=2000):
     """Return counts from a bounded read-only snapshot, never message identities.
 
-    This does not contact Discord or authorize retry/recovery. A truncated
-    snapshot may omit conflicts; no status proves a message exists or is safe.
+    Status and validity counts are sampled. Shared-message excess references
+    are counted over the whole guild in the same snapshot. No result verifies
+    Discord state or authorizes retry/recovery.
     """
     if not isinstance(path, str) or not path or path == ':memory:':
         raise ValueError('An explicit existing database path is required')
@@ -148,18 +174,24 @@ def audit(path, guild_id, *, limit=2000):
             or not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000):
         raise ValueError('Invalid guild or limit')
     uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
-    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
-        rows = conn.execute(
-            'SELECT source, external_id, channel_id, state, attempt_nonce, message_id '
-            'FROM content_outbox WHERE guild_id=? ORDER BY source, external_id LIMIT ?',
-            (guild_id, limit + 1)).fetchall()
-    result = {'reserved': 0, 'unknown': 0, 'sent': 0, 'invalid': 0, 'shared_message': 0}
-    seen = set()
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as conn:
+        conn.execute('BEGIN')
+        try:
+            rows = conn.execute(
+                'SELECT source, external_id, channel_id, state, attempt_nonce, message_id '
+                'FROM content_outbox WHERE guild_id=? ORDER BY source, external_id LIMIT ?',
+                (guild_id, limit + 1)).fetchall()
+            shared = conn.execute(
+                "SELECT COALESCE(SUM(n - 1), 0) FROM ("
+                "SELECT COUNT(*) AS n FROM content_outbox "
+                "WHERE guild_id=? AND typeof(message_id)='integer' AND message_id>0 "
+                "GROUP BY message_id HAVING COUNT(*)>1)", (guild_id,)).fetchone()[0]
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    result = {'reserved': 0, 'unknown': 0, 'sent': 0, 'invalid': 0, 'shared_message': shared}
     for source, external_id, channel_id, state, nonce, message_id in rows[:limit]:
-        if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0:
-            if message_id in seen:
-                result['shared_message'] += 1
-            seen.add(message_id)
         try:
             _key(guild_id, source, external_id)
             if (not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0
