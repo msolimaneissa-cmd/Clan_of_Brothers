@@ -1,0 +1,1554 @@
+"""Moderation and anti-abuse workflows using injected host services.
+
+Importing this module does not initialize a database or contact Discord.
+"""
+import asyncio
+import logging
+from types import SimpleNamespace
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+import config as C
+
+log = logging.getLogger(__name__)
+
+
+class _Runtime:
+    def __init__(self, bindings):
+        self._bindings = bindings
+
+    def __getattr__(self, name):
+        try:
+            return self._bindings[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+def _make_components(runtime, _SafeView):
+    """Bind shared state and Safe UI base without importing the bot."""
+    def _touch_lockdown(guild_id: int):
+        """كل مخالفة جديدة أثناء الطوارئ بتجدّد عدّاد الهدوء —
+        عشان الطوارئ ما تتفكش إمبرافطة والهجوم لسه شغّال."""
+        cfg = runtime.get_cfg(guild_id)
+        ld = cfg.get("lockdown", {})
+        if ld.get("active"):
+            ld["last_activity"] = runtime.time.time()
+            cfg["lockdown"] = ld
+            runtime.save_cfg(guild_id, cfg)
+
+
+    def _is_exempt(guild, member) -> bool:
+        """المالك والرتب الإدارية الموثوقة فقط مستثنون من مراقبة المصيدة والعقوبات."""
+        if member is None or getattr(member, "bot", False):
+            return True
+        if member.id in C.OWNER_IDS or (guild and member.id == guild.owner_id):
+            return True
+        return runtime.staff_level(member) >= C.STAFF_LEVELS[C.CO_FOUNDER_ROLE]
+
+
+    def _strip_zw(s: str) -> str:
+        """إزالة الحروف غير المرئية (Zero-Width) لمنع التحايل على الفلاتر."""
+        return runtime._ZW_RX.sub("", s or "")
+
+
+    def _ar_norm(s: str) -> str:
+        """توحيد الحروف العربية + إزالة التشكيل والحروف غير المرئية والتطويل."""
+        s = runtime._strip_zw(s)
+        s = runtime.re.sub(r"[\u064B-\u0652\u0670\u0640]", "", s)   # تشكيل + تطويل
+        s = runtime.re.sub(r"[\u0623\u0625\u0622\u0671]", "\u0627", s)  # أ إ آ ٱ ← ا
+        s = s.replace("\u0629", "\u0647").replace("\u0649", "\u064a")  # ة ← ه ، ى ← ي
+        s = s.replace("\u0624", "\u0648").replace("\u0626", "\u064a")  # ؤ ← و ، ئ ← ي
+        return s.lower()
+
+
+    def _en_pattern(word: str) -> runtime.re.Pattern:
+        """كل حرف لازم يظهر فعليًا وبترتيبه — الرموز/المسافات مسموحين كفواصل
+        بين الحروف بس (f*ck / f.u.c.k / f u c k)، وحروف العلة بعد الأول ممكن
+        تتشال خالص (sht) أو تتكتب leet (f0ck / sh1t). حدود الكلمة (?<![a-z0-9]) و (?![a-z0-9])
+        بتمنع False Positives مع الأرقام والكلمات العادية زي class/pass/7/10/500."""
+        leet = {"o": "0", "u": "0", "i": "1!|", "e": "3"}
+        sep = r"[^a-z0-9]*"          # فاصل بين الحروف: رموز ومسافات — مش أرقام
+        body = ""
+        for idx, ch in enumerate(word):
+            chset = "[" + runtime.re.escape(ch) + leet.get(ch, "") + "]"
+            if idx > 0 and ch in "aeiou":
+                body += f"(?:{sep}{chset})?"   # حرف علة بعد الأول: اختياري (sht من shit)
+            else:
+                body += f"{sep}{chset}"        # أول حرف + السواكن: لازم يظهر
+        return runtime.re.compile(r"(?<![a-z0-9])" + body + r"(?![a-z0-9])")
+
+
+    def profanity_hit(content: str):
+        """يرجع السبب لو الرسالة فيها شتيمة (عربي بكل اللهجات / فرانكو / لغات عالمية)، و None لو نضيف."""
+        if not content:
+            return None
+        norm = runtime._ar_norm(content)
+        flat = runtime.re.sub(r"[\s._*\-]+", "", norm)
+        for w in runtime._AR_SUB:
+            if w and w in flat:
+                return w
+        tokens = {t for t in runtime.re.split(r"[^\u0600-\u06FF]+", norm) if t}
+        for w in runtime._AR_WORD:
+            if w in tokens:
+                return w
+        low = runtime._strip_zw(content).lower()
+        for rx in runtime._EN_RX:
+            if rx.search(low):
+                return "intl"
+        if runtime._CYR_SUB:
+            cyr_flat = runtime.re.sub(r"[\s._*\-]+", "", low)
+            for cw in runtime._CYR_SUB:
+                if cw in cyr_flat:
+                    return "cyr"
+        return None
+
+
+    def profanity_penalty(strikes: int) -> tuple[int, bool, str, str]:
+        """يرجع (دقائق الكتم، سحب Verified؟، وصف عربي، وصف إنجليزي) حسب رقم المخالفة."""
+        idx = max(0, min(int(strikes) - 1, len(C.PROFANITY_LADDER) - 1))
+        mins, strip_v, ar_lbl, en_lbl = C.PROFANITY_LADDER[idx]
+        strip_v = strip_v or (int(strikes) >= C.PROFANITY_STRIP_VERIFIED_STRIKE)
+        return mins, strip_v, ar_lbl, en_lbl
+
+
+    def _record_profanity_strike(guild_id: int, user_id: int, now: float | None = None) -> int:
+        """يسجّل مخالفة شتيمة في SQLite مع تصفير تلقائي بعد PROFANITY_DECAY_DAYS يوم التزام."""
+        now = runtime.time.time() if now is None else now
+        row = runtime._db.execute(
+            "SELECT strikes, last_offense FROM profanity_strikes "
+            "WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id)).fetchone()
+        if row and (now - row[1]) < C.PROFANITY_DECAY_DAYS * 86400:
+            strikes = row[0] + 1
+        else:
+            strikes = 1
+        runtime._db.execute(
+            "INSERT INTO profanity_strikes (guild_id, user_id, strikes, last_offense) "
+            "VALUES (?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+            "strikes=excluded.strikes, last_offense=excluded.last_offense",
+            (guild_id, user_id, strikes, now))
+        runtime._db.commit()
+        return strikes
+
+
+    async def handle_profanity(message: discord.Message, member: discord.Member) -> bool:
+        """فلتر الشتائم المتدرج:
+        مسح فوري + تحذير مسجّل + طرد من الفويس + كتم متصاعد (دقايق → ساعة → أيام)
+        + سحب رتبة Verified مع التكرار. شات الإدارة والرتب العليا مستثنون."""
+        if C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_ADMIN):
+            return False
+        if runtime._is_exempt(message.guild, member) or runtime.staff_level(member) >= 2:
+            return False
+        hit = runtime.profanity_hit(message.content or "")
+        if hit is None:
+            return False
+        now = runtime.time.time()
+        strikes = runtime._record_profanity_strike(message.guild.id, member.id, now)
+        mins, strip_verified, ar_lbl, en_lbl = runtime.profanity_penalty(strikes)
+
+        # 1) مسح الرسالة فورًا
+        try:
+            await message.delete()
+        except Exception:
+            log.exception("Moderation operation failed")
+
+        # 2) طرد من الفويس لو العضو داخل روم صوتي
+        kicked_voice = False
+        if member.voice and member.voice.channel is not None:
+            try:
+                await member.move_to(None, reason=f"طرد من الفويس — شتيمة #{strikes}")
+                kicked_voice = True
+            except Exception:
+                log.exception("Moderation operation failed")
+
+        # 3) كتم متصاعد (دقايق → ساعة → أيام)
+        until = discord.utils.utcnow() + runtime.timedelta(minutes=mins)
+        try:
+            await member.timeout(until, reason=f"شتيمة متدرجة #{strikes} ({ar_lbl}): {hit}")
+        except Exception:
+            log.exception("Moderation operation failed")
+
+        # 4) سحب رتبة Verified مع التكرار (عشان يعيد التحقق بعد انتهاء العقوبة)
+        verified_stripped = False
+        if strip_verified:
+            v_role = runtime.get_role(message.guild, C.VERIFIED_ROLE)
+            if v_role and v_role in member.roles:
+                try:
+                    await member.remove_roles(
+                        v_role, reason=f"سحب Verified — تكرار الشتائم (مخالفة #{strikes})")
+                    verified_stripped = True
+                except Exception:
+                    log.exception("Moderation operation failed")
+            # إزالة أي overwrite فردي قديم على روم التفعيل عشان يقدر يعيد التفعيل لاحقًا
+            v_ch = discord.utils.get(message.guild.text_channels, name=C.CH_VERIFY)
+            if v_ch and member in v_ch.overwrites:
+                try:
+                    await v_ch.set_permissions(member, overwrite=None,
+                                               reason="إتاحة إعادة التفعيل بعد سحب Verified")
+                except Exception:
+                    log.exception("Moderation operation failed")
+
+        # 5) تحذير مسجّل في قاعدة البيانات
+        actions_ar = ["مسح الرسالة", f"كتم {ar_lbl}"]
+        if kicked_voice:
+            actions_ar.append("طرد من الفويس")
+        if verified_stripped:
+            actions_ar.append("سحب رتبة Verified")
+        runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (message.guild.id, member.id,
+                     f"شتيمة/إساءة — مخالفة #{strikes} ({' + '.join(actions_ar)})",
+                     runtime.bot.user.id if runtime.bot.user else 0, now))
+        runtime._db.commit()
+
+        # 6) تنبيه خفيف في الشات + رسالة خاصة مفصلة بتوقيت بلد العضو
+        until_ts = C.discord_ts_full(until)
+        try:
+            extra_ch = " + سحب رتبة التوثيق" if verified_stripped else ""
+            voice_ch = " + طرد من الفويس" if kicked_voice else ""
+            await message.channel.send(
+                f"⚠️ {member.mention} **تحذير #{strikes}** — ممنوع الألفاظ البذيئة! "
+                f"(كتم **{ar_lbl}**{voice_ch}{extra_ch} — ينتهي {C.discord_ts(until, 'R')})",
+                delete_after=8)
+        except Exception:
+            log.exception("Moderation operation failed")
+        try:
+            _next_mins, next_strip, next_ar, _ = runtime.profanity_penalty(strikes + 1)
+            next_note = (f"المخالفة الجاية: كتم **{next_ar}**"
+                         + (" + سحب رتبة Verified" if next_strip else ""))
+            dm_lines = [
+                f"⚠️ **تحذير #{strikes}** — ألفاظ بذيئة في `{message.channel.name}`",
+                f"🔇 اتكتمت **{ar_lbl}** — ينتهي: {until_ts}",
+            ]
+            if kicked_voice:
+                dm_lines.append("🔊 تم طردك من الروم الصوتي تلقائيًا.")
+            if verified_stripped:
+                dm_lines.append(
+                    f"🚫 بسبب التكرار تم **سحب رتبة {C.VERIFIED_ROLE}** — هتحتاج تعيد التفعيل بعد انتهاء الكتم.")
+            dm_lines.append(f"📈 {next_note}")
+            dm_lines.append("───────────────")
+            dm_lines.append(
+                f"Strike **#{strikes}**: muted **{en_lbl}** (ends {until_ts})."
+                + (" Disconnected from voice." if kicked_voice else "")
+                + (" Verified role removed due to repeat offenses." if verified_stripped else ""))
+            await member.send("\n".join(dm_lines))
+        except Exception:
+            log.exception("Moderation operation failed")
+
+        await runtime.log_action(
+            message.guild, f"🤬 فلتر الشتائم المتدرج — مخالفة #{strikes}",
+            f"{member.mention} في {message.channel.mention}\n"
+            f"الرسالة: `{(message.content or '')[:120]}`\n"
+            f"⚡ الإجراء: **{' + '.join(actions_ar)}**\n"
+            f"⏳ ينتهي الكتم: {until_ts}",
+            0xE74C3C)
+        return True
+
+
+    async def handle_trap(message: discord.Message, member: discord.Member) -> bool:
+        """يرجع True لو الرسالة اتعالجت كمصيدة (وعشان كده ما تتعالجش تاني)."""
+        guild = message.guild
+        if C.normalize_discord_name(message.channel.name) != C.normalize_discord_name(C.CH_TRAP):
+            return False
+        if runtime._is_exempt(guild, member) or runtime.staff_level(member) >= 2:
+            return False
+        # مسح فوري + Timeout 7 أيام
+        try:
+            await message.delete()
+        except Exception:
+            log.exception("Moderation operation failed")
+        until = discord.utils.utcnow() + runtime.timedelta(days=C.TRAP_TIMEOUT_DAYS)
+        try:
+            await member.edit(timed_out_until=until, reason="كتابة في مصيدة dont-type")
+        except Exception:
+            log.exception("Moderation operation failed")
+        # رسالة خاصة بالعربي والإنجليزي
+        try:
+            await member.send(C.DM_TRAP_TEXT)
+        except Exception:
+            log.exception("Moderation operation failed")
+        # تنبيه سجل الإدارة بأزرار فك التايم آوت / الحظر
+        log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+        if log_ch:
+            e = discord.Embed(
+                title="🚨 مصيدة dont-type — مخالفة",
+                description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
+                             f"⏱️ تايم آوت {C.TRAP_TIMEOUT_DAYS} أيام تلقائيًا "
+                             f"— ينتهي {C.discord_ts_full(until)}\n"
+                             f"**{member.name}** | id:{member.id}"),
+                color=0xE74C3C, timestamp=discord.utils.utcnow())
+            await log_ch.send(embed=e, view=runtime.TrapAlertView(member.id))
+        await runtime.log_action(guild, "🚨 مصيدة أمنية",
+                         f"{member.mention} اتايم-آوت {C.TRAP_TIMEOUT_DAYS} أيام — التقط المصيدة\n"
+                         f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                         0xE74C3C)
+        return True
+
+
+    class TrapAlertView(_SafeView):
+        """أزرار المصيدة — stateless عشان تفضل شغالة بعد أي restart."""
+        def __init__(self, target_id: int = 0):
+            super().__init__(timeout=None)
+            self.target_id = target_id
+
+        def _resolve(self, interaction) -> int:
+            if self.target_id:
+                return self.target_id
+            # بعد restart: نقرأ الـ id من نص الإيمبد المحفوظ في الرسالة
+            try:
+                for e in interaction.message.embeds:
+                    m = runtime.re.search(r"id:(\d+)", e.description or "")
+                    if m:
+                        return int(m.group(1))
+            except Exception:
+                log.exception("Moderation operation failed")
+            return 0
+
+        @discord.ui.button(label="🔓 فك التايم آوت | Unmute",
+                           style=discord.ButtonStyle.success, custom_id="trap_unmute")
+        async def unmute(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 2:
+                return await interaction.response.send_message("❌ للإدارة فقط.",
+                                                               ephemeral=True)
+            guild = interaction.guild
+            target_id = self._resolve(interaction)
+            member = guild.get_member(target_id) if guild else None
+            if member is None:
+                return await interaction.response.send_message("❌ العضو مش موجود.",
+                                                               ephemeral=True)
+            try:
+                await member.edit(timed_out_until=None, reason="فك تايم آوت من المصيدة")
+            except discord.Forbidden:
+                return await interaction.response.send_message(
+                    "❌ البوت مش قادر يفك التايم آوت عن العضو ده.", ephemeral=True)
+            await interaction.response.send_message(
+                f"🔓 اتفك التايم آوت عن {member.mention}.", ephemeral=True)
+
+        @discord.ui.button(label="🔨 حظر نهائي | Ban",
+                           style=discord.ButtonStyle.danger, custom_id="trap_ban")
+        async def ban(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                               ephemeral=True)
+            guild = interaction.guild
+            target_id = self._resolve(interaction)
+            if not target_id or guild is None:
+                return await interaction.response.send_message(
+                    "❌ مقدرتش أحدّد رقم العضو.", ephemeral=True)
+            member = guild.get_member(target_id)
+            if member is not None:  # noqa: SIM102 - preserve existing behavior
+                if runtime._is_exempt(guild, member) or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+                    return await interaction.response.send_message(
+                        "❌ ممنوع حظر عضو برتبتك أو أعلى.", ephemeral=True)
+            target = member or discord.Object(id=target_id)
+            try:
+                await guild.ban(target, reason=f"حظر من مصيدة dont-type بواسطة {interaction.user}")
+            except Exception as err:  # noqa: BLE001 - preserve existing behavior
+                return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+            await interaction.response.send_message("🔨 اتحظر نهائيًا.", ephemeral=True)
+            await runtime.log_action(guild, "🔨 حظر (مصيدة)",
+                             f"<@{target_id}> بواسطة {interaction.user.mention}",
+                             0xE74C3C)
+
+
+    async def handle_everyone_here_guard(message: discord.Message, member: discord.Member) -> bool:
+        """سياسة «صفر إزعاج»: حذف فوري لأي رسالة فيها @everyone أو @here من غير الإدارة العليا (level < 4)
+        حتى لو الرسالة لم ترسل إشعارًا فعليًا."""
+        if message.guild is None or member is None or member.bot:
+            return False
+        if runtime._is_exempt(message.guild, member) or runtime.staff_level(member) >= 4:
+            return False
+        content = message.content or ""
+        if not (message.mention_everyone or runtime._EVERYONE_HERE_RX.search(content)):
+            return False
+        try:
+            await message.delete()
+        except Exception:
+            log.exception("Moderation operation failed")
+        try:
+            await message.channel.send(
+                f"🔕 {member.mention} منشن `@everyone` و `@here` ممنوع تمامًا — للإدارة العليا فقط.",
+                delete_after=5,
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
+        except Exception:
+            log.exception("Moderation operation failed")
+        return True
+
+
+    async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
+        """يرجع True لو الرسالة ماسحة/اتعاقب عليها."""
+        guild = message.guild
+        gid, uid = guild.id, member.id
+        if runtime._is_exempt(guild, member) or runtime.staff_level(member) >= 3:
+            return False
+        now = runtime.time.time()
+
+        # ── فلاتر السبام الخمسة: معدل الإرسال + التكرار + سبام القنوات المتعددة + المنشن + إغراق السطور ──
+        raw_content = message.content or ""
+        norm_txt = runtime.re.sub(r"\s+", " ", raw_content.strip().lower())
+
+        # 1) منع جدران النص وإغراق السطور الفارغة (Wall-of-Text / Newline Flood)
+        if (raw_content.count("\n") >= C.SPAM_MAX_LINES or len(raw_content) > C.SPAM_MAX_CHARS) and runtime.staff_level(member) < 2:
+            try:
+                await message.delete()
+            except Exception:
+                log.exception("Moderation operation failed")
+            try:
+                await message.channel.send(
+                    f"⚠️ {member.mention} ممنوع إغراق الشات برسائل طويلة جدًا أو سطور فارغة كثيرة.\n"
+                    "-# Please avoid walls of text or excessive empty lines.",
+                    delete_after=6,
+                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
+            except Exception:
+                log.exception("Moderation operation failed")
+            return True
+
+        buf = runtime.SPAM_BUF.setdefault(gid, {}).setdefault(uid, [])
+        buf[:] = [x for x in buf if now - x[0] < C.SPAM_RATE_WINDOW]
+        buf.append((now, raw_content))
+
+        # 2) صائد السبام العابر للقنوات (حساب مخترق يبعت نفس الإعلان/الرسالة في 3 رومات مختلفة خلال 20 ثانية!)
+        is_cross_ch = False
+        if len(norm_txt) >= 12:
+            cbuf = runtime._CROSS_CH_SPAM.setdefault(gid, {}).setdefault(uid, [])
+            cbuf[:] = [x for x in cbuf if now - x[0] < C.CROSS_CH_SPAM_WINDOW]
+            cbuf.append((now, message.channel.id, message.id, norm_txt))
+            same_chs = {cid for _, cid, _, txt in cbuf if txt == norm_txt}
+            if len(same_chs) >= C.CROSS_CH_SPAM_COUNT:
+                is_cross_ch = True
+                # مسح الرسائل المكررة من القنوات الأخرى فورًا
+                for _, cid, mid, txt in list(cbuf):
+                    if txt == norm_txt and cid != message.channel.id:
+                        other_ch = guild.get_channel(cid)
+                        if other_ch is not None:
+                            try:
+                                om = await other_ch.fetch_message(mid)
+                                await om.delete()
+                            except Exception:
+                                log.exception("Moderation operation failed")
+                runtime._CROSS_CH_SPAM.get(gid, {}).pop(uid, None)
+
+        is_rate = len(buf) >= C.SPAM_RATE_COUNT                       # 5 في 4 ثوانٍ
+        same = [c for _, c in buf if c and c == raw_content]
+        is_dup = len(same) >= C.SPAM_DUP_COUNT                        # نفس الرسالة ×3
+        raw_mentions = len(runtime.re.findall(r"<@[!&]?\d+>", raw_content))
+        mentions = max(
+            len(message.mentions) + len(message.role_mentions),
+            raw_mentions,
+        ) + (2 if message.mention_everyone else 0)
+        is_mention = mentions >= C.SPAM_MENTION_COUNT                 # أكثر من 3 منشن (4+) = سبام
+
+        if not (is_rate or is_dup or is_mention or is_cross_ch):
+            return False
+
+        # ── مسح رسايل السبامر في الروم ده ──
+        try:
+            def _mine(m):
+                return m.author.id == uid
+            await message.channel.purge(limit=15, check=_mine, reason="صيد السبام")
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            try:
+                await message.delete()
+            except Exception:
+                log.exception("Moderation operation failed")
+        runtime.SPAM_BUF.get(gid, {}).pop(uid, None)
+
+        # تسجيل المخالفة وسجل الهجوم الجماعي (تحويل الساعات لثواني!)
+        marks = runtime.SPAM_MARKS.setdefault(gid, {})
+        last = marks.get(uid, 0)
+        repeat = (now - last) < (C.SPAM_REPEAT_HOURS * 3600)
+        marks[uid] = now
+        runtime.LOCKDOWN_ATTACKERS.setdefault(gid, []).append((now, uid))
+        # هجوم مستمر؟ نجدد عدّاد الهدوء عشان الطوارئ ما تتفكش امبرافطة
+        runtime._touch_lockdown(gid)
+
+        # ── أول مخالفة: Timeout ساعة — تكرار خلال 24 ساعة: DM قبل الحظر ثم Ban ──
+        if repeat:
+            try:
+                await member.send(
+                    "🔨 اتحظرت نهائيًا لتكرار السبام خلال 24 ساعة.\n"
+                    "You were banned for repeating spam within 24 hours.")
+            except Exception:
+                log.exception("Moderation operation failed")
+            try:
+                await guild.ban(discord.Object(id=uid),
+                                reason="تكرار السبام خلال 24 ساعة")
+            except Exception:  # noqa: BLE001 - preserve existing behavior
+                try:
+                    until = discord.utils.utcnow() + runtime.timedelta(days=C.NUKE_TIMEOUT_DAYS)
+                    await member.edit(timed_out_until=until,
+                                      reason="تكرار السبام (فشل الحظر؛ طُبّق كتم 7 أيام)")
+                except Exception:
+                    log.exception("Moderation operation failed")
+            await runtime.log_action(guild, "🔨 سبام متكرر",
+                             f"{member.mention} اتحظر — تكرار خلال 24 ساعة", 0xE74C3C)
+        else:
+            until = discord.utils.utcnow() + runtime.timedelta(minutes=C.SPAM_FIRST_TIMEOUT_MIN)
+            try:
+                await member.edit(timed_out_until=until,
+                                  reason=f"سبام ({C.SPAM_FIRST_TIMEOUT_MIN} دقيقة)")
+            except Exception:
+                log.exception("Moderation operation failed")
+            try:
+                await message.channel.send(
+                    f"🔇 {member.mention} اتكتم ساعة بسبب السبام (ينتهي {C.discord_ts(until, 'R')}) "
+                    "| muted for spamming.", delete_after=15)
+            except Exception:
+                log.exception("Moderation operation failed")
+            await runtime.log_action(guild, "🔇 صائد السبام",
+                             f"{member.mention} تايم آوت ساعة (أول مخالفة)\n"
+                             f"⏳ ينتهي: {C.discord_ts_full(until)}", 0xE67E22)
+
+        # ── الهجوم الجماعي: 3 مهاجمين مختلفين في 15 ثانية → وضع طوارئ ──
+        win = [(t, u) for t, u in runtime.LOCKDOWN_ATTACKERS.get(gid, [])
+               if now - t <= C.MASS_SPAM_WINDOW]
+        runtime.LOCKDOWN_ATTACKERS[gid] = win
+        distinct = {u for _, u in win}
+        if len(distinct) >= C.MASS_SPAM_ATTACKERS:
+            # حظر المهاجمين
+            for _, u in win:
+                try:
+                    await guild.ban(discord.Object(id=u), reason="هجوم سبام جماعي")
+                except Exception:
+                    log.exception("Moderation operation failed")
+            win.clear()
+            await runtime.start_lockdown(guild, "attack",
+                                 f"🚨 **هجوم سبام جماعي** | Coordinated spam raid\n"
+                                 f"{C.MASS_SPAM_ATTACKERS} مهاجمين في {int(C.MASS_SPAM_WINDOW)} ثانية — "
+                                 "اتحظروا والرومات اتقفلت.")
+        return True
+
+
+    async def handle_join_raid(member: discord.Member) -> bool:
+        """يرجع True لو العضو ده اتحظر — عشان نتخطى الترحيب عليه."""
+        guild = member.guild
+        gid = guild.id
+        now = runtime.time.time()
+        buf = runtime.RAID_BUF.setdefault(gid, [])
+        buf.append((now, member.id))
+        buf[:] = [(t, m) for (t, m) in buf if now - t <= C.JOIN_RAID_WINDOW]
+
+        lockdown = runtime.get_cfg(gid).get("lockdown", {})
+        during = lockdown.get("active")
+
+        # أثناء الطوارئ: أي حساب أقل من 7 أيام يتحظر أول ما يدخل
+        age = (now - member.created_at.replace(tzinfo=runtime.timezone.utc).timestamp())
+        fresh = age < C.MIN_ACCOUNT_AGE_DAYS * 86400
+        if during and fresh:
+            try:
+                await guild.ban(member, reason="حساب جديد دخل أثناء وضع الطوارئ")
+            except Exception:
+                log.exception("Moderation operation failed")
+            return True
+
+        if len(buf) >= C.JOIN_RAID_COUNT:
+            # ✅ الحظر محصور في اللي دخلوا داخل نافذة الموجة فقط
+            # (النسخة القديمة كانت بتمسح آخر 50 عضو في السيرفر — ممكن تمس بريئين)
+            wave_ids = {m for (_, m) in buf}
+            buf.clear()
+            banned, timed = 0, 0
+            for m in list(guild.members):
+                if m.id not in wave_ids or m.bot or runtime._is_exempt(guild, m):
+                    continue
+                if C.VERIFIED_ROLE in [r.name for r in m.roles]:
+                    continue                      # عدّى الكابتشا = إنسان مؤكد
+                acc_age = (now - m.created_at.replace(tzinfo=runtime.timezone.utc).timestamp())
+                if acc_age < C.MIN_ACCOUNT_AGE_DAYS * 86400:
+                    try:
+                        await guild.ban(m, reason="موجة دخول وهمية — حساب جديد جدًا")
+                        banned += 1
+                        continue
+                    except Exception:
+                        log.exception("Moderation operation failed")
+                if m.display_avatar.is_default():
+                    # حساب قديم بدون صورة → تايم آوت مؤقت بدل الحظر
+                    try:
+                        until = discord.utils.utcnow() + runtime.timedelta(minutes=30)
+                        await m.edit(timed_out_until=until,
+                                     reason="دخل أثناء موجة دخول مشبوهة — مراجعة")
+                        timed += 1
+                    except Exception:
+                        log.exception("Moderation operation failed")
+            await runtime.start_lockdown(guild, "joinraid",
+                                 f"🚪 **موجة دخول وهمية** | Join raid\n"
+                                 f"{C.JOIN_RAID_COUNT} حسابات في {int(C.JOIN_RAID_WINDOW)} ثانية — "
+                                 f"اتحظر {banned} حساب جديد واتكتم {timed} والبوابة اتقفلت.")
+            return member.id in wave_ids and age < C.MIN_ACCOUNT_AGE_DAYS * 86400
+        return False
+
+
+    def _has_blocked_link(text: str) -> bool:
+        """فحص وجود رابط احتيالي أو رابط دعوة سيرفر داخل أي نص (نماذج المتجر/الرومات)."""
+        cleaned = runtime._strip_zw(text)
+        if not cleaned:
+            return False
+        if (runtime.URL_RX.search(cleaned) is not None and
+                any(rx.search(cleaned) for rx in runtime.SCAM_RX)):
+            return True
+        if any(rx.search(cleaned) for rx in runtime.STRONG_SCAM_RX):
+            return True
+        return bool(any(rx.search(cleaned) for rx in runtime.INVITE_RX))
+
+
+    async def handle_links(message: discord.Message, member: discord.Member) -> bool:
+        guild = message.guild
+        content = runtime._strip_zw(message.content or "")
+        if not content:
+            return False
+        # الاستثناء الأول: الإدارة العليا محدش يمس رسايلها ولا يتلمس أبدًا
+        if runtime._is_exempt(guild, member) or runtime.staff_level(member) >= 3:
+            return False
+        # الاحتيال: رابط + كلمة احتيالية، أو دومين مزيّف معروف لوحده
+        is_scam = (runtime.URL_RX.search(content) is not None and
+                   any(rx.search(content) for rx in runtime.SCAM_RX)) or \
+            any(rx.search(content) for rx in runtime.STRONG_SCAM_RX)
+        if is_scam:
+            try:
+                await message.delete()
+            except Exception:
+                log.exception("Moderation operation failed")
+            # الخاص الأول — لأن بعد الحظر مش بيوصل أبدًا
+            try:
+                await member.send(
+                    "🚨 اتحظرت لإرسال رابط احتيالي (نيترو وهمي/نصب).\n"
+                    "Banned for posting a scam/fake-nitro link.")
+            except Exception:
+                log.exception("Moderation operation failed")
+            try:
+                await guild.ban(member, reason="رابط احتيال/نيترو وهمي")
+            except Exception:
+                log.exception("Moderation operation failed")
+            await runtime.log_action(guild, "🚨 صائد الاحتيال",
+                             f"{member.mention} حظر — رابط احتيالي: `{content[:80]}`",
+                             0xE74C3C)
+            return True
+
+        is_invite = any(rx.search(content) for rx in runtime.INVITE_RX)
+        if is_invite:
+            try:
+                await message.delete()
+            except Exception:
+                log.exception("Moderation operation failed")
+            now = runtime.time.time()
+            last = runtime.get_cfg(guild.id).get("invite_marks", {}).get(str(member.id), 0)
+            repeat = (now - last) < C.INVITE_REPEAT_WINDOW
+
+            def _upd_inv_marks(d):
+                marks = d.setdefault("invite_marks", {})
+                # تنظيف العلامات المنتهية حتى لا يتضخم guild_cfg
+                for k in [k for k, ts in list(marks.items())
+                          if now - ts >= C.INVITE_REPEAT_WINDOW * 2]:
+                    marks.pop(k, None)
+                marks[str(member.id)] = now
+
+            runtime.cfg_update(guild.id, _upd_inv_marks)
+            # لو اتكررت خلال ساعة → Timeout 24 ساعة
+            if repeat:
+                until = discord.utils.utcnow() + runtime.timedelta(hours=C.INVITE_TIMEOUT_HOURS)
+                try:
+                    await member.edit(timed_out_until=until,
+                                      reason="تكرار روابط دعوات خلال ساعة")
+                except Exception:
+                    log.exception("Moderation operation failed")
+                await runtime.log_action(guild, "🔗 دعوات متكررة",
+                                 f"{member.mention} تايم آوت {C.INVITE_TIMEOUT_HOURS} ساعة\n"
+                                 f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                                 0xE67E22)
+            else:
+                try:
+                    await message.channel.send(
+                        f"⚠️ {member.mention} ممنوع نشر روابط الدعوات — أول تحذير.\n"
+                        "No invite links — first warning.", delete_after=8)
+                except Exception:
+                    log.exception("Moderation operation failed")
+                await runtime.log_action(guild, "🔗 تحذير دعوة",
+                                 f"{member.mention} أول تحذير — رابط دعوة", 0xE67E22)
+            return True
+        return False
+
+
+    async def handle_audit_entry(entry: discord.AuditLogEntry):
+        guild = entry.guild
+        if guild is None or entry.action not in runtime.DESTRUCTIVE:
+            return
+        actor = entry.user
+        if actor is None or actor.bot:
+            return
+        # 🔒 Zero-Betrayal: Anti-Nuke يستثني المالك الحقيقي فقط (guild.owner_id / OWNER_IDS) — لا يستثني النائب ولا أي رتبة!
+        if actor.id in C.OWNER_IDS or actor.id == guild.owner_id:
+            return
+        if entry.action in runtime.DESTRUCTIVE_INFRA:
+            bucket = "infra"
+            max_ops = C.ANTINUKE_OPS
+            window_sec = C.ANTINUKE_WINDOW
+            kind_label = "تدمير بنية (قناة/رتبة/ويب هوك/بوت)"
+        else:
+            bucket = "mod"
+            max_ops = C.ANTINUKE_MOD_OPS
+            window_sec = C.ANTINUKE_MOD_WINDOW
+            kind_label = "طرد/حظر جماعي (Mass Kick/Ban)"
+        now = runtime.time.time()
+        gid = guild.id
+        lst = runtime.NUKE_AUDIT.setdefault(gid, {}).setdefault((actor.id, bucket), [])
+        lst.append(now)
+        lst[:] = [t for t in lst if now - t <= window_sec]
+        if len(lst) < max_ops:
+            return
+        lst.clear()
+        member = guild.get_member(actor.id)
+        if member is None:
+            return
+        # سحب كل الرتب فورًا + Timeout 7 أيام
+        try:
+            await member.edit(roles=[], reason=f"Anti-Nuke: {kind_label}")
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            for r in member.roles:
+                if not r.is_default() and not r.managed and r < guild.me.top_role:
+                    try:
+                        await member.remove_roles(r, reason="Anti-Nuke")
+                    except Exception:
+                        log.exception("Moderation operation failed")
+        until = discord.utils.utcnow() + runtime.timedelta(days=C.NUKE_TIMEOUT_DAYS)
+        try:
+            await member.edit(timed_out_until=until, reason="Anti-Nuke")
+        except Exception:
+            log.exception("Moderation operation failed")
+        # تنبيه أحمر في السجل + خاص صاحب السيرفر
+        await runtime.log_action(guild, "🔴 ANTI-NUKE",
+                         f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية — "
+                         f"اتسحبت كل رتبه واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام!\n"
+                         f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                         0xFF0000)
+        log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+        if log_ch:
+            e = discord.Embed(
+                title="🔴 تنبيه أحمر — ANTI-NUKE",
+                description=(f"**{member}** ({member.id})\n"
+                             f"الرتب المتبقية: @{member.top_role.name if member.top_role else '-'}\n"
+                             f"اتسحبت كل رتبه + تايم آوت {C.NUKE_TIMEOUT_DAYS} أيام "
+                             f"(ينتهي {C.discord_ts_full(until)})."),
+                color=0xFF0000, timestamp=discord.utils.utcnow())
+            try:
+                await log_ch.send(
+                    content="@everyone", embed=e,
+                    allowed_mentions=discord.AllowedMentions(everyone=True))
+            except Exception:
+                log.exception("Moderation operation failed")
+        notify_ids = set(C.OWNER_IDS)
+        if guild.owner_id:
+            notify_ids.add(guild.owner_id)
+        for oid in notify_ids:
+            owner = guild.get_member(oid) or (guild.owner if oid == guild.owner_id else None)
+            if owner:
+                try:
+                    await owner.send(
+                        f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
+                        f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية.\n"
+                        f"اتسحبت رتبه بالكامل واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام.")
+                except Exception:
+                    log.exception("Moderation operation failed")
+
+
+    async def start_lockdown(guild: discord.Guild, kind: str, desc: str):
+        lock = runtime._LOCKDOWN_LOCKS.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            await runtime._start_lockdown_inner(guild, kind, desc)
+
+
+    async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
+        cfg = runtime.get_cfg(guild.id)
+        if cfg.get("lockdown", {}).get("active"):
+            cfg["lockdown"]["last_activity"] = runtime.time.time()
+            runtime.save_cfg(guild.id, cfg)
+            return
+        # حفظ صلاحيات الرومات الحالية قبل القفل — لـ @everyone ورتبة الموثّق
+        # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
+        #  الكتابة عن الموثّقين — والحفظ pair كامل عشان الاسترجاع مضمون)
+        vr = runtime.get_role(guild, C.VERIFIED_ROLE)
+        cr = runtime.get_role(guild, C.CLAN_ROLE)
+        saved = {}
+        locked = []
+        # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
+        public_norms = {C.normalize_discord_name(n) for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
+        if C.GAME_SECTIONS_SEPARATE:
+            public_norms |= {C.normalize_discord_name(f"{e} {n}") for e, n in C.GAMES}
+        skip_norms = {
+            C.normalize_discord_name(C.CH_VERIFY),
+            C.normalize_discord_name(C.CH_TRAP),
+            C.normalize_discord_name(C.CH_AFK),
+            C.normalize_discord_name(C.CH_STATS),
+        }
+        clan_norm = C.normalize_discord_name(C.CH_CLAN_CHAT)
+        stats_cid = cfg.get("stats_channel_id")
+        for cat in guild.categories:
+            if (C.normalize_discord_name(cat.name) in public_norms
+                    or runtime._is_streamer_category_name(cat.name)):
+                for ch in cat.channels:
+                    try:
+                        if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
+                            continue
+                        ch_norm = C.normalize_discord_name(ch.name)
+                        if (ch.id == stats_cid or ch.name.startswith("👥・الأعضاء")
+                                or ch_norm in skip_norms):
+                            continue  # البوابة لها قفل مخصص، والمصيدة/AFK/الإحصائيات لا تُقفل
+                        entry = {}
+                        new_ows = dict(ch.overwrites)
+                        is_text = isinstance(ch, discord.TextChannel)
+                        targets = [guild.default_role] + ([vr] if vr else [])
+                        if cr and ch_norm == clan_norm:
+                            targets.append(cr)
+                        for role in targets:
+                            key = ("everyone" if role is guild.default_role
+                                   else ("clan" if role is cr else "verified"))
+                            ow = ch.overwrites_for(role)
+                            allow, deny = ow.pair()
+                            entry[key] = {"allow": allow.value, "deny": deny.value}
+                            kw = ({"send_messages": False} if is_text
+                                  else {"connect": False})
+                            new_ows[role] = runtime.ov(view_channel=ow.view_channel, **kw)
+                        saved[str(ch.id)] = entry
+                        await ch.edit(overwrites=new_ows, reason="وضع الطوارئ")
+                        locked.append(ch.id)
+                    except Exception:
+                        log.exception("Moderation operation failed")
+        # إغلاق بوابة التفعيل مؤقتًا (الزائر + الموثّق)
+        verify_ch = runtime.find_text_channel(guild, C.CH_VERIFY)
+        if verify_ch:
+            try:
+                entry = {"gate": True}
+                new_ows = dict(verify_ch.overwrites)
+                for role in [guild.default_role] + ([vr] if vr else []):
+                    key = "everyone" if role is guild.default_role else "verified"
+                    ow = verify_ch.overwrites_for(role)
+                    allow, deny = ow.pair()
+                    entry[key] = {"allow": allow.value, "deny": deny.value}
+                    new_ows[role] = runtime.ov(view_channel=False)
+                saved[str(verify_ch.id)] = entry
+                await verify_ch.edit(overwrites=new_ows,
+                                     reason="وضع الطوارئ — إغلاق البوابة")
+                locked.append(verify_ch.id)
+            except Exception:
+                log.exception("Moderation operation failed")
+
+        now = runtime.time.time()
+        cfg = runtime.get_cfg(guild.id)
+        cfg["lockdown"] = {
+            "active": True, "kind": kind,
+            "started": now, "last_activity": now,
+            "saved": saved, "locked": locked,
+        }
+        runtime.save_cfg(guild.id, cfg)
+
+        # إنذار عاجل للإدارة (منشن لرتبة رئيس الإدارة فقط — بدون @everyone) مع زر إنهاء الطوارئ
+        alert_ch = None
+        for nm in (C.CH_ADMIN, C.CH_PUNISH_LOG, C.CH_ANNOUNCE):
+            alert_ch = runtime.find_text_channel(guild, nm)
+            if alert_ch:
+                break
+        if alert_ch:
+            full_desc = (f"{desc}\n\n🕒 بدأ: {C.discord_ts_full(now)}\n"
+                         f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
+            e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
+            ha = runtime._trusted_staff_role(guild, C.HEAD_ADMIN_ROLE)
+            try:
+                await alert_ch.send(
+                    content=ha.mention if ha else None,
+                    embed=e, view=runtime.LockdownEndView(),
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, users=False, roles=[ha] if ha else False))
+            except Exception:  # noqa: BLE001 - preserve existing behavior
+                try:
+                    await alert_ch.send(embed=e, view=runtime.LockdownEndView())
+                except Exception:
+                    log.exception("Moderation operation failed")
+
+
+    async def end_lockdown(guild: discord.Guild, by: str, manual: bool = True):
+        lock = runtime._LOCKDOWN_LOCKS.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            return await runtime._end_lockdown_inner(guild, by, manual)
+
+
+    async def _end_lockdown_inner(guild: discord.Guild, by: str, manual: bool = True):
+        cfg = runtime.get_cfg(guild.id)
+        ld = cfg.get("lockdown", {})
+        if not ld.get("active"):
+            return False
+        # استرجاع الصلاحيات المحفوظة بدقة + حراسة القنوات الحساسة (الميديا/الكلان/القراءة فقط)
+        vr = runtime.get_role(guild, C.VERIFIED_ROLE)
+        cr = runtime.get_role(guild, C.CLAN_ROLE)
+        media_norms = {C.normalize_discord_name(n) for n in C.MEDIA_ONLY_CHANNELS}
+        custom_media = set(cfg.get("media_channels", []))
+        readonly_norms = {C.normalize_discord_name(n) for n in C.READONLY_CHANNELS} | {
+            C.normalize_discord_name(C.CH_ROLES),
+            C.normalize_discord_name(C.CH_GAME_PLAY),
+            C.normalize_discord_name(C.CH_RULES),
+            C.normalize_discord_name(C.CH_WELCOME),
+        }
+        clan_norm = C.normalize_discord_name(C.CH_CLAN_CHAT)
+
+        def _restore(new_ows: dict, target, st: dict):
+            """رجّع الحالة الأصلية بالظبط:
+            كانت فيها صلاحيات → نستبدلها كما كانت.
+            كانت فاضية (الروم كانت بتورث من القسم) → نشيل الـ overwrite
+            اللي ضفناه في القفل — عشان القفل ما يفضلش ساري للأبد."""
+            if st.get("allow") or st.get("deny"):
+                new_ows[target] = discord.PermissionOverwrite.from_pair(
+                    discord.Permissions(st["allow"]),
+                    discord.Permissions(st["deny"]))
+            else:
+                new_ows.pop(target, None)
+
+        for ch_id in ld.get("locked", []):
+            ch = guild.get_channel(ch_id)
+            state = ld.get("saved", {}).get(str(ch_id), {})
+            if ch is None:
+                continue
+            try:
+                ch_norm = C.normalize_discord_name(ch.name)
+                if ch_norm == clan_norm:
+                    new_ows = runtime.clan_chat_ows(guild)
+                elif (ch_norm in media_norms or ch.id in custom_media) and isinstance(ch, discord.TextChannel):
+                    new_ows = runtime.media_ows(guild)
+                else:
+                    new_ows = dict(ch.overwrites)
+                    if "allow" in state:      # الشكل القديم — everyone بس
+                        _restore(new_ows, guild.default_role, state)
+                    else:
+                        if "everyone" in state:
+                            _restore(new_ows, guild.default_role, state["everyone"])
+                        if "verified" in state and vr is not None:
+                            _restore(new_ows, vr, state["verified"])
+                        if "clan" in state and cr is not None:
+                            _restore(new_ows, cr, state["clan"])
+                    # حراسة إضافية: قنوات القراءة فقط تبقى send_messages=False للأعضاء أبدًا
+                    if ch_norm in readonly_norms and isinstance(ch, discord.TextChannel) and vr is not None:
+                        cur = new_ows.get(vr) or runtime.ov(view_channel=True, read_message_history=True)
+                        cur.send_messages = False
+                        cur.mention_everyone = False
+                        new_ows[vr] = cur
+                await ch.edit(overwrites=new_ows,
+                              reason=f"فك الطوارئ بواسطة {by}")
+            except Exception:
+                log.exception("Moderation operation failed")
+        cfg["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
+                           "released": runtime.time.time()}
+        runtime.save_cfg(guild.id, cfg)
+        await runtime.log_action(guild, "🔓 فك الطوارئ",
+                         f"اتفك وضع الطوارئ {'يدويًا' if manual else 'تلقائيًا (هدوء 15 دقيقة)'} "
+                         f"— بواسطة {by}", 0x2ECC71, C.CH_SERVER_LOG)
+        return True
+
+
+    class LockdownEndView(_SafeView):
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="🔓 إنهاء وضع الطوارئ | End lockdown",
+                           style=discord.ButtonStyle.success, custom_id="lockdown_end")
+        async def end(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للمشرف فما فوق.",
+                                                               ephemeral=True)
+            await interaction.response.defer(ephemeral=True)
+            ok = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
+            await interaction.followup.send(
+                "🔓 انتهى وضع الطوارئ." if ok else "مفيش طوارئ شغّال دلوقتي.",
+                ephemeral=True)
+
+
+    @tasks.loop(seconds=60)
+    async def lockdown_watchdog():
+        """يفك الطوارئ أوتوماتيك بعد 15 دقيقة هدوء تام."""
+        try:
+            now = runtime.time.time()
+            for guild in list(runtime.bot.guilds):
+                try:
+                    cfg = runtime.get_cfg(guild.id)
+                    ld = cfg.get("lockdown", {})
+                    if ld.get("active") and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS:
+                        await runtime.end_lockdown(guild, "المراقب الزمني", manual=False)
+                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+                    print(f"[lockdown-watchdog] {guild.id}: {ex}")
+        except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+            print(f"[lockdown-watchdog] {ex}")
+
+
+    @lockdown_watchdog.before_loop
+    async def _before_watchdog():
+        await runtime.bot.wait_until_ready()
+
+
+    async def run_fixperms(guild: discord.Guild):
+        errors = []
+        sows = runtime.staff_ows(guild)
+        psows = runtime.panel_staff_ows(guild)
+        ops_all_ows = {guild.default_role: runtime.ov(view_channel=False), **sows}
+        ops_mod_ows = {guild.default_role: runtime.ov(view_channel=False), **runtime.staff_ows(guild, min_level=3)}
+        cat_defs = runtime._setup_category_overwrites(guild)
+        # ترقية أسماء الأقسام القديمة في مكانها قبل تطبيق الصلاحيات (عربي+إنجليزي → إنجليزي فقط)
+        for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
+            if new_cat_nm == C.CAT_STREAMS:
+                continue  # لا تُرقِّ التصنيف الأب القديم؛ لكل صانع تصنيف مستقل.
+            old_cat = runtime.find_category(guild, old_cat_nm)
+            if old_cat is not None and runtime.find_category(guild, new_cat_nm) is None:
+                try:
+                    await old_cat.edit(name=new_cat_nm, reason="/fixperms — ترقية اسم القسم لإنجليزي فقط")
+                except Exception:
+                    log.exception("Moderation operation failed")
+        # خريطة تطبيع لترقية أي اسم قديم تلقائيًا أثناء /fixperms
+        canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
+        canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
+        for old_nm, new_nm in C.LEGACY_CHANNEL_RENAMES.items():
+            canonical_by_norm[C.normalize_discord_name(old_nm)] = new_nm
+        fixed = 0
+        for name, ows in cat_defs.items():
+            cat = runtime.find_category(guild, name)
+            if cat is None:
+                errors.append(f"تصنيف ناقص: {name} — شغّل /setup")
+                continue
+            try:
+                edits = {"overwrites": ows}
+                if cat.name != name:
+                    edits["name"] = name
+                await cat.edit(**edits, reason="/fixperms")
+                fixed += 1
+            except Exception as e:  # noqa: BLE001 - preserve existing behavior
+                errors.append(f"{name}: {e}")
+            # الرومات المتخصصة جوّه (نصية + صوتية)
+            for ch in cat.channels:
+                try:
+                    norm = C.normalize_discord_name(ch.name)
+                    spec_name = canonical_by_norm.get(norm, ch.name)
+                    rename_kw = {"name": spec_name} if (spec_name in C.CHANNEL_SPECS and ch.name != spec_name) else {}
+                    if spec_name == C.CH_TRAP:
+                        await ch.edit(
+                            **rename_kw,
+                            overwrites=runtime.trap_ows(guild),
+                            reason="/fixperms trap (verified-only honeypot)")
+                        fixed += 1
+                    elif spec_name == C.CH_RULES and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw, overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=False),
+                                      reason="/fixperms rules (unverified+verified readonly)")
+                        fixed += 1
+                    elif spec_name == C.CH_WELCOME and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw, overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                                      reason="/fixperms welcome (verified-only readonly)")
+                        fixed += 1
+                    elif spec_name == C.CH_ADMIN:
+                        await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                                      reason="/fixperms ops chat")
+                        fixed += 1
+                    elif spec_name == C.CH_ADMIN_ROOMS:
+                        await ch.edit(**rename_kw, overwrites=ops_mod_ows,
+                                      reason="/fixperms ops rooms (mod+)")
+                        fixed += 1
+                    elif spec_name == C.CH_ADMIN_VOICE and isinstance(ch, discord.VoiceChannel):
+                        await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                                      reason="/fixperms ops voice")
+                        fixed += 1
+                    elif spec_name in (C.CH_PUNISH_LOG, C.CH_SERVER_LOG):
+                        await ch.edit(**rename_kw, overwrites=runtime.audit_log_ows(guild),
+                                      reason="/fixperms readonly audit log")
+                        fixed += 1
+                    elif spec_name == C.CH_CLAN_CHAT:
+                        await ch.edit(**rename_kw, overwrites=runtime.clan_chat_ows(guild),
+                                      reason="/fixperms secret clan chat")
+                        fixed += 1
+                    elif spec_name == C.CH_INVITES and isinstance(ch, discord.TextChannel):
+                        topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                        edits = {**rename_kw, "overwrites": {**runtime.verified_ows(guild, send=False), **psows}}
+                        if topic and ch.topic != topic:
+                            edits["topic"] = topic
+                        if slow is not None and ch.slowmode_delay != slow:
+                            edits["slowmode_delay"] = slow
+                        await ch.edit(**edits, reason="/fixperms invites readonly hub")
+                        fixed += 1
+                    elif spec_name in C.MEDIA_ONLY_CHANNELS and isinstance(ch, discord.TextChannel):
+                        topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                        edits = {**rename_kw, "overwrites": runtime.media_ows(guild)}
+                        if topic and ch.topic != topic:
+                            edits["topic"] = topic
+                        if slow is not None and ch.slowmode_delay != slow:
+                            edits["slowmode_delay"] = slow
+                        await ch.edit(**edits, reason="/fixperms media attach_files")
+                        fixed += 1
+                    elif spec_name in C.STREAM_PLATFORM_CHANNELS and isinstance(ch, discord.TextChannel):
+                        topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
+                        edits = {**rename_kw, "overwrites": runtime.stream_channel_ows(guild)}
+                        if topic and ch.topic != topic:
+                            edits["topic"] = topic
+                        if slow is not None and ch.slowmode_delay != slow:
+                            edits["slowmode_delay"] = slow
+                        await ch.edit(**edits, reason="/fixperms stream readonly (bot+streamers+staff)")
+                        fixed += 1
+                    elif spec_name in C.READONLY_CHANNELS and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw,
+                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                                      reason="/fixperms readonly")
+                        fixed += 1
+                    elif spec_name == C.CH_VERIFY and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw,
+                                      overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=True),
+                                      reason="/fixperms verify gate (unverified-only)")
+                        fixed += 1
+                    elif spec_name == C.CH_ROLES and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw,
+                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                                      reason="/fixperms roles panel")
+                        fixed += 1
+                    elif spec_name == C.CH_GAME_PLAY and isinstance(ch, discord.TextChannel):
+                        await ch.edit(**rename_kw,
+                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                                      reason="/fixperms game hub panel")
+                        fixed += 1
+                    elif spec_name == C.CH_AFK and isinstance(ch, discord.VoiceChannel):
+                        await ch.edit(**rename_kw, overwrites=runtime.afk_voice_ows(guild),
+                                      reason="/fixperms afk silent")
+                        fixed += 1
+                    elif isinstance(ch, discord.VoiceChannel) and (
+                            ch.name.startswith("👥・الأعضاء") or spec_name == C.CH_STATS):
+                        await ch.edit(
+                            overwrites={**runtime.verified_ows(guild, send=False, connect=False), **psows},
+                            reason="/fixperms stats (verified-only)")
+                        fixed += 1
+                    elif spec_name in (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN) and isinstance(ch, discord.VoiceChannel):
+                        await ch.edit(**rename_kw,
+                                      overwrites={**runtime.verified_ows(guild, send=False), **sows},
+                                      reason="/fixperms voice")
+                        fixed += 1
+                    elif spec_name in C.CHANNEL_SPECS and isinstance(ch, discord.TextChannel):
+                        topic, slow = C.CHANNEL_SPECS[spec_name]
+                        edits = dict(rename_kw)
+                        if topic and ch.topic != topic:
+                            edits["topic"] = topic
+                        if slow is not None and ch.slowmode_delay != slow:
+                            edits["slowmode_delay"] = slow
+                        # الرومات العامة: صلاحياتها لازم تجي من القسم مباشرة —
+                        # نشيل أي قفل غربي (بقايا طوارئ قديمة أو لعب يدوي)
+                        if spec_name in C.INHERIT_CHANNELS:
+                            vr = runtime.get_role(guild, C.VERIFIED_ROLE)
+                            stray = [k for k in ch.overwrites
+                                     if k in (guild.default_role, vr)]
+                            if stray:
+                                new_ows = dict(ch.overwrites)
+                                for k in stray:
+                                    new_ows.pop(k, None)
+                                edits["overwrites"] = new_ows
+                        if edits:
+                            await ch.edit(**edits, reason="/fixperms specs")
+                            fixed += 1
+                except Exception as e:  # noqa: BLE001 - preserve existing behavior
+                    errors.append(f"{ch.name}: {e}")
+        for user_id, category_id in runtime._db.execute(
+            "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
+            (guild.id,),
+        ).fetchall():
+            category = guild.get_channel(category_id) if category_id else None
+            if not isinstance(category, discord.CategoryChannel):
+                errors.append(f"قسم الصانع {user_id} غير موجود؛ شغّل /update لإعادة إنشائه")
+                continue
+            member = guild.get_member(user_id)
+            wanted_name = runtime._creator_category_name(member, user_id)
+            wanted_overwrites = runtime.stream_channel_ows(guild)
+            edits = {}
+            if category.name != wanted_name:
+                edits["name"] = wanted_name
+            if dict(getattr(category, "overwrites", {}) or {}) != wanted_overwrites:
+                edits["overwrites"] = wanted_overwrites
+            if edits:
+                try:
+                    await category.edit(**edits, reason="/fixperms — مزامنة قسم صانع المحتوى")
+                    fixed += 1
+                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+                    errors.append(f"{category.name}: {ex}")
+        # التقوية الأمنية نفسها بتاعة /setup (رتب + @everyone + إعدادات السيرفر)
+        await runtime.harden_guild(guild, errors)
+        return fixed, errors
+
+
+    @app_commands.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
+    @app_commands.default_permissions(ban_members=True)
+    @runtime.need_level(4)
+    async def fixperms_cmd(interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        fixed, errors = await runtime.run_fixperms(interaction.guild)
+        msg = f"🔧 اتصلّحت **{fixed}** صلاحية/مواصفة."
+        if errors:
+            msg += "\n⚠️: " + " | ".join(errors[:5])
+        await interaction.followup.send(msg)
+
+
+    @app_commands.command(name="raidmode", description="وضع الطوارئ يدويًا (قفل/فتح الرومات)")
+    @app_commands.describe(mode="اختار الحالة")
+    @app_commands.choices(mode=[
+        app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
+        app_commands.Choice(name="🔓 إنهاء الطوارئ | Release", value="off"),
+    ])
+    @app_commands.default_permissions(ban_members=True)
+    @runtime.need_level(4)
+    async def raidmode_cmd(interaction: discord.Interaction,
+                           mode: app_commands.Choice[str]):
+        await interaction.response.defer(ephemeral=True)
+        if mode.value == "on":
+            await runtime.start_lockdown(interaction.guild, "manual",
+                                 f"🚨 **طوارئ يدوي** | Manual lockdown بواسطة "
+                                 f"{interaction.user.mention}")
+            await interaction.followup.send("🚨 تم تفعيل وضع الطوارئ.", ephemeral=True)
+        else:
+            ok = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
+            await interaction.followup.send(
+                "🔓 تم فك الطوارئ." if ok else "مفيش طوارئ شغّال.", ephemeral=True)
+
+
+    @app_commands.command(name="warn", description="إنذار لعضو")
+    @app_commands.describe(member="العضو", reason="السبب")
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
+                       reason: str = "بدون سبب"):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message(
+                "❌ مقدرش تعاقب عضو بنفس مستواك أو أعلى.", ephemeral=True)
+        reason = str(reason or "بدون سبب").strip() or "بدون سبب"
+        runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (interaction.guild_id, member.id, reason,
+                     interaction.user.id, runtime.time.time()))
+        runtime._db.commit()
+        n = runtime._db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
+                        (interaction.guild_id, member.id)).fetchone()[0]
+        dm_header = (f"⚠️ إنذار في **{interaction.guild.name}**\n"
+                     f"Warning in **{interaction.guild.name}**\nالسبب / Reason: ")
+        reason_limit = max(0, 2000 - len(dm_header))
+        dm_reason = reason if len(reason) <= reason_limit else reason[:max(0, reason_limit - 1)] + "…"
+        dm_sent = False
+        try:
+            await member.send(runtime._format_outgoing_text(dm_header + dm_reason),
+                              allowed_mentions=discord.AllowedMentions.none())
+            dm_sent = True
+        except (discord.Forbidden, discord.HTTPException):
+            log.info("Warning recorded but DM could not be delivered to member %s", member.id)
+        except Exception:
+            log.exception("Warning recorded but DM delivery failed for member %s", member.id)
+        delivery = ("✅ وصل إشعار الخاص | DM delivered."
+                    if dm_sent else
+                    "⚠️ تعذّر إرسال الخاص (قد تكون رسائل العضو مقفولة) | DM not delivered.")
+        await interaction.response.send_message(
+            f"✅ تم تسجيل الإنذار رقم **{n}** للعضو المحدد. {delivery}",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "⚠️ إنذار",
+                         f"{member.mention} من {interaction.user.mention} — "
+                         f"{reason[:3299] + '…' if len(reason) > 3300 else reason}",
+                         0xE67E22)
+
+
+    @app_commands.command(name="warnings", description="عرض إنذارات عضو")
+    @app_commands.describe(member="العضو")
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def warnings_cmd(interaction: discord.Interaction, member: discord.Member):
+        rows = runtime._db.execute("SELECT id, reason, by_id FROM warnings WHERE guild_id=? "
+                           "AND user_id=? ORDER BY id DESC LIMIT 15",
+                           (interaction.guild_id, member.id)).fetchall()
+        if not rows:
+            return await interaction.response.send_message(
+                f"🕊️ {member.mention} نظيف.", ephemeral=True)
+        lines = []
+        shortened = 0
+        for i, reason, by_id in rows:
+            reason = " ".join(str(reason or "بدون سبب").split())
+            if len(reason) > 180:
+                reason = reason[:179] + "…"
+                shortened += 1
+            lines.append(f"`#{i}` {reason} — بواسطة <@{by_id}>")
+        if shortened:
+            lines.append(f"… تم اختصار أسباب {shortened} إنذارًا لتناسب عرض Discord.")
+        e = discord.Embed(title=f"⚠️ إنذارات {member.display_name} ({len(rows)})",
+                          description="\n".join(lines), color=0xE67E22)
+        await interaction.response.send_message(
+            embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    @app_commands.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")
+    @app_commands.describe(member="العضو", warn_id="رقم الإنذار (اتركه فارغًا لحذف الكل)")
+    @app_commands.default_permissions(kick_members=True)
+    @runtime.need_level(3)
+    async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
+                            warn_id: int = 0):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message(
+                "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى.", ephemeral=True)
+        if warn_id:
+            cur = runtime._db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
+                              (interaction.guild_id, member.id, warn_id))
+        else:
+            cur = runtime._db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
+                              (interaction.guild_id, member.id))
+            runtime._db.execute("DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
+                        (interaction.guild_id, member.id))
+        runtime._db.commit()
+        await interaction.response.send_message(
+            f"🧹 تم حذف {cur.rowcount} إنذار/إنذارات من سجل العضو المحدد.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "🧹 مسح إنذارات",
+                         f"{member.mention} من {interaction.user.mention} — {cur.rowcount}",
+                         0x2ECC71)
+
+
+    @app_commands.command(name="mute", description="كتم عضو مؤقت")
+    @app_commands.describe(member="العضو", minutes="بالدقايق (1-40320)", reason="السبب")
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
+                       minutes: app_commands.Range[int, 1, 40320] = 10,
+                       reason: str = "بدون سبب"):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+        until = discord.utils.utcnow() + runtime.timedelta(minutes=minutes)
+        try:
+            await member.edit(timed_out_until=until,
+                              reason=f"كتم من {interaction.user}: {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ البوت مش قادر يكتم العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+        try:
+            await member.send(
+                f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة.\n"
+                f"السبب: {reason}"
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Moderation operation failed")
+        await interaction.response.send_message(
+            f"🔇 تم كتم العضو المحدد لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}).",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "🔇 كتم",
+                         f"{member.mention} {minutes}د من {interaction.user.mention} — {reason}\n"
+                         f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                         0xE67E22)
+
+
+    @app_commands.command(name="unmute", description="فك الكتم")
+    @app_commands.describe(member="العضو")
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message(
+                "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى.", ephemeral=True)
+        try:
+            await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ البوت مش قادر يفك الكتم عن العضو ده.", ephemeral=True)
+        await interaction.response.send_message(
+            "🔊 تم فك الكتم عن العضو المحدد.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "🔊 فك كتم",
+                         f"{member.mention} من {interaction.user.mention}", 0x2ECC71)
+
+
+    @app_commands.command(name="kick", description="طرد عضو")
+    @app_commands.describe(member="العضو", reason="السبب")
+    @app_commands.default_permissions(kick_members=True)
+    @runtime.need_level(3)
+    async def kick_cmd(interaction: discord.Interaction, member: discord.Member,
+                       reason: str = "بدون سبب"):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+        try:
+            await member.send(f"👢 اتطردت من **{interaction.guild.name}** — {reason}")
+        except Exception:
+            log.exception("Moderation operation failed")
+        try:
+            await member.kick(reason=f"{interaction.user}: {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ البوت مش قادر يطرد العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+        await interaction.response.send_message(
+            "👢 تم تنفيذ الطرد وإرسال إشعار خاص للعضو إن أمكن.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "👢 طرد",
+                         f"{member.mention} من {interaction.user.mention} — {reason}",
+                         0xE74C3C)
+
+
+    @app_commands.command(name="ban", description="حظر نهائي")
+    @app_commands.describe(member="العضو", reason="السبب")
+    @app_commands.default_permissions(ban_members=True)
+    @runtime.need_level(4)
+    async def ban_cmd(interaction: discord.Interaction, member: discord.Member,
+                      reason: str = "بدون سبب"):
+        if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
+            return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+        try:
+            await member.send(f"🔨 اتحظرت من **{interaction.guild.name}** — {reason}")
+        except Exception:
+            log.exception("Moderation operation failed")
+        try:
+            await member.ban(reason=f"{interaction.user}: {reason}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ البوت مش قادر يحظر العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+        await interaction.response.send_message(
+            "🔨 تم تنفيذ الحظر وإرسال إشعار خاص للعضو إن أمكن.",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await runtime.log_action(interaction.guild, "🔨 حظر",
+                         f"{member.mention} من {interaction.user.mention} — {reason}",
+                         0xE74C3C)
+
+
+    @app_commands.command(name="clear", description="مسح رسايل")
+    @app_commands.describe(count="العدد (1-100)")
+    @app_commands.default_permissions(manage_messages=True)
+    @runtime.need_level(3)
+    async def clear_cmd(interaction: discord.Interaction,
+                        count: app_commands.Range[int, 1, 100] = 10):
+        await interaction.response.defer(ephemeral=True)
+        if not isinstance(interaction.channel, discord.TextChannel):
+            return await interaction.followup.send("❌ في روم نصي.")
+        deleted = await interaction.channel.purge(limit=count)
+        await interaction.followup.send(f"🧹 اتمسحت {len(deleted)} رسالة.")
+
+
+    @app_commands.command(name="lock", description="قفل الروم الحالي")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def lock_cmd(interaction: discord.Interaction):
+        ch = interaction.channel
+        if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
+            return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+        await interaction.response.defer()
+        try:
+            # قفل @everyone ورتبة Verified معًا لأن صلاحية الرتبة تغلب @everyone في ديسكورد
+            await ch.set_permissions(interaction.guild.default_role, send_messages=False,
+                                     reason=f"lock by {interaction.user}")
+            vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
+            if vr:
+                await ch.set_permissions(vr, send_messages=False,
+                                         reason=f"lock by {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+        await interaction.followup.send(f"🔒 اتقفل {ch.mention}.")
+        await runtime.log_action(interaction.guild, "🔒 قفل روم",
+                         f"{ch.mention} من {interaction.user.mention}", 0xE67E22)
+
+
+    @app_commands.command(name="unlock", description="فتح الروم الحالي")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def unlock_cmd(interaction: discord.Interaction):
+        ch = interaction.channel
+        if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
+            return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+        await interaction.response.defer()
+        try:
+            await ch.set_permissions(interaction.guild.default_role, send_messages=None,
+                                     reason=f"unlock by {interaction.user}")
+            vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
+            if vr:
+                custom_media = runtime.get_cfg(interaction.guild.id).get("media_channels", [])
+                if ch.name in C.MEDIA_ONLY_CHANNELS or ch.id in custom_media:
+                    await ch.set_permissions(vr, send_messages=True,
+                                             attach_files=True, embed_links=True,
+                                             reason=f"unlock media by {interaction.user}")
+                elif ch.name in C.INHERIT_CHANNELS:
+                    await ch.set_permissions(vr, overwrite=None,
+                                             reason=f"unlock by {interaction.user}")
+                else:
+                    await ch.set_permissions(vr, send_messages=None,
+                                             reason=f"unlock by {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+        await interaction.followup.send(f"🔓 اتفتح {ch.mention}.")
+        await runtime.log_action(interaction.guild, "🔓 فتح روم",
+                         f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)
+
+
+    @app_commands.command(name="slowmode", description="تحديد السلو مود")
+    @app_commands.guild_only()
+    @app_commands.describe(seconds="الثواني (0-21600)")
+    @app_commands.default_permissions(moderate_members=True)
+    @runtime.need_level(2)
+    async def slowmode_cmd(interaction: discord.Interaction,
+                           seconds: app_commands.Range[int, 0, 21600] = 0):
+        ch = interaction.channel
+        if not isinstance(ch, discord.TextChannel):
+            return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
+        try:
+            await ch.edit(slowmode_delay=seconds, reason=f"slowmode by {interaction.user}")
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ البوت مش معاه صلاحية تعديل السلو مود هنا.", ephemeral=True)
+        await interaction.response.send_message(
+            f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية.")
+
+    return SimpleNamespace(
+        _touch_lockdown=_touch_lockdown,
+        _is_exempt=_is_exempt,
+        _strip_zw=_strip_zw,
+        _ar_norm=_ar_norm,
+        _en_pattern=_en_pattern,
+        profanity_hit=profanity_hit,
+        profanity_penalty=profanity_penalty,
+        _record_profanity_strike=_record_profanity_strike,
+        handle_profanity=handle_profanity,
+        handle_trap=handle_trap,
+        TrapAlertView=TrapAlertView,
+        handle_everyone_here_guard=handle_everyone_here_guard,
+        handle_spam=handle_spam,
+        handle_join_raid=handle_join_raid,
+        _has_blocked_link=_has_blocked_link,
+        handle_links=handle_links,
+        handle_audit_entry=handle_audit_entry,
+        start_lockdown=start_lockdown,
+        _start_lockdown_inner=_start_lockdown_inner,
+        end_lockdown=end_lockdown,
+        _end_lockdown_inner=_end_lockdown_inner,
+        LockdownEndView=LockdownEndView,
+        lockdown_watchdog=lockdown_watchdog,
+        _before_watchdog=_before_watchdog,
+        run_fixperms=run_fixperms,
+        fixperms_cmd=fixperms_cmd,
+        raidmode_cmd=raidmode_cmd,
+        warn_cmd=warn_cmd,
+        warnings_cmd=warnings_cmd,
+        clearwarn_cmd=clearwarn_cmd,
+        mute_cmd=mute_cmd,
+        unmute_cmd=unmute_cmd,
+        kick_cmd=kick_cmd,
+        ban_cmd=ban_cmd,
+        clear_cmd=clear_cmd,
+        lock_cmd=lock_cmd,
+        unlock_cmd=unlock_cmd,
+        slowmode_cmd=slowmode_cmd,
+    )
+
+
+class Moderation(commands.Cog):
+    """Moderation and security controls with existing safety checks."""
+
+    def __init__(self, bindings, safe_view):
+        self.components = _make_components(_Runtime(bindings), safe_view)
+
+    def register_persistent_views(self, bot):
+        bot.add_view(self.components.LockdownEndView())
+        bot.add_view(self.components.TrapAlertView())

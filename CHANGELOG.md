@@ -57,3 +57,8 @@
 
 - Extracted streamer polling, live notifications and audit to `cogs/streamers.py`, and content previews/settings and legacy free-game helpers to `cogs/content.py`, retaining compatibility aliases.
 - Legacy free-game publication remains disabled; the tracked content edit primitive remains unwired. Streamer polling behavior is unchanged.
+
+### Moderation and security
+
+- Extracted moderation commands, warning/profanity handling, trap alerts, Anti-Nuke, raid/spam protection and lockdown into `cogs/moderation.py`, preserving compatibility aliases, runtime checks and persistent IDs.
+- Existing Discord side effects, automatic lockdown release and partial-failure limitations remain; no live verification or deployment was performed.
