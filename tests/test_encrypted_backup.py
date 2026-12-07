@@ -209,3 +209,18 @@ class EncryptedBackupTests(unittest.TestCase):
         self.assertTrue(self.restored.exists())
         self.assertTrue(self.encrypted.exists())
         self.assertTrue(self.database.exists())
+
+    def test_snapshot_deadline_stops_before_writing_backup(self):
+        from unittest.mock import patch
+        with (patch.object(backup.time, 'monotonic', side_effect=[0.0, 100.0]),
+              self.assertRaises(backup.BackupError)):
+            backup.create_backup(str(self.database), str(self.encrypted), self.key)
+        self.assertFalse(self.encrypted.exists())
+        self.assertTrue(self.database.exists())
+
+    def test_source_size_guard_stops_before_writing_backup(self):
+        from unittest.mock import patch
+        with (patch.object(backup, '_MAX_DB_SIZE', 100), self.assertRaises(backup.BackupError)):
+            backup.create_backup(str(self.database), str(self.encrypted), self.key)
+        self.assertFalse(self.encrypted.exists())
+        self.assertTrue(self.database.exists())

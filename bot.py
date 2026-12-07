@@ -53,6 +53,8 @@ _LEGACY_PLAINTEXT_BACKUP_ENABLED = False
 _AUTO_ROOM_CLEANUP_ENABLED = False
 # Administrative room-ledger import requires separately approved staging first.
 _GAME_ROOM_BACKFILL_ENABLED = False
+# The reservation-backed creation path requires reviewed migration and staging.
+_GAME_ROOM_RESERVATIONS_ENABLED = False
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
 _LEGACY_FREE_GAME_PUBLISH_ENABLED = False
 
@@ -8221,42 +8223,46 @@ async def _sr_announce_lfg(guild: discord.Guild, room: dict,
 
 
 async def delete_smart_room(room: dict, reason: str = "الفويس فضى"):
-    """حذف الروم كلها + ملخص ذكي في سجل السيرفر."""
+    """Delete only verified recorded resources; preserve records on uncertainty."""
     guild = bot.get_guild(room["guild_id"])
-    _sr_delete(room["category_id"])
-    SR_OWNER_GONE.discard(room["category_id"])
     if guild is None:
-        return
+        return False
     cat = guild.get_channel(room["category_id"])
-    deleted_ids = set()
-    for vid in room["voice_ids"]:
-        ch = guild.get_channel(vid)
-        if ch:
-            deleted_ids.add(ch.id)
-            try:
-                await ch.delete(reason=f"روم ذكية: {reason}")
-            except Exception:
-                pass
-    chat = guild.get_channel(room["chat_id"])
-    if chat:
-        deleted_ids.add(chat.id)
+    if (not isinstance(cat, discord.CategoryChannel)
+            or getattr(getattr(cat, "guild", None), "id", None) != guild.id):
+        return False
+    ids = [*room["voice_ids"], room["chat_id"]]
+    if (not ids or len(ids) != len(set(ids))
+            or {channel.id for channel in cat.channels} != set(ids)):
+        return False
+    channels = [guild.get_channel(channel_id) for channel_id in ids]
+    if (any(not isinstance(channel, discord.VoiceChannel) for channel in channels[:-1])
+            or not isinstance(channels[-1], discord.TextChannel)
+            or any(getattr(channel, "category_id", None) != cat.id
+                   or getattr(getattr(channel, "guild", None), "id", None) != guild.id
+                   for channel in channels)):
+        return False
+    # No extra channel is ever deleted merely because it is in the category.
+    # A partial or uncertain network outcome keeps the SQLite record for review.
+    for channel in channels:
         try:
-            await chat.delete(reason=f"روم ذكية: {reason}")
-        except Exception:
-            pass
-    if isinstance(cat, discord.CategoryChannel):
-        # مسح أي روم إضافية داخل التصنيف لمنع بقاء رومات يتيمة
-        for extra in list(cat.channels):
-            if extra.id not in deleted_ids:
-                try:
-                    await extra.delete(reason=f"روم ذكية: {reason}")
-                except Exception:
-                    pass
-    if cat:
-        try:
-            await cat.delete(reason=f"روم ذكية: {reason}")
-        except Exception:
-            pass
+            await channel.delete(reason=f"روم ذكية: {reason}")
+        except (discord.HTTPException, OSError):
+            log.warning("Smart room deletion requires review")
+            return False
+    if any(channel.id not in set(ids) for channel in cat.channels):
+        return False
+    try:
+        await cat.delete(reason=f"روم ذكية: {reason}")
+    except (discord.HTTPException, OSError):
+        log.warning("Smart room category deletion requires review")
+        return False
+    try:
+        _sr_delete(room["category_id"])
+    except sqlite3.Error:
+        log.exception("Smart room deletion record requires review")
+        return False
+    SR_OWNER_GONE.discard(room["category_id"])
     dur = max(1, int(time.time() - room["created_at"]))
     await _send_server_log(
         guild, "🗑️ روم ذكية اتقفلت | Smart room closed",
@@ -8265,6 +8271,8 @@ async def delete_smart_room(room: dict, reason: str = "الفويس فضى"):
         f"⏱️ عاشت: {dur // 60} دقيقة و{dur % 60} ثانية\n"
         f"🔥 الذروة: {room['peak']} عضو\n"
         f"السبب: {reason}", 0x95A5A6)
+
+    return True
 
 
 async def sr_update_card(room: dict, force: bool = False):
@@ -8628,10 +8636,15 @@ class SmartOwnerPanelView(_SafeView):
         if room is None:
             return
         await interaction.response.defer(ephemeral=True)
-        await delete_smart_room(
+        deleted = await delete_smart_room(
             room, reason=f"حذف يدوي بواسطة {interaction.user.display_name}")
+        if not deleted:
+            return await interaction.followup.send(
+                "⚠️ الإغلاق غير مكتمل أو غير مؤكد؛ السجل يحتاج مراجعة | Review required.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.followup.send(
-            "🗑️ اتمسحت الروم وكل روماتها.", ephemeral=True)
+            "🗑️ اتمسحت الروم وقنواتها المسجلة | Recorded room closed.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
         self.stop()
 
 
@@ -9488,12 +9501,29 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
                            custom_status: str = "",
                            auto_move: bool = True) -> tuple[dict | None, str]:
     """استخدم رومًا مشتركة واحدة لكل لعبة canonical، أو أنشئها إن لم تكن موجودة."""
+    requested_game = game
     emoji, game = _gr_canonical_game(game, emoji)
+    reservation_game = None
+    if _GAME_ROOM_RESERVATIONS_ENABLED:
+        try:
+            reservation_game = game_room_identity.identify(requested_game)
+            canonical_id = game_room_identity.identify(game)
+        except (TypeError, ValueError):
+            reservation_game = canonical_id = None
+        if reservation_game is None or canonical_id != reservation_game:
+            return None, "⚠️ هوية اللعبة غير معروفة أو ملتبسة؛ راجع الإدارة | Unknown or ambiguous game identity."
     try:
         active_room, active_channel = _gr_find_active_game_room(guild, game)
     except RuntimeError as ex:
         return None, str(ex)
     if active_room is not None:
+        if _GAME_ROOM_RESERVATIONS_ENABLED:
+            try:
+                intent = await asyncio.to_thread(game_room_reservations.lookup, C.DB_FILE, guild.id, reservation_game)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return None, "⚠️ سجل الحجز غير متاح؛ راجع الإدارة | Reservation unavailable."
+            if intent is None or intent[0] != "recorded" or intent[2] != active_room["channel_id"]:
+                return None, "⚠️ سجل الحجز لا يطابق الروم؛ راجع الإدارة | Reservation mismatch."
         humans = _gr_humans(active_channel)
         already_inside = any(member.id == owner.id for member in humans)
         cap = int(active_room["limit_n"] or 0)
@@ -9575,16 +9605,27 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         cat = find_category(guild, C.CAT_GAMING)
         ows = _gr_build_overwrites(guild, owner.id, mode, locked, [], [], limit_n=limit_n)
 
+        reservation_nonce = None
+        if _GAME_ROOM_RESERVATIONS_ENABLED:
+            try:
+                reservation_nonce = await asyncio.to_thread(
+                    game_room_reservations.reserve_reviewed, C.DB_FILE, guild.id, reservation_game)
+            except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError):
+                return None, "⚠️ السجل أو الحجز يحتاج مراجعة؛ لم ننشئ روم | Reservation requires review."
         try:
             vc = await guild.create_voice_channel(
                 ch_name, category=cat, overwrites=ows,
                 user_limit=limit_n or None,
                 reason=f"روم لعبة ذكية ({game}/{mode}) — {owner.display_name}")
         except Exception as ex:
+            if reservation_nonce is not None:
+                # An API error may still mean the channel was created. Leave the
+                # durable intent reserved and never retry automatically.
+                return None, "⚠️ نتيجة الإنشاء غير مؤكدة؛ راجع الإدارة قبل إعادة المحاولة | Creation uncertain."
             return None, f"❌ مقدرتش أعمل الروم: {ex}"
 
-        await _gr_apply_status(vc, status_text)
-
+        if reservation_nonce is None:
+            await _gr_apply_status(vc, status_text)
         room = {
             "channel_id": vc.id, "guild_id": guild.id, "owner_id": owner.id,
             "game": game, "emoji": emoji, "mode": mode, "limit_n": limit_n,
@@ -9593,7 +9634,16 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
             "permitted_ids": [], "blocked_ids": [], "peak": 0,
             "joined_ever": False, "empty_since": 0.0, "created_at": now,
         }
-        _gr_save(room)
+        if reservation_nonce is not None:
+            try:
+                await asyncio.to_thread(game_room_reservations.record_created, C.DB_FILE,
+                                        guild.id, reservation_game, reservation_nonce, room)
+            except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+                log.exception("Created room could not be recorded; intent retained")
+                return None, "⚠️ نتيجة تسجيل الروم غير مؤكدة؛ راجع الإدارة ولا تعِد الإنشاء | Review required."
+            await _gr_apply_status(vc, status_text)
+        else:
+            _gr_save(room)
         _gr_save_preset(guild.id, owner.id, game, emoji, mode, status_text)
         _GR_COOLDOWN[(guild.id, owner.id)] = now
 
@@ -9632,29 +9682,36 @@ async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ث�
     _GR_DELETING.add(cid)
     try:
         guild = bot.get_guild(room["guild_id"])
+        if guild is None:
+            return False
+        vc = guild.get_channel(cid)
+        if (not isinstance(vc, discord.VoiceChannel)
+                or getattr(getattr(vc, "guild", None), "id", None) != guild.id):
+            return False
         participants = list(dict.fromkeys([room["owner_id"]] + list(_GR_JOIN_ORDER.get(cid, []))))
-        _gr_delete_db(cid)
+        try:
+            await vc.delete(reason=f"روم لعبة ذكية: {reason}")
+        except (discord.HTTPException, OSError):
+            log.warning("Game room deletion requires review")
+            return False
+        try:
+            _gr_delete_db(cid)
+        except sqlite3.Error:
+            log.exception("Game room deletion record requires review")
+            return False
         _GR_JOIN_ORDER.pop(cid, None)
         _GR_RENAME_TS.pop(cid, None)
         for k in [k for k in list(_GR_KNOCK_CD) if k[1] == cid]:
             _GR_KNOCK_CD.pop(k, None)
-        if guild is None:
-            return
-        # حذف إعلان الـ LFG المرتبط عشان محدش يضغط على روم مقفولة
+        # Optional announcement cleanup occurs only after the room is removed.
         if room["lfg_msg_id"] and room["lfg_channel_id"]:
             lfg_ch = guild.get_channel(room["lfg_channel_id"])
             if isinstance(lfg_ch, discord.TextChannel):
                 try:
                     lmsg = await lfg_ch.fetch_message(room["lfg_msg_id"])
                     await lmsg.delete()
-                except Exception:
-                    pass
-        vc = guild.get_channel(cid)
-        if vc is not None:
-            try:
-                await vc.delete(reason=f"روم لعبة ذكية: {reason}")
-            except Exception:
-                pass
+                except (discord.HTTPException, OSError):
+                    log.warning("Game room announcement cleanup requires review")
         dur = max(int((time.time() - room["created_at"]) / 60), 1)
         try:
             await F.send_after_action_card(guild, room, dur, participants)
@@ -9666,6 +9723,7 @@ async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ث�
             f"المالك: <@{room['owner_id']}>\n"
             f"⏱️ المدة: ~{dur} دقيقة • 🔥 الذروة: {room['peak']} لاعب\n"
             f"السبب: {reason}", 0x95A5A6)
+        return True
     finally:
         _GR_DELETING.discard(cid)
 
@@ -10515,8 +10573,12 @@ class GameRoomPanelView(_SafeView):
         if room is None:
             return
         await interaction.response.defer(ephemeral=True)
-        await delete_game_room(
+        deleted = await delete_game_room(
             room, reason=f"إغلاق يدوي بواسطة {interaction.user.display_name}")
+        if not deleted:
+            await interaction.followup.send(
+                "⚠️ الإغلاق غير مكتمل أو غير مؤكد؛ راجع الإدارة | Review required.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.select(
         placeholder="⚙️ أدوات إضافية (سحب اللعبة / الاسم / الحالة / السماح / البلوك / الأنشطة)",

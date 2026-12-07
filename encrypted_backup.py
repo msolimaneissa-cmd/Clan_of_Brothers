@@ -9,6 +9,7 @@ cannot guarantee key/plaintext erasure from memory, swap or filesystem caches.
 import os
 import sqlite3
 import stat
+import time
 from contextlib import closing
 from urllib.parse import quote
 
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _MAGIC = b'CLAN-SQLITE-AESGCM\x01'
 _NONCE_SIZE = 12
 _MAX_DB_SIZE = 64 * 1024 * 1024
+_BACKUP_DEADLINE_SECONDS = 15.0
 _MAX_ENVELOPE = len(_MAGIC) + _NONCE_SIZE + _MAX_DB_SIZE + 16
 
 
@@ -147,8 +149,16 @@ def create_backup(database_path, backup_path, key):
         page_size = source.execute('PRAGMA page_size').fetchone()[0]
         if not 0 < page_count * page_size <= _MAX_DB_SIZE:
             raise BackupError('Source size outside snapshot limit')
+        deadline = time.monotonic() + _BACKUP_DEADLINE_SECONDS
+
+        def check_progress(_status, _remaining, total):
+            if time.monotonic() >= deadline:
+                raise BackupError('Snapshot exceeded time limit')
+            if total * page_size > _MAX_DB_SIZE:
+                raise BackupError('Source grew beyond snapshot limit')
+
         with closing(sqlite3.connect(':memory:')) as snapshot:
-            source.backup(snapshot)
+            source.backup(snapshot, pages=128, progress=check_progress, sleep=0.05)
             data = snapshot.serialize()
     # A memory-backed SQLite backup from a WAL source may retain WAL header
     # version bytes despite containing the fully copied snapshot and no WAL.

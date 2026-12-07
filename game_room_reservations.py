@@ -1,4 +1,4 @@
-"""Proposed SQLite reservation primitives for game rooms; not wired to Discord.
+"""SQLite reservation primitives for a disabled, proposed game-room creation path.
 
 The primary key limits one intent per guild and canonical game. A reservation
 never expires automatically: interruption after Discord create requires human
@@ -171,6 +171,91 @@ def backfill_reviewed(path, guild_id, expected_digest):
                     (guild_id, game_id, secrets.token_hex(16), channel_id, time.time()))
             conn.commit()
             return len(identities)
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def _ensure_reviewed(conn, guild_id):
+    """Reject untracked or stale historical records; pending intents remain blocked."""
+    identities, _digest = _historical_plan(conn, guild_id)
+    rows = conn.execute(
+        'SELECT game_id, state, channel_id FROM game_room_reservations WHERE guild_id=?',
+        (guild_id,)).fetchall()
+    recorded = {game_id: channel_id for game_id, state, channel_id in rows if state == 'recorded'}
+    if dict(identities) != recorded:
+        raise RoomReservationConflict('Room history and reviewed intents disagree')
+    return dict(identities)
+
+
+def reserve_reviewed(path, guild_id, game_id):
+    """Reserve a new game only after all historical rooms match recorded intents."""
+    key = _key(guild_id, game_id)
+    nonce = secrets.token_hex(16)
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            identities = _ensure_reviewed(conn, guild_id)
+            if game_id in identities or conn.execute(
+                    'SELECT 1 FROM game_room_reservations WHERE guild_id=? AND game_id=?', key).fetchone():
+                raise RoomReservationConflict('Existing room or intent requires review')
+            conn.execute(
+                "INSERT INTO game_room_reservations (guild_id, game_id, state, attempt_nonce, updated_at) "
+                "VALUES (?, ?, 'reserved', ?, ?)", (*key, nonce, time.time()))
+            conn.commit()
+            return nonce
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def record_created(path, guild_id, game_id, nonce, room):
+    """Atomically insert an initial room and finish its intent, with no network I/O.
+
+    Call only after an externally verified channel creation. Any failure leaves
+    the intent unresolved; never automatically create another Discord channel.
+    """
+    import json
+
+    import game_room_identity
+
+    key = _key(guild_id, game_id)
+    if (not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)
+            or not isinstance(room, dict) or room.get('guild_id') != guild_id
+            or game_room_identity.identify(room.get('game')) != game_id):
+        raise ValueError('Room and reservation identity mismatch')
+    channel_id = room.get('channel_id')
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+        raise ValueError('Invalid room channel')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _ensure_reviewed(conn, guild_id)
+            row = conn.execute(
+                'SELECT state, attempt_nonce FROM game_room_reservations WHERE guild_id=? AND game_id=?', key
+            ).fetchone()
+            if row != ('reserved', nonce):
+                raise RoomReservationConflict('Room intent changed or requires review')
+            if conn.execute('SELECT 1 FROM game_room_reservations WHERE guild_id=? AND channel_id=?',
+                            (guild_id, channel_id)).fetchone():
+                raise RoomReservationConflict('Channel already belongs to another intent')
+            conn.execute(
+                'INSERT INTO game_rooms (channel_id, guild_id, owner_id, game, emoji, mode, limit_n, '
+                'locked, name_pinned, status_text, panel_msg_id, lfg_msg_id, lfg_channel_id, '
+                'permitted_ids, blocked_ids, peak, joined_ever, empty_since, created_at) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (channel_id, guild_id, room['owner_id'], room['game'], room['emoji'], room['mode'],
+                 int(room['limit_n']), int(room['locked']), int(room['name_pinned']), room['status_text'],
+                 int(room['panel_msg_id']), int(room['lfg_msg_id']), int(room['lfg_channel_id']),
+                 json.dumps(room['permitted_ids']), json.dumps(room['blocked_ids']), int(room['peak']),
+                 int(room['joined_ever']), float(room['empty_since']), float(room['created_at'])))
+            changed = conn.execute(
+                "UPDATE game_room_reservations SET state='recorded', channel_id=?, updated_at=? "
+                "WHERE guild_id=? AND game_id=? AND state='reserved' AND attempt_nonce=?",
+                (channel_id, time.time(), *key, nonce)).rowcount
+            if changed != 1:
+                raise RoomReservationConflict('Room intent changed')
+            conn.commit()
         except BaseException:
             conn.rollback()
             raise
