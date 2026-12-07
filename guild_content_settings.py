@@ -1,7 +1,7 @@
 """Draft per-guild content settings; contains no Discord commands or network.
 
 Callers are responsible for checking staff permissions and verifying that the
-channel belongs to the guild. Writes cannot enable publishing in this draft.
+channel belongs to the guild. Publishing requires explicit authorization and destination verification.
 """
 import os
 import sqlite3
@@ -9,7 +9,8 @@ import time
 from contextlib import closing
 from urllib.parse import quote
 
-_ALLOWED_SOURCES = frozenset({'gamerpower', 'steamnews-cs2'})
+_ALLOWED_SOURCES = frozenset({'gamerpower', 'steamnews-cs2', 'steamnews-pubg-battlegrounds',
+                              'steamnews-apex-legends', 'steamnews-overwatch-2'})
 
 
 def can_send_embeds(guild, channel):
@@ -66,6 +67,26 @@ def configure_disabled(path, guild_id, source, channel_id):
                 'VALUES (?, ?, ?, 0, ?) ON CONFLICT(guild_id, source) DO UPDATE SET '
                 'channel_id=excluded.channel_id, enabled=0, updated_at=excluded.updated_at',
                 (guild_id, source, channel_id, time.time()))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def set_enabled(path, guild_id, source, expected_channel_id, enabled):
+    """Toggle a previously configured destination using a conditional transaction."""
+    _validate(guild_id, source, expected_channel_id)
+    if expected_channel_id is None or not isinstance(enabled, bool):
+        raise ValueError('A reviewed destination and boolean state are required')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            changed = conn.execute(
+                'UPDATE guild_content_settings SET enabled=?, updated_at=? '
+                'WHERE guild_id=? AND source=? AND channel_id=?',
+                (int(enabled), time.time(), guild_id, source, expected_channel_id)).rowcount
+            if changed != 1:
+                raise ValueError('Destination changed or unavailable')
             conn.commit()
         except BaseException:
             conn.rollback()

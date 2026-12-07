@@ -1,0 +1,348 @@
+"""Durable publication state with migrated synthetic SQLite and Discord doubles."""
+import asyncio
+import sqlite3
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+import pytest
+
+import content_game_preferences as preferences
+import content_outbox as outbox
+import content_publisher as publisher
+import guild_content_settings as settings
+import safe_source_fetch as source
+
+
+@pytest.fixture
+def migrated_db(tmp_path):
+    path = tmp_path / 'synthetic.sqlite'
+    migrations = sorted(Path('migrations').glob('phase*.sql'))
+    assert {p.name.split('_')[0] for p in migrations} >= {f'phase{i}' for i in range(1, 9)}
+    with sqlite3.connect(path) as db:
+        for migration in migrations:
+            db.executescript(migration.read_text())
+    return str(path)
+
+
+class FakeChannel:
+    def __init__(self, guild):
+        self.id = 2
+        self.guild = guild
+        self.messages = {}
+        self.send = AsyncMock(side_effect=self._send)
+        self.fetch_message = AsyncMock(side_effect=lambda mid: self.messages[mid])
+
+    async def _send(self, *, embed, allowed_mentions):
+        mid = len(self.messages) + 10
+        message = SimpleNamespace(id=mid, channel=self, guild=self.guild, author=SimpleNamespace(id=7),
+                                  embeds=[embed], edit=AsyncMock())
+        self.messages[mid] = message
+        return message
+
+    def permissions_for(self, _):
+        return SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+
+
+def setup_destination(path, guild, game='apex-legends'):
+    settings.configure_disabled(path, guild.id, f'steamnews-{game}', 2)
+    settings.set_enabled(path, guild.id, f'steamnews-{game}', 2, True)
+    preferences.configure(path, guild.id, game, True)
+
+
+def news(game='apex-legends', app=1172470, gid='123'):
+    return {'appnews': {'appid': app, 'newsitems': [
+        {'appid': app, 'gid': gid, 'title': 'Synthetic update', 'date': int(time.time()) - 1,
+         'is_external_url': False, 'url': f'https://store.steampowered.com/news/app/{app}/view/{gid}'}]}}
+
+
+def test_news_publish_then_update_one_marked_message(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_steam_news', new=AsyncMock(return_value=news())) as fetch,
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock()) as offers):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'sent'
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        assert fetch.await_count == 2
+        offers.assert_not_awaited()
+        channel.send.assert_awaited_once()
+        message = next(iter(channel.messages.values()))
+        message.edit.assert_awaited_once()
+        assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        assert message.edit.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        assert message.embeds[0].footer.text.startswith('CB-CONTENT-V1|')
+    asyncio.run(run())
+
+
+def test_uncertain_send_never_retries_and_disabled_never_fetches(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        channel.send.side_effect = TimeoutError('synthetic')
+        fetch = AsyncMock(return_value=news())
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', fetch):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: False)
+            fetch.assert_not_awaited()
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'unknown'
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_missing_or_foreign_message_never_causes_replacement(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        nonce = outbox.reserve(migrated_db, 1, 'steamnews-apex-legends', '123', 2)
+        outbox.mark_sent(migrated_db, 1, 'steamnews-apex-legends', '123', nonce, 2, 10)
+        channel.fetch_message.side_effect = OSError('not accessible')
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', new=AsyncMock(return_value=news())):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_offer_publish_and_formatted_marker_updates_in_place(migrated_db):
+    async def run():
+        import bidi_utils
+
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
+        offer = {'id': 123, 'title': 'Example', 'type': 'Game', 'status': 'Active',
+                 'end_date': '2099-01-01T00:00:00Z',
+                 'gamerpower_url': 'https://www.gamerpower.com/giveaway/123',
+                 'store_url': 'https://store.steampowered.com/app/123/'}
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[offer]))):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            message = next(iter(channel.messages.values()))
+            message.embeds[0].set_footer(text=bidi_utils.bidi_fix(message.embeds[0].footer.text))
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_awaited_once()
+        message.edit.assert_awaited_once()
+        assert outbox.get(migrated_db, 1, 'gamerpower', '123')[1] == 'sent'
+    asyncio.run(run())
+
+
+def test_concurrent_attempts_reserve_only_once(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        raw = {**news()['appnews']['newsitems'][0], 'game_id': 'apex-legends'}
+        with patch.object(discord, 'TextChannel', FakeChannel):
+            await asyncio.gather(*(publisher._publish_item(migrated_db, guild, channel, raw, 'news', 7,
+                                                           enabled=lambda: True) for _ in range(2)),
+                                 return_exceptions=True)
+        channel.send.assert_awaited_once()
+        assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'sent'
+    asyncio.run(run())
+
+
+def test_record_failure_stays_reserved_without_retry(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_steam_news', new=AsyncMock(return_value=news())),
+              patch.object(outbox, 'mark_sent', side_effect=sqlite3.OperationalError('synthetic'))):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'reserved'
+        channel.send.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_preferences_and_disabled_destination_prevent_fetch(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        settings.set_enabled(migrated_db, 1, 'steamnews-apex-legends', 2, False)
+        fetch = AsyncMock(return_value=news())
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', fetch):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            settings.set_enabled(migrated_db, 1, 'steamnews-apex-legends', 2, True)
+            preferences.configure(migrated_db, 1, 'apex-legends', False)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        fetch.assert_not_awaited()
+        channel.send.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_two_selected_games_publish_independently(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        for game in ('apex-legends', 'cs2'):
+            setup_destination(migrated_db, guild, game)
+        async def fetch(game):
+            return news(game, 730 if game == 'cs2' else 1172470)
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', side_effect=fetch):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        assert channel.send.await_count == 2
+        assert all(message.edit.await_count == 1 for message in channel.messages.values())
+        assert outbox.get(migrated_db, 1, 'steamnews-cs2', '123')[1] == 'sent'
+        assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'sent'
+    asyncio.run(run())
+
+
+def test_guarded_task_respects_global_flag_and_calls_wired_publisher(migrated_db):
+    import bot
+
+    async def run():
+        guild = SimpleNamespace(id=1)
+        fake_bot = SimpleNamespace(guilds=[guild], user=SimpleNamespace(id=7))
+        task = bot._content_subsystem.components.guarded_content_task
+        with (patch.object(bot, 'bot', fake_bot), patch.object(bot.C, 'DB_FILE', migrated_db),
+              patch.object(publisher, 'publish_guild', new=AsyncMock()) as publish):
+            with patch.object(bot.C, 'CONTENT_AUTOPUBLISH_ENABLED', False):
+                await task.coro()
+                publish.assert_not_awaited()
+            with patch.object(bot.C, 'CONTENT_AUTOPUBLISH_ENABLED', True):
+                await task.coro()
+                publish.assert_awaited_once()
+                assert publish.await_args.args == (migrated_db, guild, 7)
+    asyncio.run(run())
+
+
+def test_enabling_destination_is_conditional_and_reconfiguration_disables(migrated_db):
+    settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+    with pytest.raises(ValueError):
+        settings.set_enabled(migrated_db, 1, 'gamerpower', 3, True)
+    assert settings.read(migrated_db, 1, 'gamerpower') == (2, 0)
+    settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
+    assert settings.read(migrated_db, 1, 'gamerpower') == (2, 1)
+    settings.configure_disabled(migrated_db, 1, 'gamerpower', 3)
+    assert settings.read(migrated_db, 1, 'gamerpower') == (3, 0)
+
+
+def test_content_setting_staff_check_and_explicit_enable_disable(migrated_db):
+    import bot
+
+    class Member:
+        pass
+
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        interaction = SimpleNamespace(guild=guild, user=Member(),
+                                      response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        command = bot.content_settings_cmd
+        with (patch.object(discord, 'Member', Member), patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(bot.C, 'DB_FILE', migrated_db)):
+            with patch.object(bot, 'staff_level', return_value=1):
+                assert not await command.checks[0](interaction)
+                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 0)
+            with patch.object(bot, 'staff_level', return_value=4):
+                assert await command.checks[0](interaction)
+                await command.callback(interaction, action='enable')
+                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 1)
+                guild.get_channel = lambda _: None
+                await command.callback(interaction, action='disable')
+                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 0)
+        assert interaction.followup.send.await_args.kwargs['ephemeral'] is True
+    asyncio.run(run())
+
+
+def test_opt_in_flag_is_off_without_exact_value():
+    import os
+    import subprocess
+    import sys
+
+    env = {key: value for key, value in os.environ.items() if key != 'CONTENT_AUTOPUBLISH_ENABLED'}
+    for value, expected in ((None, 'False'), ('true', 'False'), ('0', 'False'), ('1', 'True')):
+        if value is None:
+            env.pop('CONTENT_AUTOPUBLISH_ENABLED', None)
+        else:
+            env['CONTENT_AUTOPUBLISH_ENABLED'] = value
+        result = subprocess.run([sys.executable, '-c', 'import config; print(config.CONTENT_AUTOPUBLISH_ENABLED)'],
+                                env=env, text=True, capture_output=True, check=True)
+        assert result.stdout.strip() == expected
+
+
+def test_cancellation_after_dispatch_stays_locked(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        entered = asyncio.Event()
+        async def send(**_kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+        channel.send.side_effect = send
+        raw = {**news()['appnews']['newsitems'][0], 'game_id': 'apex-legends'}
+        with patch.object(discord, 'TextChannel', FakeChannel):
+            task = asyncio.create_task(publisher._publish_item(migrated_db, guild, channel, raw, 'news', 7,
+                                                               enabled=lambda: True))
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'reserved'
+            assert await publisher._publish_item(migrated_db, guild, channel, raw, 'news', 7,
+                                                 enabled=lambda: True) == 'unresolved'
+        channel.send.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_foreign_author_never_edits_or_reposts(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild)
+        nonce = outbox.reserve(migrated_db, 1, 'steamnews-apex-legends', '123', 2)
+        outbox.mark_sent(migrated_db, 1, 'steamnews-apex-legends', '123', nonce, 2, 10)
+        embed = discord.Embed(title='Other')
+        import content_sync
+        embed.set_footer(text=content_sync.marker('steamnews-apex-legends', '123', nonce))
+        msg = SimpleNamespace(id=10, channel=channel, guild=guild, author=SimpleNamespace(id=8),
+                              embeds=[embed], edit=AsyncMock())
+        channel.messages[10] = msg
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', new=AsyncMock(return_value=news())):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        msg.edit.assert_not_awaited()
+        channel.send.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_missing_schema_blocks_fetch_or_send(tmp_path):
+    async def run():
+        path = str(tmp_path / 'empty.sqlite')
+        with sqlite3.connect(path):
+            pass
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda _: channel
+        with (patch.object(source, 'fetch_steam_news', new=AsyncMock()) as fetch,
+              pytest.raises(sqlite3.Error)):
+            await publisher.publish_guild(path, guild, 7, enabled=lambda: True)
+        fetch.assert_not_awaited()
+        channel.send.assert_not_awaited()
+    asyncio.run(run())

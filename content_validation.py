@@ -89,3 +89,31 @@ def validate_offer(record, *, now=None):
     return {'source': source, 'external_id': identity, 'title': title,
             'kind': 'game_giveaway', 'ends_at': end.isoformat(),
             'source_url': source_url, 'store_url': store_url}
+
+
+def validate_news(record, *, now=None):
+    """Validate a bounded Steam news item; syntax is not publisher verification."""
+    import time
+
+    import safe_source_fetch
+
+    if not isinstance(record, dict):
+        return None
+    game = record.get('game_id')
+    try:
+        app_id = safe_source_fetch._news_app(game)
+    except ValueError:
+        return None
+    identity, title, date = record.get('gid'), record.get('title'), record.get('date')
+    url = steam_news_url(record.get('url'))
+    reference = time.time() if now is None else now
+    if (not isinstance(reference, (int, float)) or isinstance(reference, bool) or not 0 < reference < 2**40
+            or not isinstance(identity, str) or not re.fullmatch(r'[0-9]{1,30}', identity)
+            or not isinstance(title, str) or not 0 < len(title.strip()) <= 200
+            or any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in title)
+            or not isinstance(date, int) or isinstance(date, bool) or not reference - 30 * 86400 <= date <= reference
+            or type(record.get('appid')) is not int or record['appid'] != app_id
+            or record.get('is_external_url') is not False or url is None):
+        return None
+    return {'source': f'steamnews-{game}', 'external_id': identity,
+            'title': ' '.join(title.split()), 'url': url, 'date': date, 'game_id': game}
