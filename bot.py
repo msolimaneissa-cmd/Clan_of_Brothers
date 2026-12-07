@@ -48,7 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
-from db import streamer_accounts, streamer_presence
+from db import streamer_accounts, streamer_presence, streamer_registry
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -1294,20 +1294,14 @@ class _StreamerPreviewSelect(discord.ui.Select):
                 "🔒 هذه المعاينة خاصة بصاحب حساب صانع المحتوى.", ephemeral=True
             )
         platform = self.values[0]
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, self.owner_id),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.platform_row, C.DB_FILE, interaction.guild_id, self.owner_id)
         connected = json.loads(row[0] or "{}") if row and row[0] else {}
         if not connected.get(platform):
             return await interaction.response.send_message(
                 "⚠️ هذه المنصة لم تعد مرتبطة بحسابك.", ephemeral=True
             )
         emoji, name = C.PLATFORM_META.get(platform, ("🔴", "YouTube"))
-        theme_row = _db.execute(
-            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, self.owner_id),
-        ).fetchone()
+        theme_row = await asyncio.to_thread(streamer_registry.theme_row, C.DB_FILE, interaction.guild_id, self.owner_id)
         theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
         theme = C.STREAMER_THEMES[theme_key]
         theme_color = theme["color"] or C.PLATFORM_COLORS.get(platform, 0xFF0000)
@@ -1370,11 +1364,13 @@ class _StreamerThemeSelect(discord.ui.Select):
         theme_key = self.values[0]
         if theme_key not in C.STREAMER_THEMES:
             return await interaction.response.send_message("❌ القالب غير صالح.", ephemeral=True)
-        _db.execute(
-            "UPDATE streamers SET theme_key=? WHERE guild_id=? AND user_id=?",
-            (theme_key, interaction.guild_id, self.owner_id),
-        )
-        _db.commit()
+        await interaction.response.defer()
+        changed = await asyncio.to_thread(streamer_registry.set_theme, C.DB_FILE,
+                                          interaction.guild_id, self.owner_id, theme_key)
+        if not changed:
+            return await interaction.edit_original_response(content="⚠️ الحساب لم يعد متاحًا | Account unavailable.",
+                                                            embed=None, view=None,
+                                                            allowed_mentions=discord.AllowedMentions.none())
         theme = C.STREAMER_THEMES[theme_key]
         embed = discord.Embed(
             title="🎨 تم حفظ قالب قناتك",
@@ -1384,7 +1380,7 @@ class _StreamerThemeSelect(discord.ui.Select):
             ),
             color=theme["color"] or 0x5865F2,
         )
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content=None, embed=embed, view=None,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1415,10 +1411,7 @@ class StreamerLiveButtonView(_SafeView):
         if owner_uid is None:
             return await interaction.response.send_message(
                 "🔒 هذه الأدوات لصانع المحتوى المعتمد فقط.", ephemeral=True)
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, owner_uid),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.platform_row, C.DB_FILE, interaction.guild_id, owner_uid)
         platforms = json.loads(row[0] or "{}") if row and row[0] else {}
         platforms = {key: value for key, value in platforms.items()
                      if key in C.PLATFORM_META and value}
@@ -1442,10 +1435,7 @@ class StreamerLiveButtonView(_SafeView):
         if owner_uid is None:
             return await interaction.response.send_message(
                 "🔒 ربط الحسابات متاح لصانع المحتوى المعتمد فقط.", ephemeral=True)
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, owner_uid),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.platform_row, C.DB_FILE, interaction.guild_id, owner_uid)
         existing = json.loads(row[0] or "{}") if row and row[0] else {}
         await interaction.response.send_modal(StreamerConnectModal(owner_uid, existing))
 
@@ -1473,10 +1463,7 @@ class StreamerLiveButtonView(_SafeView):
         if owner_uid is None:
             return await interaction.response.send_message(
                 "🔒 فصل الحسابات متاح لصانع المحتوى المعتمد فقط.", ephemeral=True)
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, owner_uid),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.platform_row, C.DB_FILE, interaction.guild_id, owner_uid)
         platforms = json.loads(row[0] or "{}") if row and row[0] else {}
         if not platforms:
             return await interaction.response.send_message(
@@ -1496,10 +1483,7 @@ class StreamerLiveButtonView(_SafeView):
         if owner_uid is None:
             return await interaction.response.send_message(
                 "🔒 المعاينة لصانع المحتوى المعتمد فقط.", ephemeral=True)
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, owner_uid),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.platform_row, C.DB_FILE, interaction.guild_id, owner_uid)
         platforms = json.loads(row[0] or "{}") if row and row[0] else {}
         platforms = {key: value for key, value in platforms.items()
                      if key in C.PLATFORM_META and value}
@@ -1521,10 +1505,7 @@ class StreamerLiveButtonView(_SafeView):
         if owner_uid is None:
             return await interaction.response.send_message(
                 "🔒 اختيار القالب لصانع المحتوى المعتمد فقط.", ephemeral=True)
-        row = _db.execute(
-            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, owner_uid),
-        ).fetchone()
+        row = await asyncio.to_thread(streamer_registry.theme_row, C.DB_FILE, interaction.guild_id, owner_uid)
         current = row[0] if row and row[0] in C.STREAMER_THEMES else "platform"
         await interaction.response.send_message(
             "اختر قالب ألوان التنبيهات والبطاقات.",
@@ -3880,10 +3861,7 @@ async def create_streamer_hub(
         except Exception:
             return "❌ مقدرتش ألاقي العضو في السيرفر."
 
-    previous = _db.execute(
-        "SELECT followers_role_id FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchone()
+    previous = await asyncio.to_thread(streamer_registry.follower_role_row, C.DB_FILE, guild.id, user_id)
     previous_role_id = previous[0] if previous else 0
     display_name = (member.display_name or member.name or f"creator-{user_id}").strip()
     role_slug = re.sub(r"[^\w-]+", "-", display_name, flags=re.UNICODE).strip("-")[:18]
@@ -3916,12 +3894,11 @@ async def create_streamer_hub(
             except Exception as ex:
                 return f"⚠️ رتبة المتابعين موجودة لكن تعذّر إصلاحها: {ex}"
 
-    _db.execute(
-        "INSERT INTO streamers(guild_id,user_id,followers_role_id,live_until) VALUES(?,?,?,0) "
-        "ON CONFLICT(guild_id,user_id) DO UPDATE SET followers_role_id=excluded.followers_role_id",
-        (guild.id, user_id, followers_role.id),
-    )
-    _db.commit()
+    stored = await asyncio.to_thread(streamer_registry.register_role, C.DB_FILE, guild.id, user_id,
+                                     previous, followers_role.id)
+    if not stored:
+        return "⚠️ بيانات الصانع تغيّرت؛ راجع الرتبة قبل المحاولة | Creator state changed; review role."
+
     streamer_role = get_role(guild, C.STREAMER_ROLE)
     if streamer_role and streamer_role not in member.roles:
         try:
@@ -3938,11 +3915,7 @@ async def create_streamer_hub(
             + "\n".join(f"• {error}" for error in sync_errors[:5])
         )
 
-    active_channels = _db.execute(
-        "SELECT platform,kind,channel_id FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
-        (guild.id, user_id),
-    ).fetchall()
+    active_channels = await asyncio.to_thread(streamer_accounts.active_channels, C.DB_FILE, guild.id, user_id)
     if active_channels:
         lines = [f"• **{C.PLATFORM_META.get(platform, ('•', platform))[1]} / {kind}:** <#{channel_id}>"
                  for platform, kind, channel_id in active_channels]

@@ -72,3 +72,7 @@
 
 - Extracted welcome greetings and cards, invite tracking and cards, suggestion views and quick guides into `cogs/community.py`, preserving component IDs and transactional XP integrations.
 - Invite attribution and Discord/SQLite coordination remain subject to the existing visibility, concurrency and partial-failure limitations.
+
+### Streamer registry SQLite extraction (PR #80)
+- Moved dashboard account/theme reads and follower-role registration into an isolated SQLite store; reused the active-channel store. Role snapshot conflicts stop further synchronization, and theme updates do not recreate deleted accounts.
+- Offline synthetic SQLite and mocked Discord tests only; Discord role creation and DB persistence remain non-atomic and may require manual review.
