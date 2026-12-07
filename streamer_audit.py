@@ -1,0 +1,68 @@
+"""Bounded read-only snapshot of streamer metadata; never touches Discord.
+
+No credentials, URLs, handles or IDs are emitted by the summary. A caller may
+compare identifiers with a Discord cache, but absence is not proof of deletion.
+"""
+import json
+import os
+import sqlite3
+from contextlib import closing
+from urllib.parse import quote
+
+
+def snapshot(path, guild_id, *, creator_limit=500, channel_limit=2000):
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
+            or not isinstance(creator_limit, int) or isinstance(creator_limit, bool)
+            or not 1 <= creator_limit <= 500 or not isinstance(channel_limit, int)
+            or isinstance(channel_limit, bool) or not 1 <= channel_limit <= 2000):
+        raise ValueError('Invalid limits or guild')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as conn:
+        conn.execute('BEGIN')
+        try:
+            creators = conn.execute(
+                'SELECT user_id, category_id, platforms FROM streamers WHERE guild_id=? '
+                'ORDER BY user_id LIMIT ?', (guild_id, creator_limit + 1)).fetchall()
+            channels = conn.execute(
+                'SELECT user_id, platform, kind, channel_id, active FROM streamer_channels '
+                'WHERE guild_id=? ORDER BY user_id, platform, kind LIMIT ?',
+                (guild_id, channel_limit + 1)).fetchall()
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    truncated = len(creators) > creator_limit or len(channels) > channel_limit
+    return creators[:creator_limit], channels[:channel_limit], truncated
+
+
+def summarize(creators, channels, visible_categories, visible_text_channels, known_platforms):
+    """Summarize metadata quality and cache visibility, without Discord calls."""
+    summary = {'creators': len(creators), 'category_unavailable': 0, 'invalid_platforms': 0,
+               'active_channels': 0, 'channel_unavailable': 0, 'invalid_channels': 0,
+               'duplicate_channels': 0, 'orphan_rows': 0}
+    owner_ids = {row[0] for row in creators}
+    seen = set()
+    for _user_id, category_id, raw in creators:
+        if category_id not in visible_categories:
+            summary['category_unavailable'] += 1
+        try:
+            platforms = json.loads(raw)
+            if not isinstance(platforms, dict) or any(key not in known_platforms for key in platforms):
+                raise ValueError('Invalid platform data')
+        except (ValueError, TypeError):
+            summary['invalid_platforms'] += 1
+    for user_id, platform, kind, channel_id, active in channels:
+        if user_id not in owner_ids:
+            summary['orphan_rows'] += 1
+        if active not in (0, 1) or platform not in known_platforms or kind not in ('live', 'videos'):
+            summary['invalid_channels'] += 1
+        if active == 1:
+            summary['active_channels'] += 1
+            if channel_id not in visible_text_channels:
+                summary['channel_unavailable'] += 1
+            if channel_id in seen:
+                summary['duplicate_channels'] += 1
+            seen.add(channel_id)
+    return summary

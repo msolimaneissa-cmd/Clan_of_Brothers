@@ -1029,6 +1029,9 @@ class FreeGameMonitorTests(unittest.TestCase):
     BOT_ID = 70000021
 
     def setUp(self):
+        self.legacy_flag = patch.object(bot, "_LEGACY_FREE_GAME_PUBLISH_ENABLED", True)
+        self.legacy_flag.start()
+        self.addCleanup(self.legacy_flag.stop)
         self.guild_id = 90000301
         self.channel_id = 90000302
         bot._db.execute("DELETE FROM free_game_posts WHERE guild_id=?", (self.guild_id,))
@@ -1044,6 +1047,12 @@ class FreeGameMonitorTests(unittest.TestCase):
         bot._db.execute("DELETE FROM free_game_posts WHERE guild_id=?", (self.guild_id,))
         bot._db.execute("DELETE FROM free_game_sync_state WHERE guild_id=?", (self.guild_id,))
         bot._db.commit()
+
+    def test_legacy_offer_guard_does_not_publish(self):
+        with (patch.object(bot, "_LEGACY_FREE_GAME_PUBLISH_ENABLED", False),
+              self.assertRaises(RuntimeError)):
+            asyncio.run(bot._process_free_game_offers(self.guild, self.channel, []))
+        self.assertEqual(self.channel.sends, [])
 
     @staticmethod
     def _offer(offer_id, title=None):

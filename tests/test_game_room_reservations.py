@@ -1,0 +1,97 @@
+"""Purely synthetic SQLite room-reservation scenarios."""
+import os
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import game_room_reservations as reservations
+
+
+class GameRoomReservationsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='cb-room-reservation-')
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, 'fixture.db')
+        migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
+        with sqlite3.connect(self.path) as conn:
+            conn.executescript(migration.read_text(encoding='utf-8'))
+            conn.execute('CREATE TABLE game_rooms (guild_id INTEGER, channel_id INTEGER, game TEXT)')
+
+    def test_parallel_one_intent_per_guild_and_game(self):
+        def try_reserve():
+            try:
+                return reservations.reserve(self.path, 1, 'valorant')
+            except reservations.RoomReservationConflict:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            values = list(pool.map(lambda _: try_reserve(), range(2)))
+        self.assertEqual(sum(item is not None for item in values), 1)
+        self.assertIsNotNone(reservations.reserve(self.path, 2, 'valorant'))
+
+    def test_interruption_requires_review_and_correct_nonce(self):
+        nonce = reservations.reserve(self.path, 1, 'valorant')
+        reservations.mark_unknown(self.path, 1, 'valorant', nonce)
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.reserve(self.path, 1, 'valorant')
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.record(self.path, 1, 'valorant', '0' * 32, 2)
+        reservations.record(self.path, 1, 'valorant', nonce, 2)
+        self.assertEqual(reservations.lookup(self.path, 1, 'valorant'), ('recorded', nonce, 2))
+
+    def test_missing_database_does_not_get_created(self):
+        path = os.path.join(self.tmp.name, 'missing.db')
+        with self.assertRaises(sqlite3.OperationalError):
+            reservations.reserve(path, 1, 'valorant')
+        self.assertFalse(os.path.exists(path))
+
+    def test_backfill_refuses_duplicate_and_unknown_without_partial_writes(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
+                             [(1, 10, 'Valorant'), (1, 11, 'valorant')])
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("UPDATE game_rooms SET game='PUBG' WHERE channel_id=11")
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
+
+    def test_stale_review_rolls_back_and_current_review_commits(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_rooms VALUES (1, 10, 'Valorant')")
+        _, digest = reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_rooms VALUES (1, 11, 'Minecraft')")
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.backfill_reviewed(self.path, 1, digest)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
+        _, current_digest = reservations.preview_backfill(self.path, 1)
+        self.assertEqual(reservations.backfill_reviewed(self.path, 1, current_digest), 2)
+        self.assertEqual(reservations.lookup(self.path, 1, 'valorant')[2], 10)
+
+    def test_separate_processes_cannot_reserve_same_game(self):
+        import subprocess
+        import sys
+        code = ("import sys; import game_room_reservations as r\n"
+                "try: r.reserve(sys.argv[1], 1, 'fortnite')\n"
+                "except r.RoomReservationConflict: sys.exit(2)\n")
+        processes = [subprocess.Popen([sys.executable, '-c', code, self.path],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                     for _ in range(2)]
+        for process in processes:
+            process.communicate(timeout=10)
+        self.assertEqual(sorted(process.returncode for process in processes), [0, 2])
+
+    def test_synthetic_backup_and_restore_preserve_reservation(self):
+        nonce = reservations.reserve(self.path, 1, 'minecraft')
+        backup = os.path.join(self.tmp.name, 'backup.db')
+        restored = os.path.join(self.tmp.name, 'restored.db')
+        with sqlite3.connect(self.path) as source, sqlite3.connect(backup) as target:
+            source.backup(target)
+        with sqlite3.connect(backup) as source, sqlite3.connect(restored) as target:
+            source.backup(target)
+        self.assertEqual(reservations.lookup(restored, 1, 'minecraft'), ('reserved', nonce, None))

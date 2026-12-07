@@ -35,6 +35,9 @@ from discord.ext import commands, tasks
 import config as C
 import main as update_recovery
 import panel_publish_store
+import game_room_identity
+import guild_content_settings
+import streamer_audit
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +46,10 @@ log = logging.getLogger(__name__)
 _AUTO_UPDATER_ENABLED = False
 # النسخ الحالية خام أو gzip وليست مشفّرة، وقد تحذف نسخًا سابقة؛ لا تُفعّل قبل بديل مُتحقق.
 _LEGACY_PLAINTEXT_BACKUP_ENABLED = False
+# Automatic room cleanup is not safe until integration and recovery are verified.
+_AUTO_ROOM_CLEANUP_ENABLED = False
+# Legacy pending-offer retries cannot distinguish an uncertain successful send.
+_LEGACY_FREE_GAME_PUBLISH_ENABLED = False
 
 
 def _bootstrap_features_module():
@@ -3654,9 +3661,10 @@ class SamBot(commands.Bot):
             print("✅ الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
         # مهام الخلفية
         lockdown_watchdog.start()
-        temp_voice_cleanup.start()
-        smart_room_cleanup.start()
-        game_room_cleanup.start()
+        if _AUTO_ROOM_CLEANUP_ENABLED:
+            temp_voice_cleanup.start()
+            smart_room_cleanup.start()
+            game_room_cleanup.start()
         voice_xp_task.start()
         if _LEGACY_PLAINTEXT_BACKUP_ENABLED:
             daily_backup.start()
@@ -3666,7 +3674,8 @@ class SamBot(commands.Bot):
         mvp_spotlight_task.start()
         memory_janitor_task.start()
         presence_rotator_task.start()
-        free_games_task.start()
+        if _LEGACY_FREE_GAME_PUBLISH_ENABLED:
+            free_games_task.start()
         if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
             auto_update_task.start()
 
@@ -6745,6 +6754,35 @@ async def run_fixperms(guild: discord.Guild):
     await harden_guild(guild, errors)
     return fixed, errors
 # ══════════════════════ منظومة الستريمرز (Multi-Streamer Hub) ══════════════════════
+@bot.tree.command(name="streamer_audit", description="🔎 معاينة سجلات وقنوات صناع المحتوى دون تعديل")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def streamer_audit_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        creators, channels, truncated = await asyncio.to_thread(
+            streamer_audit.snapshot, C.DB_FILE, interaction.guild.id)
+        categories = {category.id for category in interaction.guild.categories}
+        text_channels = {channel.id for channel in interaction.guild.text_channels}
+        summary = streamer_audit.summarize(creators, channels, categories, text_channels,
+                                           set(C.PLATFORM_META))
+    except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+        log.exception("Streamer audit failed")
+        return await interaction.followup.send(
+            "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا | Audit unavailable.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    text = ("📺 **معاينة السجلات والكاش فقط | Read-only streamer audit**\n"
+            f"صنّاع: {summary['creators']}، قنوات نشطة مسجلة: {summary['active_channels']}.\n"
+            f"أقسام غير ظاهرة: {summary['category_unavailable']}، قنوات غير ظاهرة: {summary['channel_unavailable']}.\n"
+            f"بيانات منصات غير صالحة: {summary['invalid_platforms']}، سجلات قنوات غير صالحة: {summary['invalid_channels']}، "
+            f"مراجع قنوات متكررة: {summary['duplicate_channels']}، سجلات بلا صانع في العينة: {summary['orphan_rows']}.\n"
+            f"{'⚠️ النتائج مقطوعة؛ الأرقام غير شاملة. ' if truncated else ''}"
+            "عدم الظهور في الكاش لا يثبت الحذف؛ لم نفحص صلاحيات أو نعدل شيئًا.")
+    return await interaction.followup.send(text, ephemeral=True,
+                                           allowed_mentions=discord.AllowedMentions.none())
+
+
 def _creator_category_name(member: discord.Member | None, user_id: int) -> str:
     """اسم قسم مستقل لكل صانع، مع معرّفه لضمان عدم مشاركة قسم عند تكرار الأسماء."""
     display = getattr(member, "display_name", None) or getattr(member, "name", None)
@@ -7767,6 +7805,8 @@ class TempVoiceLimitView(_SafeView):
 @tasks.loop(seconds=30)
 async def temp_voice_cleanup():
     """بيمسح الروم المؤقت أول ما يفضى."""
+    if not _AUTO_ROOM_CLEANUP_ENABLED:
+        return
     try:
         now = time.time()
         rows = _db.execute("SELECT guild_id, channel_id, created_at FROM temp_voices").fetchall()
@@ -7934,8 +7974,8 @@ def _sr_card_embed(room: dict) -> discord.Embed:
     e = discord.Embed(title=f"⏳ روم «{_sr_title(room)}» | Smart Room",
                       color=_sr_color(room), timestamp=discord.utils.utcnow())
     e.description = (
-        "روم مؤقتة — **بتتحذف لوحدها** أول ما الفويس يفضى.\n"
-        "*Temporary room — auto-deletes the moment voice empties.*")
+        "روم مؤقتة — الحذف التلقائي متوقف للمراجعة.\n"
+        "*Temporary room — automatic cleanup is disabled for review.*")
     e.add_field(name="👑 المالك | Owner", value=f"<@{room['owner_id']}>")
     e.add_field(name="👥 الحد لكل فويس | Limit",
                 value="بلا حدود | Unlimited" if not room["limit_n"]
@@ -7958,7 +7998,7 @@ def _sr_panel_embed(room: dict) -> discord.Embed:
             f"🟢 في الفويس دلوقتي: {len(inside)} — 🔥 الذروة: {room['peak']}\n"
             f"👥 الحد لكل فويس: {room['limit_n'] or 'بلا حدود'}\n"
             f"الحالة: {state}\n\n"
-            "⏳ الروم بتتحذف لوحدها لما الفويس يفضى — أو امسحها يدوي بـ 🗑️."),
+            "⏳ الحذف التلقائي متوقف للمراجعة؛ استخدم التحكم اليدوي بحذر."),
         color=_sr_color(room))
 
 
@@ -7973,11 +8013,11 @@ def sr_panel_embed() -> discord.Embed:
             "• 💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع\n"
             "• 🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض\n"
             "• 👑 أنت المالك: قفل • اسم • حد • طرد • تسليم • حذف\n"
-            "• ⏳ بتتحذف لوحدها أول ما الفويس يفضى — صفر رومات مهجورة\n"
+            "• ⏳ الحذف التلقائي متوقف للمراجعة\n"
             "───────────────\n"
             "**EN:** press the button → 🎮 Game / 💬 Hangout / 🎬 Cinema.\n"
             "Game rooms get a squad-sized setup + auto Find Team shoutout.\n"
-            "Rooms auto-delete when voice empties."),
+            "Automatic room cleanup is disabled for review."),
         color=0x9B59B6, timestamp=discord.utils.utcnow())
 
 
@@ -8084,8 +8124,7 @@ async def _create_smart_room_inner(guild: discord.Guild, owner: discord.Member,
             f"🎮 **روم «{title}» جاهزة!** | Room is live!\n"
             f"👑 {owner.mention} أنت المالك — عدّل كل حاجة من زر "
             f"**🎛️ التحكم** في الكارت فوق.\n"
-            f"⏳ أول ما الفويس يفضى الروم تتحذف لوحدها | "
-            f"Voice empty → room gone.")
+            "⏳ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.")
     except Exception:
         pass
     SR_COOLDOWN[(guild.id, owner.id)] = now
@@ -8240,10 +8279,10 @@ def _sr_wizard_embed() -> discord.Embed:
             "بحد السكواد الصح + إعلان تلقائي يجمع اللاعبين\n"
             "• 💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع\n"
             "• 🎬 **سينما** — مشاهدة جماعية مع بعض\n"
-            "⏳ بعد الإنشاء الروم بتتحذف لوحدها لما الفويس يفضى.\n"
+            "⏳ الحذف التلقائي متوقف للمراجعة.\n"
             "───────────────\n"
             "**EN:** pick a type — game rooms get a full squad setup "
-            "with an auto Find Team shoutout. Rooms auto-delete when empty."),
+            "with squad-sized voice limits. Automatic cleanup is disabled."),
         color=0x9B59B6)
 
 
@@ -8379,7 +8418,7 @@ class SmartWizardView(_SafeView):
                 "\n".join(parts) +
                 f"\n👥 الحد: {limit_txt}\n\n"
                 "🎛️ **لوحة التحكم تحت** — قفل • اسم • حد • طرد • تسليم • حذف\n"
-                "⏳ أول ما الفويس يفضى الروم تتحذف لوحدها."),
+                "⏳ الحذف التلقائي متوقف للمراجعة."),
             color=_sr_color(room))
         await interaction.followup.send(
             embed=e, view=SmartOwnerPanelView(room["category_id"]),
@@ -8770,14 +8809,16 @@ async def smart_voice_track(member: discord.Member, before, after):
                     except Exception:
                         pass
         # الحذف الفوري عند الفراغ — بجدولة قصيرة بدل انتظار الدورة
-        if not _sr_in_voice(left_room):
+        if _AUTO_ROOM_CLEANUP_ENABLED and not _sr_in_voice(left_room):
             asyncio.create_task(_sr_sweep_empty(left_room["category_id"]))
 
 
 async def _sr_sweep_empty(cat_id: int):
+    if not _AUTO_ROOM_CLEANUP_ENABLED:
+        return
     await asyncio.sleep(max(1, C.SMART_EMPTY_GRACE))
     room = _sr_row(cat_id)
-    if room is None or _sr_in_voice(room):
+    if not _AUTO_ROOM_CLEANUP_ENABLED or room is None or _sr_in_voice(room):
         return
     await delete_smart_room(room, reason="الفويس فضى — حذف تلقائي")
 
@@ -8785,6 +8826,8 @@ async def _sr_sweep_empty(cat_id: int):
 @tasks.loop(seconds=30)
 async def smart_room_cleanup():
     """⏳ شبكة الأمان الدورية: روم فاضية = حذف فوري."""
+    if not _AUTO_ROOM_CLEANUP_ENABLED:
+        return
     try:
         now = time.time()
         rows = _db.execute("SELECT category_id FROM smart_rooms").fetchall()
@@ -8829,6 +8872,8 @@ async def smart_reconcile(guild: discord.Guild):
         cat = guild.get_channel(room["category_id"])
         if cat is None or not voices or \
                 not isinstance(chat, discord.TextChannel):
+            if not _AUTO_ROOM_CLEANUP_ENABLED:
+                continue
             for ch in voices:
                 try:
                     await ch.delete(reason="تنظيف روم ذكية يتيمة")
@@ -8847,7 +8892,7 @@ async def smart_reconcile(guild: discord.Guild):
             _sr_delete(cat_id)
             continue
         if not _sr_in_voice(room):
-            if time.time() - room["created_at"] >= C.SMART_MIN_LIFE:
+            if _AUTO_ROOM_CLEANUP_ENABLED and time.time() - room["created_at"] >= C.SMART_MIN_LIFE:
                 await delete_smart_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
         else:
             await sr_update_card(room, force=True)
@@ -9032,22 +9077,58 @@ def _gr_canonical_game(game: str, emoji: str = "🎮") -> tuple[str, str]:
 
 
 def _gr_find_active_game_room(guild: discord.Guild, canonical_game: str):
-    """يرجع أقدم روم نشطة للعبة، وينظف صفوف قاعدة البيانات التي فقدت قناتها."""
+    """Do not erase records or choose among ambiguous or invisible rooms."""
     target = canonical_game.casefold()
     rows = _db.execute(
         "SELECT channel_id, game, emoji FROM game_rooms "
         "WHERE guild_id=? ORDER BY created_at ASC, channel_id ASC",
         (guild.id,),
     ).fetchall()
-    for channel_id, saved_game, saved_emoji in rows:
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.VoiceChannel):
-            _gr_delete_db(channel_id)
-            continue
-        _, normalized_saved = _gr_canonical_game(saved_game, saved_emoji)
-        if normalized_saved.casefold() == target:
-            return _gr_row(channel_id), channel
-    return None, None
+    matches = [(channel_id, saved_game, saved_emoji) for channel_id, saved_game, saved_emoji in rows
+               if _gr_canonical_game(saved_game, saved_emoji)[1].casefold() == target]
+    if len(matches) > 1:
+        raise RuntimeError("روومات اللعبة متعددة؛ راجع السجلات | Duplicate game rooms require review")
+    if not matches:
+        return None, None
+    channel_id = matches[0][0]
+    channel = guild.get_channel(channel_id)
+    room = _gr_row(channel_id)
+    if not isinstance(channel, discord.VoiceChannel) or room is None:
+        raise RuntimeError("الروم المسجلة غير متاحة؛ لم ننشئ بديلًا | Recorded room unavailable")
+    return room, channel
+
+
+@bot.tree.command(name="game_room_audit", description="🔎 معاينة سجل روومات الألعاب المكررة دون تعديل")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def game_room_audit_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        groups, unresolved, truncated = await asyncio.to_thread(
+            game_room_identity.read_report, C.DB_FILE, interaction.guild.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Game room audit failed")
+        return await interaction.followup.send(
+            "❌ تعذّر فحص السجل؛ لم نغيّر شيئًا | Audit failed; no changes.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    lines = ["🎮 **مرشحات تكرار في السجل فقط | Read-only room candidates**",
+             "الأسماء الدقيقة قرائن؛ لا نفحص إشغال أو حالة القنوات ولا نحذف أو ننقل."]
+    omitted = False
+    for (_guild_id, game_id), rooms in groups.items():
+        rendered = ", ".join(f"<#{channel_id}>" for channel_id, _ in rooms[:6])
+        line = f"• `{game_id}`: {rendered}" + (" …" if len(rooms) > 6 else "")
+        if sum(len(item) + 1 for item in lines) + len(line) > 1500:
+            omitted = True
+            break
+        lines.append(line)
+        omitted |= len(rooms) > 6
+    if not groups:
+        lines.append("لا مرشح تكرار معروف في السجل المفحوص | No known duplicate in scanned records.")
+    lines.append(f"⚠️ غير مصنف: {len(unresolved)}؛ {'السجل مقطوع' if truncated else 'ضمن حد الفحص'}؛ "
+                 f"{'بعض النتائج غير معروضة' if omitted else 'لا نتائج معروفة مخفية'}. لا إثبات للشمول.")
+    return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                           allowed_mentions=discord.AllowedMentions.none())
 
 
 def _gr_detect_member_game(member: discord.Member) -> tuple[str, str] | None:
@@ -9158,10 +9239,10 @@ def game_hub_panel_embed() -> discord.Embed:
             "**أنشئ روم لعبك**\n"
             "• اختر حجم الروم من زر الإنشاء: عام، سكواد، تريو، ديو، أو سولو.\n"
             "• استخدم اكتشاف اللعبة لتسمية الروم تلقائيًا إذا كانت لعبتك ظاهرة في Discord.\n"
-            "• لكل لعبة روم عامة واحدة: هنستخدم الموجودة، ولو ممتلئة مش هنعمل نسخة مكررة.\n"
+            "• نراجع الروم المسجلة؛ لو في التباس مش هنختار أو ننشئ بديل.\n"
             "• استأذن المالك قبل دخول الرومات المقفولة.\n"
-            f"• تُحذف الروم وشاتها بعد {C.GAME_ROOM_EMPTY_GRACE} ثانية من مغادرة آخر لاعب.",
-            f"Create or join the shared room for your game and choose its size when creating it. Only one room is kept per game; if it is full, no duplicate is created. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds.",
+            "• الحذف التلقائي متوقف للمراجعة؛ قد تحتاج الغرف الفارغة لمراجعة يدوية.",
+            "Create or join a game room and choose its size. Ask the owner before joining a locked room. Automatic room cleanup is disabled for review.",
         ),
         color=0x5865F2)
     e.set_footer(text="إنشاء روم • اكتشاف اللعبة • طلب الإذن للدخول")
@@ -9183,11 +9264,7 @@ def _gr_panel_embed(room: dict, vc: discord.VoiceChannel | None = None) -> disco
     ]
     if room["status_text"]:
         desc_lines.append(f"💬 **حالة الفويس:** `{room['status_text']}`")
-    if room["empty_since"] > 0 and not humans:
-        del_at = int(room["empty_since"] + C.GAME_ROOM_EMPTY_GRACE)
-        desc_lines.append(f"⏳ **الروم فاضية:** ستُحذف تلقائيًا <t:{del_at}:R> ما لم يرجع أحد.")
-    else:
-        desc_lines.append(f"🧹 تختفي الروم وشاتها تلقائيًا بعد **{C.GAME_ROOM_EMPTY_GRACE}ث** من خروج آخر لاعب.")
+    desc_lines.append("⏳ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.")
     e = discord.Embed(
         title=f"🎛️ تحكم روم {room['emoji']} {room['game']}｜{m_en}",
         description="\n".join(desc_lines),
@@ -9260,7 +9337,10 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
                            auto_move: bool = True) -> tuple[dict | None, str]:
     """استخدم رومًا مشتركة واحدة لكل لعبة canonical، أو أنشئها إن لم تكن موجودة."""
     emoji, game = _gr_canonical_game(game, emoji)
-    active_room, active_channel = _gr_find_active_game_room(guild, game)
+    try:
+        active_room, active_channel = _gr_find_active_game_room(guild, game)
+    except RuntimeError as ex:
+        return None, str(ex)
     if active_room is not None:
         humans = _gr_humans(active_channel)
         already_inside = any(member.id == owner.id for member in humans)
@@ -9325,7 +9405,7 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
             if isinstance(guild.get_channel(cid), discord.VoiceChannel):
                 alive_own.append(cid)
             else:
-                _gr_delete_db(cid)
+                return None, "⚠️ روم مسجلة باسمك غير متاحة؛ راجعها قبل الإنشاء | Recorded room unavailable."
         if len(alive_own) >= C.GAME_ROOM_MAX_PER_OWNER:
             return None, f"📍 عندك روم لعبة شغّالة بالفعل: <#{alive_own[0]}> — استخدم `/gameroom` أو اقفلها الأول."
         n_all = _db.execute(
@@ -9476,7 +9556,13 @@ async def handle_game_join_voice(member: discord.Member, channel: discord.VoiceC
             except Exception:
                 pass
             return
-        _gr_delete_db(own[0])
+        try:
+            await channel.send(
+                "⚠️ رومك المسجلة غير متاحة؛ راجع الإدارة قبل إنشاء بديل | Recorded room unavailable.",
+                delete_after=15, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Could not notify about an unavailable recorded game room")
+        return
 
     _, error = await create_game_room(
         guild, member, "Gamer", "🎮", "general", auto_move=True)
@@ -9540,9 +9626,8 @@ async def game_voice_track(member: discord.Member, before, after):
                 await _gr_refresh_lfg(room, left_ch)
                 try:
                     await left_ch.send(
-                        f"⏳ الروم فاضية الآن — ستُحذف هي وشاتها تلقائيًا بعد "
-                        f"**{C.GAME_ROOM_EMPTY_GRACE} ثانية** (<t:{int(now + C.GAME_ROOM_EMPTY_GRACE)}:R>) "
-                        "إذا لم يرجع أحد.")
+                        "⏳ الروم فاضية؛ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.",
+                        allowed_mentions=discord.AllowedMentions.none())
                 except Exception:
                     pass
             else:
@@ -9632,7 +9717,8 @@ async def game_owner_left_guild(member: discord.Member):
             continue
         vc = member.guild.get_channel(cid)
         if not isinstance(vc, discord.VoiceChannel):
-            await delete_game_room(room, reason="الروم محذوفة")
+            if _AUTO_ROOM_CLEANUP_ENABLED:
+                await delete_game_room(room, reason="الروم محذوفة")
             continue
         humans = _gr_humans(vc)
         if humans:
@@ -9658,6 +9744,8 @@ async def game_owner_left_guild(member: discord.Member):
 @tasks.loop(seconds=10)
 async def game_room_cleanup():
     """تنظيف روومات الألعاب الفاضية بعد مهلة الـ 10 ثوانٍ بالظبط (أو 90ث لو محدش دخلها)."""
+    if not _AUTO_ROOM_CLEANUP_ENABLED:
+        return
     try:
         now = time.time()
         rows = _db.execute("SELECT channel_id FROM game_rooms").fetchall()
@@ -9713,7 +9801,8 @@ async def game_rooms_reconcile(guild: discord.Guild):
                 continue
             vc = guild.get_channel(cid)
             if not isinstance(vc, discord.VoiceChannel):
-                await delete_game_room(room, reason="تنظيف بعد إعادة التشغيل")
+                if _AUTO_ROOM_CLEANUP_ENABLED:
+                    await delete_game_room(room, reason="تنظيف بعد إعادة التشغيل")
                 continue
             humans = _gr_humans(vc)
             if humans:
@@ -9746,9 +9835,9 @@ async def game_rooms_reconcile(guild: discord.Guild):
                 if room["empty_since"] <= 0:
                     room["empty_since"] = now
                     _gr_save(room)
-                elif now - room["empty_since"] >= C.GAME_ROOM_EMPTY_GRACE:
+                elif _AUTO_ROOM_CLEANUP_ENABLED and now - room["empty_since"] >= C.GAME_ROOM_EMPTY_GRACE:
                     await delete_game_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
-            elif now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
+            elif _AUTO_ROOM_CLEANUP_ENABLED and now - room["created_at"] >= C.GAME_ROOM_ABANDON_LIFE:
                 await delete_game_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
         except Exception as ex:
             print(f"[game-rooms-reconcile] {cid}: {ex}")
@@ -14501,6 +14590,52 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
     await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
                                     allowed_mentions=discord.AllowedMentions.none())
 
+@bot.tree.command(name="content_settings", description="⚙️ معاينة أو حفظ قناة العروض بدون تفعيل النشر")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(action="عرض أو حفظ القناة مع بقاء النشر متوقفًا", channel="قناة نصية من نفس السيرفر")
+@app_commands.choices(action=[
+    app_commands.Choice(name="📋 عرض الإعداد", value="status"),
+    app_commands.Choice(name="💾 حفظ قناة والنشر متوقف", value="set_channel"),
+])
+@need_level(4)
+async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
+                               channel: discord.TextChannel | None = None):
+    if interaction.guild is None:
+        return await interaction.response.send_message(
+            "❌ الأمر للسيرفرات فقط | Server only.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    if action not in ("status", "set_channel"):
+        return await interaction.response.send_message(
+            "❌ اختيار غير صالح | Invalid action.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    if action == "set_channel" and (
+            channel is None or getattr(getattr(channel, "guild", None), "id", None) != interaction.guild.id
+            or interaction.guild.get_channel(channel.id) is not channel):
+        return await interaction.response.send_message(
+            "❌ اختر قناة نصية متاحة من السيرفر | Choose a visible local text channel.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        if action == "set_channel":
+            await asyncio.to_thread(guild_content_settings.configure_disabled, C.DB_FILE,
+                                    interaction.guild.id, "gamerpower", channel.id)
+        channel_id, enabled = await asyncio.to_thread(
+            guild_content_settings.read, C.DB_FILE, interaction.guild.id, "gamerpower")
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Content settings unavailable")
+        return await interaction.followup.send(
+            "❌ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. أعد المعاينة | Save outcome may be unknown.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    destination = f"<#{channel_id}>" if channel_id else "غير محددة | Not set"
+    # The legacy task is separately disabled; a database flag alone does not enable publication.
+    note = "تحتاج مراجعة" if enabled else "متوقف"
+    return await interaction.followup.send(
+        f"⚙️ المصدر: GamerPower | القناة: {destination}\n"
+        f"النشر الجديد: {note}؛ هذا الإعداد لا يرسل أو ينشئ رسائل. | No publication performed.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 async def _prepare_new_panel(guild, key, channel, attempt_marker):
     if key in _PANEL_ROLE_KEYS:
         index = _PANEL_ROLE_KEYS.index(key)
@@ -14617,6 +14752,95 @@ async def panel_publish_cmd(interaction: discord.Interaction, key: str):
     await interaction.followup.send(text, ephemeral=True, view=view,
                                     allowed_mentions=discord.AllowedMentions.none())
 
+def preview_server_structure(guild):
+    """Compare a limited set of setup resources with the guild cache, without I/O.
+
+    This is not an authorization, permission, or repair plan. A missing cache
+    entry is a candidate only and must never be used to auto-create resources.
+    """
+    categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS)
+    specs = [
+        (C.CAT_GATEWAY, "text", name) for name in
+        (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
+    ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
+    specs += [(C.CAT_GENERAL, "text", name) for name in
+              (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
+               C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
+    specs += [(C.CAT_GAMING, "voice", name) for name in (C.CH_VOICE_MAIN, C.CH_AFK)]
+    if not C.GAME_SECTIONS_SEPARATE:
+        specs += [(C.CAT_GAMING, "text", name) for name in
+                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
+        specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+    specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
+    specs += [(C.CAT_OPS, "text", name) for name in
+              (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
+    specs.append((C.CAT_OPS, "voice", C.CH_ADMIN_VOICE))
+
+    roles = list(guild.roles)
+    cached_categories = list(guild.categories)
+    channels = list(guild.channels)
+    findings = []
+    for name in [*(item[0] for item in C.STAFF_ROLE_DEFS),
+                 *(item[0] for item in C.SPECIAL_ROLE_DEFS), *C.ALL_NATION_NAMES]:
+        count = sum(role.name == name for role in roles)
+        if count != 1:
+            findings.append(("role", name, "missing" if count == 0 else "ambiguous"))
+    for name in categories:
+        count = sum(category.name == name for category in cached_categories)
+        if count != 1:
+            findings.append(("category", name, "missing" if count == 0 else "ambiguous"))
+    for parent, kind, name in specs:
+        parent_matches = [category for category in cached_categories if category.name == parent]
+        # A duplicate name anywhere is ambiguous: do not suggest creation based on
+        # a channel found in a wrong category, or on a partial cached view.
+        matches = [channel for channel in channels if channel.name == name]
+        if len(parent_matches) != 1 or len(matches) > 1:
+            findings.append((kind, name, "ambiguous"))
+        elif not matches:
+            findings.append((kind, name, "missing"))
+        else:
+            channel = matches[0]
+            expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
+            if (not isinstance(channel, expected)
+                    or getattr(channel, "category_id", None) != parent_matches[0].id):
+                findings.append((kind, name, "review"))
+    return findings
+
+
+def preview_gateway_permissions(guild):
+    """Compare a few effective role permissions from cached channels only.
+
+    This is deliberately not a complete security audit. It does not evaluate
+    individual members, arbitrary role combinations, member overwrites, or live
+    Discord state; an ambiguous name must not be selected for repair.
+    """
+    roles = [role for role in guild.roles if role.name == C.VERIFIED_ROLE]
+    verified = roles[0] if len(roles) == 1 else None
+    checks = [
+        (C.CH_RULES, guild.default_role, {"view_channel": True, "send_messages": False}),
+        (C.CH_VERIFY, guild.default_role, {"view_channel": True, "send_messages": False}),
+        (C.CH_TRAP, guild.default_role, {"view_channel": False, "send_messages": False}),
+        (C.CH_VERIFY, verified, {"view_channel": False}),
+        (C.CH_TRAP, verified, {"view_channel": True, "send_messages": True}),
+    ]
+    findings = []
+    for channel_name, role, expected in checks:
+        matches = [channel for channel in guild.text_channels if channel.name == channel_name]
+        role_label = "everyone" if role is guild.default_role else "verified"
+        if role is None:
+            findings.append((channel_name, "verified", "role_unavailable"))
+        elif len(matches) != 1:
+            findings.append((channel_name, role_label, "channel_unavailable"))
+        else:
+            try:
+                permissions = matches[0].permissions_for(role)
+                if any(getattr(permissions, key) != value for key, value in expected.items()):
+                    findings.append((channel_name, role_label, "different"))
+            except (AttributeError, TypeError, ValueError):
+                findings.append((channel_name, role_label, "unavailable"))
+    return findings
+
+
 @bot.tree.command(name="update",
                   description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
 @app_commands.guild_only()
@@ -14626,6 +14850,8 @@ async def panel_publish_cmd(interaction: discord.Interaction, key: str):
     app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
     app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
     app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
+    app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
+    app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
     app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
     app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
     app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
@@ -14641,6 +14867,45 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
             allowed_mentions=discord.AllowedMentions.none())
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if scope == "preview_gateway":
+        try:
+            findings = preview_gateway_permissions(interaction.guild)
+        except (AttributeError, TypeError, ValueError):
+            log.exception("Gateway permission preview failed")
+            return await interaction.followup.send(
+                "❌ تعذّرت معاينة البوابة | Gateway preview failed.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        labels = {"different": "تحتاج مراجعة", "role_unavailable": "رتبة غير متاحة أو مكررة",
+                  "channel_unavailable": "قناة غير متاحة أو مكررة", "unavailable": "تعذّر الفحص"}
+        lines = ["🔐 **معاينة جزئية من الكاش فقط | Partial gateway preview**",
+                 f"حالات تحتاج مراجعة: {len(findings)}."]
+        for name, role, status in findings:
+            safe_name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
+            lines.append(f"• {safe_name} / {role}: {labels[status]}")
+        lines.append("فقط القوانين والتفعيل والمصيدة لرتبتي الجميع والموثّق؛ لا تشمل الأعضاء أو كل الرتب أو الصلاحيات. لم نعدّل شيئًا.")
+        return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
+
+    if scope == "preview_structure":
+        try:
+            findings = preview_server_structure(interaction.guild)
+        except (AttributeError, TypeError, ValueError):
+            log.exception("Server structure preview failed")
+            return await interaction.followup.send(
+                "❌ تعذّرت معاينة الهيكل | Structure preview failed.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        lines = ["🏗️ **معاينة مبدئية من الكاش فقط | Read-only structure preview**",
+                 f"للمراجعة: {len(findings)} عنصر؛ لا يعني الغياب ضرورة الإنشاء."]
+        labels = {"missing": "غير ظاهر", "ambiguous": "ملتبس", "review": "نوع أو قسم مختلف"}
+        for kind, name, status in findings[:12]:
+            safe = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
+            lines.append(f"• {kind}: {safe} — {labels[status]}")
+        if len(findings) > 12:
+            lines.append("⚠️ نتائج إضافية غير معروضة | More results omitted.")
+        lines.append("لا تشمل المعاينة الصلاحيات والترتيب والستريمرز وSticky؛ الكاش قد يكون ناقصًا. لم يُعدّل شيء.")
+        return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
 
     if scope == "preview_panels":
         try:
@@ -15346,7 +15611,9 @@ async def _find_posted_free_game(channel, offer_id: str):
 
 
 async def _process_free_game_offers(guild: discord.Guild, channel, raw_offers: list) -> dict:
-    """يمنع التكرار لكل سيرفر، ويترك العروض المعلّقة قابلة لإعادة المحاولة بعد أي خطأ."""
+    """Legacy publisher; disabled until uncertain sends can be reconciled safely."""
+    if not _LEGACY_FREE_GAME_PUBLISH_ENABLED:
+        raise RuntimeError("نشر العروض القديم معطّل للمراجعة | Legacy offer publisher disabled")
     if not isinstance(raw_offers, list):
         raise ValueError("قائمة عروض GamerPower ليست قائمة")
     offers = []
@@ -15448,6 +15715,8 @@ async def _process_free_game_offers(guild: discord.Guild, channel, raw_offers: l
 
 @tasks.loop(seconds=C.FREE_GAMES_POLL_INTERVAL)
 async def free_games_task():
+    if not _LEGACY_FREE_GAME_PUBLISH_ENABLED:
+        return
     try:
         offers = await _fetch_free_game_offers()
     except Exception as ex:

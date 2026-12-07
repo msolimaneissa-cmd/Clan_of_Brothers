@@ -218,6 +218,34 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(later["reused"])
         self.assertEqual(self.guild.create_voice_channel.await_count, 1)
 
+    async def test_missing_cached_room_keeps_record_and_refuses_replacement(self):
+        owner = self._member(970000000000000071)
+        room, error = await bot.create_game_room(self.guild, owner, "Valorant", "🎯", "general", auto_move=False)
+        self.assertEqual(error, "")
+        self.guild.channels.pop(room["channel_id"])
+        requester = self._member(970000000000000072)
+        new_room, error = await bot.create_game_room(self.guild, requester, "Valorant", "🎯", "general", auto_move=False)
+        self.assertIsNone(new_room)
+        self.assertIn("غير متاحة", error)
+        self.assertIsNotNone(bot._gr_row(room["channel_id"]))
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+    async def test_duplicate_records_refuse_auto_reuse_or_move(self):
+        owner = self._member(970000000000000073)
+        room, error = await bot.create_game_room(self.guild, owner, "Valorant", "🎯", "general", auto_move=False)
+        self.assertEqual(error, "")
+        duplicate = dict(room)
+        duplicate["channel_id"] += 1
+        duplicate["owner_id"] += 1
+        bot._gr_save(duplicate)
+        requester = self._member(970000000000000074, voice=SimpleNamespace(channel=SimpleNamespace(id=9)))
+        reused, error = await bot.create_game_room(self.guild, requester, "Valorant", "🎯", "general")
+        self.assertIsNone(reused)
+        self.assertIn("متعددة", error)
+        requester.move_to.assert_not_awaited()
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+        self.assertIsNotNone(bot._gr_row(duplicate["channel_id"]))
+
     async def test_auto_detect_menu_renames_the_room_without_referencing_missing_slot(self):
         owner = self._member(970000000000000051)
         room, error = await bot.create_game_room(
@@ -281,3 +309,23 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GameRoomAuditCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_audit_is_ephemeral_read_only_and_warns_on_incomplete(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=8),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.game_room_identity, 'read_report',
+                           return_value=({(8, 'valorant'): [(1, 'Valorant'), (2, 'VALORANT')]},
+                                         [(8, 3, 'Unknown')], True)),
+              patch.object(bot, 'delete_game_room', new=AsyncMock()) as delete,
+              patch.object(bot, 'create_game_room', new=AsyncMock()) as create):
+            await bot.game_room_audit_cmd.callback(interaction)
+        delete.assert_not_awaited()
+        create.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('مقطوع', sent.args[0])
+        self.assertIn('لا نفحص', sent.args[0])

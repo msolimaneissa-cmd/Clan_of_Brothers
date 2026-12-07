@@ -1,0 +1,37 @@
+"""Test content settings command with mocks and synthetic DB path only."""
+import atexit
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+_dir = tempfile.TemporaryDirectory(prefix='cb-content-cmd-')
+atexit.register(_dir.cleanup)
+os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
+
+import bot
+
+
+class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_reads_only_and_never_sends_public_message(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.guild_content_settings, 'read', return_value=(None, 0)) as read,
+              patch.object(bot.guild_content_settings, 'configure_disabled') as write):
+            await bot.content_settings_cmd.callback(interaction)
+        read.assert_called_once()
+        write.assert_not_called()
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+        self.assertFalse(interaction.followup.send.await_args.kwargs['allowed_mentions'].everyone)
+
+    async def test_foreign_channel_is_rejected_before_write(self):
+        guild = SimpleNamespace(id=1, get_channel=lambda _id: None)
+        channel = SimpleNamespace(id=2, guild=SimpleNamespace(id=99))
+        interaction = SimpleNamespace(guild=guild,
+                                      response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()))
+        with patch.object(bot.guild_content_settings, 'configure_disabled') as write:
+            await bot.content_settings_cmd.callback(interaction, 'set_channel', channel)
+        write.assert_not_called()
+        interaction.response.defer.assert_not_awaited()

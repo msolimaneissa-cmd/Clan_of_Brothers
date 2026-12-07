@@ -1,0 +1,105 @@
+"""Proposed content outbox: DB-only primitives; no publisher is enabled here.
+
+A reservation remains unresolved across crashes. An expired lease never permits
+an automatic resend: only explicit review can reconcile an unknown result. The
+schema migration is intentionally manual and not invoked by importing this file.
+"""
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from urllib.parse import quote
+
+
+class OutboxConflict(RuntimeError):
+    """An existing or changed intent requires manual review."""
+
+
+def _connection(path):
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=rw'
+    return sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)
+
+
+def _key(guild_id, source, external_id):
+    if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
+            or not isinstance(source, str) or not re.fullmatch(r'[a-z0-9_-]{1,40}', source)
+            or not isinstance(external_id, str) or not 1 <= len(external_id) <= 200
+            or external_id != external_id.strip()
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in external_id)):
+        raise ValueError('Invalid content identity')
+    return guild_id, source, external_id
+
+
+def get(path, guild_id, source, external_id):
+    key = _key(guild_id, source, external_id)
+    with closing(_connection(path)) as conn:
+        return conn.execute(
+            'SELECT channel_id, state, attempt_nonce, message_id FROM content_outbox '
+            'WHERE guild_id=? AND source=? AND external_id=?', key).fetchone()
+
+
+def reserve(path, guild_id, source, external_id, channel_id):
+    """Reserve once, before sending; never automatically replace an intent."""
+    key = _key(guild_id, source, external_id)
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+        raise ValueError('Invalid channel')
+    nonce = secrets.token_hex(16)
+    with closing(_connection(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            found = conn.execute(
+                'SELECT 1 FROM content_outbox WHERE guild_id=? AND source=? AND external_id=?', key
+            ).fetchone()
+            if found:
+                raise OutboxConflict('Existing intent requires review; no resend')
+            conn.execute(
+                'INSERT INTO content_outbox '
+                '(guild_id, source, external_id, channel_id, state, attempt_nonce, updated_at) '
+                "VALUES (?, ?, ?, ?, 'reserved', ?, ?)", (*key, channel_id, nonce, time.time()))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    return nonce
+
+
+def mark_unknown(path, guild_id, source, external_id, nonce):
+    """Mark an uncertain send for review; never delete or release reservation."""
+    _transition(path, guild_id, source, external_id, nonce, 'unknown', None, ('reserved',))
+
+
+def mark_sent(path, guild_id, source, external_id, nonce, channel_id, message_id):
+    """Record a known send after external verification; caller owns authorization."""
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+        raise ValueError('Invalid channel')
+    if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+        raise ValueError('Invalid message')
+    _transition(path, guild_id, source, external_id, nonce, 'sent', message_id,
+                ('reserved', 'unknown'), channel_id)
+
+
+def _transition(path, guild_id, source, external_id, nonce, state, message_id, allowed, channel_id=None):
+    key = _key(guild_id, source, external_id)
+    if not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce):
+        raise ValueError('Invalid nonce')
+    with closing(_connection(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute(
+                'SELECT channel_id, state, attempt_nonce, message_id FROM content_outbox '
+                'WHERE guild_id=? AND source=? AND external_id=?', key).fetchone()
+            if (row is None or row[1] not in allowed or row[2] != nonce
+                    or (channel_id is not None and row[0] != channel_id)):
+                raise OutboxConflict('Intent changed or does not match; review required')
+            conn.execute(
+                'UPDATE content_outbox SET state=?, message_id=?, updated_at=? '
+                'WHERE guild_id=? AND source=? AND external_id=?',
+                (state, message_id, time.time(), *key))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
