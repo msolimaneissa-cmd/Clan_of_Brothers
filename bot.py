@@ -38,6 +38,7 @@ import panel_publish_store
 import game_room_identity
 import guild_content_settings
 import streamer_audit
+import safe_source_fetch
 
 log = logging.getLogger(__name__)
 
@@ -14633,6 +14634,26 @@ async def content_settings_cmd(interaction: discord.Interaction, action: str = "
     return await interaction.followup.send(
         f"⚙️ المصدر: GamerPower | القناة: {destination}\n"
         f"النشر الجديد: {note}؛ هذا الإعداد لا يرسل أو ينشئ رسائل. | No publication performed.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="content_preview", description="🔎 فحص مبدئي للعروض بدون نشر أو تخزين")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def content_preview_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        payload = await safe_source_fetch.fetch_gamerpower()
+        candidates, skipped = safe_source_fetch.summarize_candidates(payload)
+    except (safe_source_fetch.SourceFetchError, aiohttp.ClientError, TimeoutError, OSError):
+        log.warning("Content preview source unavailable or rejected")
+        return await interaction.followup.send(
+            "❌ تعذّر فحص المصدر بأمان؛ لم ننشر شيئًا | Source unavailable; nothing published.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.followup.send(
+        f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
+        "المصدر لا يثبت السعر أو صلاحية العرض؛ لا نشر أو تخزين | Unverified; nothing published.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

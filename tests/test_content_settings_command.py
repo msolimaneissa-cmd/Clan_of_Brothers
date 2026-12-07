@@ -35,3 +35,15 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
             await bot.content_settings_cmd.callback(interaction, 'set_channel', channel)
         write.assert_not_called()
         interaction.response.defer.assert_not_awaited()
+
+    async def test_content_preview_only_reports_counts_and_does_not_publish(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.safe_source_fetch, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.content_preview_cmd.callback(interaction)
+        publish.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('لا نشر أو تخزين', sent.args[0])
