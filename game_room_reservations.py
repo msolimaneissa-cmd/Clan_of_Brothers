@@ -4,6 +4,7 @@ The primary key limits one intent per guild and canonical game. A reservation
 never expires automatically: interruption after Discord create requires human
 review. This module performs no schema migration, network call or channel action.
 """
+import math
 import os
 import re
 import secrets
@@ -11,6 +12,8 @@ import sqlite3
 import time
 from contextlib import closing
 from urllib.parse import quote
+
+MIN_RECOVERY_AGE_SECONDS = 300
 
 
 class RoomReservationConflict(RuntimeError):
@@ -254,8 +257,9 @@ def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
     """Release both locks after an authorized human verifies no channel exists.
 
     The caller must independently establish Discord absence, no in-flight create,
-    and a failed/rolled-back DB record. Cache misses, timeouts and database errors
-    do not prove absence. This DB-only operation performs no Discord deletion.
+    and a failed/rolled-back DB record. A minimum age is only an additional guard,
+    not proof that a request is finished or absent. Cache misses, timeouts and
+    database errors do not prove absence. This operation performs no Discord I/O.
     """
     key = _key(guild_id, game_id)
     if (type(owner_id) is not int or owner_id <= 0 or not isinstance(nonce, str)
@@ -267,14 +271,19 @@ def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
             _ensure_reviewed(conn, guild_id)
             _ensure_owner_intents(conn, guild_id)
             intent = conn.execute(
-                'SELECT state,attempt_nonce,channel_id FROM game_room_reservations '
+                'SELECT state,attempt_nonce,channel_id,updated_at FROM game_room_reservations '
                 'WHERE guild_id=? AND game_id=?', key).fetchone()
             owner = conn.execute(
                 'SELECT owner_id,attempt_nonce FROM game_room_owner_reservations '
                 'WHERE guild_id=? AND game_id=?', key).fetchone()
-            if (intent not in (('reserved', nonce, None), ('unknown', nonce, None))
+            if (intent is None or intent[:3] not in (('reserved', nonce, None), ('unknown', nonce, None))
                     or owner != (owner_id, nonce)):
                 raise RoomReservationConflict('Reservation changed or was already recorded')
+            timestamp = intent[3]
+            now = time.time()
+            if (type(timestamp) not in (int, float) or not math.isfinite(timestamp)
+                    or not math.isfinite(now) or timestamp <= 0 or now - timestamp < MIN_RECOVERY_AGE_SECONDS):
+                raise RoomReservationConflict('Reservation is not sufficiently stale for review')
             conn.execute('DELETE FROM game_room_owner_reservations '
                          'WHERE guild_id=? AND game_id=? AND attempt_nonce=?', (*key, nonce))
             conn.execute('DELETE FROM game_room_reservations '
