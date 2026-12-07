@@ -45,6 +45,7 @@ import content_outbox
 import content_game_preferences
 import migration_readiness
 import runtime_health
+from cogs.welcome_preview import WelcomePreview
 
 log = logging.getLogger(__name__)
 
@@ -3603,6 +3604,8 @@ class SamBot(commands.Bot):
         )
 
     async def setup_hook(self):
+        await self.add_cog(WelcomePreview(staff_level=staff_level, make_card=make_welcome_card,
+                                          view_factory=WelcomeGreetView, server_name=C.SERVER_NAME))
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
         async def _verified_slash_guard(interaction: discord.Interaction) -> bool:
@@ -16343,48 +16346,6 @@ async def selfupdate_cmd(interaction: discord.Interaction):
         asyncio.create_task(_trigger_clean_restart(summary))
     else:
         await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
-
-
-@bot.tree.command(name="testwelcome",
-                  description="معاينة بطاقة الترحيب السينمائية بكل ثيماتها (للإدارة)")
-@app_commands.describe(
-    member="اختار عضو لمعاينة بطاقته (اختياري — الافتراضي أنت)",
-    style="اختار ثيم البطاقة للمعاينة (عادي / دعوة المؤسس / دعوة ستريمر / عضو عائد)",
-)
-@app_commands.choices(style=[
-    app_commands.Choice(name="🔥 عادي | Normal", value="normal"),
-    app_commands.Choice(name="👑 دعوة المؤسس VIP | Founder Invite", value="founder"),
-    app_commands.Choice(name="🎬 دعوة ستريمر VIP | Streamer Invite", value="streamer"),
-    app_commands.Choice(name="🔄 عضو عائد | Welcome Back", value="returning"),
-])
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def testwelcome_cmd(interaction: discord.Interaction,
-                          member: discord.Member | None = None,
-                          style: app_commands.Choice[str] | None = None):
-    if not isinstance(interaction.user, discord.Member) or interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    target = member or interaction.user
-    st_val = style.value if style else "normal"
-    theme = st_val if st_val in ("normal", "founder", "streamer") else "normal"
-    returning = (st_val == "returning")
-    inv_nm = interaction.user.display_name if st_val in ("founder", "streamer") else None
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    wbuf = await make_welcome_card(
-        target, inviter_name=inv_nm, returning=returning, theme=theme)
-    if wbuf is None:
-        return await interaction.followup.send("❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.", ephemeral=True)
-    e = discord.Embed(
-        title="🎉 معاينة بطاقة الترحيب | Welcome Card Preview",
-        description=f"كده بالظبط هيظهر الترحيب للعضو {target.mention} (ثيم: **{st_val}**) في **{C.SERVER_NAME}**!",
-        color=0xFFD700 if theme == "founder" else (0xA855F7 if theme == "streamer" else 0xFF8C2A))
-    e.set_image(url="attachment://welcome_card.png")
-    await interaction.followup.send(
-        embed=e,
-        file=discord.File(wbuf, "welcome_card.png"),
-        view=WelcomeGreetView(guild=interaction.guild, greet_count=0),
-        ephemeral=True)
 
 
 @bot.tree.command(name="mvp",

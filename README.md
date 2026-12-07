@@ -32,6 +32,7 @@ Python · discord.py · SQLite
 | [`bot.py`](bot.py) | البوت الأساسي، أحداث Discord والأوامر واللوحات والمهام. |
 | [`config.py`](config.py) | الإعدادات وأسماء الرتب والقنوات ومتغيرات البيئة. |
 | [`features.py`](features.py) | ميزات وأوامر إضافية مرتبطة بالبوت. |
+| [`cogs/welcome_preview.py`](cogs/welcome_preview.py) | أمر معاينة الترحيب؛ يستخدم مُنشئ البطاقة والواجهة الموجودين في البوت. |
 | [`requirements.txt`](requirements.txt) | مكتبات التشغيل الأساسية وإصداراتها. |
 | [`assets/`](assets/) | الصور والخطوط والأصول؛ بعض صور `discord_portal/` مخصصة للهوية وليست كودًا. |
 
