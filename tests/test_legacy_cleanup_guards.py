@@ -12,7 +12,8 @@ os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
 import bot
 import config as C
-import features as F
+
+F = bot.F
 
 
 class LegacyCleanupGuardTests(unittest.IsolatedAsyncioTestCase):

@@ -15,7 +15,8 @@ os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 import discord
 
 import bot
-import features
+
+features = bot.F
 
 
 class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
@@ -45,8 +46,8 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
             get_member=lambda user_id: SimpleNamespace(display_name=f"member-{user_id}"),
         )
         room = {"emoji": "🎮", "game": "Valorant", "peak": 2}
-        with (patch.object(features, "_db", self.db),
-              patch.dict(features._hooks, {"find_text_channel": lambda _guild, _name: channel})):
+        with (patch.object(features, "db", self.db),
+              patch.dict(features.services, {"find_text_channel": lambda _guild, _name: channel})):
             await features.send_after_action_card(guild, room, 10, [42, 43])
         return channel.send.await_args.kwargs["view"]
 
@@ -61,7 +62,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self._clear_lost_process_state()
 
         first = self._interaction()
-        with patch.object(features, "_db", self.db):
+        with patch.object(features, "db", self.db):
             await view.children[0].callback(first)
 
         points = self.db.execute(
@@ -82,7 +83,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.db = sqlite3.connect(self.db_path)
         self._clear_lost_process_state()
         second = self._interaction()
-        with patch.object(features, "_db", self.db):
+        with patch.object(features, "db", self.db):
             await view.children[0].callback(second)
 
         points_after_retry = self.db.execute(
@@ -97,7 +98,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         interaction = self._interaction(message_id=999)
         view = features.AfterActionGGView()
 
-        with patch.object(features, "_db", self.db):
+        with patch.object(features, "db", self.db):
             await view.children[0].callback(interaction)
 
         interaction.response.send_message.assert_awaited_once()

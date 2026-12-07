@@ -1,6 +1,6 @@
 """Regression tests for idempotent periodic MVP announcements and rewards."""
-import atexit
 import asyncio
+import atexit
 import io
 import json
 import os
@@ -17,7 +17,8 @@ atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 
 import bot
-import features
+
+features = bot.F
 
 
 class FakeAnnouncementChannel:
@@ -115,7 +116,7 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
     def runtime(self, *extra_patchers):
         with ExitStack() as stack:
             stack.enter_context(patch.object(bot, "_db", self.db))
-            stack.enter_context(patch.object(features, "_db", self.db))
+            stack.enter_context(patch.object(features, "db", self.db))
             stack.enter_context(patch.object(bot.bot._connection, "_guilds", {77: self.guild}))
             stack.enter_context(patch.object(bot.C, "now_cairo", return_value=self.now))
             stack.enter_context(patch.object(bot, "find_text_channel", return_value=self.channel))
@@ -418,7 +419,7 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
             "VALUES (77, 'monthly', '2026-11', 21, 9000, 900, 'sent', 1, 1)")
         self.db.commit()
 
-        with patch.object(features, "_db", self.db):
+        with patch.object(features, "db", self.db):
             features.grant_mvp_reward(77, 21, "monthly", period_key="2026-11")
             features.grant_mvp_reward(77, 21, "monthly", period_key="2026-11")
 
@@ -441,9 +442,9 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
             "VALUES (77, 'weekly', '2026-W49', 21, 1234, 900, 'done', 1, 1, 1)")
         self.db.commit()
 
-        with patch.object(features, "_db", self.db):
-            with self.assertRaisesRegex(RuntimeError, "legacy reward is ambiguous"):
-                features.grant_mvp_reward(77, 21, "weekly", period_key="2026-W49")
+        with (patch.object(features, "db", self.db),
+              self.assertRaisesRegex(RuntimeError, "legacy reward is ambiguous")):
+            features.grant_mvp_reward(77, 21, "weekly", period_key="2026-W49")
 
         self.assertIsNone(self._weekly_points())
 

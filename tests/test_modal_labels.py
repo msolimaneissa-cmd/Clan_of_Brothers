@@ -15,7 +15,8 @@ import discord
 
 import bot
 import config as C
-import features
+
+features = bot.F
 
 
 def submit_values(modal, values):

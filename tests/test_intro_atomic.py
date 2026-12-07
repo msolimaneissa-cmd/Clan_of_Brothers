@@ -10,7 +10,8 @@ import discord
 import pytest
 
 import bot
-import features
+
+features = bot.F
 from db import xp_actions
 
 
@@ -71,9 +72,9 @@ def test_intro_modal_callback(db_path):
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         modal = features.IntroModal()
-        with (patch.object(features.C, 'DB_FILE', db_path), patch.object(features, 'mark_quest_done'),
+        with (patch.object(bot.C, 'DB_FILE', db_path), patch.object(features, 'mark_quest_done'),
               patch.object(features, 'schedule_sticky_refresh'),
-              patch.dict(features._hooks, {'level_of': lambda _: 0})):
+              patch.dict(features.services, {'level_of': lambda _: 0})):
             await modal.on_submit(interaction)
         interaction.response.defer.assert_awaited_once()
         interaction.followup.send.assert_awaited_once()
