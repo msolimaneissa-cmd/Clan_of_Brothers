@@ -64,7 +64,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preview_only_and_confirm_registers_without_message_edits(self):
         found, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
-        self.assertEqual((found, failed, truncated), ([(10, 50, True)], 0, 0))
+        self.assertEqual((found, failed, truncated), ([(10, 50, "legacy")], 0, 0))
         self.assertEqual(self.saves, 0)
         await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
         self.assertEqual(self.cfg["panels"]["gate"]["msg"], 50)
@@ -177,7 +177,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_title_only_candidate_cannot_be_approved(self):
         with patch.object(bot, "_panel_audit_signatures", return_value={"gate": (set(), "gate")}):
             candidates, _, _ = await bot._scan_panel_candidates(self.guild, "gate")
-            self.assertEqual(candidates, [(10, 50, False)])
+            self.assertEqual(candidates, [(10, 50, "ambiguous")])
             with self.assertRaises(RuntimeError):
                 await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
         self.assertEqual(self.saves, 0)
@@ -225,3 +225,39 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await second
         self.assertEqual(self.saves, 2)
         self.assertEqual(self.cfg["panels"]["gate"]["msg"], 50)
+
+    async def test_marker_identifies_renamed_panel_without_components(self):
+        embed = discord.Embed(title="Old title")
+        bot._mark_panel_embed(embed, "gate")
+        self.item.embeds = [embed]
+        self.item.components = []
+        candidates, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
+        self.assertEqual((candidates, failed, truncated), ([(10, 50, "marker")], 0, 0))
+        await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
+        self.assertEqual(self.cfg["panels"]["gate"]["msg"], 50)
+        self.item.edit.assert_not_awaited()
+        self.item.delete.assert_not_awaited()
+
+    async def test_conflicting_or_duplicate_marker_never_authorizes(self):
+        for footer in ("CB-PANEL:v1:rules", "CB-PANEL:v1:gate\nCB-PANEL:v1:gate"):
+            embed = discord.Embed(title="Gate")
+            embed.set_footer(text=footer)
+            self.item.embeds = [embed]
+            candidates, _, _ = await bot._scan_panel_candidates(self.guild, "gate")
+            self.assertEqual(candidates, [(10, 50, "ambiguous")])
+            with self.assertRaises(RuntimeError):
+                await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
+        self.assertEqual(self.saves, 0)
+
+    async def test_marker_conflicting_with_another_strong_identity_blocks_approval(self):
+        embed = discord.Embed(title="Other")
+        bot._mark_panel_embed(embed, "gate")
+        self.item.embeds = [embed]
+        self.item.components = [SimpleNamespace(children=[SimpleNamespace(custom_id="other:button")])]
+        signatures = {"gate": ({"gate:verify"}, "gate"), "other": ({"other:button"}, "other")}
+        with patch.object(bot, "_panel_audit_signatures", return_value=signatures):
+            candidates, _, _ = await bot._scan_panel_candidates(self.guild, "gate")
+            self.assertEqual(candidates, [(10, 50, "ambiguous")])
+            with self.assertRaises(RuntimeError):
+                await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
+        self.assertEqual(self.saves, 0)

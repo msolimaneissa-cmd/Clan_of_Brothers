@@ -106,3 +106,16 @@ class TrackedPanelPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["roles_alerts"], "untracked")
         role_message.edit.assert_not_awaited()
         role_message.delete.assert_not_awaited()
+
+    async def test_preview_reports_differences_skips_and_candidate_command(self):
+        response = SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock())
+        followup = SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=99), response=response, followup=followup)
+        results = [("gate", "different"), ("rules", "unchanged"),
+                   ("shop", "message_missing"), ("roles_alerts", "untracked")]
+        with patch.object(bot, "preview_tracked_panels", new=AsyncMock(return_value=results)):
+            await bot.update_cmd.callback(interaction, "preview_panels")
+        text = followup.send.await_args.args[0]
+        self.assertIn("مختلفة قد تحتاج تعديلًا: 1", text)
+        self.assertIn("متخطّاة أو تحتاج مراجعة: 2", text)
+        self.assertIn("/panel_recover", text)

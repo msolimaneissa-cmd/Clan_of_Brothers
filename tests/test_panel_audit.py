@@ -78,3 +78,19 @@ class PanelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(args.kwargs["allowed_mentions"].everyone)
         self.assertIn("مرشّح", args.args[0])
         self.assertIn("1", args.args[0])
+
+    async def test_audit_finds_marker_even_after_content_changes(self):
+        import discord
+        embed = discord.Embed(title="Different")
+        bot._mark_panel_embed(embed, "gate")
+        candidate = msg(42)
+        candidate.embeds = [embed]
+        channel = FakeChannel("general", 1, [candidate])
+        guild = SimpleNamespace(text_channels=[channel], threads=[])
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=42))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")})):
+            results, failed = await bot._audit_managed_messages(guild)
+        self.assertEqual(results, [("general", 1, 0, False)])
+        self.assertEqual(failed, 0)
+        candidate.edit.assert_not_awaited()
+        candidate.delete.assert_not_awaited()

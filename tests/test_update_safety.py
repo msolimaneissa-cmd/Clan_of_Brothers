@@ -469,7 +469,9 @@ class UpsertPanelCleanupTests(unittest.TestCase):
     def test_roles_sync_does_not_delete_duplicates_when_all_hashes_match(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
-        for embed in embeds:
+        for key, embed in zip(("roles_countries", "roles_ranks", "roles_alerts"), embeds, strict=True):
+            C.bidi_fix_embed(embed)
+            bot._mark_panel_embed(embed, key)
             C.bidi_fix_embed(embed)
         views = [bot.NationPanelView(guild), bot.GamesPanelView(guild), bot.StreamerPanelView(guild)]
         for view in views:
@@ -896,7 +898,9 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
     def test_failed_role_edit_keeps_panel_and_retry_leaves_duplicates(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
-        for embed in embeds:
+        for key, embed in zip(("roles_countries", "roles_ranks", "roles_alerts"), embeds, strict=True):
+            C.bidi_fix_embed(embed)
+            bot._mark_panel_embed(embed, key)
             C.bidi_fix_embed(embed)
         views = [bot.NationPanelView(guild), bot.GamesPanelView(guild), bot.StreamerPanelView(guild)]
         for view in views:
