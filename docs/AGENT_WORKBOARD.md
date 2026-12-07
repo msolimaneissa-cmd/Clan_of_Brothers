@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 370 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 373 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -50,3 +50,7 @@ The DB-only outbox refuses to mark two distinct intents as sent with the same me
 ## Streamer sync fail-closed guards
 
 Streamer synchronization rejects malformed, duplicate-key, unknown-platform or invalid-handle metadata rather than interpreting it as an empty platform list. Missing cached recorded categories or channels now block the sync before a replacement is created. Automatic retirement/archive of old creator channels and deletion of the old category in this particular sync are disabled; when deferred, old summary references are retained and reported for review. Ordinary sync can still create/edit channels and permissions, and other paths may have independent behavior: this is not a comprehensive repair plan or a guarantee of complete cache visibility. Tested with mocks and synthetic DB only; the deployed bot is unchanged.
+
+## Streamer channel identity collision guards
+
+Creator sync refuses duplicate target category names and categories recorded to a different creator. It no longer adopts an unmarked channel merely by name, and refuses duplicate or partial marker matches, conflicting recorded markers and channel references belonging to another creator (including legacy summary references). A unique exact marker may still be adopted: topic text is not cryptographic proof, cache visibility is incomplete, and existing recorded channels remain trusted subject to conflict checks. Different parts of one sync may already have changed when a later platform conflict is found; SQLite and Discord are not atomic and races are still possible. No real Discord testing or deployment was done.

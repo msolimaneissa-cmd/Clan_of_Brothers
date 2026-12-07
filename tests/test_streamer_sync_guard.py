@@ -126,3 +126,119 @@ class StreamerSyncGuardTests(unittest.IsolatedAsyncioTestCase):
         archive.assert_not_awaited()
         self.assertEqual(bot._db.execute('SELECT category_id FROM streamers WHERE guild_id=? AND user_id=?',
                                          (self.guild_id, self.user_id)).fetchone()[0], self.category_id)
+
+    async def test_ambiguous_channel_candidates_never_edited_or_replaced(self):
+        class Category:
+            def __init__(self, name):
+                self.id = 880003
+                self.name = name
+                self.overwrites = {}
+                self.text_channels = []
+                self.channels = []
+                self.edit = AsyncMock()
+                self.create_text_channel = AsyncMock()
+        class Text:
+            def __init__(self, identifier, name, topic):
+                self.id, self.name, self.topic = identifier, name, topic
+                self.category_id = 880003
+                self.overwrites = {}
+                self.edit = AsyncMock()
+        member = SimpleNamespace(id=self.user_id, name='Creator', display_name='Creator')
+        name = bot._creator_platform_channel_name('twitch', 'live')
+        marker = f'creator_id={self.user_id};platform=twitch;kind=live'
+        for scenario in ('duplicate_marker', 'unmarked_name', 'marker_suffix', 'other_owner', 'other_legacy_owner', 'wrong_saved_marker'):
+            with self.subTest(scenario=scenario):
+                bot._db.execute('DELETE FROM streamer_channels WHERE guild_id=?', (self.guild_id,))
+                bot._db.execute('DELETE FROM streamers WHERE guild_id=?', (self.guild_id,))
+                category = Category(bot._creator_category_name(member, self.user_id))
+                one = Text(880004, name, f'Creator Channels • {marker}')
+                channels = [one]
+                if scenario == 'duplicate_marker':
+                    channels.append(Text(880005, 'other', marker))
+                elif scenario == 'unmarked_name':
+                    one.topic = ''
+                elif scenario == 'marker_suffix':
+                    one.topic = marker + '-extra'
+                elif scenario == 'other_owner':
+                    bot._db.execute("INSERT INTO streamer_channels VALUES(?,?,'twitch','live',?,1)",
+                                    (self.guild_id, self.user_id + 10, one.id))
+                elif scenario == 'other_legacy_owner':
+                    bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms,ch_live) VALUES(?,?,?,?)',
+                                    (self.guild_id, self.user_id + 10, '{}', one.id))
+                elif scenario == 'wrong_saved_marker':
+                    one.topic = 'Creator Channels • creator_id=other;platform=twitch;kind=live'
+                    bot._db.execute("INSERT INTO streamer_channels VALUES(?,?,'twitch','live',?,1)",
+                                    (self.guild_id, self.user_id, one.id))
+                category.text_channels.extend(channels)
+                bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms,category_id,ch_live) VALUES(?,?,?,?,?)',
+                                (self.guild_id, self.user_id, '{"twitch":"handle"}', category.id,
+                                 one.id if scenario == 'wrong_saved_marker' else None))
+                bot._db.commit()
+                lookup = {category.id: category, **{item.id: item for item in channels}}
+                guild = SimpleNamespace(id=self.guild_id, get_channel=lookup.get, categories=[category], text_channels=channels)
+                with (patch.object(bot.discord, 'CategoryChannel', Category), patch.object(bot.discord, 'TextChannel', Text),
+                      patch.object(bot, 'stream_channel_ows', return_value={})):
+                    errors = await bot._sync_streamer_platform_channels(guild, self.user_id, member)
+                self.assertTrue(any('ملتبس' in error for error in errors), errors)
+                category.create_text_channel.assert_not_awaited()
+                for item in channels:
+                    item.edit.assert_not_awaited()
+                self.assertEqual(bot._db.execute('SELECT ch_live FROM streamers WHERE guild_id=? AND user_id=?',
+                                                 (self.guild_id, self.user_id)).fetchone()[0],
+                                 one.id if scenario == 'wrong_saved_marker' else None)
+
+    async def test_duplicate_categories_block_all_discord_changes(self):
+        class Category:
+            def __init__(self, identifier, name):
+                self.id, self.name = identifier, name
+                self.edit = AsyncMock()
+        member = SimpleNamespace(id=self.user_id, name='Creator', display_name='Creator')
+        name = bot._creator_category_name(member, self.user_id)
+        categories = [Category(880003, name), Category(880005, name)]
+        bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms) VALUES(?,?,?)',
+                        (self.guild_id, self.user_id, '{}'))
+        bot._db.commit()
+        guild = SimpleNamespace(id=self.guild_id, categories=categories, text_channels=[],
+                                get_channel=lambda _id: None, create_category=AsyncMock())
+        with (patch.object(bot.discord, 'CategoryChannel', Category),
+              patch.object(bot, 'find_category', return_value=categories[0])):
+            errors = await bot._sync_streamer_platform_channels(guild, self.user_id, member)
+        self.assertTrue(any('متكررة' in error for error in errors))
+        guild.create_category.assert_not_awaited()
+        for category in categories:
+            category.edit.assert_not_awaited()
+
+    async def test_unique_exact_marker_can_be_adopted_without_replacement(self):
+        class Category:
+            def __init__(self, name):
+                self.id, self.name, self.overwrites = 880003, name, {}
+                self.text_channels = []
+                self.channels = []
+                self.create_text_channel = AsyncMock()
+        class Text:
+            def __init__(self):
+                self.id = 880004
+                self.name = bot._creator_platform_channel_name('twitch', 'live')
+                self.topic = f'Creator Channels • creator_id={880002};platform=twitch;kind=live'
+                self.category_id = 880003
+                self.overwrites = {}
+                self.slowmode_delay = 0
+                self.edit = AsyncMock()
+        member = SimpleNamespace(id=self.user_id, name='Creator', display_name='Creator')
+        category = Category(bot._creator_category_name(member, self.user_id))
+        channel = Text()
+        category.text_channels.append(channel)
+        guild = SimpleNamespace(id=self.guild_id, categories=[category], text_channels=[channel],
+                                get_channel={category.id: category, channel.id: channel}.get)
+        bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms,category_id) VALUES(?,?,?,?)',
+                        (self.guild_id, self.user_id, '{"twitch":"handle"}', category.id))
+        bot._db.commit()
+        with (patch.object(bot.discord, 'CategoryChannel', Category), patch.object(bot.discord, 'TextChannel', Text),
+              patch.object(bot, 'stream_channel_ows', return_value={}),
+              patch.object(bot, '_order_channels', new=AsyncMock())):
+            errors = await bot._sync_streamer_platform_channels(guild, self.user_id, member)
+        self.assertEqual(errors, [])
+        category.create_text_channel.assert_not_awaited()
+        channel.edit.assert_not_awaited()
+        self.assertEqual(bot._db.execute('SELECT channel_id,active FROM streamer_channels WHERE guild_id=? AND user_id=?',
+                                         (self.guild_id, self.user_id)).fetchone(), (channel.id, 1))

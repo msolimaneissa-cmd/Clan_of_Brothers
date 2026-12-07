@@ -6894,6 +6894,14 @@ async def _sync_streamer_platform_channels(
         == C.normalize_discord_name(target_category_name)
         else find_category(guild, target_category_name)
     )
+    matching_categories = [item for item in guild.categories
+                           if C.normalize_discord_name(item.name) == C.normalize_discord_name(target_category_name)]
+    if len(matching_categories) > 1:
+        return ["أقسام الصانع متكررة؛ راجعها دون تعديل | Ambiguous creator categories"]
+    if category is not None and _db.execute(
+            "SELECT 1 FROM streamers WHERE category_id=? AND (guild_id<>? OR user_id<>?) LIMIT 1",
+            (category.id, guild.id, user_id)).fetchone():
+        return ["القسم مسجل لصانع آخر؛ لم نغيّره | Category belongs to another creator"]
     expected_category_ows = stream_channel_ows(guild)
     if category is None:
         try:
@@ -6942,18 +6950,40 @@ async def _sync_streamer_platform_channels(
     active_ids: list[int] = []
     ensured_ids: dict[tuple[str, str], int] = {}
     ordered_channels: list[discord.TextChannel] = []
+    retirement_pending = False
 
     for platform, kind in desired:
         marker = f"creator_id={user_id};platform={platform};kind={kind}"
-        saved = mapped.get((platform, kind))
-        channel = guild.get_channel(saved[0]) if saved else None
-        if not isinstance(channel, discord.TextChannel):
-            channel = next((candidate for candidate in guild.text_channels
-                            if marker in (candidate.topic or "")), None)
-        target_name = _creator_platform_channel_name(platform, kind)
-        if channel is None:
-            channel = discord.utils.get(category.text_channels, name=target_name)
         topic = f"Creator Channels • {marker}"
+        saved = mapped.get((platform, kind))
+        target_name = _creator_platform_channel_name(platform, kind)
+        candidates = [candidate for candidate in guild.text_channels
+                      if (candidate.topic or "") in (marker, topic)]
+        channel = guild.get_channel(saved[0]) if saved else None
+        conflict = (len(candidates) > 1 or any(
+            marker in (candidate.topic or "") and (candidate.topic or "") not in (marker, topic)
+            for candidate in guild.text_channels) or (channel is not None and any(
+                candidate.id != channel.id for candidate in candidates)))
+        if channel is None and len(candidates) == 1:
+            channel = candidates[0]
+        if channel is not None:
+            existing_topic = getattr(channel, "topic", None) or ""
+            conflict |= "creator_id=" in existing_topic and existing_topic not in (marker, topic)
+            conflict |= bool(_db.execute(
+                "SELECT 1 FROM streamer_channels WHERE channel_id=? "
+                "AND (guild_id<>? OR user_id<>? OR platform<>? OR kind<>?) LIMIT 1",
+                (channel.id, guild.id, user_id, platform, kind)).fetchone())
+            conflict |= bool(_db.execute(
+                "SELECT 1 FROM streamers WHERE (guild_id<>? OR user_id<>?) "
+                "AND (ch_live=? OR ch_yt=? OR ch_fans=?) LIMIT 1",
+                (guild.id, user_id, channel.id, channel.id, channel.id)).fetchone())
+        elif any(candidate.name == target_name for candidate in category.text_channels):
+            # A name alone does not prove ownership of an unrelated channel.
+            conflict = True
+        if conflict:
+            retirement_pending = True
+            errors.append(f"{target_name}: مرجع ملتبس؛ لم نعدّل القناة | Ambiguous channel")
+            continue
         if channel is None:
             try:
                 channel = await category.create_text_channel(
@@ -7021,7 +7051,6 @@ async def _sync_streamer_platform_channels(
         ordered_channels.append(channel)
 
     wanted = set(desired)
-    retirement_pending = False
     for platform, kind, channel_id, _active in existing_rows:
         if (platform, kind) in wanted:
             continue
