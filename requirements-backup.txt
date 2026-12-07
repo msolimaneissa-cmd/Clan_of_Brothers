@@ -1,2 +1,2 @@
 # Optional offline backup prototype only. Not loaded or used by the bot.
-cryptography==46.0.5
+cryptography==50.0.2

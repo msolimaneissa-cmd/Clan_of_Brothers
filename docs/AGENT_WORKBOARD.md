@@ -104,3 +104,17 @@ The disabled reservation-backed creation path now atomically reserves a per-owne
 ## One-command overview
 
 `/update review_all` independently aggregates bounded structure, gateway permissions, tracked panel, room and streamer checks, identifies unavailable sections and truncated samples, and links to detailed previews. It makes no repairs. `/update panels_diff` remains the separate tracked-only mutation; unmanaged panel candidates require manual audit/recovery. These checks do not discover every historic message, prove Discord state, or enable disabled publishing, migrations, updater or cleanup. User plans to test on their own server, but no real server was contacted. Automatic deletion remains disabled without explicitly approved integration testing.
+
+## Follow-up: overview of unresolved intents
+
+`/update review_all` also aggregates optional game-room reservation and content outbox audits, reporting unavailable schemas and bounded/truncated snapshots independently. Counts are overlapping indicators, not unique resources or a Discord reconciliation; no retry, migration or publication is performed. Synthetic isolated tests only; no server or database from production was accessed.
+
+## Synthetic migration and security follow-up
+
+Five proposed SQL migrations were exercised together against a temporary synthetic database using explicit transactions, with separately encrypted pre/post backups and independent restores. Duplicate room/channel and outbox/message indexes fail on conflicting fixtures without deleting existing rows. This is not an automated production runner; `IF NOT EXISTS` does not validate an existing schema. Backups remain an offline prototype with previously documented operational limitations.
+
+The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individual repository alerts remain unverified. GitHub's public advisory API returned six advisories for optional cryptography 46.0.5 and none for 50.0.2 under the same query. The optional pin was updated and the synthetic suite rerun; the deployed environment and actual alert closure are unknown.
+
+## Proposed migration schema preview
+
+`/update preview_schema` and `review_all` now report absent, text-matching, and differing proposed table/index definitions. The reference is constructed in memory from the five SQL proposals; the target is opened SQLite read-only and never altered. Comparison is intentionally conservative, not a semantic compatibility check; matching definitions do not check existing rows or authorize migration. Case-variant names are reported for review rather than missing. SQLite read-only access may still interact with WAL/SHM; never run on frozen evidence. Tests use synthetic fixtures only.

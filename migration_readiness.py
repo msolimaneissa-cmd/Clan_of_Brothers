@@ -1,0 +1,65 @@
+"""Read-only comparison with the proposed SQLite objects; never migrates data.
+
+Matching SQL is only a schema hint, not evidence of compatible data, safety or
+approval to migrate. Existing objects with different SQL require review even if
+SQLite would consider them equivalent. No production path is opened at import.
+"""
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import quote
+
+_MIGRATIONS = (
+    'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
+    'phase3_content_outbox.sql', 'phase4_content_settings.sql',
+    'phase5_content_game_preferences.sql',
+)
+_OBJECTS = {
+    'panel_publish_attempts': 'table',
+    'game_room_reservations': 'table',
+    'game_room_owner_reservations': 'table',
+    'game_room_reservations_channel_unique': 'index',
+    'content_outbox': 'table',
+    'content_outbox_message_unique': 'index',
+    'guild_content_settings': 'table',
+    'guild_content_game_preferences': 'table',
+}
+
+
+def _proposed_schema():
+    directory = Path(__file__).resolve().parent / 'migrations'
+    with closing(sqlite3.connect(':memory:')) as conn:
+        for name in _MIGRATIONS:
+            conn.executescript((directory / name).read_text(encoding='utf-8'))
+        return {name: (kind, sql) for name, kind, sql in conn.execute(
+            "SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL") if name in _OBJECTS}
+
+
+def inspect(path):
+    """Return (object name, state) pairs from a single existing DB snapshot.
+
+    SQLite may require access to WAL/SHM files even for a read-only connection;
+    this function must not be used on frozen forensic evidence. It performs no
+    data scans and must never be used as authorization for migrations.
+    """
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('Explicit existing database path required')
+    expected = _proposed_schema()
+    if set(expected) != set(_OBJECTS):
+        raise RuntimeError('Proposed schema incomplete')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as conn:
+        conn.execute('BEGIN')
+        try:
+            rows = conn.execute(
+                "SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (" +
+                ','.join('?' for _ in _OBJECTS) + ')', tuple(_OBJECTS)).fetchall()
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    actual = {name.casefold(): (name, kind, sql) for name, kind, sql in rows}
+    return [(name, 'missing' if name.casefold() not in actual else
+             'matching' if actual[name.casefold()] == (name, *expected[name]) else 'review')
+            for name in _OBJECTS]
