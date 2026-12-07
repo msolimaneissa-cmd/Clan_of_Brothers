@@ -48,7 +48,8 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.cfg = {"panels": {}}
         self.guild = SimpleNamespace(id=11, text_channels=[self.channel], threads=[],
                                      get_channel_or_thread=lambda cid: self.channel if cid == 10 else None)
-        self.patches = [patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
+        self.patches = [patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True),
+                        patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
                         patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:verify"}, "gate")}),
                         patch.object(bot, "_panel_recovery_target", return_value=self.channel),
                         patch.object(bot, "get_cfg", side_effect=lambda _id: copy.deepcopy(self.cfg)),
@@ -261,3 +262,21 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await bot._approve_panel_candidate(self.guild, "gate", 10, 50, None)
         self.assertEqual(self.saves, 0)
+
+    async def test_disabled_publication_refuses_before_scan_or_send(self):
+        with (patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock()) as scan):
+            with self.assertRaisesRegex(RuntimeError, "معطّل"):
+                await bot._publish_new_panel(self.guild, "gate")
+        scan.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.saves, 0)
+
+    async def test_disabled_publication_command_never_shows_confirmation(self):
+        response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        interaction = SimpleNamespace(guild=self.guild, response=response)
+        with patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False):
+            await bot.panel_publish_cmd.callback(interaction, "gate")
+        response.defer.assert_not_awaited()
+        self.assertIn("معطّل", response.send_message.await_args.args[0])
+        self.assertTrue(response.send_message.await_args.kwargs["ephemeral"])

@@ -12640,7 +12640,7 @@ async def setup_cmd(interaction: discord.Interaction):
         "⚠️ **اكتمل البناء جزئيًا؛ راجع الأخطاء أدناه | Setup partially completed**\n"
     )
     msg = (heading +
-           "ℹ️ اللوحات الجديدة تحتاج /panel_publish بعد معاينة مستقلة | New panels need separate publication.\n"
+           "ℹ️ نشر اللوحات الجديدة معطّل لحين اختبار الأمان | New panel publication is disabled.\n"
            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
            f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
            f"| 💬 رومات: **{info['channels']}**\n"
@@ -14110,6 +14110,8 @@ async def panel_audit_cmd(interaction: discord.Interaction):
                                         allowed_mentions=discord.AllowedMentions.none())
 
 
+# نشر جديد يحتاج حجزًا ذريًا متعدد العمليات واختبار تكامل قبل التفعيل.
+_PANEL_NEW_PUBLICATION_ENABLED = False
 # Stable footer markers identify newer panels; older panels use conservative heuristics.
 _PANEL_ROLE_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
 
@@ -14344,6 +14346,8 @@ async def _prepare_new_panel(guild, key, channel):
 
 async def _publish_new_panel(guild, key):
     """Persist an unresolved intent before Discord; never retry an uncertain send automatically."""
+    if not _PANEL_NEW_PUBLICATION_ENABLED:
+        raise RuntimeError("النشر الجديد معطّل حتى اختبار التزامن | New panel publication disabled")
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
         channel = _panel_recovery_target(guild, key)
@@ -14429,6 +14433,10 @@ class PanelPublishConfirmView(_SafeView):
 @app_commands.describe(key="مفتاح اللوحة مثل gate | Panel key")
 @need_level(4)
 async def panel_publish_cmd(interaction: discord.Interaction, key: str):
+    if not _PANEL_NEW_PUBLICATION_ENABLED:
+        return await interaction.response.send_message(
+            "⚠️ نشر اللوحات الجديدة معطّل حتى اختبار الأمان | New panel publication disabled.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     await interaction.response.defer(ephemeral=True, thinking=True)
     guild = interaction.guild
     try:
