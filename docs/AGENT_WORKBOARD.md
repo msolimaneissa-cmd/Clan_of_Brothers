@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 381 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 392 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -62,3 +62,7 @@ Creator sync refuses duplicate target category names and categories recorded to 
 ## Read-only content outbox audit
 
 `/content_audit` provides ephemeral staff-only aggregate counts of valid reserved, unknown and sent intents, invalid records and repeated message references within a bounded read-only SQLite snapshot. It never returns identifiers, source item text, nonce or channel references, and never contacts Discord, retries, reconciles or modifies data. Missing database/schema produces an unavailable response. A truncated snapshot may omit conflicts and counts cannot prove message existence, ownership, absence of duplicates, or safe retry. The proposed outbox is not wired to publication and no production migration ran.
+
+## Offline encrypted backup prototype
+
+`encrypted_backup.py` is a standalone, unwired, optional AES-256-GCM SQLite snapshot prototype, with `requirements-backup.txt`; the bot never invokes it. The caller must provide an externally managed 32-byte key and explicit paths. It uses SQLite backup to memory, changes WAL-format header bytes on a completed memory snapshot into rollback-journal format when needed, verifies `integrity_check`, encrypts with a random nonce, writes exclusively to a new mode-0600 file and authenticates/checks the file after writing. Restore authenticates and checks before creating a new **plaintext** file; no overwrites. It refuses existing SQLite sidecars, but that check can race, so a private quiescent destination is required. Tests ran only on synthetic WAL/non-WAL databases, wrong keys, corruption, symlinks/FIFOs, and existing destinations. Failed writes may leave new partial artifacts; read-only SQLite can have filesystem side effects depending on WAL and SQLite runtime; sensitive material exists in memory and may reach swap/caches. This is not production-ready: safe key custody/recovery, directory durability, bounded backup time/memory under concurrent writers, portability, operational restore drills and external security review remain unresolved. Never point it at frozen incident evidence or a real DB without explicit authorization and a verified plan. The old unencrypted scheduled backup remains disabled.
