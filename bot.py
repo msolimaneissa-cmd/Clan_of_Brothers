@@ -14121,7 +14121,14 @@ async def _panel_scan_channels(guild):
 
     text_channels = tuple(getattr(guild, "text_channels", ()))
     forums = tuple(getattr(guild, "forums", ()))
-    for channel in (*text_channels, *getattr(guild, "threads", ())):
+    # Discord's active_threads endpoint sees accessible active threads beyond the
+    # local cache. Keep cached entries too; disagreement makes the scan incomplete.
+    try:
+        active_threads = await guild.active_threads()
+    except (discord.HTTPException, discord.InvalidData, OSError, AttributeError, TypeError, ValueError):
+        active_threads = ()
+        failed += 1
+    for channel in (*text_channels, *getattr(guild, "threads", ()), *active_threads):
         if not add(channel):
             return channels, failed, truncated
 
@@ -14462,7 +14469,7 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
     if len(candidates) > 15:
         lines.append("⚠️ نتائج إضافية غير معروضة | More candidates omitted")
     lines.append(f"⚠️ فحوص تعذّرت: {failed}، حدود فحص تم بلوغها: {truncated}.")
-    lines.append(f"حتى {_PANEL_AUDIT_LIMIT} رسالة و{_PANEL_ARCHIVE_LIMIT} مؤرشف لكل نوع؛ النتائج المرئية فقط.")
+    lines.append(f"حتى {_PANEL_AUDIT_LIMIT} رسالة و{_PANEL_ARCHIVE_LIMIT} مؤرشف لكل نوع؛ المرئي فقط، وقد تتغير النتائج.")
     view = None
     if len(candidates) == 1 and not failed and not truncated:
         ch_id, msg_id, identity = candidates[0]

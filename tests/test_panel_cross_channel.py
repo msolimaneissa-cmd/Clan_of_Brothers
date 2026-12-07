@@ -56,6 +56,7 @@ class CrossChannelPanelTests(unittest.IsolatedAsyncioTestCase):
         self.default = Channel(21)
         self.guild = SimpleNamespace(id=30, text_channels=[self.old, self.default], threads=[])
         self.cfg = {"panels": {"gate": {"ch": 20, "msg": 10, "hash": "", "img_sha": ""}}}
+        self.guild.active_threads = AsyncMock(return_value=[])
         self.patches = [patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
                         patch.object(bot, "get_cfg", side_effect=lambda _id: copy.deepcopy(self.cfg)),
                         patch.object(bot, "save_cfg", side_effect=self.save),

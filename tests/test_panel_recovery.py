@@ -52,6 +52,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.cfg = {"panels": {}}
         self.guild = SimpleNamespace(id=11, text_channels=[self.channel], threads=[],
                                      get_channel_or_thread=lambda cid: self.channel if cid == 10 else None)
+        self.guild.active_threads = AsyncMock(return_value=[])
         self.patches = [patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False),
                         patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
                         patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:verify"}, "gate")}),

@@ -46,7 +46,8 @@ class PanelAuditTests(unittest.IsolatedAsyncioTestCase):
         others = [msg(50) for _ in range(2)]
         channel = FakeChannel("general", 1, [first, member, *others])
         inaccessible = FakeChannel("locked", 2, [], fail=True)
-        guild = SimpleNamespace(text_channels=[channel, inaccessible], threads=[channel])
+        guild = SimpleNamespace(text_channels=[channel, inaccessible], threads=[channel],
+                                active_threads=AsyncMock(return_value=[]))
         signatures = {"one": ({"shared"}, "one"), "two": ({"shared"}, "two")}
         with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=42))),
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
@@ -91,7 +92,7 @@ class PanelAuditTests(unittest.IsolatedAsyncioTestCase):
         candidate = msg(42)
         candidate.embeds = [embed]
         channel = FakeChannel("general", 1, [candidate])
-        guild = SimpleNamespace(text_channels=[channel], threads=[])
+        guild = SimpleNamespace(text_channels=[channel], threads=[], active_threads=AsyncMock(return_value=[]))
         with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=42))),
               patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")})):
             results, failed, archive_truncated = await bot._audit_managed_messages(guild)

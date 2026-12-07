@@ -72,6 +72,7 @@ class ArchivedPanelScanTests(unittest.IsolatedAsyncioTestCase):
         self.parent = TextChannel(10, public=[self.public], private=[self.private])
         self.forum = ForumChannel([self.forum_thread])
         self.guild = SimpleNamespace(id=30, text_channels=[self.parent], threads=[], forums=[self.forum])
+        self.guild.active_threads = AsyncMock(return_value=[])
         self.patches = [patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=77))),
                         patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")}),
                         patch.object(bot, "_panel_recovery_target", return_value=self.parent),
@@ -205,3 +206,41 @@ class ArchivedPanelScanTests(unittest.IsolatedAsyncioTestCase):
                 await bot.upsert_panel(self.guild, cached, "gate", sender)
         self.msg.edit.assert_not_awaited()
         cached.send.assert_not_awaited()
+
+    async def test_active_thread_endpoint_discovers_uncached_candidate(self):
+        uncached = Thread(80, [self.msg], archived=False)
+        self.parent.public = []
+        self.guild.active_threads.return_value = [uncached]
+        found, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
+        self.assertEqual((found, failed, truncated), ([(80, 1, "marker")], 0, 0))
+        self.guild.active_threads.assert_awaited_once()
+        self.msg.edit.assert_not_awaited()
+        uncached.send.assert_not_awaited()
+
+    async def test_active_endpoint_failure_blocks_recovery_and_publication(self):
+        self.parent.messages = [self.msg]
+        self.parent.public = []
+        self.guild.active_threads.side_effect = OSError("offline")
+        found, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
+        self.assertEqual((found, failed, truncated), ([(10, 1, "marker")], 1, 0))
+        interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        await bot.panel_recover_cmd.callback(interaction, "gate")
+        self.assertIsNone(interaction.followup.send.await_args.kwargs["view"])
+        with self.assertRaises(RuntimeError):
+            await bot._approve_panel_candidate(self.guild, "gate", 10, 1, None)
+        self.parent.messages = []
+        with (patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True),
+              patch.object(bot.panel_publish_store, "reserve") as reserve,
+              self.assertRaises(RuntimeError)):
+            await bot._publish_new_panel(self.guild, "gate")
+        reserve.assert_not_called()
+        self.parent.send.assert_not_awaited()
+        self.msg.edit.assert_not_awaited()
+
+    async def test_active_thread_limit_stops_approval(self):
+        self.guild.active_threads.return_value = [Thread(80, archived=False), Thread(81, archived=False)]
+        with patch.object(bot, "_PANEL_SCAN_CHANNEL_LIMIT", 2):
+            _, failed, truncated = await bot._scan_panel_candidates(self.guild, "gate")
+        self.assertEqual((failed, truncated), (0, 1))
