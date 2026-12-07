@@ -42,6 +42,7 @@ import streamer_audit
 import safe_source_fetch
 import content_outbox
 import content_game_preferences
+import migration_readiness
 
 log = logging.getLogger(__name__)
 
@@ -15295,6 +15296,13 @@ async def preview_upgrade_overview(guild):
                      f"{'؛ العينة مقطوعة' if truncated else ''} | /content_audit")
     except (sqlite3.Error, OSError, ValueError, TypeError):
         lines.append("⚠️ سجل المحتوى: غير متاح أو غير مجهز | /content_audit")
+    try:
+        schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
+        missing = sum(state == "missing" for _, state in schema)
+        review = sum(state == "review" for _, state in schema)
+        lines.append(f"🗃️ مخطط الترقية: {missing} غير موجود، {review} مختلف يحتاج مراجعة | /update preview_schema")
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+        lines.append("⚠️ مخطط الترقية: تعذّر الفحص | /update preview_schema")
     lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
                  "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
                  "غير المسجّل يحتاج /panel_audit و/panel_recover. "
@@ -15314,6 +15322,7 @@ async def preview_upgrade_overview(guild):
     app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
     app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
     app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
+    app_commands.Choice(name="🗃️ فحص مخطط الترحيلات دون تطبيق", value="preview_schema"),
     app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
     app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
     app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
@@ -15334,6 +15343,22 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
         return await interaction.followup.send(
             await preview_upgrade_overview(interaction.guild), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
+
+    if scope == "preview_schema":
+        try:
+            schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.warning("Migration schema preview unavailable")
+            return await interaction.followup.send(
+                "⚠️ تعذّر فحص المخطط؛ لم نطبّق ترحيلًا | Schema preview unavailable.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        labels = {"missing": "غير موجود", "matching": "مطابق للنص المقترح", "review": "مختلف؛ يحتاج مراجعة"}
+        lines = ["🗃️ **معاينة المخطط فقط | Read-only schema preview**"]
+        lines.extend(f"• `{name}`: {labels[state]}" for name, state in schema)
+        lines.append("المطابقة النصية لا تفحص البيانات أو التكرار ولا تعني أمان الترحيل. "
+                     "لم نغيّر شيئًا | Not migration approval.")
+        return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
 
     if scope == "preview_gateway":
         try:

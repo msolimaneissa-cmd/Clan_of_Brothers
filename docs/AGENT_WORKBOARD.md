@@ -114,3 +114,7 @@ The disabled reservation-backed creation path now atomically reserves a per-owne
 Five proposed SQL migrations were exercised together against a temporary synthetic database using explicit transactions, with separately encrypted pre/post backups and independent restores. Duplicate room/channel and outbox/message indexes fail on conflicting fixtures without deleting existing rows. This is not an automated production runner; `IF NOT EXISTS` does not validate an existing schema. Backups remain an offline prototype with previously documented operational limitations.
 
 The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individual repository alerts remain unverified. GitHub's public advisory API returned six advisories for optional cryptography 46.0.5 and none for 50.0.2 under the same query. The optional pin was updated and the synthetic suite rerun; the deployed environment and actual alert closure are unknown.
+
+## Proposed migration schema preview
+
+`/update preview_schema` and `review_all` now report absent, text-matching, and differing proposed table/index definitions. The reference is constructed in memory from the five SQL proposals; the target is opened SQLite read-only and never altered. Comparison is intentionally conservative, not a semantic compatibility check; matching definitions do not check existing rows or authorize migration. Case-variant names are reported for review rather than missing. SQLite read-only access may still interact with WAL/SHM; never run on frozen evidence. Tests use synthetic fixtures only.
