@@ -141,3 +141,78 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
             channel.send.assert_awaited_once()
             owner.send.assert_awaited_once()
             self.assertFalse(alert_path.exists())
+
+    async def test_update_status_explains_disabled_and_unverified_version(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot, '_AUTO_UPDATER_ENABLED', False),
+              patch.object(bot, '_read_saved_sha', return_value='a'*40),
+              patch.object(bot, '_check_and_apply_github_update', new=AsyncMock()) as updater,
+              patch.object(bot.aiohttp, 'ClientSession', side_effect=AssertionError('network'))):
+            await bot.update_cmd.callback(interaction, scope='updater_status')
+        updater.assert_not_awaited()
+        message = interaction.followup.send.await_args.args[0]
+        self.assertIn('متوقف للحماية', message)
+        self.assertIn('`aaaaaaa`', message)
+        self.assertIn('قد لا يطابق', message)
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+        self.assertFalse(interaction.followup.send.await_args.kwargs['allowed_mentions'].everyone)
+
+    async def test_update_status_rejects_malformed_saved_version(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot, '_AUTO_UPDATER_ENABLED', False),
+              patch.object(bot, '_read_saved_sha', return_value='@everyone not-a-sha')):
+            await bot.update_cmd.callback(interaction, scope='updater_status')
+        msg = interaction.followup.send.await_args.args[0]
+        self.assertIn('غير معروف', msg)
+        self.assertNotIn('@everyone', msg)
+
+    async def test_update_status_checks_running_task_without_revealing_token(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        task = SimpleNamespace(is_running=lambda: True)
+        with (patch.object(bot, '_AUTO_UPDATER_ENABLED', True),
+              patch.object(bot.C, 'AUTO_UPDATE_TOKEN', 'dummy-secret-never-show'),
+              patch.object(bot.C, 'AUTO_UPDATE_REPO', 'owner/repo'),
+              patch.object(bot, 'auto_update_task', task),
+              patch.object(bot, '_read_saved_sha', return_value='')):
+            await bot.update_cmd.callback(interaction, scope='updater_status')
+        msg = interaction.followup.send.await_args.args[0]
+        self.assertIn('مهمة الفحص تعمل', msg)
+        self.assertNotIn('dummy-secret-never-show', msg)
+
+    async def test_new_unhandled_python_modules_stop_legacy_updater_before_writes(self):
+        requests = []
+        class FakeSession:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_args):
+                return False
+            def get(self, url, **_kwargs):
+                requests.append(url)
+                if '/commits/' in url:
+                    return FakeResponse({'sha': 'a'*40, 'commit': {'message': 'update'}})
+                if '/git/trees/' in url:
+                    return FakeResponse({'tree': [
+                        {'type': 'blob', 'path': 'bot.py'},
+                        {'type': 'blob', 'path': 'new_required_module.py'},
+                    ]})
+                raise AssertionError('must not download blobs')
+        with (patch.object(bot, '_AUTO_UPDATER_ENABLED', True),
+              patch.object(bot.C, 'AUTO_UPDATE_TOKEN', 'fake'),
+              patch.object(bot.C, 'AUTO_UPDATE_REPO', 'owner/repo'),
+              patch.object(bot, '_LAST_UPDATE_ETAG', None),
+              patch.object(bot, '_read_saved_sha', return_value=''),
+              patch.object(bot.aiohttp, 'ClientSession', return_value=FakeSession()),
+              patch.object(bot.update_recovery, 'prepare_update') as prepare,
+              patch.object(bot, '_write_saved_sha') as write):
+            updated, message = await bot._check_and_apply_github_update()
+        self.assertFalse(updated)
+        self.assertIn('Incomplete updater coverage', message)
+        self.assertEqual(len(requests), 2)
+        prepare.assert_not_called()
+        write.assert_not_called()
