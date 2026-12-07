@@ -63,3 +63,57 @@ class RehearsalTests(unittest.TestCase):
             self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 5, 'objects': 8})
             self.assertEqual(conn.execute('SELECT count(*) FROM example').fetchone(), (2,))
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
+
+    def test_partial_matching_schema_is_rehearsed_without_changing_source(self):
+        directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
+        with sqlite3.connect(self.path) as conn:
+            conn.executescript((directory / 'phase1_panel_publish_attempts.sql').read_text())
+            conn.executescript((directory / 'phase2_room_reservations.sql').read_text())
+            conn.execute('DROP INDEX game_room_reservations_channel_unique')
+            conn.execute("INSERT INTO game_room_reservations VALUES (1,'cs2','recorded',?,5,0)", ('a'*32,))
+            conn.commit()
+        before = self.path.read_bytes()
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 4, 'objects': 8})
+        self.assertEqual(before, self.path.read_bytes())
+        with sqlite3.connect(self.path) as conn:
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone(), (1,))
+
+    def test_partial_schema_conflicting_rows_prevent_unique_index(self):
+        directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
+        with sqlite3.connect(self.path) as conn:
+            conn.executescript((directory / 'phase2_room_reservations.sql').read_text())
+            conn.execute('DROP INDEX game_room_reservations_channel_unique')
+            conn.executemany('INSERT INTO game_room_reservations VALUES (?,?,?,?,?,?)', [
+                (1, 'cs2', 'recorded', 'a'*32, 5, 1), (1, 'valorant', 'recorded', 'b'*32, 5, 1)])
+            conn.commit()
+        before = self.path.read_bytes()
+        with self.assertRaises(rehearsal.RehearsalError):
+            rehearsal.rehearse(str(self.path))
+        self.assertEqual(before, self.path.read_bytes())
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone(), (2,))
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
+
+    def test_fully_matching_proposal_can_be_rehearsed_without_changes(self):
+        directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
+        with sqlite3.connect(self.path) as conn:
+            for name in rehearsal.migration_readiness._MIGRATIONS:
+                conn.executescript((directory / name).read_text())
+        before = self.path.read_bytes()
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 4, 'objects': 8})
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_partial_content_conflict_fails_without_changing_source(self):
+        directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
+        with sqlite3.connect(self.path) as conn:
+            conn.executescript((directory / 'phase3_content_outbox.sql').read_text())
+            conn.execute('DROP INDEX content_outbox_message_unique')
+            conn.executemany('INSERT INTO content_outbox VALUES (?,?,?,?,?,?,?,?)', [
+                (1, 'source', 'a', 2, 'sent', 'a'*32, 5, 1),
+                (1, 'source', 'b', 2, 'sent', 'b'*32, 5, 1)])
+            conn.commit()
+        before = self.path.read_bytes()
+        with self.assertRaises(rehearsal.RehearsalError):
+            rehearsal.rehearse(str(self.path))
+        self.assertEqual(before, self.path.read_bytes())

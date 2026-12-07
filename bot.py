@@ -14258,11 +14258,12 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = T
     role_ids = role_cfg.get("roles_multi", []) if isinstance(role_cfg, dict) else []
     if not isinstance(role_ids, (list, tuple)):
         role_ids = []
-    st["untracked_skipped"] += sum(not (index < len(role_ids) and role_ids[index]) for index in range(3))
+    tracked_roles = sum(bool(index < len(role_ids) and role_ids[index]) for index in range(3))
+    st["untracked_skipped"] += 3 - tracked_roles
     r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=True)
     st["changed"] += r_changed
     if not r_errs:
-        st["unchanged"] += max(0, 3 - r_changed)
+        st["unchanged"] += max(0, tracked_roles - r_changed)
     st["duplicates_cleaned"] += r_cleaned
     errors.extend(r_errs)
     return st, errors

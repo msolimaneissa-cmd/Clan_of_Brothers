@@ -24,8 +24,8 @@ class RehearsalError(RuntimeError):
 def rehearse(path):
     """Apply all five proposals only to a bounded in-memory snapshot.
 
-    Refuses any pre-existing proposed object rather than assuming a partial or
-    differently constrained schema is compatible. Never writes a migrated DB.
+    Allows partial proposed schemas only when each existing object matches the
+    exact proposal; incompatible objects require review. Never writes a migrated DB.
     SQLite/OS may access or create WAL/SHM or temporary files; callers must use
     only an approved, isolated disposable copy and protect memory and swap.
     """
@@ -45,20 +45,26 @@ def rehearse(path):
 
         with closing(sqlite3.connect(':memory:')) as stage:
             source.backup(stage, pages=128, progress=progress, sleep=0.05)
-            # Existing names, including case variants and unrelated objects,
-            # are never silently accepted by IF NOT EXISTS.
-            existing = stage.execute(
-                'SELECT name FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
-                ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
-                tuple(migration_readiness._OBJECTS)).fetchall()
-            if existing:
-                raise RehearsalError('Proposed object already exists; manual review required')
             expected = migration_readiness._proposed_schema()
             if set(expected) != set(migration_readiness._OBJECTS):
                 raise RehearsalError('Proposed schema incomplete')
+            # An existing name is accepted only if type, case and SQL match the
+            # trusted proposal exactly. Never infer compatibility from IF NOT EXISTS.
+            existing_rows = stage.execute(
+                'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
+                ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
+                tuple(migration_readiness._OBJECTS)).fetchall()
+            existing = {}
+            for name, kind, sql in existing_rows:
+                if name not in expected or (kind, sql) != expected[name]:
+                    raise RehearsalError('Existing proposed object differs; manual review required')
+                existing[name] = (kind, sql)
             directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'
-            scripts = [(directory / name).read_text(encoding='utf-8')
-                       for name in migration_readiness._MIGRATIONS]
+            # Phase 1 lacks IF NOT EXISTS; skip it only when its sole object
+            # already matches. Remaining scripts create only missing objects.
+            names = [name for name in migration_readiness._MIGRATIONS
+                     if name != 'phase1_panel_publish_attempts.sql' or 'panel_publish_attempts' not in existing]
+            scripts = [(directory / name).read_text(encoding='utf-8') for name in names]
             if time.monotonic() >= deadline:
                 raise RehearsalError('Rehearsal exceeded time limit')
             stage.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
