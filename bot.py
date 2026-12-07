@@ -9340,6 +9340,119 @@ async def game_room_prepare_cmd(interaction: discord.Interaction):
                                            allowed_mentions=discord.AllowedMentions.none())
 
 
+
+def _room_recovery_admin(interaction):
+    guild = interaction.guild
+    user = interaction.user
+    if not guild or not isinstance(user, discord.Member):
+        return False
+    return (user.id == guild.owner_id or
+            (staff_level(user) >= 4 and getattr(getattr(user, "guild_permissions", None), "administrator", False)))
+
+
+async def _room_recovery_live_check(guild, game_id, channel_id=None):
+    """Conservative fresh REST snapshot; never infer absence from the cache."""
+    me = guild.me
+    if not me or not getattr(getattr(me, "guild_permissions", None), "administrator", False):
+        raise RuntimeError("Bot needs administrator visibility for channel inspection")
+    channels = await guild.fetch_channels()
+    if len(channels) > 500:
+        raise RuntimeError("Channel list exceeds safe scan limit")
+    aliases = tuple(game_room_identity.normalize_name(alias) for alias in game_room_identity.aliases_for(game_id))
+    for channel in channels:
+        if channel_id is not None and getattr(channel, "id", None) == channel_id:
+            return False
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            continue
+        if getattr(getattr(channel, "guild", None), "id", None) != guild.id:
+            raise RuntimeError("Invalid channel snapshot")
+        name = game_room_identity.normalize_name(channel.name)
+        if any(alias in name for alias in aliases):
+            return False
+    return True
+
+
+class RoomRecoveryConfirmView(_SafeView):
+    def __init__(self, guild_id, user_id, game_id, owner_id, nonce, timestamp, reason):
+        super().__init__(timeout=120)
+        self.guild_id, self.user_id, self.game_id = guild_id, user_id, game_id
+        self.owner_id, self.nonce, self.timestamp, self.reason = owner_id, nonce, timestamp, reason
+        self.used = False
+
+    @discord.ui.button(label="تأكيد الاستعادة | Confirm", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if (not _GAME_ROOM_RESERVATIONS_ENABLED or not _room_recovery_admin(interaction)
+                or interaction.guild.id != self.guild_id or interaction.user.id != self.user_id):
+            return await interaction.response.send_message("❌ غير مصرح | Not authorized.", ephemeral=True,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+        if self.used:
+            return await interaction.response.send_message("⚠️ التأكيد استُخدم | Already used.", ephemeral=True,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+        self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            if not await _room_recovery_live_check(interaction.guild, self.game_id):
+                return await interaction.followup.send(
+                    "❌ روم مطابقة موجودة؛ لم نحرر الحجز | Matching channel exists.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            if (not _GAME_ROOM_RESERVATIONS_ENABLED or self.is_finished() or not _room_recovery_admin(interaction)
+                    or interaction.guild.id != self.guild_id or interaction.user.id != self.user_id):
+                return await interaction.followup.send("❌ صلاحيتك أو التأكيد تغيّر | Authorization changed.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.to_thread(game_room_reservations.recover_guarded, C.DB_FILE, self.guild_id,
+                                    self.game_id, self.owner_id, self.nonce, self.timestamp,
+                                    interaction.user.id, self.reason)
+        except (discord.HTTPException, discord.ClientException, RuntimeError, ValueError, TypeError,
+                sqlite3.Error, OSError):
+            log.exception("Room recovery refused or outcome uncertain")
+            return await interaction.followup.send(
+                "⚠️ تعذّر التأكد؛ الحجز يحتاج مراجعة | Recovery blocked or outcome unknown.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        log.info("room_recovery outcome=released operator_id=%s guild_id=%s game=%s owner_id=%s reason=%r",
+                 interaction.user.id, self.guild_id, self.game_id, self.owner_id, self.reason)
+        self.stop()
+        return await interaction.followup.send("✅ تم تحرير الحجز وتسجيل المراجعة | Reservation released and audited.",
+                                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="game_room_recover", description="استعادة حجز غرفة لم يبدأ إنشاؤها | Emergency recovery")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.describe(game="المعرف الداخلي للعبة | Canonical game ID", reason="سبب الاستعادة | Recovery reason")
+async def game_room_recover_cmd(interaction: discord.Interaction, game: str, reason: str):
+    if not _GAME_ROOM_RESERVATIONS_ENABLED:
+        return await interaction.response.send_message(
+            "⚠️ وضع الحجز الآمن معطّل | Guarded reservation mode disabled.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+    if not _room_recovery_admin(interaction):
+        return await interaction.response.send_message("❌ للمالك أو الأدمن المعتمد فقط | Admin only.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    game, reason = game.strip().lower(), reason.strip()
+    if game not in game_room_identity.known_ids() or not 3 <= len(reason) <= 300:
+        return await interaction.response.send_message("❌ معرّف أو سبب غير صالح | Invalid game or reason.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        reservation = await asyncio.to_thread(game_room_reservations.lookup, C.DB_FILE, interaction.guild.id, game)
+        if reservation is None:
+            raise game_room_reservations.RoomReservationConflict("Reservation missing")
+        if not await _room_recovery_live_check(interaction.guild, game, reservation[2]):
+            return await interaction.followup.send("❌ روم مطابقة موجودة | Matching channel exists.", ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+        owner_id, nonce, timestamp = await asyncio.to_thread(game_room_reservations.recovery_preview,
+                                                             C.DB_FILE, interaction.guild.id, game)
+    except (discord.HTTPException, discord.ClientException, RuntimeError, ValueError, TypeError, sqlite3.Error, OSError):
+        return await interaction.followup.send(
+            "⚠️ الحجز حديث أو نتيجته غير مؤكدة أو الفحص غير متاح | Review required; no release.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    view = RoomRecoveryConfirmView(interaction.guild.id, interaction.user.id, game, owner_id, nonce, timestamp, reason)
+    await interaction.followup.send(
+        f"⚠️ استعادة حجز لم يبدأ إرساله | Confirm emergency recovery.\n"
+        f"اللعبة | Game: `{game}`\nالسبب | Reason: {discord.utils.escape_markdown(reason)}\n"
+        "راجع الرومات قبل التأكيد | Review channels before confirming.",
+        ephemeral=True, view=view, allowed_mentions=discord.AllowedMentions.none())
+
+
 def _gr_detect_member_game(member: discord.Member) -> tuple[str, str] | None:
     """قراءة اللعبة المفتوحة حاليًا من حالة العضو في ديسكورد (Presence)."""
     for act in getattr(member, "activities", []) or []:
@@ -9654,9 +9767,16 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
             try:
                 reservation_nonce = await asyncio.to_thread(
                     game_room_reservations.reserve_reviewed, C.DB_FILE, guild.id, reservation_game,
-                    owner.id, C.GAME_ROOM_MAX_PER_OWNER, C.GAME_ROOM_MAX_ACTIVE)
+                    owner.id, C.GAME_ROOM_MAX_PER_OWNER, C.GAME_ROOM_MAX_ACTIVE, guarded=True)
             except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError):
                 return None, "⚠️ السجل أو الحجز يحتاج مراجعة؛ لم ننشئ روم | Reservation requires review."
+        if reservation_nonce is not None:
+            try:
+                await asyncio.to_thread(game_room_reservations.begin_guarded_create, C.DB_FILE,
+                                        guild.id, reservation_game, reservation_nonce)
+            except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Room dispatch guard failed; no Discord create attempted")
+                return None, "⚠️ الحجز تغيّر أو غير جاهز؛ لم ننشئ روم | Create blocked."
         try:
             vc = await guild.create_voice_channel(
                 ch_name, category=cat, overwrites=ows,
@@ -9682,7 +9802,7 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         if reservation_nonce is not None:
             try:
                 await asyncio.to_thread(game_room_reservations.record_created, C.DB_FILE,
-                                        guild.id, reservation_game, reservation_nonce, room)
+                                        guild.id, reservation_game, reservation_nonce, room, guarded=True)
             except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError, KeyError):
                 log.exception("Created room could not be recorded; intent retained")
                 return None, "⚠️ نتيجة تسجيل الروم غير مؤكدة؛ راجع الإدارة ولا تعِد الإنشاء | Review required."

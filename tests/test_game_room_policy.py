@@ -351,6 +351,7 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
         self.guild.create_voice_channel.side_effect = OSError('network failed')
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
               patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32) as reserve,
+              patch.object(bot.game_room_reservations, 'begin_guarded_create'),
               patch.object(bot.game_room_reservations, 'record_created') as record):
             room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
         self.assertIsNone(room)
@@ -363,6 +364,7 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
         owner = self._member(970000000000000011)
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
               patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32),
+              patch.object(bot.game_room_reservations, 'begin_guarded_create'),
               patch.object(bot.game_room_reservations, 'record_created', side_effect=sqlite3.OperationalError('synthetic'))):
             room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
         self.assertIsNone(room)
@@ -382,6 +384,7 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
                 conn.execute(ddl)
             migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
             conn.executescript(migration.read_text(encoding='utf-8'))
+            conn.executescript((migration.parent / 'phase8_room_recovery.sql').read_text(encoding='utf-8'))
             owner = self._member(970000000000000011)
             other = self._member(970000000000000012)
             with (patch.object(bot, '_db', conn), patch.object(bot.C, 'DB_FILE', path),
@@ -417,6 +420,7 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
                 conn.execute(ddl)
             migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
             conn.executescript(migration.read_text(encoding='utf-8'))
+            conn.executescript((migration.parent / 'phase8_room_recovery.sql').read_text(encoding='utf-8'))
             self.guild.create_voice_channel.side_effect = OSError('synthetic disconnect')
             owner = self._member(970000000000000011)
             with (patch.object(bot, '_db', conn), patch.object(bot.C, 'DB_FILE', path),

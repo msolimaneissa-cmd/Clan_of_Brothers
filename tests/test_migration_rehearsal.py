@@ -19,7 +19,7 @@ class RehearsalTests(unittest.TestCase):
 
     def test_all_migrations_run_in_memory_and_source_is_unchanged(self):
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 7, 'objects': 11})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 8, 'objects': 13})
         self.assertEqual(self.path.read_bytes(), before)
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute('SELECT * FROM example').fetchall(), [('fixture',)])
@@ -60,7 +60,7 @@ class RehearsalTests(unittest.TestCase):
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute("INSERT INTO example VALUES ('wal fixture')")
             conn.commit()
-            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 7, 'objects': 11})
+            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 8, 'objects': 13})
             self.assertEqual(conn.execute('SELECT count(*) FROM example').fetchone(), (2,))
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
 
@@ -73,7 +73,7 @@ class RehearsalTests(unittest.TestCase):
             conn.execute("INSERT INTO game_room_reservations VALUES (1,'cs2','recorded',?,5,0)", ('a'*32,))
             conn.commit()
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 6, 'objects': 11})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 7, 'objects': 13})
         self.assertEqual(before, self.path.read_bytes())
         with sqlite3.connect(self.path) as conn:
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
@@ -101,7 +101,7 @@ class RehearsalTests(unittest.TestCase):
             for name in rehearsal.migration_readiness._MIGRATIONS:
                 conn.executescript((directory / name).read_text())
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 6, 'objects': 11})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 7, 'objects': 13})
         self.assertEqual(before, self.path.read_bytes())
 
     def test_partial_content_conflict_fails_without_changing_source(self):

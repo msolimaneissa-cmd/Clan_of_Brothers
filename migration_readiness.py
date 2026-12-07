@@ -15,7 +15,7 @@ _MIGRATIONS = (
     'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
     'phase3_content_outbox.sql', 'phase4_content_settings.sql',
     'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
-    'phase7_xp_receipts_and_epoch.sql',
+    'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -29,6 +29,8 @@ _OBJECTS = {
     'gift_transfers': 'table',
     'xp_wipe_epochs': 'table',
     'cosmetic_purchase_receipts': 'table',
+    'game_room_creation_guards': 'table',
+    'game_room_recovery_audit': 'table',
 }
 
 
