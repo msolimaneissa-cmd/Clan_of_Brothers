@@ -47,3 +47,33 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sent.kwargs['ephemeral'])
         self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
         self.assertIn('لا نشر أو تخزين', sent.args[0])
+
+    async def test_outbox_audit_is_ephemeral_counts_only_and_never_mutates(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        counts = {'reserved': 1, 'unknown': 2, 'sent': 3, 'invalid': 1, 'shared_message': 1}
+        with (patch.object(bot.content_outbox, 'audit', return_value=(counts, True)),
+              patch.object(bot.content_outbox, 'reserve') as reserve,
+              patch.object(bot.content_outbox, 'mark_sent') as record,
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.content_audit_cmd.callback(interaction)
+        reserve.assert_not_called()
+        record.assert_not_called()
+        publish.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('العينة مقطوعة', sent.args[0])
+        self.assertIn('لا يعنيان إعادة الإرسال', sent.args[0])
+
+    async def test_outbox_audit_missing_schema_does_not_attempt_recovery(self):
+        import sqlite3
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.content_outbox, 'audit', side_effect=sqlite3.OperationalError('missing')),
+              patch.object(bot.content_outbox, 'reserve') as reserve):
+            await bot.content_audit_cmd.callback(interaction)
+        reserve.assert_not_called()
+        self.assertIn('غير متاح', interaction.followup.send.await_args.args[0])

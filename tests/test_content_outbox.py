@@ -99,3 +99,44 @@ class ContentOutboxTests(unittest.TestCase):
         self.assertEqual(outbox.get_unique(self.path, 1, 'games', 'a'), (2, 'reserved', nonce, None))
         with self.assertRaises(outbox.OutboxConflict):
             outbox.reserve(self.path, 1, 'games', 'a', 2)
+
+    def test_audit_counts_only_filtered_guild_without_writes(self):
+        a = outbox.reserve(self.path, 1, 'games', 'secret-a', 2)
+        b = outbox.reserve(self.path, 1, 'games', 'secret-b', 2)
+        c = outbox.reserve(self.path, 1, 'games', 'secret-c', 2)
+        outbox.mark_unknown(self.path, 1, 'games', 'secret-b', b)
+        outbox.mark_sent(self.path, 1, 'games', 'secret-c', c, 2, 3)
+        outbox.reserve(self.path, 2, 'games', 'secret-d', 2)
+        with sqlite3.connect(self.path) as conn:
+            before = conn.execute('SELECT * FROM content_outbox ORDER BY guild_id,external_id').fetchall()
+        counts, truncated = outbox.audit(self.path, 1)
+        self.assertEqual(counts, {'reserved': 1, 'unknown': 1, 'sent': 1, 'invalid': 0, 'shared_message': 0})
+        self.assertFalse(truncated)
+        self.assertNotIn(a, str(counts))
+        self.assertNotIn('secret', str(counts))
+        self.assertTrue(outbox.audit(self.path, 1, limit=2)[1])
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT * FROM content_outbox ORDER BY guild_id,external_id').fetchall(), before)
+
+    def test_audit_malformed_and_duplicate_legacy_rows(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP INDEX content_outbox_message_unique')
+            conn.executemany("INSERT INTO content_outbox VALUES (1, 'games', ?, ?, 'sent', ?, 3, 1)",
+                             [('a', 2, 'a'*32), ('b', 4, 'b'*32), ('c', 5, 'bad')])
+        counts, truncated = outbox.audit(self.path, 1)
+        self.assertFalse(truncated)
+        self.assertEqual(counts['sent'], 2)
+        self.assertEqual(counts['invalid'], 1)
+        self.assertEqual(counts['shared_message'], 2)
+
+    def test_audit_missing_database_or_schema_fails_without_creation(self):
+        missing = os.path.join(self.tmp.name, 'missing.db')
+        with self.assertRaises(sqlite3.OperationalError):
+            outbox.audit(missing, 1)
+        self.assertFalse(os.path.exists(missing))
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP TABLE content_outbox')
+        with self.assertRaises(sqlite3.OperationalError):
+            outbox.audit(self.path, 1)
+        with self.assertRaises(ValueError):
+            outbox.audit(self.path, 1, limit=0)

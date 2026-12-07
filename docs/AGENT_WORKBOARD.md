@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 376 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 381 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -58,3 +58,7 @@ Creator sync refuses duplicate target category names and categories recorded to 
 ## Streamer read-only drift summary
 
 `/streamer_audit` additionally counts shared category references, visible active channels outside their recorded creator category, expected active platform/kind mappings absent from the sample, and active mappings unexpected from valid platform metadata. Invalid creator metadata is excluded from expected/unexpected classification; orphans remain counted separately. A truncated DB snapshot can distort missing and orphan counts; channel/category comparisons use cache only and do not verify permissions, ownership, membership, or Discord history. The command reports counts only, without handles, and performs no repair.
+
+## Read-only content outbox audit
+
+`/content_audit` provides ephemeral staff-only aggregate counts of valid reserved, unknown and sent intents, invalid records and repeated message references within a bounded read-only SQLite snapshot. It never returns identifiers, source item text, nonce or channel references, and never contacts Discord, retries, reconciles or modifies data. Missing database/schema produces an unavailable response. A truncated snapshot may omit conflicts and counts cannot prove message existence, ownership, absence of duplicates, or safe retry. The proposed outbox is not wired to publication and no production migration ran.

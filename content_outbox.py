@@ -134,3 +134,43 @@ def _transition(path, guild_id, source, external_id, nonce, state, message_id, a
         except BaseException:
             conn.rollback()
             raise
+
+
+def audit(path, guild_id, *, limit=2000):
+    """Return counts from a bounded read-only snapshot, never message identities.
+
+    This does not contact Discord or authorize retry/recovery. A truncated
+    snapshot may omit conflicts; no status proves a message exists or is safe.
+    """
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
+            or not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000):
+        raise ValueError('Invalid guild or limit')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+        rows = conn.execute(
+            'SELECT source, external_id, channel_id, state, attempt_nonce, message_id '
+            'FROM content_outbox WHERE guild_id=? ORDER BY source, external_id LIMIT ?',
+            (guild_id, limit + 1)).fetchall()
+    result = {'reserved': 0, 'unknown': 0, 'sent': 0, 'invalid': 0, 'shared_message': 0}
+    seen = set()
+    for source, external_id, channel_id, state, nonce, message_id in rows[:limit]:
+        if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0:
+            if message_id in seen:
+                result['shared_message'] += 1
+            seen.add(message_id)
+        try:
+            _key(guild_id, source, external_id)
+            if (not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0
+                    or not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)
+                    or state not in ('reserved', 'unknown', 'sent')
+                    or (state == 'sent' and (not isinstance(message_id, int)
+                        or isinstance(message_id, bool) or message_id <= 0))
+                    or (state in ('reserved', 'unknown') and message_id is not None)):
+                raise ValueError('Malformed content intent')
+        except (TypeError, ValueError):
+            result['invalid'] += 1
+            continue
+        result[state] += 1
+    return result, len(rows) > limit

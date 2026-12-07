@@ -40,6 +40,7 @@ import game_room_reservations
 import guild_content_settings
 import streamer_audit
 import safe_source_fetch
+import content_outbox
 
 log = logging.getLogger(__name__)
 
@@ -14804,6 +14805,29 @@ async def content_preview_cmd(interaction: discord.Interaction):
     return await interaction.followup.send(
         f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
         "المصدر لا يثبت السعر أو صلاحية العرض؛ لا نشر أو تخزين | Unverified; nothing published.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="content_audit", description="🔎 معاينة سجل نشر المحتوى دون إعادة إرسال")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def content_audit_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, interaction.guild.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.warning("Content outbox audit unavailable")
+        return await interaction.followup.send(
+            "⚠️ سجل المحتوى غير متاح أو غير مجهز؛ لم نغيّر شيئًا | Outbox unavailable.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.followup.send(
+        "📋 **معاينة سجل المحتوى فقط | Read-only outbox audit**\n"
+        f"حجز معلّق: {counts['reserved']}، نتيجة مجهولة: {counts['unknown']}، "
+        f"مراجع إرسال مسجلة: {counts['sent']}.\n"
+        f"سجلات غير صالحة: {counts['invalid']}، مراجع رسائل مكررة: {counts['shared_message']}.\n"
+        f"{'⚠️ العينة مقطوعة؛ الأعداد غير شاملة. ' if truncated else ''}"
+        "لا نتحقق من Discord؛ المعلّق والمجهول يحتاجان مراجعة ولا يعنيان إعادة الإرسال.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
