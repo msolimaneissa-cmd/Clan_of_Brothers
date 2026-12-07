@@ -14,7 +14,8 @@ os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 import discord
 
 import bot
-import features
+
+features = bot.F
 
 
 class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
@@ -42,10 +43,10 @@ class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
         modal.title_in.component._value = "إضافة روم للعبة"
         modal.body_in.component._value = "اقتراح تجريبي"
 
-        with (patch.object(features, "_db", db),
+        with (patch.object(features, "db", db),
               patch.object(features, "mark_quest_done"),
               patch.object(features, "schedule_sticky_refresh"),
-              patch.dict(features._hooks, {"SuggestionView": bot.SuggestionView})):
+              patch.dict(features.services, {"SuggestionView": bot.SuggestionView})):
             await modal.on_submit(interaction)
             row = db.execute(
                 "SELECT guild_id, message_id, author_id, up_votes, down_votes "
@@ -77,7 +78,7 @@ class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
         modal.body_in.component._value = "تفاصيل"
         mark_quest = MagicMock()
 
-        with (patch.object(features, "_db", db),
+        with (patch.object(features, "db", db),
               patch.object(features, "mark_quest_done", mark_quest),
               patch.object(features, "schedule_sticky_refresh")):
             await modal.on_submit(interaction)
@@ -108,7 +109,7 @@ class FeatureButtonDispatchTests(unittest.IsolatedAsyncioTestCase):
             response=SimpleNamespace(send_message=AsyncMock()),
         )
 
-        with patch.object(features, "_db", db):
+        with patch.object(features, "db", db):
             await features.StickyGuideView("clan")._dispatch(interaction)
 
         interaction.response.send_message.assert_awaited_once()

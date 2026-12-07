@@ -1,6 +1,7 @@
 """Verification and CAPTCHA regression tests; mocked Discord only."""
 import asyncio
 import io
+import sqlite3
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -69,7 +70,10 @@ def test_cog_initialization_and_gate_persistence():
 def test_startup_installs_guard_and_persistent_gate():
     async def run():
         instance = bot.SamBot()
+        social_db = sqlite3.connect(':memory:')
+        social = bot.Social(instance, social_db, bot.F.services, bot._SafeView, bot._SafeModal)
         with ExitStack() as stack:
+            stack.enter_context(patch.object(bot, 'F', social))
             stack.enter_context(patch.object(bot.C, 'GUILD_ID', 0))
             stack.enter_context(patch.object(instance.tree, 'sync', new=AsyncMock()))
             stack.enter_context(patch.object(bot.F, 'register_persistent_views'))
@@ -98,6 +102,7 @@ def test_startup_installs_guard_and_persistent_gate():
                 instance.tree.sync.assert_awaited_once()
             finally:
                 await commands.Bot.close(instance)
+                social_db.close()
     asyncio.run(run())
 
 

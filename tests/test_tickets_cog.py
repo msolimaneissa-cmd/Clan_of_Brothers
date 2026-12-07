@@ -143,7 +143,10 @@ def test_bot_startup_registers_cog_and_old_component_handlers():
 
     async def run():
         instance = bot.SamBot()
+        social_db = sqlite3.connect(':memory:')
+        social = bot.Social(instance, social_db, bot.F.services, bot._SafeView, bot._SafeModal)
         with ExitStack() as stack:
+            stack.enter_context(patch.object(bot, 'F', social))
             stack.enter_context(patch.object(bot.C, 'GUILD_ID', 0))
             stack.enter_context(patch.object(instance.tree, 'sync', new=AsyncMock()))
             stack.enter_context(patch.object(bot.F, 'register_persistent_views'))
@@ -161,6 +164,7 @@ def test_bot_startup_registers_cog_and_old_component_handlers():
             finally:
                 # Avoid SamBot.close(), which closes the shared synthetic connection.
                 await commands.Bot.close(instance)
+                social_db.close()
     asyncio.run(run())
 
 

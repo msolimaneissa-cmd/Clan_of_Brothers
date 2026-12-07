@@ -55,6 +55,7 @@ from cogs.content import Content
 from cogs.moderation import Moderation
 from cogs.community import Community
 from cogs.admin import Admin
+from cogs.social import Social
 from db import backup as db_backup
 from db import config_store, schema, staff_roles, update_store
 from db import daily as daily_claim
@@ -87,7 +88,6 @@ def _bootstrap_features_module():
 
 
 _bootstrap_features_module()
-import features as F
 
 
 def _format_outgoing_text(text: str) -> str:
@@ -1642,6 +1642,8 @@ class SamBot(commands.Bot):
         )
 
     async def setup_hook(self):
+        if F.bot is not self:
+            raise RuntimeError("Social subsystem belongs to a different bot")
         await self.add_cog(WelcomePreview(staff_level=staff_level, make_card=make_welcome_card,
                                           view_factory=WelcomeGreetView, server_name=C.SERVER_NAME))
         await self.add_cog(_profile_subsystem)
@@ -1655,6 +1657,7 @@ class SamBot(commands.Bot):
         await self.add_cog(_moderation_subsystem)
         await self.add_cog(_community_subsystem)
         await self.add_cog(_admin_subsystem)
+        await self.add_cog(F)
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
 
@@ -2463,7 +2466,7 @@ async def _delete_legacy_stream_platform_channels(
         task = F._STICKY_TASKS.pop(channel.id, None)
         if task is not None and not task.done():
             task.cancel()
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
         _db.execute(
             "UPDATE streamer_channels SET active=0 WHERE channel_id=?",
             (channel.id,),
@@ -2476,7 +2479,7 @@ async def _delete_legacy_stream_platform_channels(
             "WHERE ch_live=? OR ch_yt=? OR ch_fans=?",
             (channel.id, channel.id, channel.id, channel.id, channel.id, channel.id),
         )
-    F._db.commit()
+    F.db.commit()
     _db.commit()
     return removed
 
@@ -2526,8 +2529,8 @@ async def _archive_streamer_channel(
     sticky_task = F._STICKY_TASKS.pop(channel.id, None)
     if sticky_task is not None and not sticky_task.done():
         sticky_task.cancel()
-    F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
-    F._db.commit()
+    F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
+    F.db.commit()
     return True
 
 
@@ -7783,7 +7786,8 @@ bot.tree.add_command(streamer_admin_cmd)
 _profile_subsystem = ProfileLeaderboard(
     db=lambda: _db, level_of=level_of, next_level_xp=next_level_xp,
     staff_level=staff_level, make_rank_card=make_rank_card,
-    get_top_wingman=F.get_top_wingman, profile_extras=F.get_user_profile_extras)
+    get_top_wingman=lambda *args: F.get_top_wingman(*args),
+    profile_extras=lambda *args: F.get_user_profile_extras(*args))
 _build_leaderboard_embed = _profile_subsystem.build_leaderboard
 LeaderboardView = make_leaderboard_view(_SafeView, _build_leaderboard_embed)
 
@@ -9604,7 +9608,7 @@ def _get_xp_sync(guild_id: int, user_id: int) -> int:
 
 
 # تسجيل أوامر وميزات features.py على نفس شجرة الأوامر وقاعدة البيانات
-F.register_features(bot, _db, {
+F = Social(bot, _db, {
     "db_add_xp": db_add_xp,
     "award_xp_async": award_xp_async,
     "level_of": level_of,
@@ -9618,7 +9622,7 @@ F.register_features(bot, _db, {
     "send_quick_level": send_quick_level_ephemeral,
     "format_outgoing_view": _format_outgoing_view,
     "panel_component_signature": _panel_component_signature,
-})
+}, _SafeView, _SafeModal)
 
 
 def start_bot():

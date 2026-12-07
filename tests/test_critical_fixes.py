@@ -143,7 +143,7 @@ def test_command_rejects_unusable_channel_before_write():
 
 
 def test_gift_command_deferred_and_no_double_credit_on_replay(database):
-    import features
+    features = bot.F
 
     member = SimpleNamespace(id=3, bot=False, display_name='Recipient', send=AsyncMock())
     interaction = SimpleNamespace(id=10, guild_id=1, guild=object(),
@@ -152,8 +152,8 @@ def test_gift_command_deferred_and_no_double_credit_on_replay(database):
                                   followup=SimpleNamespace(send=AsyncMock()))
     grant = AsyncMock()
     command = bot.bot.tree.get_command('gift')
-    with (patch.object(features.C, 'DB_FILE', database),
-          patch.dict(features._hooks, {'level_of': lambda xp: xp // 50, 'grant_level_roles': grant})):
+    with (patch.object(bot.C, 'DB_FILE', database),
+          patch.dict(features.services, {'level_of': lambda xp: xp // 50, 'grant_level_roles': grant})):
         asyncio.run(command.callback(interaction, member, 80))
         asyncio.run(command.callback(interaction, member, 80))
     assert interaction.response.defer.await_count == 2

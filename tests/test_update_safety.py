@@ -1,7 +1,7 @@
 """Regression tests for bidi formatting and message-safe panel/sticky updates."""
 
-import atexit
 import asyncio
+import atexit
 import inspect
 import io
 import json
@@ -10,8 +10,8 @@ import tempfile
 import time
 import unittest
 import warnings
-from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="cb-update-tests-")
 os.environ["DB_FILE"] = os.path.join(_TEST_DB_DIR.name, "test.db")
@@ -21,7 +21,8 @@ import discord
 
 import bot
 import config as C
-import features as F
+
+F = bot.F
 
 
 def _as_message_component(component):
@@ -1235,7 +1236,8 @@ class FreeGameMonitorTests(unittest.TestCase):
 
         class _FakeResponse:
             status = 302
-            headers = {"Location": store_url}
+            def __init__(self):
+                self.headers = {"Location": store_url}
 
             async def __aenter__(self):
                 return self
@@ -1415,13 +1417,13 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         message_id = 90000003
         bot_id = 70000002
         old_deploy = F.deploy_all_sticky_guides
-        old_bot = F._bot
+        old_bot = F.bot
 
         async def forbidden_deploy(*args, **kwargs):
             raise AssertionError("full repair must not perform an unconditional sticky deployment")
 
         F.deploy_all_sticky_guides = forbidden_deploy
-        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+        F.bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
         view = F.StickyGuideView("chat")
         components = [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
         message = _FakeMessage(
@@ -1430,12 +1432,12 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         )
         channel = _FakeChannel(channel_id, message)
         guild = SimpleNamespace(id=guild_id, text_channels=[channel])
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-        F._db.execute(
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F.db.execute(
             "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?)",
             (channel_id, guild_id, "chat", message_id),
         )
-        F._db.commit()
+        F.db.commit()
         F._STICKY_MSG_IDS.pop(channel_id, None)
 
         try:
@@ -1451,7 +1453,7 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertEqual((changed, errors), (1, []))
             self.assertFalse(message.deleted)
             self.assertEqual(channel.sends, [])
-            stored_id = F._db.execute(
+            stored_id = F.db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,),
             ).fetchone()[0]
             self.assertEqual(stored_id, message.id)
@@ -1467,17 +1469,17 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertEqual((changed, errors), (0, []))
         finally:
             F.deploy_all_sticky_guides = old_deploy
-            F._bot = old_bot
-            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-            F._db.commit()
+            F.bot = old_bot
+            F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F.db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)
 
     def test_automatic_sticky_refresh_never_reposts_or_deletes(self):
         guild_id = 90000021
         channel_id = 90000022
         bot_id = 70000003
-        old_bot = F._bot
-        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+        old_bot = F.bot
+        F.bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
 
         def _components():
             view = F._build_sticky_view("chat")
@@ -1502,12 +1504,12 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         member_message.channel = channel
         guild = SimpleNamespace(id=guild_id)
         channel.guild = guild
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-        F._db.execute(
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F.db.execute(
             "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?)",
             (channel_id, guild_id, "chat", canonical.id),
         )
-        F._db.commit()
+        F.db.commit()
         F._STICKY_MSG_IDS.pop(channel_id, None)
 
         try:
@@ -1525,65 +1527,65 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertFalse(member_message.deleted)
             self.assertEqual(channel.sends, [])
         finally:
-            F._bot = old_bot
-            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-            F._db.commit()
+            F.bot = old_bot
+            F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F.db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)
 
     def test_untracked_sticky_is_never_reposted_or_automatically_adopted(self):
         guild_id, channel_id, bot_id = 91000021, 91000022, 71000003
-        old_bot = F._bot
-        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+        old_bot = F.bot
+        F.bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
         view = F._build_sticky_view("chat")
         components = [SimpleNamespace(children=[_as_message_component(item) for item in view.children])]
         old = _FakeMessage(102, discord.Embed(description="Old"), author_id=bot_id, components=components)
         channel = _FakeChannel(channel_id, old)
         channel.guild = SimpleNamespace(id=guild_id)
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-        F._db.commit()
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F.db.commit()
         F._STICKY_MSG_IDS.pop(channel_id, None)
         try:
             self.assertFalse(asyncio.run(F._post_or_refresh_sticky(channel, "chat")))
             self.assertEqual(channel.sends, [])
             self.assertFalse(old.deleted)
             self.assertEqual(old.edits, [])
-            self.assertIsNone(F._db.execute(
+            self.assertIsNone(F.db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,)).fetchone())
         finally:
-            F._bot = old_bot
+            F.bot = old_bot
             F._STICKY_MSG_IDS.pop(channel_id, None)
-            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-            F._db.commit()
+            F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F.db.commit()
 
     def test_sticky_history_error_does_not_trigger_a_blind_send(self):
         guild_id, channel_id = 91000031, 91000032
-        old_bot = F._bot
-        F._bot = SimpleNamespace(user=SimpleNamespace(id=71000004))
+        old_bot = F.bot
+        F.bot = SimpleNamespace(user=SimpleNamespace(id=71000004))
         class NoHistoryChannel(_FakeChannel):
             async def history(self, limit=100):
                 raise RuntimeError("history unavailable")
                 yield  # pragma: no cover
         channel = NoHistoryChannel(channel_id, _FakeMessage(103, None))
         channel.guild = SimpleNamespace(id=guild_id)
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-        F._db.commit()
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F.db.commit()
         F._STICKY_MSG_IDS.pop(channel_id, None)
         try:
             self.assertFalse(asyncio.run(F._post_or_refresh_sticky(channel, "chat")))
             self.assertEqual(channel.sends, [])
         finally:
-            F._bot = old_bot
+            F.bot = old_bot
             F._STICKY_MSG_IDS.pop(channel_id, None)
-            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-            F._db.commit()
+            F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F.db.commit()
 
     def test_sticky_refresh_edits_tracked_and_leaves_duplicates(self):
         guild_id = 90000011
         channel_id = 90000012
         message_id = 90000013
         bot_id = 70000002
-        old_feature_bot = F._bot
-        F._bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
+        old_feature_bot = F.bot
+        F.bot = SimpleNamespace(user=SimpleNamespace(id=bot_id))
 
         def _sticky_components():
             view = F.StickyGuideView("chat")
@@ -1607,12 +1609,12 @@ class FullRepairStickySafetyTests(unittest.TestCase):
         duplicate.channel = channel
         member_message.channel = channel
         guild = SimpleNamespace(id=guild_id, text_channels=[channel])
-        F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-        F._db.execute(
+        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+        F.db.execute(
             "INSERT INTO sticky_state(channel_id,guild_id,kind,message_id) VALUES(?,?,?,?)",
             (channel_id, guild_id, "chat", message_id),
         )
-        F._db.commit()
+        F.db.commit()
         F._STICKY_MSG_IDS.pop(channel_id, None)
 
         try:
@@ -1632,7 +1634,7 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertFalse(canonical.deleted)
             self.assertFalse(duplicate.deleted)
             self.assertFalse(member_message.deleted)
-            current_id = F._db.execute(
+            current_id = F.db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,),
             ).fetchone()[0]
             current_message = channel.messages[current_id]
@@ -1645,9 +1647,9 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             self.assertEqual(len(current_message.edits), 1)
             self.assertEqual(len(channel.sends), 0)
         finally:
-            F._bot = old_feature_bot
-            F._db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
-            F._db.commit()
+            F.bot = old_feature_bot
+            F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel_id,))
+            F.db.commit()
             F._STICKY_MSG_IDS.pop(channel_id, None)
 
 

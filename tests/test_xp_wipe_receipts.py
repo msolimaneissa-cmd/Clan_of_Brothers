@@ -10,7 +10,8 @@ import discord
 import pytest
 
 import bot
-import features
+
+features = bot.F
 from db import gifts, wipe, xp, xp_actions
 
 
@@ -45,13 +46,13 @@ def test_purchase_button_duplicate_and_distinct_clicks(database):
     async def run():
         view = features.CosmeticsView(['gold'], 'gold')
         button = next(child for child in view.children if getattr(child, 'label', '').startswith('🛡️'))
-        with patch.object(features.C, 'DB_FILE', database):
+        with patch.object(bot.C, 'DB_FILE', database):
             first, same, new = interaction(10), interaction(10), interaction(11)
             await asyncio.gather(button.callback(first), button.callback(same))
             await button.callback(new)
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT streak_shield FROM user_cosmetics').fetchone() == (2,)
-            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - 2 * features.C.STREAK_SHIELD_PRICE,)
+            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - 2 * bot.C.STREAK_SHIELD_PRICE,)
             assert conn.execute('SELECT COUNT(*) FROM cosmetic_purchase_receipts').fetchone() == (2,)
         for i in (first, same, new):
             i.response.defer.assert_awaited_once()
@@ -93,8 +94,8 @@ def test_wipe_executor_fences_old_purchase_and_gift_interactions(database):
                                 fetch_automod_rules=AsyncMock(return_value=[]))
         wipe_interaction = SimpleNamespace(id=(10 << 22), guild=guild, channel=kept, user=admin,
                                            followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(features.C, 'DB_FILE', database),
-              patch.dict(features._hooks, {'level_of': lambda _: 0})):
+        with (patch.object(bot.C, 'DB_FILE', database),
+              patch.dict(features.services, {'level_of': lambda _: 0})):
             await gift_cmd.callback(first_gift, member, 80)
             await shield.callback(first_purchase)
             view_wipe = bot.WipeConfirmView(5)
@@ -112,7 +113,7 @@ def test_wipe_executor_fences_old_purchase_and_gift_interactions(database):
             assert 'predates wipe' in old_purchase.followup.send.await_args.args[0]
             await shield.callback(interaction(cutoff + 1))
         with sqlite3.connect(database) as conn:
-            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - features.C.STREAK_SHIELD_PRICE,)
+            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - bot.C.STREAK_SHIELD_PRICE,)
             assert conn.execute('SELECT streak_shield FROM user_cosmetics').fetchone() == (1,)
         wipe_interaction.followup.send.assert_awaited_once()
     asyncio.run(run())
@@ -200,15 +201,15 @@ def test_purchase_retry_after_response_failure_and_missing_schema(database):
         shield = next(child for child in view.children if getattr(child, 'label', '').startswith('🛡️'))
         first, retry = interaction(10), interaction(10)
         first.followup.send.side_effect = RuntimeError('simulated lost response')
-        with patch.object(features.C, 'DB_FILE', database):
+        with patch.object(bot.C, 'DB_FILE', database):
             with pytest.raises(RuntimeError):
                 await shield.callback(first)
             await shield.callback(retry)
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT streak_shield FROM user_cosmetics').fetchone() == (1,)
-            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - features.C.STREAK_SHIELD_PRICE,)
+            assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - bot.C.STREAK_SHIELD_PRICE,)
             conn.execute('DROP TABLE cosmetic_purchase_receipts')
-        with patch.object(features.C, 'DB_FILE', database):
+        with patch.object(bot.C, 'DB_FILE', database):
             unknown = interaction(11)
             await shield.callback(unknown)
         assert 'Outcome unknown' in unknown.followup.send.await_args.args[0]
@@ -237,11 +238,11 @@ def test_title_and_frame_interactions_replay_without_double_charge(database):
         modal = features.CustomTitleModal()
         modal.title_in.component._value = 'hero'
         view = features.CosmeticsView(['gold'], 'gold')
-        frame = next(key for key, (_, price, _) in features.C.PROFILE_FRAMES.items() if price > 0 and key != 'gold')
+        frame = next(key for key, (_, price, _) in bot.C.PROFILE_FRAMES.items() if price > 0 and key != 'gold')
         a, b = interaction(11), interaction(11)
         c, d = interaction(12), interaction(12)
         c.data = d.data = {'values': [frame]}
-        with patch.object(features.C, 'DB_FILE', database):
+        with patch.object(bot.C, 'DB_FILE', database):
             await modal.on_submit(a)
             await modal.on_submit(b)
             await view._pick_frame(c)
@@ -249,7 +250,7 @@ def test_title_and_frame_interactions_replay_without_double_charge(database):
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT custom_title,frame_style FROM user_cosmetics').fetchone() == ('hero', frame)
             assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (
-                10000 - features.C.CUSTOM_TITLE_PRICE - features.C.PROFILE_FRAMES[frame][1],)
+                10000 - bot.C.CUSTOM_TITLE_PRICE - bot.C.PROFILE_FRAMES[frame][1],)
             assert conn.execute('SELECT COUNT(*) FROM cosmetic_purchase_receipts').fetchone() == (2,)
     asyncio.run(run())
 
@@ -262,7 +263,7 @@ def test_wildcard_callback_fences_old_interaction(database):
         i.message = SimpleNamespace(id=99)
         i.channel = object()
         i.edit_original_response = AsyncMock()
-        with (patch.object(features.C, 'DB_FILE', database),
+        with (patch.object(bot.C, 'DB_FILE', database),
               patch.dict(features._WILDCARD_VOTES, {99: {'done': False, 'voters': {3}, 'guild_id': 1, 'title': 'x'}})):
             await view.children[0].callback(i)
         assert 'predates wipe' in i.followup.send.await_args.args[0]
