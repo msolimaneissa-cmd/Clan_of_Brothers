@@ -30,16 +30,21 @@ def preflight(path):
                 raise ValueError('Receipt or epoch schema differs from proposal')
 
 
-def clear(path, guild_id):
+def clear(path, guild_id, wipe_interaction_id):
     if type(guild_id) is not int or guild_id <= 0:
         raise ValueError('Invalid guild')
+    if type(wipe_interaction_id) is not int or not (1 << 22) <= wipe_interaction_id < (1 << 63):
+        raise ValueError('Invalid wipe interaction snowflake')
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
-            # Include the whole current millisecond to fail closed on equal timestamps.
-            cutoff = ((time.time_ns() // 1_000_000 - DISCORD_EPOCH_MS + 1) << 22) - 1
-            if cutoff <= 0:
-                raise ValueError('System clock predates Discord epoch')
+            # Include the entire later millisecond, regardless of per-ID sequence bits.
+            # The Discord timestamp protects at least through the confirmation; a
+            # slow host clock still cannot fence later in-flight interactions.
+            host_ms = time.time_ns() // 1_000_000 - DISCORD_EPOCH_MS
+            cutoff = ((max(host_ms, wipe_interaction_id >> 22) + 1) << 22) - 1
+            if cutoff >= 1 << 63:
+                raise ValueError('Wipe cutoff out of range')
             conn.execute('INSERT INTO xp_wipe_epochs VALUES (?,?) ON CONFLICT(guild_id) '
                          'DO UPDATE SET cutoff_snowflake=MAX(cutoff_snowflake,excluded.cutoff_snowflake)',
                          (guild_id, cutoff))

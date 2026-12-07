@@ -91,13 +91,15 @@ def test_wipe_executor_fences_old_purchase_and_gift_interactions(database):
                                 default_role=object(), me=SimpleNamespace(roles=[], top_role=object()),
                                 get_member=lambda _: None, fetch_scheduled_events=AsyncMock(return_value=[]),
                                 fetch_automod_rules=AsyncMock(return_value=[]))
-        wipe_interaction = SimpleNamespace(guild=guild, channel=kept, user=admin,
+        wipe_interaction = SimpleNamespace(id=(10 << 22), guild=guild, channel=kept, user=admin,
                                            followup=SimpleNamespace(send=AsyncMock()))
         with (patch.object(features.C, 'DB_FILE', database),
               patch.dict(features._hooks, {'level_of': lambda _: 0})):
             await gift_cmd.callback(first_gift, member, 80)
             await shield.callback(first_purchase)
-            await bot.WipeConfirmView(5)._execute_wipe(wipe_interaction)
+            view_wipe = bot.WipeConfirmView(5)
+            view_wipe.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view_wipe._execute_wipe(wipe_interaction)
             with sqlite3.connect(database) as conn:
                 assert conn.execute('SELECT COUNT(*) FROM gift_transfers').fetchone() == (0,)
                 assert conn.execute('SELECT COUNT(*) FROM cosmetic_purchase_receipts').fetchone() == (0,)
@@ -121,7 +123,7 @@ def test_wipe_failure_rolls_back_epoch_and_receipts(database):
     with sqlite3.connect(database) as conn:
         conn.execute("CREATE TRIGGER fail_wipe BEFORE DELETE ON gift_transfers BEGIN SELECT RAISE(ABORT,'test'); END")
     with pytest.raises(sqlite3.IntegrityError):
-        wipe.clear(database, 1)
+        wipe.clear(database, 1, 10 << 22)
     with sqlite3.connect(database) as conn:
         assert conn.execute('SELECT COUNT(*) FROM xp_wipe_epochs').fetchone() == (0,)
         assert conn.execute('SELECT COUNT(*) FROM gift_transfers').fetchone() == (1,)
@@ -135,7 +137,7 @@ def test_old_purchase_racing_wipe_never_survives_it(database):
         except xp.StaleInteraction:
             return 'stale'
     with ThreadPoolExecutor(max_workers=2) as pool:
-        a, b = pool.submit(buy), pool.submit(wipe.clear, database, 1)
+        a, b = pool.submit(buy), pool.submit(wipe.clear, database, 1, 10 << 22)
         a.result()
         b.result()
     with sqlite3.connect(database) as conn:
@@ -150,10 +152,12 @@ def test_wipe_preflight_failure_stops_discord_changes(database):
             conn.execute('DROP TABLE xp_wipe_epochs')
         kept = MagicMock(spec=discord.TextChannel)
         kept.edit = AsyncMock()
-        interaction_obj = SimpleNamespace(guild=SimpleNamespace(id=1), channel=kept,
+        interaction_obj = SimpleNamespace(id=(10 << 22), guild=SimpleNamespace(id=1), channel=kept,
                                           followup=SimpleNamespace(send=AsyncMock()))
         with patch.object(bot.C, 'DB_FILE', database):
-            await bot.WipeConfirmView(5)._execute_wipe(interaction_obj)
+            view = bot.WipeConfirmView(5)
+            view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view._execute_wipe(interaction_obj)
         kept.edit.assert_not_awaited()
         assert 'Schema not ready' in interaction_obj.followup.send.await_args.args[0]
     asyncio.run(run())
@@ -166,7 +170,7 @@ def test_gift_racing_wipe_is_removed_or_rejected(database):
         except xp.StaleInteraction:
             return 'stale'
     with ThreadPoolExecutor(max_workers=2) as pool:
-        sent, cleared = pool.submit(transfer), pool.submit(wipe.clear, database, 1)
+        sent, cleared = pool.submit(transfer), pool.submit(wipe.clear, database, 1, 10 << 22)
         sent.result()
         cleared.result()
     with sqlite3.connect(database) as conn:
@@ -177,7 +181,7 @@ def test_gift_racing_wipe_is_removed_or_rejected(database):
 
 def test_pre_wipe_daily_interaction_rejected(database):
     async def run():
-        wipe.clear(database, 1)
+        wipe.clear(database, 1, 10 << 22)
         actor = MagicMock(spec=discord.Member)
         actor.id = 2
         i = SimpleNamespace(id=10, guild=SimpleNamespace(id=1), user=actor,
@@ -216,7 +220,7 @@ def test_receipt_epoch_blocks_all_guarded_award_paths(database):
 
     from db import daily
 
-    wipe.clear(database, 1)
+    wipe.clear(database, 1, 10 << 22)
     calls = [
         lambda: daily.claim(database, 1, 2, date(2030, 1, 1), 10, 5, 100, 10),
         lambda: xp_actions.quest(database, 1, 2, '2030-01-01', '2030-01', '2030-W01', 10),
@@ -252,7 +256,7 @@ def test_title_and_frame_interactions_replay_without_double_charge(database):
 
 def test_wildcard_callback_fences_old_interaction(database):
     async def run():
-        wipe.clear(database, 1)
+        wipe.clear(database, 1, 10 << 22)
         view = features.WildcardDoneView()
         i = interaction(10)
         i.message = SimpleNamespace(id=99)
@@ -264,4 +268,30 @@ def test_wildcard_callback_fences_old_interaction(database):
         assert 'predates wipe' in i.followup.send.await_args.args[0]
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT COUNT(*) FROM xp WHERE guild_id=1').fetchone() == (0,)
+    asyncio.run(run())
+
+
+def test_discord_timestamp_fences_when_host_clock_is_behind(database):
+    with patch.object(wipe.time, 'time_ns', return_value=(wipe.DISCORD_EPOCH_MS + 10) * 1_000_000):
+        wipe.clear(database, 1, (42 << 22) + 123)
+        with sqlite3.connect(database) as conn:
+            cutoff = conn.execute('SELECT cutoff_snowflake FROM xp_wipe_epochs WHERE guild_id=1').fetchone()[0]
+            assert cutoff == (43 << 22) - 1
+        with pytest.raises(xp.StaleInteraction):
+            xp_actions.purchase(database, 1, 2, 'shield', '', 50, '2030-01', '2030-W01', 42 << 22)
+        wipe.clear(database, 1, 30 << 22)
+        with sqlite3.connect(database) as conn:
+            assert conn.execute('SELECT cutoff_snowflake FROM xp_wipe_epochs WHERE guild_id=1').fetchone()[0] == cutoff
+
+
+def test_wipe_fails_closed_without_command_timestamp(database):
+    async def run():
+        kept = MagicMock(spec=discord.TextChannel)
+        kept.edit = AsyncMock()
+        i = SimpleNamespace(id=10 << 22, guild=SimpleNamespace(id=1), channel=kept,
+                            followup=SimpleNamespace(send=AsyncMock()))
+        with patch.object(bot.C, 'DB_FILE', database):
+            await bot.WipeConfirmView(5)._execute_wipe(i)
+        kept.edit.assert_not_awaited()
+        assert 'Invalid wipe timestamp' in i.followup.send.await_args.args[0]
     asyncio.run(run())

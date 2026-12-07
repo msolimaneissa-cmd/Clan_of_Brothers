@@ -43,6 +43,7 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
             fetch_automod_rules=AsyncMock(return_value=[]),
         )
         interaction = SimpleNamespace(
+            id=(10 << 22),
             guild=guild,
             channel=kept,
             user=admin,
@@ -52,7 +53,9 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
               patch.object(bot.wipe_store, "clear")):
-            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+            view = bot.WipeConfirmView(admin.id)
+            view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view._execute_wipe(interaction)
 
         other.delete.assert_not_awaited()
         fake_db.execute.assert_not_called()
@@ -87,6 +90,7 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
             fetch_automod_rules=AsyncMock(return_value=[]),
         )
         interaction = SimpleNamespace(
+            id=(10 << 22),
             guild=guild,
             channel=kept,
             user=admin,
@@ -96,7 +100,9 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
               patch.object(bot.wipe_store, "clear")):
-            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+            view = bot.WipeConfirmView(admin.id)
+            view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view._execute_wipe(interaction)
 
         other.delete.assert_awaited_once_with(reason="wipe")
         interaction.followup.send.assert_awaited_once()

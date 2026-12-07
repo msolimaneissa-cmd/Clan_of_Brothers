@@ -143,6 +143,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
             fetch_automod_rules=AsyncMock(return_value=[]),
         )
         interaction = SimpleNamespace(
+            id=(10 << 22),
             guild=guild,
             channel=kept,
             user=admin,
@@ -155,7 +156,9 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (guild_id INTEGER)")
         self.db.commit()
         with patch.object(bot.C, "DB_FILE", self.db_path):
-            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+            view = bot.WipeConfirmView(admin.id)
+            view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
+            await view._execute_wipe(interaction)
 
         self.assertEqual(
             self.db.execute("SELECT COUNT(*) FROM after_action_reports").fetchone()[0],

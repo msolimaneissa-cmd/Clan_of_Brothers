@@ -16671,6 +16671,14 @@ class WipeConfirmView(_SafeView):
     async def _execute_wipe(self, interaction: discord.Interaction):
         guild = interaction.guild
         deleted, skipped = 0, 0
+        command_id = getattr(self.parent, "id", None)
+        confirmation_id = getattr(interaction, "id", None)
+        if (type(command_id) is not int or type(confirmation_id) is not int
+                or not (1 << 22) <= command_id < (1 << 63)
+                or not (1 << 22) <= confirmation_id < (1 << 63)):
+            return await interaction.followup.send(
+                "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
+        wipe_id = max(command_id, confirmation_id)
         try:
             await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
         except (sqlite3.Error, OSError, ValueError):
@@ -16778,7 +16786,7 @@ class WipeConfirmView(_SafeView):
 
         # Database reset and receipt fence commit together, without Discord I/O.
         try:
-            await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id)
+            await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
         except (sqlite3.Error, OSError, ValueError):
             log.exception("Wipe database transaction failed")
             return await interaction.followup.send(
