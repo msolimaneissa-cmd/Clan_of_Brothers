@@ -30,6 +30,10 @@ GUILD_ID = settings.env_int("GUILD_ID")
 PRIMARY_GUILD_ID = settings.env_int("PRIMARY_GUILD_ID")
 # Explicit opt-in; changing this does not configure a guild destination.
 CONTENT_AUTOPUBLISH_ENABLED = os.environ.get("CONTENT_AUTOPUBLISH_ENABLED", "").strip() == "1"
+GAME_ROOM_RESERVATIONS_ENABLED = os.environ.get("GAME_ROOM_RESERVATIONS_ENABLED", "").strip() == "1"
+LFG_NOTIFICATIONS_ENABLED = os.environ.get("LFG_NOTIFICATIONS_ENABLED", "").strip() == "1"
+GAME_ROOM_CLEANUP_ENABLED = os.environ.get("GAME_ROOM_CLEANUP_ENABLED", "").strip() == "1"
+GAME_ROOM_CLEANUP_GRACE_SECONDS = settings.env_int("GAME_ROOM_CLEANUP_GRACE_SECONDS", 300, minimum=60, maximum=86400)
 STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")
 ALLOWED_GUILD_IDS = ({PRIMARY_GUILD_ID} if PRIMARY_GUILD_ID else set()) | settings.env_ids("ALLOWED_GUILD_IDS")
 if GUILD_ID:

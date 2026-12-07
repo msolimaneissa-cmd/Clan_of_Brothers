@@ -158,7 +158,7 @@ python -m pytest -q -p no:cacheprovider
 | حذف الغرف تلقائيًا | **معطّل** لحين اختبارات السلامة المطلوبة؛ الحذف اليدوي وبعض العمليات الأخرى قد تغيّر Discord. |
 | النسخ القديم غير المشفّر | **معطّل**. نموذج النسخ المشفّر مستقل وتجريبي، وليس حل إنتاج معتمدًا أو بديلًا عن اختبار الاستعادة. |
 | نشر لوحات جديدة / نشر العروض القديم | **معطّل افتراضيًا**؛ مراجعة اللوحات المسجلة قد تعدّلها عند الطلب أو بدء التشغيل. |
-| حجز الغرف المحمي | غير مفعّل افتراضيًا؛ المراجعة والتوصيل مؤجلان. |
+| حجز الغرف المحمي | قيد العمل وغير مفعّل افتراضيًا؛ يتطلب `GAME_ROOM_RESERVATIONS_ENABLED=1` ومراجعة وترحيلات يدوية. عند وجود مخطط الحجز يرفض الوضع القديم إنشاء الروم بدل تجاوز السجل. |
 | نشر المحتوى المحروس | **متوقف افتراضيًا** ويتطلب تفعيلًا عامًا ولكل مصدر، ومخططات SQLite مقترحة؛ اختبار محلي فقط. |
 
 آخر اختبار محلي معزول: 731 اختبارًا و115 اختبارًا فرعيًا على Python 3.11 باستخدام بيانات صناعية ومحاكاة. لم يحدث اختبار مباشر لـ Discord أو Bothosting أو تحقق من نشر النسخة أو استهلاكها تحت ضغط. لا ضمان لانعدام الأعطال أو اكتمال الأزرار. حالة التفاصيل قابلة للتغير؛ راجع [حالة التسليم](docs/DELIVERY_STATUS.md).
@@ -169,7 +169,13 @@ python -m pytest -q -p no:cacheprovider
 
 المهمة كل 30 دقيقة وتنشر بحد أقصى 3 رسائل جديدة لكل سيرفر في الدورة، وتراجع الرسائل المسجّلة وتعدّلها في مكانها فقط إذا تطابق المعرّف والقناة والمؤلف والعلامة. الحجوزات قبل الإرسال؛ نتيجة الإرسال المجهولة أو فشل تسجيلها تبقى معلّقة للمراجعة، بلا إعادة إرسال أو حذف تلقائي. لا توجد أداة تلقائية لتسوية الحالات المجهولة؛ مراجعة Discord والسجل يدويًا لازمة. فحص القناة والصلاحيات يعتمد على cache، وSQLite وDiscord ليسا معاملة واحدة. السجلات والرسائل القديمة غير المسجلة في outbox لا تُكتشف تلقائيًا وقد تتكرر؛ راجعها قبل التفعيل. محتوى المصادر والروابط وأسعار العروض غير متحقق منها مستقلاً، ولا ضمان لصلاحية العرض أو خلوه من رسوم. الإشارات معطّلة. هذا المسار اختُبر بمحاكاة فقط ولم يُتحقق منه على Discord حيًا.
 
-يعتمد المسار على phase 3 و4 و5 من `migrations/`؛ لا يطبق أي ترحيل تلقائيًا. راجع توافق المخطط وخذ نسخة قابلة للاستعادة وجرّب خطة الترحيل قبل الإنتاج. مسارات تنظيف الغرف والحجز وLFG ليست ضمن هذا التغيير.
+يعتمد المسار على phase 3 و4 و5 من `migrations/`؛ لا يطبق أي ترحيل تلقائيًا. راجع توافق المخطط وخذ نسخة قابلة للاستعادة وجرّب خطة الترحيل قبل الإنتاج. راجع قسم غرف الألعاب أدناه للتغييرات اللاحقة.
+
+### حجز غرف الألعاب
+
+`GAME_ROOM_RESERVATIONS_ENABLED=1` يختار مسار الحجز المحروس، والافتراضي متوقف. إذا وُجدت جداول الحجز، يرفض المسار القديم الإنشاء حتى لو السجل فارغ؛ هذا يمنع تجاوز الحجوزات عند إيقاف المفتاح. لا يوقف الكود نسخ البوت القديمة ولا يحمي من ترحيل متزامن معها: أوقف كل النسخ القديمة قبل أي ترحيل أو تغيير وضع، وراجع البيانات وخذ نسخة قابلة للاستعادة وجرّب الخطة. المسار مختبر محليًا فقط، ولم يُتحقق منه على Discord حيًا. بعد حذف قناة مؤكد، تُحذف سجلات الغرفة والحجز في معاملة SQLite؛ فشل التسجيل بعد حذف Discord يحتاج مراجعة يدوية، لأنهما ليسا معاملة واحدة.
+
+التنظيف التلقائي معطّل افتراضيًا؛ لا تفعّله للإنتاج قبل اختبار تكامل وموافقة صريحة.
 
 ## التوثيق
 
@@ -205,7 +211,7 @@ Panel role-selection views, synchronization, bounded audit/recovery and gated pu
 
 ### Rooms implementation
 
-Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, reservation-backed creation and backfill remain disabled by default. Recovery and Discord/SQLite boundaries have important limitations; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
+Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, opt-in LFG notifications, reservation-backed creation and backfill remain disabled by default. Recovery and Discord/SQLite boundaries have important limitations; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
 
 ### Streamers and content
 
@@ -218,3 +224,11 @@ Moderation commands, profanity strikes, trap alerts, Anti-Nuke, raid/spam detect
 ### Community, invites and welcome
 
 Welcome and invite cards/tracking, greeting rewards, suggestion views and quick guides are implemented in [`cogs/community.py`](cogs/community.py); XP awards use [`db/xp_actions.py`](db/xp_actions.py). Invite attribution relies on visible Discord data and cached snapshots, not guaranteed identification. Media-host checks apply to configured media-only channels, not universally to suggestions; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for limitations and offline verification.
+
+### تنظيف غرف اللعب وLFG
+
+إعداد `GAME_ROOM_CLEANUP_ENABLED=1` موجود لكنه **معطّل افتراضيًا**؛ فترة السماح `GAME_ROOM_CLEANUP_GRACE_SECONDS` افتراضيًا 300 ثانية (60–86400)، ويتطلب وضع حجز الغرف. اختُبر محليًا فقط؛ لا تفعّله في الإنتاج قبل اختبار تكامل وموافقة صريحة. الـmigration `migrations/phase9_room_cleanup_lfg.sql` اقتراح يدوي فقط ولم يطبّق على الإنتاج.
+
+الإشعارات معطلة افتراضيًا، وتُتاح بـ `LFG_NOTIFICATIONS_ENABLED=1`؛ الأمر `/lfg_interest` يضبط اشتراك المستخدم لكل لعبة، وزر اللوحة يرسل رسائل خاصة للمشتركين المؤهلين بدون mass-ping وبحد أقصى 20 مرشحًا لكل طلب وحد ساعة بين المطالبات. الرسائل غير مؤكدة التسليم ولا يعاد إرسال المطالبة تلقائيًا؛ تغيّر حالة Discord وSQLite ليس ذريًا. فشل الإرسال أو انقطاع الاتصال يبقي المطالبة، وقد تحتاج مراجعة يدوية؛ الاختبارات محلية فقط ولم يُتحقق منها على Discord حيًا.
+
+**حدود مهمة:** الحذف يفحص الاتصال والإشغال بعد فترة السماح وقبيل طلب Discord، ويتوقف إذا عاد مستخدم قبل الطلب. لكن Discord وSQLite ليسا معاملة واحدة: قد يدخل مستخدم بعد الفحص أو يتأخر حدث Discord أثناء وصول طلب الحذف، ولا يمكن إلغاء حذف وصل للخادم أو ضمان وصول الإشعار بعد تغيير الاشتراك أو الصلاحيات. حالات `prepared` و`dispatching` المتبقية تحتاج مراجعة بشرية؛ لا تُحذف أو يُعاد إرسالها تلقائيًا. أوقف كل نسخ البوت القديمة والمختلطة الإعدادات قبل أي ترحيل أو تبديل وضع، وراجع النسخة والاستعادة وخطة التراجع أولًا. لا يُثبت cache غياب الأعضاء عند عدم اكتمال الأحداث.

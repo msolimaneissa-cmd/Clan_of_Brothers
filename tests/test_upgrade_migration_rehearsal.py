@@ -45,7 +45,8 @@ class MigrationRehearsalTests(unittest.TestCase):
             self.assertEqual(scripts, ['phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
                                        'phase3_content_outbox.sql', 'phase4_content_settings.sql',
                                        'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
-                                       'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql'])
+                                       'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
+                                       'phase9_room_cleanup_lfg.sql'])
             for script in scripts:
                 run_migration(conn, script)
             self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone(), ('ok',))

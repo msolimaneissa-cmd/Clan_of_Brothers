@@ -196,6 +196,11 @@ def _ensure_reviewed(conn, guild_id):
 
 def _ensure_owner_intents(conn, guild_id):
     """Any pending or owner lock without an exact counterpart blocks new work."""
+    cleanup_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                 "AND name='game_room_cleanup_attempts'").fetchone()
+    if cleanup_table and conn.execute('SELECT 1 FROM game_room_cleanup_attempts WHERE guild_id=? LIMIT 1',
+                                      (guild_id,)).fetchone():
+        raise RoomReservationConflict('Unresolved room cleanup requires review')
     missing = conn.execute(
         "SELECT 1 FROM game_room_reservations r LEFT JOIN game_room_owner_reservations o "
         "ON r.guild_id=o.guild_id AND r.game_id=o.game_id AND r.attempt_nonce=o.attempt_nonce "
@@ -530,3 +535,93 @@ def recover_guarded(path, guild_id, game_id, owner_id, nonce, expected_timestamp
             if conn.in_transaction:
                 conn.rollback()
             raise
+
+
+def _check_recorded_deletion(conn, guild_id, game_id, channel_id, owner_id, nonce=None, cleanup_attempt=None):
+    """Verify the exact recorded identity while the caller holds a DB snapshot."""
+    import game_room_identity
+
+    key = _key(guild_id, game_id)
+    if (game_id not in game_room_identity.known_ids() or type(channel_id) is not int or channel_id <= 0
+            or type(owner_id) is not int or owner_id <= 0):
+        raise ValueError('Invalid recorded room identity')
+    room = conn.execute('SELECT game, owner_id FROM game_rooms WHERE guild_id=? AND channel_id=?',
+                        (guild_id, channel_id)).fetchone()
+    intent = conn.execute('SELECT state, attempt_nonce, channel_id FROM game_room_reservations '
+                          'WHERE guild_id=? AND game_id=?', key).fetchone()
+    if (room is None or room[1] != owner_id or game_room_identity.identify(room[0]) != game_id
+            or intent is None or intent[0] != 'recorded' or intent[2] != channel_id
+            or not isinstance(intent[1], str) or not re.fullmatch(r'[0-9a-f]{32}', intent[1])
+            or (nonce is not None and nonce != intent[1])):
+        raise RoomReservationConflict('Recorded room changed or is unverified')
+    if (conn.execute('SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? AND game_id=?', key).fetchone()
+            or conn.execute('SELECT 1 FROM game_room_creation_guards WHERE guild_id=? AND game_id=?', key).fetchone()):
+        raise RoomReservationConflict('Unresolved room guard requires review')
+    has_cleanup_schema = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='game_room_cleanup_attempts'").fetchone()
+    if has_cleanup_schema:
+        attempt = conn.execute('SELECT attempt_nonce FROM game_room_cleanup_attempts WHERE guild_id=? AND game_id=?',
+                               key).fetchone()
+        if attempt is not None and attempt[0] != cleanup_attempt:
+            raise RoomReservationConflict('Cleanup attempt requires review')
+        if cleanup_attempt is not None and (attempt is None or attempt[0] != cleanup_attempt):
+            raise RoomReservationConflict('Cleanup attempt changed')
+    elif cleanup_attempt is not None:
+        raise RoomReservationConflict('Cleanup schema unavailable')
+    return intent[1]
+
+
+def inspect_recorded_for_deletion(path, guild_id, game_id, channel_id, owner_id):
+    """Read a deletion snapshot; it does not establish Discord absence or lock Discord."""
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN')
+        try:
+            nonce = _check_recorded_deletion(conn, guild_id, game_id, channel_id, owner_id)
+            conn.commit()
+            return nonce
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def record_confirmed_deletion(path, guild_id, game_id, channel_id, owner_id, nonce):
+    """Atomically remove matching records only after the caller confirms Discord deletion.
+
+    This function does not contact Discord. An error or ambiguous external result
+    must leave the recorded reservation in place for manual reconciliation.
+    """
+    if not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce):
+        raise ValueError('Invalid reservation nonce')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _check_recorded_deletion(conn, guild_id, game_id, channel_id, owner_id, nonce)
+            removed = conn.execute('DELETE FROM game_rooms WHERE guild_id=? AND channel_id=? AND owner_id=?',
+                                   (guild_id, channel_id, owner_id)).rowcount
+            removed_intent = conn.execute("DELETE FROM game_room_reservations WHERE guild_id=? AND game_id=? "
+                                          "AND state='recorded' AND channel_id=? AND attempt_nonce=?",
+                                          (guild_id, game_id, channel_id, nonce)).rowcount
+            if removed != 1 or removed_intent != 1:
+                raise RoomReservationConflict('Recorded room changed during deletion')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def legacy_creation_permitted(path):
+    """Allow legacy creates only when no reservation schema has been installed.
+
+    A migration must only be installed with every old worker stopped: this read
+    cannot fence binaries that do not participate in the reservation protocol.
+    A missing, inaccessible or malformed database is not evidence of safety.
+    """
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+        found = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name IN "
+            "('game_room_reservations', 'game_room_owner_reservations', 'game_room_creation_guards') LIMIT 1"
+        ).fetchone()
+    return found is None

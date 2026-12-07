@@ -58,7 +58,7 @@ class OperationalDrillTests(unittest.TestCase):
             with sqlite3.connect(self.restored) as restored:
                 self.assertEqual(restored.execute('PRAGMA integrity_check').fetchone(), ('ok',))
                 self.assertEqual(restored.execute('SELECT count(*) FROM app_data').fetchone(), (1,))
-            self.assertEqual(migration_rehearsal.rehearse(str(self.restored)), {'migrations': 8, 'objects': 13})
+            self.assertEqual(migration_rehearsal.rehearse(str(self.restored)), {'migrations': 9, 'objects': 16})
             with sqlite3.connect(self.restored) as restored:
                 self.assertIsNone(restored.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
                 migration = Path(__file__).resolve().parents[1] / 'migrations/phase3_content_outbox.sql'

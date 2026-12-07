@@ -16,6 +16,7 @@ _MIGRATIONS = (
     'phase3_content_outbox.sql', 'phase4_content_settings.sql',
     'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
     'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
+    'phase9_room_cleanup_lfg.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -31,6 +32,9 @@ _OBJECTS = {
     'cosmetic_purchase_receipts': 'table',
     'game_room_creation_guards': 'table',
     'game_room_recovery_audit': 'table',
+    'game_room_cleanup_attempts': 'table',
+    'lfg_interests': 'table',
+    'lfg_notification_receipts': 'table',
 }
 
 
