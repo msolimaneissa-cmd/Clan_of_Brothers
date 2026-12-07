@@ -22,7 +22,7 @@ class RehearsalError(RuntimeError):
 
 
 def rehearse(path):
-    """Apply all five proposals only to a bounded in-memory snapshot.
+    """Apply the proposed migrations only to a bounded in-memory snapshot.
 
     Allows partial proposed schemas only when each existing object matches the
     exact proposal; incompatible objects require review. Never writes a migrated DB.

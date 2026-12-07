@@ -12,6 +12,18 @@ from urllib.parse import quote
 _ALLOWED_SOURCES = frozenset({'gamerpower', 'steamnews-cs2'})
 
 
+def can_send_embeds(guild, channel):
+    """Best-effort cached permissions, not a guarantee of a future send."""
+    try:
+        if (guild is None or channel is None or guild.me is None
+                or channel.guild.id != guild.id or guild.get_channel(channel.id) is not channel):
+            return False
+        permissions = channel.permissions_for(guild.me)
+        return bool(permissions.view_channel and permissions.send_messages and permissions.embed_links)
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _validate(guild_id, source, channel_id=None):
     if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
             or not isinstance(source, str) or source not in _ALLOWED_SOURCES

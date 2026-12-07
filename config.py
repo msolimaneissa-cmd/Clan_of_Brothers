@@ -6,6 +6,7 @@
 #   وكل الرسائل الصادرة تمر عبر محرك RTL/LTR لتجنّب خلط الاتجاهات
 # ════════════════════════════════════════════════════════════════
 
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -37,8 +38,8 @@ def _load_dotenv(path: str = None):
                 key, val = key.strip(), val.strip().strip('"').strip("'")
                 if key and key not in os.environ:
                     os.environ[key] = val
-    except Exception:
-        pass
+    except (OSError, UnicodeError, ValueError):
+        logging.getLogger(__name__).warning("Unable to load dotenv configuration")
 
 
 _load_dotenv()
