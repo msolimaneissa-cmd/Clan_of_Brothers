@@ -45,7 +45,7 @@ from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
 from db import backup as db_backup
-from db import config_store, connection, schema, staff_roles, update_store
+from db import config_store, connection, member_history, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import streamers as streamer_store
@@ -9045,21 +9045,8 @@ async def on_member_join(member: discord.Member):
     await _track_invite(member)
 
     # سجل العودة والحسابات العريقة (ميزة #2)
-    now_ts = time.time()
-    hist = _db.execute(
-        "SELECT join_count, last_left_at FROM member_history WHERE guild_id=? AND user_id=?",
-        (member.guild.id, member.id)).fetchone()
-    returning = bool(hist and (hist[0] >= 1 or hist[1] > 0))
-    if hist:
-        _db.execute(
-            "UPDATE member_history SET join_count=join_count+1 WHERE guild_id=? AND user_id=?",
-            (member.guild.id, member.id))
-    else:
-        _db.execute(
-            "INSERT INTO member_history (guild_id, user_id, first_joined_at, join_count, last_left_at) "
-            "VALUES (?,?,?,1,0)",
-            (member.guild.id, member.id, now_ts))
-    _db.commit()
+    returning = await asyncio.to_thread(member_history.record_join, C.DB_FILE,
+                                        member.guild.id, member.id, time.time())
 
     age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 0
     veteran_badge = f"🏅 حساب عريق (منذ **{member.created_at.year}**)" if age_days >= 365 else ""
@@ -9135,35 +9122,10 @@ async def on_member_remove(member: discord.Member):
     if not member.bot:
         now = time.time()
         try:
-            _db.execute(
-                "INSERT INTO member_history (guild_id, user_id, first_joined_at, join_count, last_left_at) "
-                "VALUES (?,?,?,1,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET last_left_at=excluded.last_left_at",
-                (member.guild.id, member.id,
-                 member.joined_at.timestamp() if member.joined_at else now, now))
-            # تحديث إحصائيات الدعوات الحقيقية وبطاقة الداعي عند مغادرة مدعو
-            im_row = _db.execute(
-                "SELECT inviter_id, is_left, is_fake FROM invite_members WHERE guild_id=? AND member_id=?",
-                (member.guild.id, member.id)).fetchone()
-            if im_row and not im_row[1]:
-                inv_uid, _, was_fake = im_row
-                _db.execute(
-                    "UPDATE invite_members SET is_left=1 WHERE guild_id=? AND member_id=?",
-                    (member.guild.id, member.id))
-                if not was_fake:
-                    _db.execute(
-                        "UPDATE personal_invites SET left_joins=left_joins+1, "
-                        "real_joins=MAX(real_joins-1, 0), updated_at=? WHERE guild_id=? AND user_id=?",
-                        (now, member.guild.id, inv_uid))
-                else:
-                    _db.execute(
-                        "UPDATE personal_invites SET left_joins=left_joins+1, updated_at=? "
-                        "WHERE guild_id=? AND user_id=?",
-                        (now, member.guild.id, inv_uid))
-                _db.commit()
-            else:
-                _db.commit()
+            await asyncio.to_thread(member_history.record_departure, C.DB_FILE, member.guild.id, member.id,
+                                    member.joined_at.timestamp() if member.joined_at else now, now)
         except Exception:
-            pass
+            log.exception("Member departure accounting failed")
     await _send_server_log(member.guild, "📤 خروج عضو | Leave",
                            f"{member.mention} ساب السيرفر | left\n"
                            "🚪 الباب مفتوح لو رجعت — نورتنا أول ما ترجع.",
