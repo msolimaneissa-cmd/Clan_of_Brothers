@@ -48,7 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
-from db import streamer_accounts
+from db import streamer_accounts, streamer_presence
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -9150,25 +9150,18 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
             "title": (activity.name or "بث مباشر")[:200],
             "url": _safe_live_url(platform, url),
         }
-        ok = await _post_live(
-            after.guild, after.id,
-            _db.execute(
-                "SELECT followers_role_id FROM streamers WHERE guild_id=? AND user_id=?",
-                (after.guild.id, after.id),
-            ).fetchone()[0],
-            platform, probe,
-        )
+        snapshot = await asyncio.to_thread(streamer_presence.snapshot, C.DB_FILE,
+                                           after.guild.id, after.id, platform)
+        if snapshot is None or snapshot[1][0] != channel_id:
+            log.warning("Streamer presence state changed; announcement skipped")
+            return
+        ok = await _post_live(after.guild, after.id, snapshot[0][0], platform, probe)
         if ok:
-            now = time.time()
-            _db.execute(
-                "INSERT INTO streamer_platform_state "
-                "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,1,?) "
-                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                "is_live=1,auto_live=1,live_until=excluded.live_until",
-                (after.guild.id, after.id, platform, now + 12 * 3600),
-            )
-            _refresh_streamer_live_summary(after.guild.id, after.id)
-            _db.commit()
+            recorded = await asyncio.to_thread(streamer_presence.record_sent, C.DB_FILE, after.guild.id,
+                                               after.id, platform, snapshot, time.time() + 12 * 3600,
+                                               tuple(C.PLATFORM_META))
+            if not recorded:
+                log.warning("Streamer presence state changed after announcement; manual review required")
     finally:
         _STREAM_PLATFORM_IN_FLIGHT.discard(key)
 
