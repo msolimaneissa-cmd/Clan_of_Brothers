@@ -9208,6 +9208,30 @@ async def game_room_audit_cmd(interaction: discord.Interaction):
                                            allowed_mentions=discord.AllowedMentions.none())
 
 
+@bot.tree.command(name="game_room_intents", description="🔎 تدقيق سجل حجز غرف الألعاب دون تعديل")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def game_room_intents_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        counts, truncated = await asyncio.to_thread(game_room_reservations.audit_ledger, C.DB_FILE, interaction.guild.id)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return await interaction.followup.send(
+            "⚠️ سجل الحجز غير متاح أو غير مجهز؛ لم نغيّر شيئًا | Ledger unavailable.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.followup.send(
+        "📋 **تدقيق سجلات الغرف والحجز | Read-only ledger audit**\n"
+        f"غرف في العينة: {counts['rooms']}، حجز معلّق: {counts['reserved']}، "
+        f"نتيجة مجهولة: {counts['unknown']}، مراجع مسجلة: {counts['recorded']}.\n"
+        f"غرف بلا هوية: {counts['unresolved_rooms']}، ألعاب مكررة: {counts['duplicate_games']}، "
+        f"نيات غير صالحة: {counts['invalid_intents']}.\n"
+        f"غرف بلا حجز مطابق: {counts['untracked_rooms']}، مراجع بلا غرفة مطابقة: {counts['stale_recorded']}.\n"
+        f"{'⚠️ العينة مقطوعة؛ المقارنات غير شاملة. ' if truncated else ''}"
+        "السجل لا يثبت حالة Discord؛ لا حذف أو تحرير أو إعادة إنشاء | No reconciliation performed.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 _ROOM_BACKFILL_PREVIEW_LIMIT = 12
 
 

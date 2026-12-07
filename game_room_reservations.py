@@ -259,3 +259,60 @@ def record_created(path, guild_id, game_id, nonce, room):
         except BaseException:
             conn.rollback()
             raise
+
+
+def audit_ledger(path, guild_id, *, limit=2000):
+    """Compare bounded room and intent records in one read-only DB snapshot.
+
+    Returns aggregate counts only. Discord state and the outcome of an unknown
+    create are not checked, and an incomplete snapshot cannot justify repair.
+    """
+    import game_room_identity
+
+    _key(guild_id, 'review')
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
+        raise ValueError('Invalid audit limit')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as conn:
+        conn.execute('BEGIN')
+        try:
+            rooms = conn.execute('SELECT channel_id,game FROM game_rooms WHERE guild_id=? '
+                                 'ORDER BY channel_id LIMIT ?', (guild_id, limit + 1)).fetchall()
+            intents = conn.execute('SELECT game_id,state,channel_id FROM game_room_reservations '
+                                   'WHERE guild_id=? ORDER BY game_id LIMIT ?', (guild_id, limit + 1)).fetchall()
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    counts = {'rooms': len(rooms[:limit]), 'reserved': 0, 'unknown': 0, 'recorded': 0,
+              'invalid_intents': 0, 'unresolved_rooms': 0, 'duplicate_games': 0,
+              'untracked_rooms': 0, 'stale_recorded': 0}
+    room_pairs, intent_pairs, group_sizes = set(), set(), {}
+    for channel_id, name in rooms[:limit]:
+        try:
+            if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+                raise ValueError('Invalid channel')
+            game_id = game_room_identity.identify(name)
+            if game_id is None:
+                raise ValueError('Unknown identity')
+        except (TypeError, ValueError):
+            counts['unresolved_rooms'] += 1
+            continue
+        group_sizes[game_id] = group_sizes.get(game_id, 0) + 1
+        room_pairs.add((game_id, channel_id))
+    for game_id, state, channel_id in intents[:limit]:
+        valid_channel = isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0
+        if (game_id not in game_room_identity.known_ids() or state not in ('reserved', 'unknown', 'recorded')
+                or (state == 'recorded' and not valid_channel)
+                or (state in ('reserved', 'unknown') and channel_id is not None)):
+            counts['invalid_intents'] += 1
+            continue
+        counts[state] += 1
+        if state == 'recorded':
+            intent_pairs.add((game_id, channel_id))
+    counts['duplicate_games'] = sum(size > 1 for size in group_sizes.values())
+    counts['untracked_rooms'] = len(room_pairs - intent_pairs)
+    counts['stale_recorded'] = len(intent_pairs - room_pairs)
+    return counts, len(rooms) > limit or len(intents) > limit

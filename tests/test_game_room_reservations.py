@@ -179,3 +179,51 @@ class GameRoomReservationsTests(unittest.TestCase):
                 conn.execute('CREATE UNIQUE INDEX game_room_reservations_channel_unique '
                              'ON game_room_reservations (guild_id, channel_id) WHERE channel_id IS NOT NULL')
             self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 2)
+
+    def test_audit_compares_bounded_records_without_writes_or_identifiers(self):
+        first = reservations.reserve(self.path, 1, 'valorant')
+        reservations.record(self.path, 1, 'valorant', first, 10)
+        reservations.reserve(self.path, 1, 'minecraft')
+        uncertain = reservations.reserve(self.path, 1, 'fortnite')
+        reservations.mark_unknown(self.path, 1, 'fortnite', uncertain)
+        stale = reservations.reserve(self.path, 1, 'cs2')
+        reservations.record(self.path, 1, 'cs2', stale, 14)
+        reservations.reserve(self.path, 2, 'valorant')
+        with sqlite3.connect(self.path) as conn:
+            conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
+                             [(1, 10, 'Valorant'), (1, 11, 'valorant'), (1, 12, 'Unknown')])
+            before_rooms = conn.execute('SELECT * FROM game_rooms').fetchall()
+            before_intents = conn.execute('SELECT * FROM game_room_reservations').fetchall()
+        counts, truncated = reservations.audit_ledger(self.path, 1)
+        self.assertFalse(truncated)
+        self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 2,
+                                  'invalid_intents': 0, 'unresolved_rooms': 1, 'duplicate_games': 1,
+                                  'untracked_rooms': 1, 'stale_recorded': 1})
+        self.assertNotIn(first, str(counts))
+        self.assertNotIn('Unknown', str(counts))
+        self.assertTrue(reservations.audit_ledger(self.path, 1, limit=2)[1])
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT * FROM game_rooms').fetchall(), before_rooms)
+            self.assertEqual(conn.execute('SELECT * FROM game_room_reservations').fetchall(), before_intents)
+
+    def test_audit_refuses_missing_schema_and_missing_database(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP TABLE game_room_reservations')
+        with self.assertRaises(sqlite3.OperationalError):
+            reservations.audit_ledger(self.path, 1)
+        missing = os.path.join(self.tmp.name, 'missing.db')
+        with self.assertRaises(sqlite3.OperationalError):
+            reservations.audit_ledger(missing, 1)
+        self.assertFalse(os.path.exists(missing))
+        with self.assertRaises(ValueError):
+            reservations.audit_ledger(self.path, 1, limit=0)
+
+    def test_audit_flags_unknown_game_id_as_invalid_without_emitting_it(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_room_reservations VALUES (1,'not-a-known-game','reserved',?,NULL,1)",
+                         ('a'*32,))
+        counts, truncated = reservations.audit_ledger(self.path, 1)
+        self.assertEqual(counts['invalid_intents'], 1)
+        self.assertEqual(counts['reserved'], 0)
+        self.assertNotIn('not-a-known-game', str(counts))
+        self.assertFalse(truncated)

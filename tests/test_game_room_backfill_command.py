@@ -99,3 +99,26 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
             await bot.game_room_prepare_cmd.callback(self.interaction)
         self.assertIsNone(self.interaction.followup.send.await_args.kwargs['view'])
         self.assertIn('غير معروضة', self.interaction.followup.send.await_args.args[0])
+
+    async def test_intent_audit_is_ephemeral_counts_only_and_never_repairs(self):
+        counts = {'rooms': 3, 'reserved': 1, 'unknown': 2, 'recorded': 1, 'invalid_intents': 0,
+                  'unresolved_rooms': 1, 'duplicate_games': 1, 'untracked_rooms': 1, 'stale_recorded': 0}
+        with (patch.object(bot.game_room_reservations, 'audit_ledger', return_value=(counts, True)),
+              patch.object(bot.game_room_reservations, 'backfill_reviewed') as backfill,
+              patch.object(bot.game_room_reservations, 'reserve_reviewed') as reserve):
+            await bot.game_room_intents_cmd.callback(self.interaction)
+        backfill.assert_not_called()
+        reserve.assert_not_called()
+        sent = self.interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('العينة مقطوعة', sent.args[0])
+        self.assertIn('لا حذف', sent.args[0])
+
+    async def test_intent_audit_missing_schema_never_attempts_repair(self):
+        import sqlite3
+        with (patch.object(bot.game_room_reservations, 'audit_ledger', side_effect=sqlite3.OperationalError('missing')),
+              patch.object(bot.game_room_reservations, 'backfill_reviewed') as backfill):
+            await bot.game_room_intents_cmd.callback(self.interaction)
+        backfill.assert_not_called()
+        self.assertIn('غير متاح', self.interaction.followup.send.await_args.args[0])
