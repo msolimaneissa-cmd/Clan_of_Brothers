@@ -33,8 +33,6 @@ _STICKY_TASKS: dict[int, asyncio.Task] = {}  # channel_id -> pending debounce ta
 _CLIP_CD: dict[tuple[int, int], float] = {}  # (guild_id, user_id) -> last clip mark ts
 _SPY_ROUNDS: dict[int, dict] = {}            # message_id -> {word, cat, spy_id, players}
 _WILDCARD_VOTES: dict[int, dict] = {}        # message_id -> {voters: set, done: bool, title: str, guild_id: int}
-_GG_CLICKED: dict[int, set] = {}             # message_id -> set(user_id)
-_GG_PARTICIPANTS: dict[int, list] = {}       # message_id -> list(user_id)
 
 
 def prune_feature_caches(now: float | None = None) -> int:
@@ -44,8 +42,7 @@ def prune_feature_caches(now: float | None = None) -> int:
     for k in [k for k, ts in _CLIP_CD.items() if now - ts > 1800]:
         _CLIP_CD.pop(k, None)
         removed += 1
-    for d, limit in ((_SPY_ROUNDS, 40), (_WILDCARD_VOTES, 60),
-                     (_GG_CLICKED, 80), (_GG_PARTICIPANTS, 80)):
+    for d, limit in ((_SPY_ROUNDS, 40), (_WILDCARD_VOTES, 60)):
         if len(d) > limit:
             for k in list(d.keys())[:len(d) - limit]:
                 d.pop(k, None)
@@ -82,6 +79,18 @@ def init_feature_tables(db):
         custom_title TEXT NOT NULL DEFAULT '',
         gg_points INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (guild_id, user_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS after_action_reports (
+        guild_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        participant_ids TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (guild_id, message_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS after_action_gg_votes (
+        guild_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY (guild_id, message_id, user_id))""")
     db.execute("""CREATE TABLE IF NOT EXISTS daily_quests (
         guild_id INTEGER NOT NULL,
         user_id INTEGER NOT NULL,
@@ -264,8 +273,79 @@ def get_top_wingman(guild_id: int, user_id: int) -> tuple[int, int] | None:
     return None
 
 
-def grant_mvp_reward(guild_id: int, user_id: int, period_kind: str) -> str:
+def grant_mvp_reward(
+    guild_id: int, user_id: int, period_kind: str, *, period_key: str | None = None
+) -> str:
     """مكافأة تلقائية لنجم الأسبوع / الشهر: درع ستريك + نقاط GG (وإطار إضافي للشهري)."""
+    if period_key is not None:
+        if period_kind not in ("weekly", "monthly"):
+            raise ValueError("period_kind must be weekly or monthly")
+        _db.execute("BEGIN IMMEDIATE")
+        try:
+            run = _db.execute(
+                "SELECT winner_id, status, reward_applied, legacy_reward_unknown "
+                "FROM mvp_period_runs "
+                "WHERE guild_id=? AND period_kind=? AND period_key=?",
+                (guild_id, period_kind, period_key),
+            ).fetchone()
+            if run is None or int(run[0]) != int(user_id):
+                raise RuntimeError("MVP period state is missing or belongs to another winner")
+            if run[1] not in ("sent", "done"):
+                raise RuntimeError("MVP announcement must be sent before granting its reward")
+            if run[3]:
+                raise RuntimeError("legacy reward is ambiguous and cannot be reissued automatically")
+            if run[2]:
+                _db.commit()
+                return "تم منح المكافأة لهذه الفترة مسبقًا"
+
+            _db.execute(
+                "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) VALUES (?,?)",
+                (guild_id, user_id),
+            )
+            extra_frame = ""
+            if period_kind == "monthly":
+                row = _db.execute(
+                    "SELECT owned_frames FROM user_cosmetics WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                ).fetchone()
+                try:
+                    owned = json.loads(row[0] or '["gold"]') if row else ["gold"]
+                except Exception:
+                    owned = ["gold"]
+                if not isinstance(owned, list):
+                    owned = ["gold"]
+                for cand in ("fire", "crimson", "rgb"):
+                    if cand in C.PROFILE_FRAMES and cand not in owned:
+                        owned.append(cand)
+                        extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
+                        break
+                _db.execute(
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+2, "
+                    "gg_points=gg_points+100, owned_frames=? WHERE guild_id=? AND user_id=?",
+                    (json.dumps(owned), guild_id, user_id),
+                )
+                reward_text = f"🛡️ **+2 درع ستريك** + ❤️ **+100 GG**{extra_frame}"
+            else:
+                _db.execute(
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+1, "
+                    "gg_points=gg_points+35 WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                )
+                reward_text = "🛡️ **+1 درع ستريك** + ❤️ **+35 GG**"
+
+            updated = _db.execute(
+                "UPDATE mvp_period_runs SET reward_applied=1, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=0",
+                (time.time(), guild_id, period_kind, period_key),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("MVP reward state changed during its transaction")
+            _db.commit()
+            return reward_text
+        except Exception:
+            _db.rollback()
+            raise
+
     c = _ensure_cosmetics_row(guild_id, user_id)
     if period_kind == "monthly":
         shields, gg_add = 2, 100
@@ -515,12 +595,27 @@ class SuggestModal(discord.ui.Modal, title="💡 قدّم اقتراح جديد 
         sent = await ch.send(embed=e, view=view_cls() if view_cls else None)
         try:
             _db.execute(
-                "INSERT OR IGNORE INTO suggestions (guild_id, message_id, author_id, text, up, down) "
-                "VALUES (?,?,?,?,0,0)",
-                (guild.id, sent.id, interaction.user.id, f"{self.title_in.component.value}: {self.body_in.component.value}"))
+                "INSERT OR IGNORE INTO suggestions (guild_id, message_id, author_id) "
+                "VALUES (?,?,?)",
+                (guild.id, sent.id, interaction.user.id))
             _db.commit()
         except Exception:
-            pass
+            try:
+                _db.rollback()
+            except Exception:
+                pass
+            log.exception("Unable to save suggestion for guild %s", guild.id)
+            try:
+                await sent.delete()
+            except Exception:
+                try:
+                    await sent.edit(content="⚠️ تعذر حفظ الاقتراح؛ التصويت غير متاح.",
+                                    embed=None, view=None)
+                except Exception:
+                    log.exception("Unable to remove untracked suggestion card %s", sent.id)
+            return await interaction.followup.send(
+                "⚠️ مقدرناش نحفظ الاقتراح، فملغيناش النشر. حاول تاني بعد شوية.",
+                ephemeral=True)
         mark_quest_done(guild.id, interaction.user.id, 1)
         schedule_sticky_refresh(ch, immediate=True)
         await interaction.followup.send("✅ تم نشر اقتراحك للتصويت!", ephemeral=True)
@@ -582,7 +677,7 @@ class StickyGuideView(discord.ui.View):
         if cid == "sg_quests":
             return await _send_quests_response(interaction)
         if cid == "sg_squad":
-            return await _send_squad_response(interaction, interaction.user)
+            return await _send_squad_response(interaction)
         if cid == "sg_cosmetics":
             return await _send_cosmetics_response(interaction)
         if cid == "sg_my_cmds":
@@ -1361,20 +1456,58 @@ class AfterActionGGView(discord.ui.View):
 
     @discord.ui.button(label="❤️ GG للسكواد!", style=discord.ButtonStyle.success, custom_id="aa_gg_btn")
     async def gg_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        mid = interaction.message.id
-        clicked = _GG_CLICKED.setdefault(mid, set())
-        if interaction.user.id in clicked:
+        guild_id = interaction.guild_id
+        message_id = interaction.message.id
+        user_id = interaction.user.id
+        report_missing = False
+        duplicate = False
+        try:
+            with _db:
+                row = _db.execute(
+                    "SELECT participant_ids FROM after_action_reports "
+                    "WHERE guild_id=? AND message_id=?",
+                    (guild_id, message_id)).fetchone()
+                if row is None:
+                    report_missing = True
+                    count = 0
+                else:
+                    participants = json.loads(row[0])
+                    if not isinstance(participants, list):
+                        raise ValueError("Invalid After-Action participants")
+                    cursor = _db.execute(
+                        "INSERT OR IGNORE INTO after_action_gg_votes "
+                        "(guild_id, message_id, user_id, created_at) VALUES (?,?,?,?)",
+                        (guild_id, message_id, user_id, time.time()))
+                    duplicate = cursor.rowcount == 0
+                    if not duplicate:
+                        for participant_id in dict.fromkeys(int(uid) for uid in participants):
+                            if participant_id == user_id:
+                                continue
+                            _db.execute(
+                                "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) "
+                                "VALUES (?,?)", (guild_id, participant_id))
+                            _db.execute(
+                                "UPDATE user_cosmetics SET gg_points=gg_points+1 "
+                                "WHERE guild_id=? AND user_id=?",
+                                (guild_id, participant_id))
+                    count = _db.execute(
+                        "SELECT COUNT(*) FROM after_action_gg_votes "
+                        "WHERE guild_id=? AND message_id=?",
+                        (guild_id, message_id)).fetchone()[0]
+        except Exception:
+            try:
+                _db.rollback()
+            except Exception:
+                pass
+            log.exception("Unable to record After-Action GG vote for message %s", message_id)
+            return await interaction.response.send_message(
+                "⚠️ مقدرناش نسجل GG دلوقتي؛ حاول تاني بعد شوية.", ephemeral=True)
+        if report_missing:
+            return await interaction.response.send_message(
+                "⚠️ الملخص ده قديم أو غير مسجل؛ مفيش نقطة GG اتحسبت.", ephemeral=True)
+        if duplicate:
             return await interaction.response.send_message("❤️ أنت قلت GG للسهرة دي بالفعل!", ephemeral=True)
-        clicked.add(interaction.user.id)
-        parts = _GG_PARTICIPANTS.get(mid) or []
-        for uid in parts:
-            if uid != interaction.user.id:
-                _ensure_cosmetics_row(interaction.guild_id, uid)
-                _db.execute(
-                    "UPDATE user_cosmetics SET gg_points = gg_points + 1 WHERE guild_id=? AND user_id=?",
-                    (interaction.guild_id, uid))
-        _db.commit()
-        button.label = f"❤️ GG للسكواد! ({len(clicked)})"
+        button.label = f"❤️ GG للسكواد! ({count})"
         await interaction.response.edit_message(view=self)
 
 
@@ -1396,12 +1529,26 @@ async def send_after_action_card(guild: discord.Guild, room: dict, dur_min: int,
             "-# ✦ اضغط ❤️ GG تحت لإضافة نقطة GG لبروفايل إخوتك في السهرة"
         ),
         color=0xF1C40F, timestamp=discord.utils.utcnow())
+    sent = None
     try:
         sent = await ch.send(embed=e, view=AfterActionGGView())
-        _GG_PARTICIPANTS[sent.id] = list(participant_ids)
-        _GG_CLICKED[sent.id] = set()
+        participants = list(dict.fromkeys(int(uid) for uid in participant_ids))
+        with _db:
+            _db.execute(
+                "INSERT INTO after_action_reports "
+                "(guild_id, message_id, participant_ids, created_at) VALUES (?,?,?,?)",
+                (guild.id, sent.id, json.dumps(participants, separators=(",", ":")),
+                 time.time()))
     except Exception:
-        pass
+        log.exception("Unable to publish or save After-Action report for guild %s", guild.id)
+        if sent is not None:
+            try:
+                await sent.delete()
+            except Exception:
+                try:
+                    await sent.edit(view=None)
+                except Exception:
+                    log.exception("Unable to disable unsaved After-Action card %s", sent.id)
 
 
 # ══════════════════════ 5) لحظة البث (Clip Vault 🎬) للستريمرز ══════════════════════

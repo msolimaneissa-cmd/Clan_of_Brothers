@@ -25,7 +25,7 @@ class CaptchaStateTests(unittest.TestCase):
     def issue(self, now=100):
         status, challenge = bot._captcha_issue(42, 7, now)
         self.assertEqual(status, "ok")
-        return challenge, bot._CAPTCHA_STATES[42]["code"]
+        return challenge, bot._CAPTCHA_STATES[(7, 42)]["code"]
 
     def test_generated_code_and_correct_input_are_one_use(self):
         challenge, code = self.issue()
@@ -38,7 +38,7 @@ class CaptchaStateTests(unittest.TestCase):
     def test_wrong_code_is_counted_including_non_ascii(self):
         challenge, _ = self.issue()
         self.assertEqual(bot._captcha_check(42, 7, challenge, "ééééé", 101), "wrong")
-        self.assertEqual(bot._CAPTCHA_STATES[42]["failures"], 1)
+        self.assertEqual(bot._CAPTCHA_STATES[(7, 42)]["failures"], 1)
 
     def test_three_failures_lock_and_refresh_cannot_reset_counter(self):
         challenge, _ = self.issue()
@@ -58,13 +58,22 @@ class CaptchaStateTests(unittest.TestCase):
         self.assertEqual(bot._captcha_check(42, 8, challenge, code, 101), "expired")
         self.assertEqual(bot._captcha_check(42, 7, challenge, code, 220), "expired")
 
+    def test_wrong_attempts_are_isolated_between_guilds(self):
+        challenge_a, _ = self.issue(now=100)
+        self.assertEqual(bot._captcha_check(42, 7, challenge_a, "00000", 101), "wrong")
+        self.assertEqual(bot._captcha_check(42, 7, challenge_a, "00000", 102), "wrong")
+
+        status, challenge_b = bot._captcha_issue(42, 8, 106)
+        self.assertEqual(status, "ok")
+        self.assertEqual(bot._captcha_check(42, 8, challenge_b, "00000", 107), "wrong")
+
     def test_expiry_callback_cannot_clear_a_new_challenge(self):
         old, _ = self.issue()
         _, new = bot._captcha_issue(42, 7, 105)
-        bot._captcha_expire(42, old)
-        self.assertIn("code", bot._CAPTCHA_STATES[42])
-        bot._captcha_expire(42, new)
-        self.assertNotIn("code", bot._CAPTCHA_STATES[42])
+        bot._captcha_expire(42, 7, old)
+        self.assertIn("code", bot._CAPTCHA_STATES[(7, 42)])
+        bot._captcha_expire(42, 7, new)
+        self.assertNotIn("code", bot._CAPTCHA_STATES[(7, 42)])
         self.assertEqual(bot._captcha_check(42, 7, new, "AB234", 106), "expired")
 
     def test_image_is_png(self):
@@ -96,7 +105,7 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_correct_modal_grants_verified_role(self):
         _, challenge = bot._captcha_issue(42, 7, 100)
-        code = bot._CAPTCHA_STATES[42]["code"]
+        code = bot._CAPTCHA_STATES[(7, 42)]["code"]
         role = object()
         fake_db = MagicMock()
         fake_db.execute.return_value.fetchone.return_value = None
@@ -154,7 +163,7 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
             await bot._captcha_send(self.interaction)
         worker.assert_awaited_once()
         kwargs = self.interaction.followup.send.await_args.kwargs
-        code = bot._CAPTCHA_STATES[42]["code"]
+        code = bot._CAPTCHA_STATES[(7, 42)]["code"]
         self.assertNotIn(code, str(kwargs["embed"].to_dict()))
         self.assertEqual(kwargs["embed"].image.url, "attachment://captcha.png")
         self.assertNotIn(code, str([item.custom_id for item in kwargs["view"].children]))
@@ -162,7 +171,7 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_modal_does_not_grant_role(self):
         _, challenge = bot._captcha_issue(42, 7, 100)
-        code = bot._CAPTCHA_STATES[42]["code"]
+        code = bot._CAPTCHA_STATES[(7, 42)]["code"]
         with patch.object(bot.time, "monotonic", return_value=220):
             await self.modal(challenge, code).on_submit(self.interaction)
         self.interaction.response.send_message.assert_awaited_once()
