@@ -552,20 +552,22 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
             pass
         # مكافأة التعريف مرة واحدة
         got_bonus = ""
-        row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
-                          (guild.id, member.id)).fetchone()
-        if not row:
-            _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id) VALUES (?,?)",
-                        (guild.id, member.id))
-            _db.commit()
-            award_async = _hooks.get("award_xp_async")
-            if award_async:
-                await award_async(guild, member, C.INTRO_XP_BONUS)
-            else:
-                add_xp = _hooks.get("db_add_xp")
-                if add_xp:
-                    await asyncio.to_thread(add_xp, guild.id, member.id, C.INTRO_XP_BONUS)
+        now = C.now_cairo()
+        try:
+            claimed, old, new = await asyncio.to_thread(
+                xp_actions.intro, C.DB_FILE, guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.exception("Intro reward outcome unknown")
+            return await interaction.followup.send(
+                "⚠️ البطاقة نُشرت لكن تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+        if claimed:
             got_bonus = f" واخدت **+{C.INTRO_XP_BONUS} XP** مكافأة التعريف!"
+            try:
+                if _hooks["level_of"](new) > _hooks["level_of"](old):
+                    await _hooks["grant_level_roles"](member, _hooks["level_of"](new))
+            except Exception:
+                log.exception("Intro role update failed after commit")
         mark_quest_done(guild.id, member.id, 1)
         schedule_sticky_refresh(ch, immediate=True)
         await interaction.followup.send(f"✅ نزّلت بطاقة تعريفك بنجاح{got_bonus}", ephemeral=True)

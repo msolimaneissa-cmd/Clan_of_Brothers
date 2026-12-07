@@ -11433,14 +11433,21 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
     content = (message.content or "").strip()
     if len(content) < 10:          # تعريف حقيقي مش "hi" أو كلمة واحدة
         return
-    row = _db.execute("SELECT 1 FROM intro_done WHERE guild_id=? AND user_id=?",
-                      (message.guild.id, member.id)).fetchone()
-    if row:
+    now = C.now_cairo()
+    try:
+        claimed, old, new = await asyncio.to_thread(
+            xp_actions.intro, C.DB_FILE, message.guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
+            now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Intro reward outcome unknown")
         return
-    _db.execute("INSERT OR IGNORE INTO intro_done (guild_id, user_id, created_at) "
-                "VALUES (?,?,?)", (message.guild.id, member.id, time.time()))
-    _db.commit()
-    await award_xp_async(message.guild, member, C.INTRO_XP_BONUS)
+    if not claimed:
+        return
+    if level_of(new) > level_of(old):
+        try:
+            await grant_level_roles(member, level_of(new))
+        except Exception:
+            log.exception("Intro role update failed after commit")
     try:
         await message.reply(
             f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت\n"
@@ -19482,20 +19489,20 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
         if len(vanished) == 1:
             best_code = vanished[0]
 
+    fresh_snapshot = []
     for inv in fresh:
         prev_o = cached_owners.get(inv.code, 0)
         if prev_o == bot_uid:
             prev_o = 0
         owner_uid_c = personal_map.get(inv.code) or prev_o or (inv.inviter.id if inv.inviter else 0)
-        _db.execute("INSERT OR REPLACE INTO invite_cache "
-                    "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                    (guild.id, inv.code, inv.uses, owner_uid_c))
-    for stale_c in list(cached):
-        if stale_c not in fresh_codes:
-            _db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
-    _db.commit()
+        fresh_snapshot.append((inv.code, inv.uses, owner_uid_c))
 
     if best_code is None:
+        try:
+            await asyncio.to_thread(xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
+                                    cached_rows, fresh_snapshot)
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.exception("Invite cache refresh failed or became stale")
         return None, None
 
     # تحديد صاحب الرابط الحقيقي: أولوية لجدول الروابط الشخصية ← ثم كاش الروابط المؤقتة ← ثم المنشئ المباشر
@@ -19506,6 +19513,11 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
     if not owner_uid and best_inv is not None and best_inv.inviter and not getattr(best_inv.inviter, "bot", False):
         owner_uid = best_inv.inviter.id
     if not owner_uid or owner_uid == member.id:
+        try:
+            await asyncio.to_thread(xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
+                                    cached_rows, fresh_snapshot)
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.exception("Invite cache refresh failed or became stale")
         return None, None
 
     inviter_obj: discord.abc.User | None = guild.get_member(owner_uid) or (best_inv.inviter if best_inv else None)
@@ -19519,81 +19531,36 @@ async def _track_invite(member: discord.Member) -> tuple[discord.abc.User | None
     now = time.time()
     age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 999
     is_fake = 1 if age_days < C.INVITE_MIN_ACCOUNT_AGE_DAYS else 0
-    prev_join = _db.execute(
-        "SELECT inviter_id, is_left, is_fake FROM invite_members WHERE guild_id=? AND member_id=?",
-        (guild.id, member.id)).fetchone()
-
-    award_bonus = False
-    if prev_join is not None:
-        # عضو عائد: لو كان غادر من قبل، نرجّعه للفعلي بدون تكرار مكافأة XP
-        prev_inv_id, was_left, was_fake = prev_join
-        if was_left:
-            _db.execute(
-                "UPDATE invite_members SET is_left=0, joined_at=? WHERE guild_id=? AND member_id=?",
-                (now, guild.id, member.id))
-            if not was_fake:
-                _db.execute(
-                    "UPDATE personal_invites SET real_joins=real_joins+1, left_joins=MAX(left_joins-1, 0), updated_at=? "
-                    "WHERE guild_id=? AND user_id=?",
-                    (now, guild.id, prev_inv_id))
-            _db.commit()
-    else:
-        _db.execute(
-            "INSERT INTO invite_members (guild_id, member_id, inviter_id, code, joined_at, is_left, is_fake) "
-            "VALUES (?,?,?,?,?,0,?)",
-            (guild.id, member.id, owner_uid, best_code, now, is_fake))
-        _db.execute(
-            "INSERT INTO invite_stats (guild_id, user_id, uses) VALUES (?,?,1) "
-            "ON CONFLICT(guild_id, user_id) DO UPDATE SET uses=uses+1",
-            (guild.id, owner_uid))
-        if is_fake:
-            _db.execute(
-                "UPDATE personal_invites SET total_joins=total_joins+1, fake_joins=fake_joins+1, updated_at=? "
-                "WHERE guild_id=? AND user_id=?",
-                (now, guild.id, owner_uid))
-        else:
-            _db.execute(
-                "UPDATE personal_invites SET total_joins=total_joins+1, real_joins=real_joins+1, updated_at=? "
-                "WHERE guild_id=? AND user_id=?",
-                (now, guild.id, owner_uid))
-            award_bonus = True
-        _db.commit()
-
-    # منح مكافأة XP حسب رتبة الداعي مع إبقاء بيانات الرابط والإنجازات الخاصة في قاعدة البيانات/DM فقط
     inv_member = guild.get_member(owner_uid)
     tier_key = _invite_tier_for_member(guild, inv_member or inviter_obj)
-    if inv_member is not None:
-        if award_bonus:
-            meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
+    now_c = C.now_cairo()
+    try:
+        milestones, levels = await asyncio.to_thread(
+            xp_actions.invite, C.DB_FILE, guild.id, member.id, owner_uid, best_code, now, bool(is_fake),
+            int(meta.get("xp", 50)) if inv_member is not None else None,
+            C.INVITE_MILESTONES, now_c.strftime("%Y-%m"), now_c.strftime("%G-W%V"),
+            cached_rows, fresh_snapshot)
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+        log.exception("Invite tracking outcome unknown")
+        return inviter_obj, tier_key
+    if inv_member is not None and levels is not None:
+        old, new = levels
+        if level_of(new) > level_of(old):
             try:
-                await award_xp_async(guild, inv_member, int(meta.get("xp", 50)))
+                await grant_level_roles(inv_member, level_of(new))
             except Exception:
-                pass
-            # فحص أهداف الدعوات (Milestones: 5 / 15 / 30)
-            prow = _get_personal_invite_row(guild.id, owner_uid)
-            if prow is not None:
-                for target_n, bonus_xp, title_lbl in C.INVITE_MILESTONES:
-                    if prow["real_joins"] >= target_n and prow["milestone_awarded"] < target_n:
-                        _db.execute(
-                            "UPDATE personal_invites SET milestone_awarded=? WHERE guild_id=? AND user_id=?",
-                            (target_n, guild.id, owner_uid))
-                        _db.commit()
-                        try:
-                            await award_xp_async(guild, inv_member, bonus_xp)
-                            me_emb = C.bidi_fix_embed(discord.Embed(
-                                title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
-                                description=(
-                                    "🔒 إشعار خاص بصاحب البطاقة.\n"
-                                    f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"
-                                ),
-                                color=meta["color"],
-                            ))
-                            await inv_member.send(
-                                embed=me_emb,
-                                allowed_mentions=discord.AllowedMentions.none(),
-                            )
-                        except Exception:
-                            pass
+                log.exception("Invite role update failed after commit")
+        for target_n, bonus_xp, title_lbl in milestones:
+            try:
+                me_emb = C.bidi_fix_embed(discord.Embed(
+                    title=f"🏆 إنجاز دعوات جديد — {title_lbl}",
+                    description=("🔒 إشعار خاص بصاحب البطاقة.\n"
+                                 f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"),
+                    color=meta["color"]))
+                await inv_member.send(embed=me_emb, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Invite milestone notification failed after commit")
     return inviter_obj, tier_key
 
 

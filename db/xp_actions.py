@@ -89,3 +89,100 @@ def welcome(path, guild_id, message_id, user_id, day, timestamp, cap, amount, mo
             if conn.in_transaction:
                 conn.rollback()
             raise
+
+
+def intro(path, guild_id, user_id, timestamp, amount, month, week):
+    """Record and award a first introduction exactly once in one transaction."""
+    with closing(xp.connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            inserted = conn.execute(
+                'INSERT OR IGNORE INTO intro_done (guild_id,user_id,created_at) VALUES (?,?,?)',
+                (guild_id, user_id, timestamp)).rowcount
+            if not inserted:
+                conn.rollback()
+                return False, 0, 0
+            old, new = xp.adjust_locked(conn, guild_id, user_id, amount, month, week)
+            conn.commit()
+            return True, old, new
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+def _replace_invite_cache(conn, guild_id, cached_snapshot, fresh_snapshot):
+    current = conn.execute('SELECT code,uses,inviter_id FROM invite_cache WHERE guild_id=?',
+                           (guild_id,)).fetchall()
+    if sorted(current) != sorted(cached_snapshot):
+        raise RuntimeError('Invite cache changed; attribution is ambiguous')
+    conn.execute('DELETE FROM invite_cache WHERE guild_id=?', (guild_id,))
+    conn.executemany('INSERT INTO invite_cache (guild_id,code,uses,inviter_id) VALUES (?,?,?,?)',
+                     [(guild_id, *entry) for entry in fresh_snapshot])
+
+
+def refresh_invite_cache(path, guild_id, cached_snapshot, fresh_snapshot):
+    with closing(xp.connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _replace_invite_cache(conn, guild_id, cached_snapshot, fresh_snapshot)
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+def invite(path, guild_id, member_id, owner_id, code, timestamp, is_fake, base_xp, milestones, month, week,
+           cached_snapshot, fresh_snapshot):
+    """Commit invite membership, counters and eligible XP/milestones together.
+
+    base_xp=None means the inviter is not a current guild member; this retains
+    the existing behavior of recording the join without awarding XP.
+    """
+    with closing(xp.connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _replace_invite_cache(conn, guild_id, cached_snapshot, fresh_snapshot)
+            prev = conn.execute('SELECT inviter_id,is_left,is_fake FROM invite_members '
+                                'WHERE guild_id=? AND member_id=?', (guild_id, member_id)).fetchone()
+            if prev:
+                if prev[1]:
+                    conn.execute('UPDATE invite_members SET is_left=0,joined_at=? WHERE guild_id=? AND member_id=?',
+                                 (timestamp, guild_id, member_id))
+                    if not prev[2]:
+                        conn.execute('UPDATE personal_invites SET real_joins=real_joins+1, '
+                                     'left_joins=MAX(left_joins-1,0),updated_at=? WHERE guild_id=? AND user_id=?',
+                                     (timestamp, guild_id, prev[0]))
+                conn.commit()
+                return [], None
+            conn.execute('INSERT INTO invite_members (guild_id,member_id,inviter_id,code,joined_at,is_left,is_fake) '
+                         'VALUES (?,?,?,?,?,0,?)', (guild_id, member_id, owner_id, code, timestamp, int(is_fake)))
+            conn.execute('INSERT INTO invite_stats (guild_id,user_id,uses) VALUES (?,?,1) '
+                         'ON CONFLICT(guild_id,user_id) DO UPDATE SET uses=uses+1', (guild_id, owner_id))
+            conn.execute('UPDATE personal_invites SET total_joins=total_joins+1, '
+                         'fake_joins=fake_joins+?, real_joins=real_joins+?,updated_at=? '
+                         'WHERE guild_id=? AND user_id=?',
+                         (int(is_fake), int(not is_fake), timestamp, guild_id, owner_id))
+            rewards, levels = [], None
+            if not is_fake and base_xp is not None:
+                amounts = [base_xp]
+                row = conn.execute('SELECT real_joins,milestone_awarded FROM personal_invites '
+                                   'WHERE guild_id=? AND user_id=?', (guild_id, owner_id)).fetchone()
+                if row:
+                    last = row[1]
+                    for target, bonus, label in milestones:
+                        if row[0] >= target and last < target:
+                            amounts.append(bonus)
+                            rewards.append((target, bonus, label))
+                            last = target
+                    if last != row[1]:
+                        conn.execute('UPDATE personal_invites SET milestone_awarded=? WHERE guild_id=? AND user_id=?',
+                                     (last, guild_id, owner_id))
+                levels = xp.adjust_locked(conn, guild_id, owner_id, sum(amounts), month, week)
+            conn.commit()
+            return rewards, levels
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
