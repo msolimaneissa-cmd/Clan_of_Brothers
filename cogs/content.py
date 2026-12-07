@@ -1,6 +1,7 @@
 """Content subsystem; shared services are injected without opening a DB."""
 import asyncio
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import discord
@@ -8,6 +9,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import content_game_preferences
+import content_outbox
+import game_room_identity
+import guild_content_settings
+import safe_source_fetch
 
 log = logging.getLogger(__name__)
 
@@ -56,18 +62,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "❌ اختر قناة نصية متاحة من السيرفر | Choose a visible local text channel.", ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
-        if action == "set_channel" and not runtime.guild_content_settings.can_send_embeds(interaction.guild, channel):
+        if action == "set_channel" and not guild_content_settings.can_send_embeds(interaction.guild, channel):
             return await interaction.response.send_message(
                 "❌ البوت محتاج عرض القناة وإرسال الرسائل والإيمبد | Missing channel permissions.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             if action in ("set_channel", "clear_channel"):
-                await asyncio.to_thread(runtime.guild_content_settings.configure_disabled, C.DB_FILE,
+                await asyncio.to_thread(guild_content_settings.configure_disabled, C.DB_FILE,
                                         interaction.guild.id, source, channel.id if action == "set_channel" else None)
             channel_id, enabled = await asyncio.to_thread(
-                runtime.guild_content_settings.read, C.DB_FILE, interaction.guild.id, source)
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+                guild_content_settings.read, C.DB_FILE, interaction.guild.id, source)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Content settings unavailable")
             return await interaction.followup.send(
                 "❌ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. أعد المعاينة | Save outcome may be unknown.",
@@ -92,17 +98,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
     ])
     @runtime.need_level(4)
     async def content_game_cmd(interaction: discord.Interaction, game: str, action: str = "status"):
-        if action not in ("status", "select", "unselect") or game not in runtime.game_room_identity.known_ids():
+        if action not in ("status", "select", "unselect") or game not in game_room_identity.known_ids():
             return await interaction.response.send_message(
                 "❌ استخدم معرف لعبة معروف مثل valorant أو cs2 | Unknown game ID.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             if action != "status":
-                await asyncio.to_thread(runtime.content_game_preferences.configure, C.DB_FILE,
+                await asyncio.to_thread(content_game_preferences.configure, C.DB_FILE,
                                         interaction.guild.id, game, action == "select")
-            selected = await asyncio.to_thread(runtime.content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             log.warning("Content game preferences unavailable")
             return await interaction.followup.send(
                 "⚠️ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. راجع السجل | Outcome uncertain.",
@@ -120,8 +126,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def content_games_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            games = await asyncio.to_thread(runtime.content_game_preferences.list_selected, C.DB_FILE, interaction.guild.id)
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            games = await asyncio.to_thread(content_game_preferences.list_selected, C.DB_FILE, interaction.guild.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             return await interaction.followup.send(
                 "⚠️ تفضيلات الألعاب غير متاحة أو ملتبسة | Preferences unavailable.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -138,9 +144,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def content_preview_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            payload = await runtime.safe_source_fetch.fetch_gamerpower()
-            candidates, skipped = runtime.safe_source_fetch.summarize_candidates(payload)
-        except (runtime.safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError):
+            payload = await safe_source_fetch.fetch_gamerpower()
+            candidates, skipped = safe_source_fetch.summarize_candidates(payload)
+        except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError):
             log.warning("Content preview source unavailable or rejected")
             return await interaction.followup.send(
                 "❌ تعذّر فحص المصدر بأمان؛ لم ننشر شيئًا | Source unavailable; nothing published.",
@@ -160,8 +166,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if selected_only:
             try:
-                selected = await asyncio.to_thread(runtime.content_game_preferences.read, C.DB_FILE, interaction.guild.id, "cs2")
-            except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+                selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, "cs2")
+            except (sqlite3.Error, OSError, ValueError, TypeError):
                 return await interaction.followup.send(
                     "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -170,9 +176,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏸️ CS2 غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         try:
-            payload = await runtime.safe_source_fetch.fetch_steam_news()
-            candidates, skipped = runtime.safe_source_fetch.summarize_steam_news(payload)
-        except (runtime.safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError, ValueError):
+            payload = await safe_source_fetch.fetch_steam_news()
+            candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
+        except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError, ValueError):
             log.warning("News preview source unavailable or rejected")
             return await interaction.followup.send(
                 "❌ تعذّر فحص الأخبار بأمان؛ لم ننشر شيئًا | News unavailable; nothing published.",
@@ -190,8 +196,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def content_audit_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            counts, truncated = await asyncio.to_thread(runtime.content_outbox.audit, C.DB_FILE, interaction.guild.id)
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, interaction.guild.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             log.warning("Content outbox audit unavailable")
             return await interaction.followup.send(
                 "⚠️ سجل المحتوى غير متاح أو غير مجهز؛ لم نغيّر شيئًا | Outbox unavailable.",

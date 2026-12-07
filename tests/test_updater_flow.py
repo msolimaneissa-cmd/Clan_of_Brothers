@@ -40,8 +40,10 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetched_requirements_are_snapshotted_and_owner_notified(self):
         with tempfile.TemporaryDirectory(prefix="cb-updater-files-") as temp:
             base = Path(temp)
-            for name in ("main.py", "bot.py", "features.py", "config.py"):
-                (base / name).write_text("old", encoding="utf-8")
+            for name in bot.update_recovery._CORE:
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("old", encoding="utf-8")
             (base / "requirements.txt").write_text("old dependencies", encoding="utf-8")
             new = b"Pillow==13.0.0\n"
             blob_hash = bot._git_blob_sha1(new)
@@ -106,11 +108,17 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
         interaction.response.defer.assert_not_awaited()
         self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
 
-    async def test_missing_features_fails_closed_without_download(self):
-        with (patch.object(bot.os.path, "isfile", return_value=False),
-              patch.object(bot.urllib.request, "urlopen", side_effect=AssertionError("network")),
-              self.assertRaises(FileNotFoundError)):
-            bot._bootstrap_features_module()
+    async def test_missing_social_core_fails_closed_without_download(self):
+        with tempfile.TemporaryDirectory(prefix="cb-missing-core-") as temp:
+            base = Path(temp)
+            for name in bot.update_recovery._CORE:
+                if name != "cogs/social.py":
+                    path = base / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("old", encoding="utf-8")
+            with (patch.dict(os.environ, {"CB_UPDATER_WORKER": "1", "CB_UPDATER_BOOT_ID": "boot"}),
+                  self.assertRaisesRegex(RuntimeError, "Missing core file")):
+                bot.update_recovery.prepare_update(str(base), {}, str(base / 'synthetic.db'), 'test')
 
     async def test_owner_notification_has_no_mentions(self):
         owner = SimpleNamespace(send=AsyncMock())

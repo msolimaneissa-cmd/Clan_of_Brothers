@@ -13,6 +13,7 @@ os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 import discord
 
 import bot
+from db import wipe as wipe_store
 
 
 class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
@@ -51,8 +52,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         fake_db = MagicMock()
 
-        with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
-              patch.object(bot.wipe_store, "clear")):
+        with (patch.object(bot, "_db", fake_db), patch.object(wipe_store, "preflight"),
+              patch.object(wipe_store, "clear")):
             view = bot.WipeConfirmView(admin.id)
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction)
@@ -98,8 +99,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         fake_db = MagicMock()
 
-        with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
-              patch.object(bot.wipe_store, "clear")):
+        with (patch.object(bot, "_db", fake_db), patch.object(wipe_store, "preflight"),
+              patch.object(wipe_store, "clear")):
             view = bot.WipeConfirmView(admin.id)
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction)

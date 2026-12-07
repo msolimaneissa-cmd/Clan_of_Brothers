@@ -15,6 +15,7 @@ os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 import discord
 
 import bot
+from db import wipe as wipe_store
 
 features = bot.F
 
@@ -153,7 +154,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
         for name in ("phase6_gift_transfers.sql", "phase7_xp_receipts_and_epoch.sql"):
             self.db.executescript((Path(__file__).resolve().parents[1] / "migrations" / name).read_text())
-        for table in bot.wipe_store.TABLES:
+        for table in wipe_store.TABLES:
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (guild_id INTEGER)")
         self.db.commit()
         with patch.object(bot.C, "DB_FILE", self.db_path):

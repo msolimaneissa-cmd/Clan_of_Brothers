@@ -1,6 +1,9 @@
 """Streamers subsystem; shared services are injected without opening a DB."""
 import asyncio
 import logging
+import sqlite3
+import ssl
+import urllib.request
 from types import SimpleNamespace
 
 import discord
@@ -10,6 +13,7 @@ from discord.ext import commands, tasks
 import config as C
 
 log = logging.getLogger(__name__)
+_TLS = ssl.create_default_context()
 
 
 class _Runtime:
@@ -297,7 +301,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             parents = {channel.id: channel.category_id for channel in interaction.guild.text_channels}
             summary = runtime.streamer_audit.summarize(creators, channels, categories, text_channels,
                                                set(C.PLATFORM_META), channel_parents=parents)
-        except (runtime.sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+        except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
             log.exception("Streamer audit failed")
             return await interaction.followup.send(
                 "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا | Audit unavailable.",
@@ -318,10 +322,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def _fetch_text(url, headers=None, data=None, req_timeout=12):
         def _go():
-            req = runtime.urllib.request.Request(url, data=data,
+            req = urllib.request.Request(url, data=data,
                                          headers={**runtime._HTTP_UA, **(headers or {})})
-            with runtime.urllib.request.urlopen(req, timeout=req_timeout,
-                                        context=runtime._TLS) as r:
+            with urllib.request.urlopen(req, timeout=req_timeout,
+                                        context=_TLS) as r:
                 return r.read(runtime._MAX_HTTP_BYTES).decode("utf-8", "ignore")
         return await asyncio.to_thread(_go)
 

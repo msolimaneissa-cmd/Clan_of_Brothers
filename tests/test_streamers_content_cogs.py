@@ -11,8 +11,10 @@ import pytest
 from discord.ext import commands
 
 import bot
+import content_outbox
 import content_sync
 import content_validation
+import safe_source_fetch
 
 
 def interaction(guild=None):
@@ -73,7 +75,7 @@ def test_stream_decisions_and_unready_channel_do_not_post():
 
 def test_preview_uses_safe_fetch_and_validation_without_publication():
     async def run():
-        source = bot.safe_source_fetch
+        source = safe_source_fetch
         valid = {'id': 123, 'title': 'Game', 'type': 'Game', 'status': 'Active',
                  'end_date': '2099-01-02T00:00:00Z',
                  'gamerpower_url': 'https://www.gamerpower.com/giveaway/123',
@@ -114,23 +116,23 @@ def test_outbox_audit_reads_unknown_without_retry(tmp_path):
         path = str(tmp_path / 'synthetic.sqlite')
         with sqlite3.connect(path) as conn:
             conn.executescript(Path('migrations/phase3_content_outbox.sql').read_text())
-        nonce = bot.content_outbox.reserve(path, 1, 'gamerpower', 'offer', 2)
-        bot.content_outbox.mark_unknown(path, 1, 'gamerpower', 'offer', nonce)
+        nonce = content_outbox.reserve(path, 1, 'gamerpower', 'offer', 2)
+        content_outbox.mark_unknown(path, 1, 'gamerpower', 'offer', nonce)
         i = interaction(SimpleNamespace(id=1))
         with (patch.object(bot.C, 'DB_FILE', path),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot._content_subsystem.components.content_audit_cmd.callback(i)
         publish.assert_not_awaited()
-        assert bot.content_outbox.get(path, 1, 'gamerpower', 'offer')[1] == 'unknown'
-        with pytest.raises(bot.content_outbox.OutboxConflict):
-            bot.content_outbox.reserve(path, 1, 'gamerpower', 'offer', 2)
+        assert content_outbox.get(path, 1, 'gamerpower', 'offer')[1] == 'unknown'
+        with pytest.raises(content_outbox.OutboxConflict):
+            content_outbox.reserve(path, 1, 'gamerpower', 'offer', 2)
         assert i.followup.send.await_args.kwargs['ephemeral']
     asyncio.run(run())
 
 
 def test_preview_rejects_redirect_without_fallback():
     async def run():
-        source = bot.safe_source_fetch
+        source = safe_source_fetch
         response = SimpleNamespace(status=302, headers={'Location': 'https://example.invalid/'},
                                    content_type='application/json', content_length=0)
         response_context = MagicMock()

@@ -16,6 +16,8 @@ atexit.register(_TEST_DB_DIR.cleanup)
 import discord
 
 import bot
+import game_room_identity
+import game_room_reservations
 
 
 class _FakeGuild:
@@ -317,7 +319,7 @@ class GameRoomAuditCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=8),
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.game_room_identity, 'read_report',
+        with (patch.object(game_room_identity, 'read_report',
                            return_value=({(8, 'valorant'): [(1, 'Valorant'), (2, 'VALORANT')]},
                                          [(8, 3, 'Unknown')], True, {1: ['Valorant', 'Unknown']})),
               patch.object(bot, 'delete_game_room', new=AsyncMock()) as delete,
@@ -340,7 +342,7 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
             room, error = await bot.create_game_room(self.guild, owner, 'Some Unknown Game', '🎮', 'general', auto_move=False)
             self.assertIsNone(room)
             self.assertIn('غير معروفة', error)
-            with patch.object(bot.game_room_reservations, 'reserve_reviewed', side_effect=sqlite3.OperationalError('missing')):
+            with patch.object(game_room_reservations, 'reserve_reviewed', side_effect=sqlite3.OperationalError('missing')):
                 room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
         self.assertIsNone(room)
         self.assertIn('مراجعة', error)
@@ -350,9 +352,9 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
         owner = self._member(970000000000000011)
         self.guild.create_voice_channel.side_effect = OSError('network failed')
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-              patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32) as reserve,
-              patch.object(bot.game_room_reservations, 'begin_guarded_create'),
-              patch.object(bot.game_room_reservations, 'record_created') as record):
+              patch.object(game_room_reservations, 'reserve_reviewed', return_value='a'*32) as reserve,
+              patch.object(game_room_reservations, 'begin_guarded_create'),
+              patch.object(game_room_reservations, 'record_created') as record):
             room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
         self.assertIsNone(room)
         self.assertIn('غير مؤكدة', error)
@@ -363,9 +365,9 @@ class ReservationCreationPolicyTests(GameRoomPolicyTests):
     async def test_failed_atomic_record_never_deletes_or_retries_created_channel(self):
         owner = self._member(970000000000000011)
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-              patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32),
-              patch.object(bot.game_room_reservations, 'begin_guarded_create'),
-              patch.object(bot.game_room_reservations, 'record_created', side_effect=sqlite3.OperationalError('synthetic'))):
+              patch.object(game_room_reservations, 'reserve_reviewed', return_value='a'*32),
+              patch.object(game_room_reservations, 'begin_guarded_create'),
+              patch.object(game_room_reservations, 'record_created', side_effect=sqlite3.OperationalError('synthetic'))):
             room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
         self.assertIsNone(room)
         self.assertIn('غير مؤكدة', error)

@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import game_room_identity
 import game_room_reservations
 
 log = logging.getLogger(__name__)
@@ -1600,7 +1601,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             groups, unresolved, truncated, shared = await asyncio.to_thread(
-                runtime.game_room_identity.read_report, C.DB_FILE, interaction.guild.id, include_shared_channels=True)
+                game_room_identity.read_report, C.DB_FILE, interaction.guild.id, include_shared_channels=True)
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Game room audit failed")
             return await interaction.followup.send(
@@ -1760,7 +1761,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         channels = await guild.fetch_channels()
         if len(channels) > 500:
             raise RuntimeError("Channel list exceeds safe scan limit")
-        aliases = tuple(runtime.game_room_identity.normalize_name(alias) for alias in runtime.game_room_identity.aliases_for(game_id))
+        aliases = tuple(game_room_identity.normalize_name(alias) for alias in game_room_identity.aliases_for(game_id))
         for channel in channels:
             if channel_id is not None and getattr(channel, "id", None) == channel_id:
                 return False
@@ -1768,7 +1769,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 continue
             if getattr(getattr(channel, "guild", None), "id", None) != guild.id:
                 raise RuntimeError("Invalid channel snapshot")
-            name = runtime.game_room_identity.normalize_name(channel.name)
+            name = game_room_identity.normalize_name(channel.name)
             if any(alias in name for alias in aliases):
                 return False
         return True
@@ -1830,7 +1831,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message("❌ للمالك أو الأدمن المعتمد فقط | Admin only.",
                                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         game, reason = game.strip().lower(), reason.strip()
-        if game not in runtime.game_room_identity.known_ids() or not 3 <= len(reason) <= 300:
+        if game not in game_room_identity.known_ids() or not 3 <= len(reason) <= 300:
             return await interaction.response.send_message("❌ معرّف أو سبب غير صالح | Invalid game or reason.",
                                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -2065,8 +2066,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         reservation_game = None
         if runtime._GAME_ROOM_RESERVATIONS_ENABLED:
             try:
-                reservation_game = runtime.game_room_identity.identify(requested_game)
-                canonical_id = runtime.game_room_identity.identify(game)
+                reservation_game = game_room_identity.identify(requested_game)
+                canonical_id = game_room_identity.identify(game)
             except (TypeError, ValueError):
                 reservation_game = canonical_id = None
             if reservation_game is None or canonical_id != reservation_game:
@@ -2443,8 +2444,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if not runtime._GAME_ROOM_RESERVATIONS_ENABLED:
             return True
         try:
-            current_id = runtime.game_room_identity.identify(room.get("game"))
-            new_id = runtime.game_room_identity.identify(proposed_game)
+            current_id = game_room_identity.identify(room.get("game"))
+            new_id = game_room_identity.identify(proposed_game)
             if current_id is None or current_id != new_id:
                 return False
             reference = await asyncio.to_thread(game_room_reservations.lookup, C.DB_FILE,
