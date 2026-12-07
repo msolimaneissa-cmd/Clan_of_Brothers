@@ -41,6 +41,7 @@ import guild_content_settings
 import streamer_audit
 import safe_source_fetch
 import content_outbox
+import content_game_preferences
 
 log = logging.getLogger(__name__)
 
@@ -14807,19 +14808,25 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
 @bot.tree.command(name="content_settings", description="⚙️ معاينة أو حفظ قناة العروض بدون تفعيل النشر")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
-@app_commands.describe(action="عرض أو حفظ القناة مع بقاء النشر متوقفًا", channel="قناة نصية من نفس السيرفر")
+@app_commands.describe(action="عرض أو حفظ القناة مع بقاء النشر متوقفًا", channel="قناة نصية من نفس السيرفر",
+                       source="مصدر المحتوى | Source")
 @app_commands.choices(action=[
     app_commands.Choice(name="📋 عرض الإعداد", value="status"),
     app_commands.Choice(name="💾 حفظ قناة والنشر متوقف", value="set_channel"),
+    app_commands.Choice(name="🧹 إزالة الوجهة دون نشر", value="clear_channel"),
+])
+@app_commands.choices(source=[
+    app_commands.Choice(name="🎁 العروض | GamerPower", value="gamerpower"),
+    app_commands.Choice(name="📰 أخبار CS2 | Steam", value="steamnews-cs2"),
 ])
 @need_level(4)
 async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
-                               channel: discord.TextChannel | None = None):
+                               channel: discord.TextChannel | None = None, source: str = "gamerpower"):
     if interaction.guild is None:
         return await interaction.response.send_message(
             "❌ الأمر للسيرفرات فقط | Server only.", ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
-    if action not in ("status", "set_channel"):
+    if action not in ("status", "set_channel", "clear_channel") or source not in ("gamerpower", "steamnews-cs2"):
         return await interaction.response.send_message(
             "❌ اختيار غير صالح | Invalid action.", ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
@@ -14831,11 +14838,11 @@ async def content_settings_cmd(interaction: discord.Interaction, action: str = "
             allowed_mentions=discord.AllowedMentions.none())
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
-        if action == "set_channel":
+        if action in ("set_channel", "clear_channel"):
             await asyncio.to_thread(guild_content_settings.configure_disabled, C.DB_FILE,
-                                    interaction.guild.id, "gamerpower", channel.id)
+                                    interaction.guild.id, source, channel.id if action == "set_channel" else None)
         channel_id, enabled = await asyncio.to_thread(
-            guild_content_settings.read, C.DB_FILE, interaction.guild.id, "gamerpower")
+            guild_content_settings.read, C.DB_FILE, interaction.guild.id, source)
     except (sqlite3.Error, OSError, ValueError, TypeError):
         log.exception("Content settings unavailable")
         return await interaction.followup.send(
@@ -14845,8 +14852,40 @@ async def content_settings_cmd(interaction: discord.Interaction, action: str = "
     # The legacy task is separately disabled; a database flag alone does not enable publication.
     note = "تحتاج مراجعة" if enabled else "متوقف"
     return await interaction.followup.send(
-        f"⚙️ المصدر: GamerPower | القناة: {destination}\n"
+        f"⚙️ المصدر: {'GamerPower' if source == 'gamerpower' else 'Steam CS2'} | القناة: {destination}\n"
         f"النشر الجديد: {note}؛ هذا الإعداد لا يرسل أو ينشئ رسائل. | No publication performed.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="content_game", description="⚙️ تفضيل لعبة للسيرفر دون تشغيل النشر")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(game="معرف ثابت مثل valorant أو cs2", action="عرض أو اختيار أو إلغاء اختيار اللعبة")
+@app_commands.choices(action=[
+    app_commands.Choice(name="📋 عرض | Status", value="status"),
+    app_commands.Choice(name="✅ اختيار | Select", value="select"),
+    app_commands.Choice(name="⏸️ إلغاء | Unselect", value="unselect"),
+])
+@need_level(4)
+async def content_game_cmd(interaction: discord.Interaction, game: str, action: str = "status"):
+    if action not in ("status", "select", "unselect") or game not in game_room_identity.known_ids():
+        return await interaction.response.send_message(
+            "❌ استخدم معرف لعبة معروف مثل valorant أو cs2 | Unknown game ID.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        if action != "status":
+            await asyncio.to_thread(content_game_preferences.configure, C.DB_FILE,
+                                    interaction.guild.id, game, action == "select")
+        selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.warning("Content game preferences unavailable")
+        return await interaction.followup.send(
+            "⚠️ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. راجع السجل | Outcome uncertain.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.followup.send(
+        f"🎮 `{game}`: {'مختارة' if selected else 'غير مختارة'}.\n"
+        "التفضيل مسودة فقط ولا يفعّل جلبًا أو نشرًا | Draft preference; no publication.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -14867,6 +14906,26 @@ async def content_preview_cmd(interaction: discord.Interaction):
     return await interaction.followup.send(
         f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
         "المصدر لا يثبت السعر أو صلاحية العرض؛ لا نشر أو تخزين | Unverified; nothing published.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="news_preview", description="🔎 معاينة أخبار CS2 من Steam بدون نشر")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def news_preview_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        payload = await safe_source_fetch.fetch_steam_news()
+        candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
+    except (safe_source_fetch.SourceFetchError, aiohttp.ClientError, TimeoutError, OSError, ValueError):
+        log.warning("News preview source unavailable or rejected")
+        return await interaction.followup.send(
+            "❌ تعذّر فحص الأخبار بأمان؛ لم ننشر شيئًا | News unavailable; nothing published.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    return await interaction.followup.send(
+        f"📰 أخبار CS2 — مرشحات مبدئية: {candidates}، مستبعدة: {skipped}.\n"
+        "Steam يجمع مصادر متعددة؛ لم نتحقق من الخبر أو الرابط النهائي. لا نشر أو تخزين | Unverified preview.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

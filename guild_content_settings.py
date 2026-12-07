@@ -9,7 +9,7 @@ import time
 from contextlib import closing
 from urllib.parse import quote
 
-_ALLOWED_SOURCES = frozenset({'gamerpower'})
+_ALLOWED_SOURCES = frozenset({'gamerpower', 'steamnews-cs2'})
 
 
 def _validate(guild_id, source, channel_id=None):

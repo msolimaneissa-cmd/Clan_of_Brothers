@@ -77,3 +77,59 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
             await bot.content_audit_cmd.callback(interaction)
         reserve.assert_not_called()
         self.assertIn('غير متاح', interaction.followup.send.await_args.args[0])
+
+    async def test_news_preview_is_ephemeral_and_never_publishes(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        payload = {'appnews': {'appid': 730, 'newsitems': []}}
+        with (patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)),
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.news_preview_cmd.callback(interaction)
+        publish.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('لا نشر أو تخزين', sent.args[0])
+
+    async def test_news_destination_clear_forces_disabled(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.guild_content_settings, 'read', return_value=(None, 0)),
+              patch.object(bot.guild_content_settings, 'configure_disabled') as write):
+            await bot.content_settings_cmd.callback(interaction, 'clear_channel', source='steamnews-cs2')
+        self.assertEqual(write.call_args.args[-2:], ('steamnews-cs2', None))
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_news_preview_source_failure_does_not_publish(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.safe_source_fetch, 'fetch_steam_news',
+                           new=AsyncMock(side_effect=bot.safe_source_fetch.SourceFetchError('synthetic'))),
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.news_preview_cmd.callback(interaction)
+        publish.assert_not_awaited()
+        self.assertIn('لم ننشر شيئًا', interaction.followup.send.await_args.args[0])
+
+    async def test_game_preference_rejects_unknown_without_writes(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with patch.object(bot.content_game_preferences, 'configure') as write:
+            await bot.content_game_cmd.callback(interaction, 'unknown', 'select')
+        write.assert_not_called()
+        interaction.response.send_message.assert_awaited_once()
+        self.assertTrue(interaction.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_game_preference_save_remains_unconnected_to_publication(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.content_game_preferences, 'configure') as write,
+              patch.object(bot.content_game_preferences, 'read', return_value=True),
+              patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
+            await bot.content_game_cmd.callback(interaction, 'valorant', 'select')
+        self.assertEqual(write.call_args.args[-2:], ('valorant', True))
+        publish.assert_not_awaited()
+        self.assertIn('ولا يفعّل', interaction.followup.send.await_args.args[0])
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])

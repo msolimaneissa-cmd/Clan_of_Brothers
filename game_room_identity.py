@@ -31,6 +31,11 @@ _ALIAS_GROUPS = {
 }
 
 
+def known_ids():
+    """Return immutable stable IDs; this does not approve aliases or migration."""
+    return frozenset(_ALIAS_GROUPS)
+
+
 def normalize_name(name):
     if not isinstance(name, str):
         raise TypeError('Game name must be text')

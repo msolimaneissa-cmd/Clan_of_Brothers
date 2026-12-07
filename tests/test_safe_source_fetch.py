@@ -105,3 +105,83 @@ class SafeSourceFetchTests(unittest.IsolatedAsyncioTestCase):
         rows = [valid, valid.copy(), {**valid, 'id': 124, 'end_date': 'N/A'},
                 {**valid, 'id': 125, 'type': 'DLC'}, None]
         self.assertEqual(source.summarize_candidates(rows, now=now), (1, 4))
+
+    async def test_news_resolver_rejects_other_host_and_mixed_addresses(self):
+        inner = SimpleNamespace(resolve=AsyncMock(return_value=[{'host': '1.1.1.1'}]), close=AsyncMock())
+        resolver = source.PublicAddressResolver(inner, host=source._NEWS_HOST)
+        self.assertEqual(await resolver.resolve(source._NEWS_HOST, 443), [{'host': '1.1.1.1'}])
+        with self.assertRaises(source.SourceFetchError):
+            await resolver.resolve(source._HOST, 443)
+        inner.resolve.return_value = [{'host': '1.1.1.1'}, {'host': '10.0.0.1'}]
+        with self.assertRaises(source.SourceFetchError):
+            await resolver.resolve(source._NEWS_HOST, 443)
+        with self.assertRaises(ValueError):
+            source.PublicAddressResolver(inner, host='evil.example')
+
+    async def test_news_fetch_uses_fixed_endpoint_and_no_network_escape(self):
+        from unittest.mock import MagicMock, patch
+        response_context = MagicMock()
+        response_context.__aenter__ = AsyncMock(return_value=response([b'{"appnews":{"appid":730,"newsitems":[]}}']))
+        response_context.__aexit__ = AsyncMock(return_value=None)
+        session = MagicMock()
+        session.get.return_value = response_context
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=session)
+        session_context.__aexit__ = AsyncMock(return_value=None)
+        resolver = SimpleNamespace(close=AsyncMock())
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver) as resolver_factory,
+              patch.object(source.aiohttp, 'TCPConnector') as connector,
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_context) as factory):
+            self.assertEqual((await source.fetch_steam_news())['appnews']['newsitems'], [])
+        resolver_factory.assert_called_once_with(host=source._NEWS_HOST)
+        session.get.assert_called_once_with(source._NEWS_ENDPOINT, allow_redirects=False)
+        self.assertFalse(factory.call_args.kwargs['trust_env'])
+        self.assertFalse(factory.call_args.kwargs['auto_decompress'])
+        self.assertFalse(connector.call_args.kwargs['use_dns_cache'])
+        resolver.close.assert_awaited_once()
+
+    async def test_news_response_rejects_redirects_compression_and_oversize(self):
+        for item in (response([b'{}'], status=302), response([b'{}'], headers={'Content-Encoding': 'gzip'}),
+                     response([b'x' * source._MAX_BODY, b'x']), response([b'[]'])):
+            with self.subTest(status=item.status), self.assertRaises(source.SourceFetchError):
+                await source._read_response(item, news=True)
+
+    def test_news_counts_recent_local_links_without_returning_content(self):
+        now = 1893456000
+        row = {'gid': '123', 'title': 'A synthetic update', 'date': now - 60, 'appid': 730,
+               'is_external_url': False, 'url': 'https://store.steampowered.com/news/app/730/view/123',
+               'contents': 'synthetic private body should not be returned'}
+        rows = [row, row.copy(), {**row, 'gid': '124', 'is_external_url': True},
+                {**row, 'gid': '125', 'date': now + 1}, {**row, 'gid': '126', 'date': now - 31*86400},
+                {**row, 'gid': '127', 'url': 'https://evil.example/'},
+                {**row, 'gid': '128', 'appid': 440}, {**row, 'gid': '129', 'title': 'fake\u202etitle'}, None]
+        result = source.summarize_steam_news({'appnews': {'appid': 730, 'newsitems': rows}}, now=now)
+        self.assertEqual(result, (1, 8))
+        self.assertNotIn('synthetic', str(result))
+
+    def test_news_rejects_invalid_shapes_wrong_app_or_oversized(self):
+        for payload in ({}, {'appnews': []}, {'appnews': {'appid': 440, 'newsitems': []}},
+                        {'appnews': {'appid': 730.0, 'newsitems': []}},
+                        {'appnews': {'appid': 730, 'newsitems': [None] * 21}}):
+            with self.subTest(payload=str(payload)[:40]), self.assertRaises(source.SourceFetchError):
+                source.summarize_steam_news(payload, now=1893456000)
+
+    async def test_duplicate_json_keys_and_news_fetch_error_are_rejected(self):
+        from unittest.mock import MagicMock, patch
+        with self.assertRaises(source.SourceFetchError):
+            await source._read_response(response([b'{"appnews":{},"appnews":{}}']), news=True)
+        response_context = MagicMock()
+        response_context.__aenter__ = AsyncMock(return_value=response([b'{}'], status=301))
+        response_context.__aexit__ = AsyncMock(return_value=None)
+        session = MagicMock()
+        session.get.return_value = response_context
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=session)
+        session_context.__aexit__ = AsyncMock(return_value=None)
+        resolver = SimpleNamespace(close=AsyncMock())
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver),
+              patch.object(source.aiohttp, 'TCPConnector'),
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_context),
+              self.assertRaises(source.SourceFetchError)):
+            await source.fetch_steam_news()
+        resolver.close.assert_awaited_once()

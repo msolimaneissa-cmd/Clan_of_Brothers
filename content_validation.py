@@ -32,6 +32,11 @@ def _https_url(value, hosts):
     return value
 
 
+def steam_news_url(value):
+    """Syntactic allowlist only; does not verify redirects or publisher identity."""
+    return _https_url(value, {'store.steampowered.com', 'steamcommunity.com'})
+
+
 def _utc_datetime(value):
     if not isinstance(value, str) or not value.strip():
         return None

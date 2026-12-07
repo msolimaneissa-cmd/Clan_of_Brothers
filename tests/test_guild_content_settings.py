@@ -28,3 +28,20 @@ class GuildContentSettingsTests(unittest.TestCase):
             settings.configure_disabled(self.path, 1, 'unknown', 2)
         with self.assertRaises(ValueError):
             settings.configure_disabled(self.path, 1, 'gamerpower', True)
+
+    def test_news_and_offers_destinations_are_independent_always_disabled(self):
+        settings.configure_disabled(self.path, 1, 'gamerpower', 2)
+        settings.configure_disabled(self.path, 1, 'steamnews-cs2', 3)
+        settings.configure_disabled(self.path, 2, 'steamnews-cs2', 4)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("UPDATE guild_content_settings SET enabled=1 WHERE guild_id=1 AND source='steamnews-cs2'")
+        settings.configure_disabled(self.path, 1, 'steamnews-cs2', None)
+        self.assertEqual(settings.read(self.path, 1, 'steamnews-cs2'), (None, 0))
+        self.assertEqual(settings.read(self.path, 1, 'gamerpower'), (2, 0))
+        self.assertEqual(settings.read(self.path, 2, 'steamnews-cs2'), (4, 0))
+
+    def test_missing_database_is_not_created_for_news(self):
+        path = os.path.join(self.tmp.name, 'missing.db')
+        with self.assertRaises(sqlite3.OperationalError):
+            settings.configure_disabled(path, 1, 'steamnews-cs2', 3)
+        self.assertFalse(os.path.exists(path))
