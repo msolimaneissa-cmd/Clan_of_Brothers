@@ -6769,8 +6769,9 @@ async def streamer_audit_cmd(interaction: discord.Interaction):
             streamer_audit.snapshot, C.DB_FILE, interaction.guild.id)
         categories = {category.id for category in interaction.guild.categories}
         text_channels = {channel.id for channel in interaction.guild.text_channels}
+        parents = {channel.id: channel.category_id for channel in interaction.guild.text_channels}
         summary = streamer_audit.summarize(creators, channels, categories, text_channels,
-                                           set(C.PLATFORM_META))
+                                           set(C.PLATFORM_META), channel_parents=parents)
     except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
         log.exception("Streamer audit failed")
         return await interaction.followup.send(
@@ -6781,7 +6782,10 @@ async def streamer_audit_cmd(interaction: discord.Interaction):
             f"أقسام غير ظاهرة: {summary['category_unavailable']}، قنوات غير ظاهرة: {summary['channel_unavailable']}.\n"
             f"بيانات منصات غير صالحة: {summary['invalid_platforms']}، سجلات قنوات غير صالحة: {summary['invalid_channels']}، "
             f"مراجع قنوات متكررة: {summary['duplicate_channels']}، سجلات بلا صانع في العينة: {summary['orphan_rows']}.\n"
-            f"{'⚠️ النتائج مقطوعة؛ الأرقام غير شاملة. ' if truncated else ''}"
+            f"أقسام مشتركة في السجل: {summary['shared_categories']}، قنوات خارج القسم المسجل: {summary['wrong_category']}.\n"
+            f"مراجع متوقعة غير نشطة/غير موجودة في العينة: {summary['missing_expected']}، "
+            f"قنوات نشطة غير متوقعة: {summary['unexpected_active']}.\n"
+            f"{'⚠️ النتائج مقطوعة؛ الأرقام غير شاملة وقد تتأثر تقديرات النقص. ' if truncated else ''}"
             "عدم الظهور في الكاش لا يثبت الحذف؛ لم نفحص صلاحيات أو نعدل شيئًا.")
     return await interaction.followup.send(text, ephemeral=True,
                                            allowed_mentions=discord.AllowedMentions.none())

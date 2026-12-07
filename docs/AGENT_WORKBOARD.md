@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 373 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 376 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -54,3 +54,7 @@ Streamer synchronization rejects malformed, duplicate-key, unknown-platform or i
 ## Streamer channel identity collision guards
 
 Creator sync refuses duplicate target category names and categories recorded to a different creator. It no longer adopts an unmarked channel merely by name, and refuses duplicate or partial marker matches, conflicting recorded markers and channel references belonging to another creator (including legacy summary references). A unique exact marker may still be adopted: topic text is not cryptographic proof, cache visibility is incomplete, and existing recorded channels remain trusted subject to conflict checks. Different parts of one sync may already have changed when a later platform conflict is found; SQLite and Discord are not atomic and races are still possible. No real Discord testing or deployment was done.
+
+## Streamer read-only drift summary
+
+`/streamer_audit` additionally counts shared category references, visible active channels outside their recorded creator category, expected active platform/kind mappings absent from the sample, and active mappings unexpected from valid platform metadata. Invalid creator metadata is excluded from expected/unexpected classification; orphans remain counted separately. A truncated DB snapshot can distort missing and orphan counts; channel/category comparisons use cache only and do not verify permissions, ownership, membership, or Discord history. The command reports counts only, without handles, and performs no repair.

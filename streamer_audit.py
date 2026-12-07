@@ -61,20 +61,38 @@ def snapshot(path, guild_id, *, creator_limit=500, channel_limit=2000):
     return creators[:creator_limit], channels[:channel_limit], truncated
 
 
-def summarize(creators, channels, visible_categories, visible_text_channels, known_platforms):
-    """Summarize metadata quality and cache visibility, without Discord calls."""
+def summarize(creators, channels, visible_categories, visible_text_channels, known_platforms,
+              *, channel_parents=None):
+    """Summarize only the bounded metadata/cache snapshot; never infer deletion.
+
+    Missing expected mappings are meaningful only within a complete snapshot.
+    Invalid platform data is excluded from expected/unexpected classification.
+    """
     summary = {'creators': len(creators), 'category_unavailable': 0, 'invalid_platforms': 0,
                'active_channels': 0, 'channel_unavailable': 0, 'invalid_channels': 0,
-               'duplicate_channels': 0, 'orphan_rows': 0}
+               'duplicate_channels': 0, 'orphan_rows': 0, 'shared_categories': 0,
+               'wrong_category': 0, 'missing_expected': 0, 'unexpected_active': 0}
     owner_ids = {row[0] for row in creators}
+    categories = {}
+    desired = {}
+    seen_categories = set()
     seen = set()
-    for _user_id, category_id, raw in creators:
+    actual = set()
+    for user_id, category_id, raw in creators:
+        categories[user_id] = category_id
         if category_id not in visible_categories:
             summary['category_unavailable'] += 1
+        if category_id is not None:
+            if category_id in seen_categories:
+                summary['shared_categories'] += 1
+            seen_categories.add(category_id)
         try:
-            parse_platforms(raw, known_platforms)
+            platforms = parse_platforms(raw, known_platforms)
         except (ValueError, TypeError):
             summary['invalid_platforms'] += 1
+            continue
+        desired[user_id] = {(platform, kind) for platform in platforms
+                            for kind in (('live', 'videos') if platform == 'youtube' else ('live',))}
     for user_id, platform, kind, channel_id, active in channels:
         if user_id not in owner_ids:
             summary['orphan_rows'] += 1
@@ -87,4 +105,15 @@ def summarize(creators, channels, visible_categories, visible_text_channels, kno
             if channel_id in seen:
                 summary['duplicate_channels'] += 1
             seen.add(channel_id)
+            if user_id in desired:
+                actual.add((user_id, platform, kind))
+                if (platform, kind) not in desired[user_id]:
+                    summary['unexpected_active'] += 1
+            if (channel_parents is not None and channel_id in channel_parents
+                    and categories.get(user_id) in visible_categories
+                    and channel_parents[channel_id] != categories[user_id]):
+                summary['wrong_category'] += 1
+    summary['missing_expected'] = sum(
+        (user_id, platform, kind) not in actual
+        for user_id, entries in desired.items() for platform, kind in entries)
     return summary

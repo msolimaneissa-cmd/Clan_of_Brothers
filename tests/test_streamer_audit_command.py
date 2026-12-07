@@ -26,3 +26,21 @@ class StreamerAuditCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('مقطوعة', sent.args[0])
         self.assertTrue(sent.kwargs['ephemeral'])
         self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+
+    async def test_drift_counts_are_ephemeral_and_no_handles_or_mutations(self):
+        guild = SimpleNamespace(id=1, categories=[SimpleNamespace(id=10)],
+                                text_channels=[SimpleNamespace(id=20, category_id=11)])
+        interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.streamer_audit, 'snapshot',
+                           return_value=([(1, 10, '{"youtube":"sensitive-handle"}')],
+                                         [(1, 'youtube', 'live', 20, 1)], False)),
+              patch.object(bot, '_sync_streamer_platform_channels', new=AsyncMock()) as sync):
+            await bot.streamer_audit_cmd.callback(interaction)
+        sync.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('خارج القسم المسجل: 1', sent.args[0])
+        self.assertIn('غير نشطة/غير موجودة في العينة: 1', sent.args[0])
+        self.assertNotIn('sensitive-handle', sent.args[0])
