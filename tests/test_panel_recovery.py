@@ -34,6 +34,10 @@ class Channel:
                 return item
         raise discord.NotFound(SimpleNamespace(status=404, reason="missing"), "missing")
 
+    async def archived_threads(self, *, private=False, limit=100):
+        if False:
+            yield None
+
     async def history(self, *, limit):
         if self.error:
             raise OSError("unavailable")

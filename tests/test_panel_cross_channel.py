@@ -28,6 +28,10 @@ class Channel:
             raise discord.NotFound(SimpleNamespace(status=404, reason="missing"), "missing")
         return self.messages[message_id]
 
+    async def archived_threads(self, *, private=False, limit=100):
+        if False:
+            yield None
+
     async def history(self, *, limit):
         for message in list(self.messages.values())[:limit]:
             yield message
