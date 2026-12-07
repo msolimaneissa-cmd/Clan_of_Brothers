@@ -36,6 +36,7 @@ Python · discord.py · SQLite
 | [`cogs/profile_leaderboard.py`](cogs/profile_leaderboard.py) | منطق البروفايل والترتيب الخاص؛ يعتمد على الخدمات المشتركة في البوت. |
 | [`cogs/tickets.py`](cogs/tickets.py) | واجهات التذاكر ومراجعة طلبات صناع المحتوى؛ تعتمد على خدمات البوت المشتركة. |
 | [`cogs/shop.py`](cogs/shop.py) | واجهات السوق والصفقات وتقييمات البائعين؛ تعتمد على خدمات البوت المشتركة. |
+| [`cogs/verification.py`](cogs/verification.py) | بوابة التفعيل والكابتشا وحارس أوامر السلاش؛ حالة الكابتشا مؤقتة في الذاكرة. |
 | [`requirements.txt`](requirements.txt) | مكتبات التشغيل الأساسية وإصداراتها. |
 | [`assets/`](assets/) | الصور والخطوط والأصول؛ بعض صور `discord_portal/` مخصصة للهوية وليست كودًا. |
 
