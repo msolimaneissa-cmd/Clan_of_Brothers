@@ -191,3 +191,7 @@ Streamer live selection, polling and notifications are in [`cogs/streamers.py`](
 ### Moderation and security
 
 Moderation commands, profanity strikes, trap alerts, Anti-Nuke, raid/spam detection and lockdown are implemented in [`cogs/moderation.py`](cogs/moderation.py); event dispatch and trusted-role services remain in `bot.py`. These protections can change Discord permissions and punish members, and their behavior has not been verified on a live server. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for the existing partial-failure and automatic-release limitations.
+
+### Community, invites and welcome
+
+Welcome and invite cards/tracking, greeting rewards, suggestion views and quick guides are implemented in [`cogs/community.py`](cogs/community.py); XP awards use [`db/xp_actions.py`](db/xp_actions.py). Invite attribution relies on visible Discord data and cached snapshots, not guaranteed identification. Media-host checks apply to configured media-only channels, not universally to suggestions; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for limitations and offline verification.
