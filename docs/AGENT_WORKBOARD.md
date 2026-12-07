@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 446 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 450 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff for this increment: 803 → 803 diagnostics, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -88,3 +88,7 @@ The encrypted backup prototype checks progress against a deadline and snapshot s
 ## Game-preference listing and optional CS2 preview gate
 
 `/content_games` lists selected stable IDs for the guild, in an ephemeral read-only response; malformed or unexpected records cause a safe error instead of being hidden. `/news_preview selected_only:true` reads the CS2 preference before calling the source and skips the network if it is unselected or the preference cannot be read. This is an optional manual preview gate, not publication or a guarantee against a preference changing during the request. Other games and offer previews are not filtered. All tests use synthetic DBs and mocked network.
+
+## Guard room game identity while reservation mode is enabled
+
+Automatic presence updates and the manual detect-game action now refuse to alter the game identity when the optional reservation-backed mode is enabled, unless the old and new names resolve to the same known ID and the recorded ledger still points to that room. Missing or mismatched schema/ledger fails closed, and the default-disabled mode retains prior behavior. This reduces a specific drift path but does not make SQLite and Discord atomic, update older processes, or implement moving a reservation between different games. Tests are synthetic and Discord is mocked.

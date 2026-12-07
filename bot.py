@@ -9873,6 +9873,23 @@ async def game_voice_track(member: discord.Member, before, after):
                 await _gr_refresh_lfg(room, left_ch)
 
 
+async def _gr_identity_change_allowed(room: dict, proposed_game: str) -> bool:
+    """With reservation mode enabled, do not silently move a room to a new identity."""
+    if not _GAME_ROOM_RESERVATIONS_ENABLED:
+        return True
+    try:
+        current_id = game_room_identity.identify(room.get("game"))
+        new_id = game_room_identity.identify(proposed_game)
+        if current_id is None or current_id != new_id:
+            return False
+        reference = await asyncio.to_thread(game_room_reservations.lookup, C.DB_FILE,
+                                            room["guild_id"], current_id)
+        return (reference is not None and reference[0] == "recorded"
+                and reference[2] == room["channel_id"])
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 async def game_presence_track(before: discord.Member, after: discord.Member):
     """اكتشاف تغيير اللعبة تلقائيًا وتحديث اسم الروم (مع احترام حد 2/10د وخيار تثبيت الاسم)."""
     if after.bot or after.guild is None:
@@ -9892,6 +9909,8 @@ async def game_presence_track(before: discord.Member, after: discord.Member):
         return
     new_emoji, new_game = maj
     if new_game == room["game"]:
+        return
+    if not await _gr_identity_change_allowed(room, new_game):
         return
     ok, _ = _gr_can_rename(vc.id)
     if not ok:
@@ -10617,6 +10636,10 @@ class GameRoomPanelView(_SafeView):
                     ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             em, gn = det
+            if not await _gr_identity_change_allowed(room, gn):
+                return await interaction.followup.send(
+                    "⚠️ تغيير هوية اللعبة يحتاج مراجعة؛ لم نعدّل الروم | Identity change requires review.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             room["emoji"] = em
             room["game"] = gn
             room["name_pinned"] = False
