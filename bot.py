@@ -15278,6 +15278,23 @@ async def preview_upgrade_overview(guild):
                      f"{'؛ العينة مقطوعة' if truncated else ''} | /streamer_audit")
     except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
         lines.append("⚠️ الصنّاع: تعذّر الفحص | Unavailable")
+    try:
+        counts, truncated = await asyncio.to_thread(game_room_reservations.audit_ledger, C.DB_FILE, guild.id)
+        issues = sum(counts[key] for key in (
+            "reserved", "unknown", "invalid_intents", "unresolved_rooms", "duplicate_games",
+            "untracked_rooms", "stale_recorded", "unpaired_pending", "orphan_owner_locks",
+            "invalid_owner_locks"))
+        lines.append(f"📋 حجز الغرف: مؤشرات مراجعة {issues}"
+                     f"{'؛ العينة مقطوعة' if truncated else ''} | /game_room_intents")
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        lines.append("⚠️ حجز الغرف: غير متاح أو غير مجهز | /game_room_intents")
+    try:
+        counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, guild.id)
+        issues = sum(counts[key] for key in ("reserved", "unknown", "invalid", "shared_message"))
+        lines.append(f"📰 سجل المحتوى: مؤشرات مراجعة {issues}"
+                     f"{'؛ العينة مقطوعة' if truncated else ''} | /content_audit")
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        lines.append("⚠️ سجل المحتوى: غير متاح أو غير مجهز | /content_audit")
     lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
                  "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
                  "غير المسجّل يحتاج /panel_audit و/panel_recover. "

@@ -104,3 +104,7 @@ The disabled reservation-backed creation path now atomically reserves a per-owne
 ## One-command overview
 
 `/update review_all` independently aggregates bounded structure, gateway permissions, tracked panel, room and streamer checks, identifies unavailable sections and truncated samples, and links to detailed previews. It makes no repairs. `/update panels_diff` remains the separate tracked-only mutation; unmanaged panel candidates require manual audit/recovery. These checks do not discover every historic message, prove Discord state, or enable disabled publishing, migrations, updater or cleanup. User plans to test on their own server, but no real server was contacted. Automatic deletion remains disabled without explicitly approved integration testing.
+
+## Follow-up: overview of unresolved intents
+
+`/update review_all` also aggregates optional game-room reservation and content outbox audits, reporting unavailable schemas and bounded/truncated snapshots independently. Counts are overlapping indicators, not unique resources or a Discord reconciliation; no retry, migration or publication is performed. Synthetic isolated tests only; no server or database from production was accessed.

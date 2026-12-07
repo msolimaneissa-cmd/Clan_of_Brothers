@@ -153,6 +153,8 @@ class UpgradeOverviewTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot.game_room_identity, 'read_report', return_value=({}, [], True, {})),
               patch.object(bot.streamer_audit, 'snapshot', return_value=([], [], False)),
               patch.object(bot.streamer_audit, 'summarize', return_value=summary),
+              patch.object(bot.game_room_reservations, 'audit_ledger', side_effect=OSError()),
+              patch.object(bot.content_outbox, 'audit', side_effect=OSError()),
               patch.object(bot, 'run_full_setup_repair', new=AsyncMock()) as repair,
               patch.object(bot, 'run_panels_diff_update', new=AsyncMock()) as panels,
               patch.object(bot, 'run_fixperms', new=AsyncMock()) as perms):
@@ -172,8 +174,44 @@ class UpgradeOverviewTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, 'preview_gateway_permissions', return_value=[]),
               patch.object(bot, 'preview_tracked_panels', new=AsyncMock(side_effect=OSError())),
               patch.object(bot.game_room_identity, 'read_report', side_effect=OSError()),
-              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError())):
+              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError()),
+              patch.object(bot.game_room_reservations, 'audit_ledger', side_effect=OSError()),
+              patch.object(bot.content_outbox, 'audit', side_effect=OSError())):
             msg = await bot.preview_upgrade_overview(guild)
         self.assertEqual(msg.count('تعذّر الفحص'), 4)
         self.assertIn('البوابة: 0', msg)
         self.assertIn('لا يثبتان', msg)
+
+    async def test_optional_ledgers_report_review_and_truncation_independently(self):
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        room_counts = dict.fromkeys(('reserved', 'unknown', 'invalid_intents', 'unresolved_rooms',
+                                     'duplicate_games', 'untracked_rooms', 'stale_recorded',
+                                     'unpaired_pending', 'orphan_owner_locks', 'invalid_owner_locks'), 0)
+        room_counts['unknown'] = 1
+        content_counts = {'reserved': 2, 'unknown': 1, 'invalid': 0, 'shared_message': 0}
+        with (patch.object(bot, 'preview_server_structure', return_value=[]),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(return_value=[])),
+              patch.object(bot.game_room_identity, 'read_report', return_value=({}, [], False, {})),
+              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError()),
+              patch.object(bot.game_room_reservations, 'audit_ledger', return_value=(room_counts, True)),
+              patch.object(bot.content_outbox, 'audit', return_value=(content_counts, False))):
+            msg = await bot.preview_upgrade_overview(guild)
+        self.assertIn('حجز الغرف: مؤشرات مراجعة 1؛ العينة مقطوعة', msg)
+        self.assertIn('سجل المحتوى: مؤشرات مراجعة 3', msg)
+        self.assertIn('/game_room_intents', msg)
+        self.assertIn('/content_audit', msg)
+
+    async def test_missing_optional_tables_are_not_reported_clean(self):
+        import sqlite3
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        with (patch.object(bot, 'preview_server_structure', return_value=[]),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(return_value=[])),
+              patch.object(bot.game_room_identity, 'read_report', return_value=({}, [], False, {})),
+              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError()),
+              patch.object(bot.game_room_reservations, 'audit_ledger', side_effect=sqlite3.OperationalError()),
+              patch.object(bot.content_outbox, 'audit', side_effect=sqlite3.OperationalError())):
+            msg = await bot.preview_upgrade_overview(guild)
+        self.assertIn('حجز الغرف: غير متاح أو غير مجهز', msg)
+        self.assertIn('سجل المحتوى: غير متاح أو غير مجهز', msg)
