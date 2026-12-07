@@ -80,6 +80,8 @@ def test_startup_installs_guard_and_persistent_gate():
                 await instance.setup_hook()
                 assert instance.get_cog('Verification') is bot._verification_subsystem
                 assert instance.get_cog('Panels') is bot._panels_subsystem
+                assert instance.get_cog('Rooms') is bot._rooms_subsystem
+                assert bot.bot.tree.get_command('game_room_recover') is bot.game_room_recover_cmd
                 assert all(bot.bot.tree.get_command(name) is not None
                            for name in ('panel_audit', 'panel_recover', 'panel_publish'))
                 assert instance.tree.interaction_check is bot._verified_slash_guard
