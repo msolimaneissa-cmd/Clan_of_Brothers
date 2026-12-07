@@ -1,0 +1,225 @@
+"""Moderation extraction tests using only synthetic Discord doubles."""
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+import pytest
+from discord.ext import commands
+
+import bot
+
+
+def interaction(guild=None, user=None, channel=None, message=None):
+    return SimpleNamespace(guild=guild, user=user, channel=channel, message=message,
+                           response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+                           followup=SimpleNamespace(send=AsyncMock()))
+
+
+def test_cog_registration_and_persistent_ids():
+    async def run():
+        instance = commands.Bot(command_prefix='!', intents=discord.Intents.none())
+        try:
+            await instance.add_cog(bot._moderation_subsystem)
+            assert instance.get_cog('Moderation') is bot._moderation_subsystem
+            bot._moderation_subsystem.register_persistent_views(instance)
+            views = {type(view).__name__: {item.custom_id for item in view.children}
+                     for view in instance.persistent_views}
+            assert views == {'LockdownEndView': {'lockdown_end'}, 'TrapAlertView': {'trap_unmute', 'trap_ban'}}
+            assert all(v.is_persistent() and isinstance(v, bot._SafeView) for v in instance.persistent_views)
+            assert bot.TrapAlertView.__module__ == 'cogs.moderation'
+            assert bot.lock_cmd is bot._moderation_subsystem.components.lock_cmd
+        finally:
+            await instance.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('command,required', [('lock_cmd', 2), ('unlock_cmd', 2), ('clear_cmd', 3),
+                                               ('fixperms_cmd', 4), ('warn_cmd', 2)])
+def test_staff_check_at_command_execution(command, required):
+    async def run():
+        actor = MagicMock(spec=discord.Member)
+        i = interaction(guild=object(), user=actor)
+        check = getattr(bot, command).checks[0]
+        with patch.object(bot, 'staff_level', return_value=required - 1):
+            assert not await check(i)
+        i.response.send_message.assert_awaited_once()
+        with patch.object(bot, 'staff_level', return_value=required):
+            assert await check(i)
+    asyncio.run(run())
+
+
+def test_lock_and_unlock_apply_both_overwrites():
+    async def run():
+        role, verified = object(), object()
+        guild = SimpleNamespace(id=1, default_role=role)
+        ch = MagicMock(spec=discord.TextChannel)
+        ch.id, ch.name, ch.mention = 5, 'synthetic-chat', '#synthetic'
+        ch.set_permissions = AsyncMock()
+        i = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        with (patch.object(bot, 'get_role', return_value=verified),
+              patch.object(bot, 'get_cfg', return_value={'media_channels': []}),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await bot.lock_cmd.callback(i)
+            assert [call.kwargs['send_messages'] for call in ch.set_permissions.await_args_list] == [False, False]
+            ch.set_permissions.reset_mock()
+            await bot.unlock_cmd.callback(i)
+            assert [call.kwargs['send_messages'] for call in ch.set_permissions.await_args_list] == [None, None]
+    asyncio.run(run())
+
+
+def test_trap_buttons_require_staff_and_refuse_equal_or_exempt_target():
+    async def run():
+        target = SimpleNamespace(id=2, mention='member', edit=AsyncMock())
+        guild = SimpleNamespace(get_member=lambda _id: target, ban=AsyncMock())
+        actor = SimpleNamespace(id=3, mention='staff')
+        message = SimpleNamespace(embeds=[discord.Embed(description='id:2')])
+        i = interaction(guild=guild, user=actor, message=message)
+        view = bot.TrapAlertView()
+        with patch.object(bot, 'staff_level', return_value=1):
+            await view.unmute.callback(i)
+        target.edit.assert_not_awaited()
+        with (patch.object(bot, 'staff_level', return_value=3), patch.object(bot, '_is_exempt', return_value=False)):
+            await view.ban.callback(i)
+        guild.ban.assert_not_awaited()
+        with patch.object(bot, 'staff_level', return_value=2):
+            await view.unmute.callback(i)
+        target.edit.assert_awaited_once_with(timed_out_until=None, reason='فك تايم آوت من المصيدة')
+    asyncio.run(run())
+
+
+def test_lockdown_button_rechecks_staff():
+    async def run():
+        i = interaction(guild=object(), user=SimpleNamespace(mention='staff'))
+        with (patch.object(bot, 'staff_level', return_value=2) as level,
+              patch.object(bot, 'end_lockdown', new=AsyncMock(return_value=True)) as end):
+            await bot.LockdownEndView().end.callback(i)
+            end.assert_not_awaited()
+            level.return_value = 3
+            await bot.LockdownEndView().end.callback(i)
+            end.assert_awaited_once()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('action,threshold', [(discord.AuditLogAction.channel_delete, 'ANTINUKE_OPS'),
+                                               (discord.AuditLogAction.kick, 'ANTINUKE_MOD_OPS')])
+def test_antinuke_threshold_and_owner_exemption(action, threshold):
+    async def run():
+        actor = SimpleNamespace(id=2, bot=False, mention='staff', edit=AsyncMock(), roles=[])
+        guild = SimpleNamespace(id=10, owner_id=1, owner=None, name='synthetic',
+                                get_member=lambda uid: actor if uid == 2 else None)
+        entry = SimpleNamespace(guild=guild, user=actor, action=action)
+        with (patch.object(bot, 'NUKE_AUDIT', {}), patch.object(bot.C, 'OWNER_IDS', set()),
+              patch.object(bot, 'log_action', new=AsyncMock()),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'staff_level', return_value=5)):
+            for _ in range(getattr(bot.C, threshold) - 1):
+                await bot.handle_audit_entry(entry)
+            actor.edit.assert_not_awaited()
+            await bot.handle_audit_entry(entry)
+            assert actor.edit.await_count == 2
+            actor.edit.reset_mock()
+            entry.user = SimpleNamespace(id=1, bot=False)
+            for _ in range(getattr(bot.C, threshold) + 1):
+                await bot.handle_audit_entry(entry)
+            actor.edit.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_join_raid_threshold_only_targets_wave_and_skips_verified():
+    async def run():
+        guild = SimpleNamespace(id=2, members=[], ban=AsyncMock())
+        members = [SimpleNamespace(id=n, guild=guild, bot=False, roles=[],
+                                   created_at=datetime.now(UTC) - timedelta(days=1),
+                                   display_avatar=SimpleNamespace(is_default=lambda: False))
+                   for n in range(1, bot.C.JOIN_RAID_COUNT + 1)]
+        members[0].roles = [SimpleNamespace(name=bot.C.VERIFIED_ROLE)]
+        outsider = SimpleNamespace(id=99, guild=guild, bot=False, roles=[],
+                                   created_at=datetime.now(UTC) - timedelta(days=1))
+        guild.members = [*members, outsider]
+        with (patch.object(bot, 'RAID_BUF', {}), patch.object(bot, 'get_cfg', return_value={}),
+              patch.object(bot, '_is_exempt', return_value=False),
+              patch.object(bot, 'start_lockdown', new=AsyncMock()) as lockdown):
+            for m in members[:-1]:
+                assert not await bot.handle_join_raid(m)
+            guild.ban.assert_not_awaited()
+            assert await bot.handle_join_raid(members[-1])
+            lockdown.assert_awaited_once()
+            banned = [call.args[0] for call in guild.ban.await_args_list]
+            assert members[0] not in banned and outsider not in banned
+            assert len(banned) == bot.C.JOIN_RAID_COUNT - 1
+    asyncio.run(run())
+
+
+def test_mass_spam_lockdown_requires_distinct_attackers():
+    async def run():
+        guild = SimpleNamespace(id=3, ban=AsyncMock())
+        channel = SimpleNamespace(id=4, purge=AsyncMock(), send=AsyncMock())
+        def msg():
+            return SimpleNamespace(guild=guild, channel=channel, content='<@1> <@2> <@3> <@4>',
+                                   mentions=[], role_mentions=[], mention_everyone=False, id=6, delete=AsyncMock())
+        users = [SimpleNamespace(id=n, mention='member', edit=AsyncMock(), send=AsyncMock())
+                 for n in range(1, bot.C.MASS_SPAM_ATTACKERS + 1)]
+        with (patch.object(bot, 'SPAM_BUF', {}), patch.object(bot, '_CROSS_CH_SPAM', {}),
+              patch.object(bot, 'SPAM_MARKS', {}), patch.object(bot, 'LOCKDOWN_ATTACKERS', {}),
+              patch.object(bot, '_is_exempt', return_value=False), patch.object(bot, 'staff_level', return_value=0),
+              patch.object(bot, '_touch_lockdown'), patch.object(bot, 'log_action', new=AsyncMock()),
+              patch.object(bot, 'start_lockdown', new=AsyncMock()) as lockdown):
+            for user in users[:-1]:
+                assert await bot.handle_spam(msg(), user)
+            lockdown.assert_not_awaited()
+            assert await bot.handle_spam(msg(), users[-1])
+            lockdown.assert_awaited_once()
+            assert guild.ban.await_count == bot.C.MASS_SPAM_ATTACKERS
+    asyncio.run(run())
+
+
+def test_strike_decay_and_database_warnings_are_isolated():
+    import sqlite3
+    db = sqlite3.connect(':memory:')
+    try:
+        db.execute('CREATE TABLE profanity_strikes (guild_id INTEGER, user_id INTEGER, strikes INTEGER, '
+                   'last_offense REAL, PRIMARY KEY(guild_id, user_id))')
+        with patch.object(bot, '_db', db):
+            assert bot._record_profanity_strike(1, 2, now=100) == 1
+            assert bot._record_profanity_strike(1, 2, now=200) == 2
+            assert bot._record_profanity_strike(1, 2, now=200 + bot.C.PROFANITY_DECAY_DAYS * 86400) == 1
+    finally:
+        db.close()
+
+
+def test_antinuke_separate_buckets_and_expired_window():
+    async def run():
+        now = [1000.0]
+        actor = SimpleNamespace(id=2, bot=False, mention='staff', edit=AsyncMock(), roles=[])
+        guild = SimpleNamespace(id=10, owner_id=1, owner=None, name='synthetic',
+                                get_member=lambda uid: actor if uid == 2 else None)
+        entry = SimpleNamespace(guild=guild, user=actor, action=discord.AuditLogAction.channel_delete)
+        with (patch.object(bot, 'NUKE_AUDIT', {}), patch.object(bot.C, 'OWNER_IDS', set()),
+              patch.object(bot, 'time', SimpleNamespace(time=lambda: now[0])),
+              patch.object(bot, 'log_action', new=AsyncMock()),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None))):
+            await bot.handle_audit_entry(entry)
+            entry.action = discord.AuditLogAction.kick
+            await bot.handle_audit_entry(entry)
+            actor.edit.assert_not_awaited()
+            now[0] += bot.C.ANTINUKE_WINDOW + 1
+            entry.action = discord.AuditLogAction.channel_delete
+            await bot.handle_audit_entry(entry)
+            actor.edit.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_forged_staff_name_does_not_pass_command_guard():
+    async def run():
+        guild = SimpleNamespace(id=1, owner_id=100)
+        actor = MagicMock(spec=discord.Member)
+        actor.guild, actor.id = guild, 2
+        actor.roles = [SimpleNamespace(id=30, name=bot.C.CO_FOUNDER_ROLE)]
+        i = interaction(guild=guild, user=actor)
+        with (patch.object(bot.C, 'OWNER_IDS', set()),
+              patch.object(bot, '_staff_role_records', return_value={bot.C.CO_FOUNDER_ROLE: 31})):
+            assert not await bot.lock_cmd.checks[0](i)
+            i.response.send_message.assert_awaited_once()
+    asyncio.run(run())

@@ -187,3 +187,7 @@ Smart rooms, temporary voices, game rooms and admin room controls are implemente
 ### Streamers and content
 
 Streamer live selection, polling and notifications are in [`cogs/streamers.py`](cogs/streamers.py); content previews, settings, outbox audit and legacy free-game helpers are in [`cogs/content.py`](cogs/content.py). Content previews use [`safe_source_fetch.py`](safe_source_fetch.py) and [`content_validation.py`](content_validation.py); [`content_sync.py`](content_sync.py) remains an unwired tracked-edit primitive. Legacy free-game publishing stays disabled; streamer polling retains its existing behavior. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for safety limitations and offline verification.
+
+### Moderation and security
+
+Moderation commands, profanity strikes, trap alerts, Anti-Nuke, raid/spam detection and lockdown are implemented in [`cogs/moderation.py`](cogs/moderation.py); event dispatch and trusted-role services remain in `bot.py`. These protections can change Discord permissions and punish members, and their behavior has not been verified on a live server. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for the existing partial-failure and automatic-release limitations.
