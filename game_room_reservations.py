@@ -4,6 +4,7 @@ The primary key limits one intent per guild and canonical game. A reservation
 never expires automatically: interruption after Discord create requires human
 review. This module performs no schema migration, network call or channel action.
 """
+import math
 import os
 import re
 import secrets
@@ -11,6 +12,8 @@ import sqlite3
 import time
 from contextlib import closing
 from urllib.parse import quote
+
+MIN_RECOVERY_AGE_SECONDS = 300
 
 
 class RoomReservationConflict(RuntimeError):
@@ -210,7 +213,7 @@ def _ensure_owner_intents(conn, guild_id):
         raise RoomReservationConflict('Owner intents require manual review')
 
 
-def reserve_reviewed(path, guild_id, game_id, owner_id, max_per_owner, max_active):
+def reserve_reviewed(path, guild_id, game_id, owner_id, max_per_owner, max_active, *, guarded=False):
     """Atomically reserve game, owner and capacity before any Discord create."""
     import game_room_identity
 
@@ -243,6 +246,8 @@ def reserve_reviewed(path, guild_id, game_id, owner_id, max_per_owner, max_activ
                 "VALUES (?, ?, 'reserved', ?, ?)", (*key, nonce, time.time()))
             conn.execute('INSERT INTO game_room_owner_reservations (guild_id, owner_id, game_id, attempt_nonce) '
                          'VALUES (?,?,?,?)', (guild_id, owner_id, game_id, nonce))
+            if guarded:
+                conn.execute("INSERT INTO game_room_creation_guards VALUES (?,?,?,'prepared')", (*key, nonce))
             conn.commit()
             return nonce
         except BaseException:
@@ -254,8 +259,9 @@ def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
     """Release both locks after an authorized human verifies no channel exists.
 
     The caller must independently establish Discord absence, no in-flight create,
-    and a failed/rolled-back DB record. Cache misses, timeouts and database errors
-    do not prove absence. This DB-only operation performs no Discord deletion.
+    and a failed/rolled-back DB record. A minimum age is only an additional guard,
+    not proof that a request is finished or absent. Cache misses, timeouts and
+    database errors do not prove absence. This operation performs no Discord I/O.
     """
     key = _key(guild_id, game_id)
     if (type(owner_id) is not int or owner_id <= 0 or not isinstance(nonce, str)
@@ -266,15 +272,25 @@ def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
         try:
             _ensure_reviewed(conn, guild_id)
             _ensure_owner_intents(conn, guild_id)
+            guarded_schema = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                          "AND name='game_room_creation_guards'").fetchone()
+            if guarded_schema and conn.execute(
+                    'SELECT 1 FROM game_room_creation_guards WHERE guild_id=? AND game_id=?', key).fetchone():
+                raise RoomReservationConflict('Guarded intent requires guarded recovery')
             intent = conn.execute(
-                'SELECT state,attempt_nonce,channel_id FROM game_room_reservations '
+                'SELECT state,attempt_nonce,channel_id,updated_at FROM game_room_reservations '
                 'WHERE guild_id=? AND game_id=?', key).fetchone()
             owner = conn.execute(
                 'SELECT owner_id,attempt_nonce FROM game_room_owner_reservations '
                 'WHERE guild_id=? AND game_id=?', key).fetchone()
-            if (intent not in (('reserved', nonce, None), ('unknown', nonce, None))
+            if (intent is None or intent[:3] not in (('reserved', nonce, None), ('unknown', nonce, None))
                     or owner != (owner_id, nonce)):
                 raise RoomReservationConflict('Reservation changed or was already recorded')
+            timestamp = intent[3]
+            now = time.time()
+            if (type(timestamp) not in (int, float) or not math.isfinite(timestamp)
+                    or not math.isfinite(now) or timestamp <= 0 or now - timestamp < MIN_RECOVERY_AGE_SECONDS):
+                raise RoomReservationConflict('Reservation is not sufficiently stale for review')
             conn.execute('DELETE FROM game_room_owner_reservations '
                          'WHERE guild_id=? AND game_id=? AND attempt_nonce=?', (*key, nonce))
             conn.execute('DELETE FROM game_room_reservations '
@@ -286,7 +302,7 @@ def release_after_verified_absence(path, guild_id, game_id, owner_id, nonce):
             raise
 
 
-def record_created(path, guild_id, game_id, nonce, room):
+def record_created(path, guild_id, game_id, nonce, room, *, guarded=False):
     """Atomically insert an initial room and finish its intent, with no network I/O.
 
     Call only after an externally verified channel creation. Any failure leaves
@@ -312,6 +328,12 @@ def record_created(path, guild_id, game_id, nonce, room):
         try:
             _ensure_reviewed(conn, guild_id)
             _ensure_owner_intents(conn, guild_id)
+            if not guarded:
+                guarded_schema = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                              "AND name='game_room_creation_guards'").fetchone()
+                if guarded_schema and conn.execute(
+                        'SELECT 1 FROM game_room_creation_guards WHERE guild_id=? AND game_id=?', key).fetchone():
+                    raise RoomReservationConflict('Guarded intent requires guarded recording')
             row = conn.execute(
                 'SELECT state, attempt_nonce FROM game_room_reservations WHERE guild_id=? AND game_id=?', key
             ).fetchone()
@@ -343,6 +365,12 @@ def record_created(path, guild_id, game_id, nonce, room):
                                    (*key, nonce)).rowcount
             if removed != 1:
                 raise RoomReservationConflict('Owner intent changed')
+            if guarded:
+                removed_guard = conn.execute('DELETE FROM game_room_creation_guards WHERE guild_id=? '
+                                             "AND game_id=? AND attempt_nonce=? AND state='dispatching'",
+                                             (*key, nonce)).rowcount
+                if removed_guard != 1:
+                    raise RoomReservationConflict('Create guard changed')
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -419,3 +447,86 @@ def audit_ledger(path, guild_id, *, limit=2000):
     counts['untracked_rooms'] = len(room_pairs - intent_pairs)
     counts['stale_recorded'] = len(intent_pairs - room_pairs)
     return counts, len(rooms) > limit or len(intents) > limit or len(owners) > limit
+
+
+def begin_guarded_create(path, guild_id, game_id, nonce):
+    """Fence a create BEFORE Discord I/O; dispatching is never expired automatically."""
+    key = _key(guild_id, game_id)
+    if not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce):
+        raise ValueError('Invalid nonce')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            changed = conn.execute(
+                "UPDATE game_room_creation_guards SET state='dispatching' WHERE guild_id=? AND game_id=? "
+                "AND attempt_nonce=? AND state='prepared' AND EXISTS "
+                "(SELECT 1 FROM game_room_reservations r WHERE r.guild_id=? AND r.game_id=? "
+                "AND r.attempt_nonce=? AND r.state='reserved' AND r.channel_id IS NULL)",
+                (*key, nonce, *key, nonce)).rowcount
+            if changed != 1:
+                raise RoomReservationConflict('Create intent was released or changed')
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+def recovery_preview(path, guild_id, game_id):
+    """Return a stale, provably never-dispatched guarded intent for review only."""
+    key = _key(guild_id, game_id)
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            'SELECT r.state,r.attempt_nonce,r.channel_id,r.updated_at,o.owner_id,g.state,g.attempt_nonce '
+            'FROM game_room_reservations r '
+            'JOIN game_room_owner_reservations o ON o.guild_id=r.guild_id AND o.game_id=r.game_id '
+            'AND o.attempt_nonce=r.attempt_nonce '
+            'JOIN game_room_creation_guards g ON g.guild_id=r.guild_id AND g.game_id=r.game_id '
+            'AND g.attempt_nonce=r.attempt_nonce WHERE r.guild_id=? AND r.game_id=?', key).fetchone()
+    now = time.time()
+    if (not row or row[0] != 'reserved' or row[2] is not None or row[5] != 'prepared'
+            or type(row[3]) not in (int, float) or not math.isfinite(row[3]) or row[3] <= 0
+            or not math.isfinite(now) or now - row[3] < MIN_RECOVERY_AGE_SECONDS):
+        raise RoomReservationConflict('Intent is recent, ambiguous, dispatched or unguarded')
+    return row[4], row[1], row[3]
+
+
+def recover_guarded(path, guild_id, game_id, owner_id, nonce, expected_timestamp, operator_id, reason):
+    """Release a stale PREPARED intent and append audit atomically; caller checks Discord."""
+    key = _key(guild_id, game_id)
+    if (type(owner_id) is not int or owner_id <= 0 or type(operator_id) is not int or operator_id <= 0
+            or not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)
+            or not isinstance(reason, str) or not 3 <= len(reason.strip()) <= 300):
+        raise ValueError('Invalid recovery parameters')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _ensure_reviewed(conn, guild_id)
+            _ensure_owner_intents(conn, guild_id)
+            row = conn.execute(
+                'SELECT r.state,r.attempt_nonce,r.channel_id,r.updated_at,o.owner_id,g.state '
+                'FROM game_room_reservations r '
+                'JOIN game_room_owner_reservations o ON o.guild_id=r.guild_id AND o.game_id=r.game_id '
+                'AND o.attempt_nonce=r.attempt_nonce '
+                'JOIN game_room_creation_guards g ON g.guild_id=r.guild_id AND g.game_id=r.game_id '
+                'AND g.attempt_nonce=r.attempt_nonce WHERE r.guild_id=? AND r.game_id=?', key).fetchone()
+            now = time.time()
+            if (row is None or row[:3] != ('reserved', nonce, None) or row[3] != expected_timestamp
+                    or row[4:] != (owner_id, 'prepared') or type(row[3]) not in (int, float)
+                    or not math.isfinite(row[3]) or row[3] <= 0 or not math.isfinite(now)
+                    or now - row[3] < MIN_RECOVERY_AGE_SECONDS):
+                raise RoomReservationConflict('Intent changed, is recent, or create may be in flight')
+            conn.execute('INSERT INTO game_room_recovery_audit '
+                         '(guild_id,game_id,owner_id,operator_id,attempt_nonce,reason,created_at) VALUES (?,?,?,?,?,?,?)',
+                         (guild_id, game_id, owner_id, operator_id, nonce, reason.strip(), now))
+            conn.execute('DELETE FROM game_room_creation_guards WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                         (*key, nonce))
+            conn.execute('DELETE FROM game_room_owner_reservations WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                         (*key, nonce))
+            conn.execute('DELETE FROM game_room_reservations WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                         (*key, nonce))
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise

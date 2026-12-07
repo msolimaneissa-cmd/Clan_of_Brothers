@@ -36,6 +36,13 @@ def known_ids():
     return frozenset(_ALIAS_GROUPS)
 
 
+def aliases_for(game_id):
+    """Return conservative exact aliases for a known canonical identity."""
+    if game_id not in _ALIAS_GROUPS:
+        raise ValueError('Unknown game identity')
+    return _ALIAS_GROUPS[game_id]
+
+
 def normalize_name(name):
     if not isinstance(name, str):
         raise TypeError('Game name must be text')

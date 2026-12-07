@@ -90,6 +90,7 @@ def test_room_release_requires_review_and_is_atomic(database):
     with pytest.raises(reservations.RoomReservationConflict):
         reservations.release_after_verified_absence(database, 1, 'valorant', 3, nonce)
     with sqlite3.connect(database) as conn:
+        conn.execute('UPDATE game_room_reservations SET updated_at=1')
         conn.execute("CREATE TRIGGER fail_release BEFORE DELETE ON game_room_reservations "
                      "BEGIN SELECT RAISE(ABORT, 'synthetic'); END")
     with pytest.raises(sqlite3.IntegrityError):
@@ -98,6 +99,8 @@ def test_room_release_requires_review_and_is_atomic(database):
         assert conn.execute('SELECT COUNT(*) FROM game_room_owner_reservations').fetchone() == (1,)
         conn.execute('DROP TRIGGER fail_release')
     reservations.mark_unknown(database, 1, 'valorant', nonce)
+    with sqlite3.connect(database) as conn:
+        conn.execute('UPDATE game_room_reservations SET updated_at=1')
     reservations.release_after_verified_absence(database, 1, 'valorant', 2, nonce)
     assert reservations.reserve_reviewed(database, 1, 'valorant', 2, 1, 10)
 
@@ -213,3 +216,32 @@ def test_ui_format_property_errors_are_logged(caplog):
     with caplog.at_level('WARNING'):
         bot._format_outgoing_view(SimpleNamespace(children=[BadItem()]))
     assert 'Unable to read UI formatting property' in caplog.text
+
+
+def test_room_release_refuses_recent_future_and_invalid_timestamps(database):
+    nonce = reservations.reserve_reviewed(database, 1, 'valorant', 2, 1, 10)
+    with pytest.raises(reservations.RoomReservationConflict, match='not sufficiently stale'):
+        reservations.release_after_verified_absence(database, 1, 'valorant', 2, nonce)
+    for timestamp in (0, float('inf'), 10**12):
+        with sqlite3.connect(database) as conn:
+            conn.execute('UPDATE game_room_reservations SET updated_at=?', (timestamp,))
+        with pytest.raises(reservations.RoomReservationConflict, match='not sufficiently stale'):
+            reservations.release_after_verified_absence(database, 1, 'valorant', 2, nonce)
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)
+        assert conn.execute('SELECT count(*) FROM game_room_owner_reservations').fetchone() == (1,)
+
+
+def test_recent_room_reservation_cannot_be_released_by_parallel_reviewers(database):
+    nonce = reservations.reserve_reviewed(database, 1, 'valorant', 2, 1, 10)
+    def release():
+        try:
+            reservations.release_after_verified_absence(database, 1, 'valorant', 2, nonce)
+        except reservations.RoomReservationConflict:
+            return 'blocked'
+        return 'released'
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda _: release(), range(4))) == ['blocked'] * 4
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)
+        assert conn.execute('SELECT count(*) FROM game_room_owner_reservations').fetchone() == (1,)
