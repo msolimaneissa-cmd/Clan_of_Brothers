@@ -183,3 +183,7 @@ Panel role-selection views, synchronization, bounded audit/recovery and gated pu
 ### Rooms implementation
 
 Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, reservation-backed creation and backfill remain disabled by default. Recovery and Discord/SQLite boundaries have important limitations; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
+
+### Streamers and content
+
+Streamer live selection, polling and notifications are in [`cogs/streamers.py`](cogs/streamers.py); content previews, settings, outbox audit and legacy free-game helpers are in [`cogs/content.py`](cogs/content.py). Content previews use [`safe_source_fetch.py`](safe_source_fetch.py) and [`content_validation.py`](content_validation.py); [`content_sync.py`](content_sync.py) remains an unwired tracked-edit primitive. Legacy free-game publishing stays disabled; streamer polling retains its existing behavior. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for safety limitations and offline verification.

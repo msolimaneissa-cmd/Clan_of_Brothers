@@ -37,11 +37,11 @@ import main as update_recovery
 import panel_publish_store  # noqa: F401 - legacy public integration alias
 import game_room_identity
 import game_room_reservations
-import guild_content_settings
+import guild_content_settings  # noqa: F401 - legacy integration alias
 import streamer_audit
-import safe_source_fetch
+import safe_source_fetch  # noqa: F401 - legacy integration alias
 import content_outbox
-import content_game_preferences
+import content_game_preferences  # noqa: F401 - legacy integration alias
 import migration_readiness
 import runtime_health
 from cogs.welcome_preview import WelcomePreview
@@ -51,6 +51,8 @@ from cogs.shop import Shop, shop_panel_embed
 from cogs.verification import Verification
 from cogs.panels import Panels
 from cogs.rooms import Rooms
+from cogs.streamers import Streamers
+from cogs.content import Content
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import xp_actions
@@ -1172,6 +1174,54 @@ AdminDeleteChannelPickView = _rooms_subsystem.components.AdminDeleteChannelPickV
 AdminRoomManagerView = _rooms_subsystem.components.AdminRoomManagerView
 
 
+# Streamer and content integrations retain lazy compatibility aliases.
+_streamers_subsystem = Streamers(globals(), _SafeView, _SafeModal)
+_streamer_channel_id = _streamers_subsystem.components._streamer_channel_id
+_streamer_platform_state = _streamers_subsystem.components._streamer_platform_state
+_refresh_streamer_live_summary = _streamers_subsystem.components._refresh_streamer_live_summary
+_publish_live_alert = _streamers_subsystem.components._publish_live_alert
+_StreamerGoLiveSelect = _streamers_subsystem.components._StreamerGoLiveSelect
+StreamerGoLiveView = _streamers_subsystem.components.StreamerGoLiveView
+StreamerLiveModal = _streamers_subsystem.components.StreamerLiveModal
+_fetch_text = _streamers_subsystem.components._fetch_text
+parse_platforms = _streamers_subsystem.components.parse_platforms
+_bare_platform = _streamers_subsystem.components._bare_platform
+_yt_channel_id = _streamers_subsystem.components._yt_channel_id
+_yt_feed_parse = _streamers_subsystem.components._yt_feed_parse
+_yt_watch_live = _streamers_subsystem.components._yt_watch_live
+_youtube_probe = _streamers_subsystem.components._youtube_probe
+_twitch_parse = _streamers_subsystem.components._twitch_parse
+_twitch_probe = _streamers_subsystem.components._twitch_probe
+_kick_parse = _streamers_subsystem.components._kick_parse
+_kick_probe = _streamers_subsystem.components._kick_probe
+_tiktok_probe = _streamers_subsystem.components._tiktok_probe
+_tiktok_scan = _streamers_subsystem.components._tiktok_scan
+_fb_probe = _streamers_subsystem.components._fb_probe
+_probe_platform = _streamers_subsystem.components._probe_platform
+_stream_decide = _streamers_subsystem.components._stream_decide
+_post_live = _streamers_subsystem.components._post_live
+_post_off = _streamers_subsystem.components._post_off
+_post_video = _streamers_subsystem.components._post_video
+stream_watch_task = _streamers_subsystem.components.stream_watch_task
+_before_stream_watch = _streamers_subsystem.components._before_stream_watch
+
+_content_subsystem = Content(globals(), _SafeView, _SafeModal)
+_gamerpower_link = _content_subsystem.components._gamerpower_link
+_storefront_link = _content_subsystem.components._storefront_link
+_storefront_name = _content_subsystem.components._storefront_name
+_extract_storefront_link = _content_subsystem.components._extract_storefront_link
+_resolve_gamerpower_store_url = _content_subsystem.components._resolve_gamerpower_store_url
+_parse_gamerpower_date = _content_subsystem.components._parse_gamerpower_date
+_normalize_gamerpower_offer = _content_subsystem.components._normalize_gamerpower_offer
+_fetch_free_game_offers = _content_subsystem.components._fetch_free_game_offers
+_free_game_embed = _content_subsystem.components._free_game_embed
+_free_game_view = _content_subsystem.components._free_game_view
+_find_posted_free_game = _content_subsystem.components._find_posted_free_game
+_process_free_game_offers = _content_subsystem.components._process_free_game_offers
+free_games_task = _content_subsystem.components.free_games_task
+_wait_free_games_task = _content_subsystem.components._wait_free_games_task
+
+
 _WELCOME_GREET_XP = 10
 _WELCOME_GREET_DAILY_CAP = 5
 
@@ -1316,262 +1366,18 @@ def _safe_live_url(platform: str, value: str) -> str | None:
     return candidate
 
 
-def _streamer_channel_id(guild_id: int, user_id: int,
-                         platform: str, kind: str = "live") -> int | None:
-    row = _db.execute(
-        "SELECT channel_id FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=? AND platform=? AND kind=? AND active=1",
-        (guild_id, user_id, platform, kind),
-    ).fetchone()
-    return int(row[0]) if row else None
 
 
-def _streamer_platform_state(guild_id: int, user_id: int, platform: str):
-    row = _db.execute(
-        "SELECT is_live, auto_live, live_until, last_video_id "
-        "FROM streamer_platform_state WHERE guild_id=? AND user_id=? AND platform=?",
-        (guild_id, user_id, platform),
-    ).fetchone()
-    return row or (0, 0, 0.0, None)
 
 
-def _refresh_streamer_live_summary(guild_id: int, user_id: int) -> None:
-    states = _db.execute(
-        "SELECT platform,is_live,auto_live,live_until,last_video_id "
-        "FROM streamer_platform_state WHERE guild_id=? AND user_id=?",
-        (guild_id, user_id),
-    ).fetchall()
-    live = [row for row in states if row[1]]
-    order = {platform: index for index, platform in enumerate(C.PLATFORM_META)}
-    live.sort(key=lambda row: order.get(row[0], 999))
-    youtube_state = next((row for row in states if row[0] == "youtube"), None)
-    _db.execute(
-        "UPDATE streamers SET is_live=?, auto_live=?, live_platform=?, live_until=?, last_video_id=? "
-        "WHERE guild_id=? AND user_id=?",
-        (int(bool(live)), int(any(row[2] for row in live)),
-         live[0][0] if live else None,
-         max((float(row[3] or 0) for row in live), default=0.0),
-         youtube_state[4] if youtube_state else None, guild_id, user_id),
-    )
 
 
-async def _publish_live_alert(guild: discord.Guild, member: discord.Member | None,
-                              ch: discord.TextChannel, fr: discord.Role | None,
-                              plat: str, safe_url: str | None = None,
-                              stream_title: str | None = None,
-                              viewers: int | None = None,
-                              auto_detected: bool = False,
-                              video_id: str | None = None,
-                              extra_thumb: str | None = None) -> tuple[bool, None]:
-    """ينشر التنبيه في قناة هذا الصانع وهذه المنصة فقط، بقالب اللون الذي اختاره."""
-    p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
-    theme_key = "platform"
-    if member is not None:
-        theme_row = _db.execute(
-            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-            (guild.id, member.id),
-        ).fetchone()
-        if theme_row and theme_row[0] in C.STREAMER_THEMES:
-            theme_key = theme_row[0]
-    theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
-    p_col = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
-    sname = member.display_name if member is not None else f"{p_nm} Streamer"
-    headline = (stream_title or "").strip()[:200] or f"{sname} دخل لايف على {p_nm}!"
-    desc_lines = [f"### 🎬 **{headline}**"]
-    if fr is not None and not auto_detected:
-        desc_lines.append(f"> {fr.mention}")
-    if isinstance(viewers, int) and viewers > 0:
-        desc_lines.append(f"> 👥 المشاهدون الآن: **`{viewers:,}`**")
-    if safe_url:
-        desc_lines.append(f"> ▶️ [**اضغط هنا لمشاهدة البث على {p_nm}**]({safe_url})")
-    desc_lines.append(f"-# ✦ {p_nm} Live • {'Auto-Detected Free Alert' if auto_detected else 'Come Hang Out!'}")
-
-    e = discord.Embed(
-        title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
-        description="\n".join(desc_lines),
-        color=p_col, timestamp=discord.utils.utcnow())
-    if member is not None:
-        e.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-    if extra_thumb:
-        e.set_thumbnail(url=extra_thumb)
-    elif plat == "youtube" and video_id:
-        e.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
-    elif member is not None:
-        e.set_thumbnail(url=member.display_avatar.url)
-    e.set_footer(text=f"✦ بث {p_nm} • القالب: {theme['label']} ｜ {C.SERVER_NAME}")
-
-    btns = discord.ui.View(timeout=None)
-    if safe_url:
-        btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
-
-    live_png = None
-    try:
-        lbuf = await make_live_card(
-            member, plat,
-            stream_title=stream_title or f"{sname} Live on {p_nm}",
-            fallback_name=sname,
-            theme_color=p_col,
-        )
-        live_png = lbuf.getvalue()
-        e.set_image(url="attachment://live_now.png")
-    except Exception:
-        live_png = None
-
-    # وجهة النشر الوحيدة لهذه المنصة هي قناة هذا الصانع المخصصة لها.
-    try:
-        await ch.send(
-            content=fr.mention if fr else None,
-            embed=e,
-            file=discord.File(io.BytesIO(live_png), "live_now.png") if live_png else None,
-            view=btns if safe_url else None,
-            allowed_mentions=discord.AllowedMentions(
-                everyone=False, users=False, roles=[fr] if fr else False))
-    except Exception:
-        return False, None
-
-    # لا توجد قنوات عامة منفصلة للمنصات؛ غرفة الصانع هي وجهة البث الوحيدة.
-    # إشعار ذكي فوري في حالة البوت على اليمين بأن هناك بثًا مباشرًا الآن
-    push_presence_alert(
-        "live",
-        f"🔴 {sname[:24]} مباشر الآن على {p_nm}!",
-        ttl_seconds=3 * 3600,
-        status=discord.Status.dnd,
-    )
-    return True, None
 
 
-class _StreamerGoLiveSelect(discord.ui.Select):
-    def __init__(self, owner_id: int, platforms: dict[str, str]):
-        options = [
-            discord.SelectOption(
-                label=name, value=key, description=str(platforms[key])[:100], emoji=emoji,
-            )
-            for key, (emoji, name) in C.PLATFORM_META.items()
-            if platforms.get(key)
-        ]
-        super().__init__(
-            placeholder="اختر المنصة التي ستبث عليها",
-            min_values=1, max_values=1, options=options,
-            custom_id="streamer_go_live_platform_select",
-        )
-        self.owner_id = owner_id
-
-    async def callback(self, interaction: discord.Interaction):
-        if (interaction.guild is None or interaction.user.id != self.owner_id
-                or not _is_registered_streamer(interaction.guild_id, self.owner_id)):
-            return await interaction.response.send_message(
-                "🔒 اختيار منصة الإعلان متاح لصانع المحتوى صاحب الحساب فقط.", ephemeral=True
-            )
-        row = _db.execute(
-            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (interaction.guild_id, self.owner_id),
-        ).fetchone()
-        current = json.loads(row[0] or "{}") if row and row[0] else {}
-        platform = self.values[0]
-        if platform not in C.PLATFORM_META or not current.get(platform):
-            return await interaction.response.send_message(
-                "⚠️ الحساب لم يعد مربوطًا. حدّث بيانات منصاتك أولًا.", ephemeral=True,
-            )
-        if _streamer_channel_id(interaction.guild_id, self.owner_id, platform, "live") is None:
-            return await interaction.response.send_message(
-                "⚠️ قناة هذه المنصة غير جاهزة بعد؛ شغّل `/update` أو أبلغ الإدارة.",
-                ephemeral=True,
-            )
-        await interaction.response.send_modal(StreamerLiveModal(self.owner_id, platform))
 
 
-class StreamerGoLiveView(_SafeView):
-    def __init__(self, owner_id: int, platforms: dict[str, str]):
-        super().__init__(timeout=120)
-        self.add_item(_StreamerGoLiveSelect(owner_id, platforms))
 
 
-class StreamerLiveModal(_SafeModal):
-    def __init__(self, target_uid: int, platform_key: str):
-        super().__init__(title="🔴 إعلان بث مباشر")
-        self.target_uid = target_uid
-        self.platform_key = platform_key
-        self.stream_url = discord.ui.Label(text="رابط البث المباشر (اختياري)", component=discord.ui.TextInput(
-            placeholder="https://…",
-            required=False,
-            max_length=300,
-        ))
-        self.add_item(self.stream_url)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        if member.id != self.target_uid or not _is_registered_streamer(guild.id, member.id):
-            return await interaction.response.send_message(
-                "🔒 إعلان البث متاح لصاحب حساب صانع المحتوى فقط.", ephemeral=True,
-            )
-        row = _db.execute(
-            "SELECT followers_role_id, platforms FROM streamers WHERE guild_id=? AND user_id=?",
-            (guild.id, member.id),
-        ).fetchone()
-        if not row:
-            return await interaction.response.send_message(
-                "❌ لا توجد بيانات صانع محتوى لهذا العضو.", ephemeral=True)
-        followers_role_id, plats_json = row
-        platforms = json.loads(plats_json or "{}")
-        if self.platform_key not in platforms:
-            return await interaction.response.send_message(
-                "⚠️ المنصة لم تعد مرتبطة. حدّث بيانات منصاتك ثم أعد المحاولة.", ephemeral=True)
-        now = time.time()
-        _is_live, _auto, live_until, _last_video = _streamer_platform_state(
-            guild.id, member.id, self.platform_key)
-        if now < live_until:
-            return await interaction.response.send_message(
-                f"⏳ متاح الإعلان التالي {C.discord_ts_full(live_until)} (مهلة 4 ساعات لكل منصة).",
-                ephemeral=True,
-            )
-        ch_id = _streamer_channel_id(guild.id, member.id, self.platform_key, "live")
-        ch = guild.get_channel(ch_id) if ch_id else None
-        if not isinstance(ch, discord.TextChannel):
-            return await interaction.response.send_message(
-                "❌ قناة المنصة غير موجودة؛ أعد مزامنتها باستخدام `/update` أو أبلغ الإدارة.",
-                ephemeral=True,
-            )
-        raw_url = (self.stream_url.component.value or "").strip()
-        safe_url = _safe_live_url(self.platform_key, raw_url) if raw_url else None
-        if raw_url and safe_url is None:
-            return await interaction.response.send_message(
-                "❌ الرابط غير صالح لهذه المنصة. استخدم رابط HTTPS رسميًا أو اتركه فارغًا.",
-                ephemeral=True,
-            )
-        flight_key = (guild.id, member.id, self.platform_key)
-        if flight_key in _STREAM_PLATFORM_IN_FLIGHT:
-            return await interaction.response.send_message(
-                "⏳ يجري تجهيز إعلان لهذه المنصة بالفعل؛ انتظر لحظة.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        _STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
-        try:
-            platform_name = C.PLATFORM_META.get(self.platform_key, ("🔴", "YouTube"))[1]
-            followers_role = guild.get_role(followers_role_id) if followers_role_id else None
-            ok, _ = await _publish_live_alert(
-                guild, member, ch, followers_role, self.platform_key,
-                safe_url=safe_url, auto_detected=False,
-            )
-            if not ok:
-                return await interaction.followup.send(
-                    "⚠️ تعذّر النشر في قناة هذه المنصة؛ تحقّق من صلاحيات البوت.", ephemeral=True)
-            _db.execute(
-                "INSERT INTO streamer_platform_state "
-                "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
-                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                "is_live=1,auto_live=0,live_until=excluded.live_until",
-                (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
-            )
-            _refresh_streamer_live_summary(guild.id, member.id)
-            _db.commit()
-            await interaction.followup.send(
-                f"🚀 نُشر إعلان **{platform_name}** في قناته المخصصة لك: {ch.mention}.",
-                ephemeral=True,
-            )
-        finally:
-            _STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
 
 
 def _is_registered_streamer(guild_id: int, user_id: int) -> bool:
@@ -2276,6 +2082,8 @@ class SamBot(commands.Bot):
         await self.add_cog(_verification_subsystem)
         await self.add_cog(_panels_subsystem)
         await self.add_cog(_rooms_subsystem)
+        await self.add_cog(_streamers_subsystem)
+        await self.add_cog(_content_subsystem)
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
 
@@ -5291,37 +5099,8 @@ async def run_fixperms(guild: discord.Guild):
     await harden_guild(guild, errors)
     return fixed, errors
 # ══════════════════════ منظومة الستريمرز (Multi-Streamer Hub) ══════════════════════
-@bot.tree.command(name="streamer_audit", description="🔎 معاينة سجلات وقنوات صناع المحتوى دون تعديل")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def streamer_audit_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        creators, channels, truncated = await asyncio.to_thread(
-            streamer_audit.snapshot, C.DB_FILE, interaction.guild.id)
-        categories = {category.id for category in interaction.guild.categories}
-        text_channels = {channel.id for channel in interaction.guild.text_channels}
-        parents = {channel.id: channel.category_id for channel in interaction.guild.text_channels}
-        summary = streamer_audit.summarize(creators, channels, categories, text_channels,
-                                           set(C.PLATFORM_META), channel_parents=parents)
-    except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
-        log.exception("Streamer audit failed")
-        return await interaction.followup.send(
-            "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا | Audit unavailable.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    text = ("📺 **معاينة السجلات والكاش فقط | Read-only streamer audit**\n"
-            f"صنّاع: {summary['creators']}، قنوات نشطة مسجلة: {summary['active_channels']}.\n"
-            f"أقسام غير ظاهرة: {summary['category_unavailable']}، قنوات غير ظاهرة: {summary['channel_unavailable']}.\n"
-            f"بيانات منصات غير صالحة: {summary['invalid_platforms']}، سجلات قنوات غير صالحة: {summary['invalid_channels']}، "
-            f"مراجع قنوات متكررة: {summary['duplicate_channels']}، سجلات بلا صانع في العينة: {summary['orphan_rows']}.\n"
-            f"أقسام مشتركة في السجل: {summary['shared_categories']}، قنوات خارج القسم المسجل: {summary['wrong_category']}.\n"
-            f"مراجع متوقعة غير نشطة/غير موجودة في العينة: {summary['missing_expected']}، "
-            f"قنوات نشطة غير متوقعة: {summary['unexpected_active']}.\n"
-            f"{'⚠️ النتائج مقطوعة؛ الأرقام غير شاملة وقد تتأثر تقديرات النقص. ' if truncated else ''}"
-            "عدم الظهور في الكاش لا يثبت الحذف؛ لم نفحص صلاحيات أو نعدل شيئًا.")
-    return await interaction.followup.send(text, ephemeral=True,
-                                           allowed_mentions=discord.AllowedMentions.none())
+streamer_audit_cmd = _streamers_subsystem.components.streamer_audit_cmd
+bot.tree.add_command(streamer_audit_cmd)
 
 
 def _creator_category_name(member: discord.Member | None, user_id: int) -> str:
@@ -8864,185 +8643,28 @@ _PANEL_ROLE_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
 panel_recover_cmd = _panels_subsystem.components.panel_recover_cmd
 bot.tree.add_command(panel_recover_cmd)
 
-@bot.tree.command(name="content_settings", description="⚙️ معاينة أو حفظ قناة العروض بدون تفعيل النشر")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@app_commands.describe(action="عرض أو حفظ القناة مع بقاء النشر متوقفًا", channel="قناة نصية من نفس السيرفر",
-                       source="مصدر المحتوى | Source")
-@app_commands.choices(action=[
-    app_commands.Choice(name="📋 عرض الإعداد", value="status"),
-    app_commands.Choice(name="💾 حفظ قناة والنشر متوقف", value="set_channel"),
-    app_commands.Choice(name="🧹 إزالة الوجهة دون نشر", value="clear_channel"),
-])
-@app_commands.choices(source=[
-    app_commands.Choice(name="🎁 العروض | GamerPower", value="gamerpower"),
-    app_commands.Choice(name="📰 أخبار CS2 | Steam", value="steamnews-cs2"),
-])
-@need_level(4)
-async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
-                               channel: discord.TextChannel | None = None, source: str = "gamerpower"):
-    if interaction.guild is None:
-        return await interaction.response.send_message(
-            "❌ الأمر للسيرفرات فقط | Server only.", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-    if action not in ("status", "set_channel", "clear_channel") or source not in ("gamerpower", "steamnews-cs2"):
-        return await interaction.response.send_message(
-            "❌ اختيار غير صالح | Invalid action.", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-    if action == "set_channel" and (
-            channel is None or getattr(getattr(channel, "guild", None), "id", None) != interaction.guild.id
-            or interaction.guild.get_channel(channel.id) is not channel):
-        return await interaction.response.send_message(
-            "❌ اختر قناة نصية متاحة من السيرفر | Choose a visible local text channel.", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-    if action == "set_channel" and not guild_content_settings.can_send_embeds(interaction.guild, channel):
-        return await interaction.response.send_message(
-            "❌ البوت محتاج عرض القناة وإرسال الرسائل والإيمبد | Missing channel permissions.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        if action in ("set_channel", "clear_channel"):
-            await asyncio.to_thread(guild_content_settings.configure_disabled, C.DB_FILE,
-                                    interaction.guild.id, source, channel.id if action == "set_channel" else None)
-        channel_id, enabled = await asyncio.to_thread(
-            guild_content_settings.read, C.DB_FILE, interaction.guild.id, source)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        log.exception("Content settings unavailable")
-        return await interaction.followup.send(
-            "❌ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. أعد المعاينة | Save outcome may be unknown.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    destination = f"<#{channel_id}>" if channel_id else "غير محددة | Not set"
-    # The legacy task is separately disabled; a database flag alone does not enable publication.
-    note = "تحتاج مراجعة" if enabled else "متوقف"
-    return await interaction.followup.send(
-        f"⚙️ المصدر: {'GamerPower' if source == 'gamerpower' else 'Steam CS2'} | القناة: {destination}\n"
-        f"النشر الجديد: {note}؛ هذا الإعداد لا يرسل أو ينشئ رسائل. | No publication performed.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+content_settings_cmd = _content_subsystem.components.content_settings_cmd
+bot.tree.add_command(content_settings_cmd)
 
 
-@bot.tree.command(name="content_game", description="⚙️ تفضيل لعبة للسيرفر دون تشغيل النشر")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@app_commands.describe(game="معرف ثابت مثل valorant أو cs2", action="عرض أو اختيار أو إلغاء اختيار اللعبة")
-@app_commands.choices(action=[
-    app_commands.Choice(name="📋 عرض | Status", value="status"),
-    app_commands.Choice(name="✅ اختيار | Select", value="select"),
-    app_commands.Choice(name="⏸️ إلغاء | Unselect", value="unselect"),
-])
-@need_level(4)
-async def content_game_cmd(interaction: discord.Interaction, game: str, action: str = "status"):
-    if action not in ("status", "select", "unselect") or game not in game_room_identity.known_ids():
-        return await interaction.response.send_message(
-            "❌ استخدم معرف لعبة معروف مثل valorant أو cs2 | Unknown game ID.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        if action != "status":
-            await asyncio.to_thread(content_game_preferences.configure, C.DB_FILE,
-                                    interaction.guild.id, game, action == "select")
-        selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        log.warning("Content game preferences unavailable")
-        return await interaction.followup.send(
-            "⚠️ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. راجع السجل | Outcome uncertain.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    return await interaction.followup.send(
-        f"🎮 `{game}`: {'مختارة' if selected else 'غير مختارة'}.\n"
-        "التفضيل مسودة فقط ولا يفعّل جلبًا أو نشرًا | Draft preference; no publication.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+content_game_cmd = _content_subsystem.components.content_game_cmd
+bot.tree.add_command(content_game_cmd)
 
 
-@bot.tree.command(name="content_games", description="📋 عرض ألعاب المحتوى المختارة للسيرفر")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def content_games_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        games = await asyncio.to_thread(content_game_preferences.list_selected, C.DB_FILE, interaction.guild.id)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        return await interaction.followup.send(
-            "⚠️ تفضيلات الألعاب غير متاحة أو ملتبسة | Preferences unavailable.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    listing = ", ".join(f"`{game}`" for game in games) if games else "لا توجد ألعاب مختارة | None selected"
-    return await interaction.followup.send(
-        f"🎮 الألعاب المختارة: {listing}\nلا يُفعّل ذلك النشر | Publishing remains disabled.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+content_games_cmd = _content_subsystem.components.content_games_cmd
+bot.tree.add_command(content_games_cmd)
 
 
-@bot.tree.command(name="content_preview", description="🔎 فحص مبدئي للعروض بدون نشر أو تخزين")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def content_preview_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        payload = await safe_source_fetch.fetch_gamerpower()
-        candidates, skipped = safe_source_fetch.summarize_candidates(payload)
-    except (safe_source_fetch.SourceFetchError, aiohttp.ClientError, TimeoutError, OSError):
-        log.warning("Content preview source unavailable or rejected")
-        return await interaction.followup.send(
-            "❌ تعذّر فحص المصدر بأمان؛ لم ننشر شيئًا | Source unavailable; nothing published.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    return await interaction.followup.send(
-        f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
-        "المصدر لا يثبت السعر أو صلاحية العرض؛ لا نشر أو تخزين | Unverified; nothing published.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+content_preview_cmd = _content_subsystem.components.content_preview_cmd
+bot.tree.add_command(content_preview_cmd)
 
 
-@bot.tree.command(name="news_preview", description="🔎 معاينة أخبار CS2 من Steam بدون نشر")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@app_commands.describe(selected_only="افحص فقط لو لعبة CS2 مختارة للسيرفر")
-@need_level(4)
-async def news_preview_cmd(interaction: discord.Interaction, selected_only: bool = False):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    if selected_only:
-        try:
-            selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, "cs2")
-        except (sqlite3.Error, OSError, ValueError, TypeError):
-            return await interaction.followup.send(
-                "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        if not selected:
-            return await interaction.followup.send(
-                "⏸️ CS2 غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    try:
-        payload = await safe_source_fetch.fetch_steam_news()
-        candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
-    except (safe_source_fetch.SourceFetchError, aiohttp.ClientError, TimeoutError, OSError, ValueError):
-        log.warning("News preview source unavailable or rejected")
-        return await interaction.followup.send(
-            "❌ تعذّر فحص الأخبار بأمان؛ لم ننشر شيئًا | News unavailable; nothing published.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    return await interaction.followup.send(
-        f"📰 أخبار CS2 — مرشحات مبدئية: {candidates}، مستبعدة: {skipped}.\n"
-        "Steam يجمع مصادر متعددة؛ لم نتحقق من الخبر أو الرابط النهائي. لا نشر أو تخزين | Unverified preview.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+news_preview_cmd = _content_subsystem.components.news_preview_cmd
+bot.tree.add_command(news_preview_cmd)
 
 
-@bot.tree.command(name="content_audit", description="🔎 معاينة سجل نشر المحتوى دون إعادة إرسال")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def content_audit_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, interaction.guild.id)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        log.warning("Content outbox audit unavailable")
-        return await interaction.followup.send(
-            "⚠️ سجل المحتوى غير متاح أو غير مجهز؛ لم نغيّر شيئًا | Outbox unavailable.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    return await interaction.followup.send(
-        "📋 **معاينة سجل المحتوى فقط | Read-only outbox audit**\n"
-        f"حجز معلّق: {counts['reserved']}، نتيجة مجهولة: {counts['unknown']}، "
-        f"مراجع إرسال مسجلة: {counts['sent']}.\n"
-        f"سجلات غير صالحة: {counts['invalid']}، مراجع رسائل مكررة: {counts['shared_message']}.\n"
-        f"{'⚠️ العينة مقطوعة؛ الأعداد غير شاملة. ' if truncated else ''}"
-        "لا نتحقق من Discord؛ المعلّق والمجهول يحتاجان مراجعة ولا يعنيان إعادة الإرسال.",
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+content_audit_cmd = _content_subsystem.components.content_audit_cmd
+bot.tree.add_command(content_audit_cmd)
 
 
 
@@ -9683,504 +9305,32 @@ _STORE_HOSTS = {
 }
 
 
-def _gamerpower_link(value: object) -> str | None:
-    """يقبل روابط HTTPS التابعة لـGamerPower فقط كمصدر اكتشاف/تحويل."""
-    if not isinstance(value, str) or len(value) > 2048:
-        return None
-    try:
-        parsed = urllib.parse.urlsplit(value.strip())
-        host = (parsed.hostname or "").casefold().rstrip(".")
-        if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
-            return None
-        if host not in _GAMERPOWER_HOSTS and not host.endswith(".gamerpower.com"):
-            return None
-        if parsed.port not in (None, 443):
-            return None
-        if not parsed.path or parsed.path.rstrip("/").casefold().endswith("/n-a"):
-            return None
-        return parsed.geturl()
-    except (TypeError, ValueError):
-        return None
 
 
-def _storefront_link(value: object) -> str | None:
-    """يقبل HTTPS لمتجر رسمي معروف، ويتحقق من مسار صفحة اللعبة للمتاجر ذات المسارات المعروفة."""
-    if not isinstance(value, str) or len(value) > 2048:
-        return None
-    try:
-        parsed = urllib.parse.urlsplit(value.strip())
-        host = (parsed.hostname or "").casefold().rstrip(".")
-        if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
-            return None
-        if host not in _STORE_HOSTS or parsed.port not in (None, 443):
-            return None
-        path = parsed.path or ""
-        if not path.strip("/"):
-            return None
-        if host == "store.steampowered.com" and not re.match(
-            r"^/(?:agecheck/)?(?:app|sub|bundle)/[0-9]+(?:/|$)", path, flags=re.IGNORECASE
-        ):
-            return None
-        if host in {"store.epicgames.com", "www.epicgames.com"} and not re.match(
-            r"^/(?:store/)?(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:p|b)/[^/?#]+(?:/|$)",
-            path,
-            flags=re.IGNORECASE,
-        ):
-            return None
-        if host in {"gog.com", "www.gog.com"} and not re.match(
-            r"^/(?:[a-z]{2}/)?game/[^/?#]+(?:/|$)", path, flags=re.IGNORECASE
-        ):
-            return None
-        return parsed.geturl()
-    except (TypeError, ValueError):
-        return None
 
 
-def _storefront_name(url: str) -> str:
-    try:
-        host = (urllib.parse.urlsplit(url).hostname or "").casefold().rstrip(".")
-    except ValueError:
-        return "Official Store"
-    return _STORE_HOSTS.get(host, "Official Store")
 
 
-def _extract_storefront_link(raw: dict) -> str | None:
-    """يستخرج رابط المتجر المباشر من الحقول أو تعليمات العرض، دون قبول رابط وسيط."""
-    for key in ("store_url", "direct_url", "game_url", "url", "open_giveaway_url", "open_giveaway"):
-        direct = _storefront_link(raw.get(key))
-        if direct:
-            return direct
-    for key in ("instructions", "description"):
-        text = str(raw.get(key, ""))
-        for candidate in re.findall(r"https?://[^\s<>\"'`]+", text, flags=re.IGNORECASE):
-            direct = _storefront_link(candidate.rstrip(".,;:!?)]}"))
-            if direct:
-                return direct
-    return None
 
 
-async def _resolve_gamerpower_store_url(session, value: object) -> str | None:
-    """يتبع تحويلات GamerPower المحدودة ثم يرجع متجرًا رسميًا فقط؛ لا يتبع نطاقًا وسيطًا مجهولًا."""
-    direct = _storefront_link(value)
-    if direct:
-        return direct
-    current = _gamerpower_link(value)
-    if current is None:
-        return None
-    try:
-        for _, candidate in urllib.parse.parse_qsl(urllib.parse.urlsplit(current).query):
-            direct = _storefront_link(candidate)
-            if direct:
-                return direct
-    except ValueError:
-        return None
-
-    for _ in range(5):
-        try:
-            async with session.get(current, allow_redirects=False) as response:
-                if response.status in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("Location")
-                    if not location:
-                        return None
-                    next_url = urllib.parse.urljoin(current, location)
-                    direct = _storefront_link(next_url)
-                    if direct:
-                        return direct
-                    next_gamerpower = _gamerpower_link(next_url)
-                    if next_gamerpower:
-                        current = next_gamerpower
-                        continue
-                    return None
-                if response.status != 200:
-                    return None
-                body = (await response.text(errors="ignore"))[:200_000]
-                candidates = re.findall(
-                    r"""(?:href|url)\s*=\s*["']([^"']+)["']""",
-                    body,
-                    flags=re.IGNORECASE,
-                )
-                candidates.extend(
-                    re.findall(r"""https?://[^\s<>'"`]+""", body, flags=re.IGNORECASE)
-                )
-                for candidate in candidates:
-                    candidate = urllib.parse.urljoin(current, candidate.strip().rstrip(".,;:!?)]}"))
-                    direct = _storefront_link(candidate)
-                    if direct:
-                        return direct
-                return None
-        except Exception as ex:
-            log.debug("تعذر تحويل رابط GamerPower إلى صفحة متجر رسمية: %s", ex)
-            return None
-    return None
 
 
-def _parse_gamerpower_date(value: object) -> float | None:
-    if not isinstance(value, str) or value.strip().casefold() in {"", "n/a", "na", "none"}:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.timestamp()
-    except (TypeError, ValueError, OverflowError):
-        return None
 
 
-def _normalize_gamerpower_offer(raw: object) -> dict | None:
-    """يتحقق من عرض واحد ويطبّع روابطه وحقوله قبل تمريرها إلى Discord."""
-    if not isinstance(raw, dict):
-        return None
-    try:
-        offer_id = str(raw.get("id", "")).strip()
-        if not re.fullmatch(r"[0-9]{1,32}", offer_id):
-            return None
-        raw_title = raw.get("title")
-        if not isinstance(raw_title, str):
-            return None
-        title = re.sub(r"\s+", " ", raw_title.strip())
-        if not title or str(raw.get("type", "")).strip().casefold() != "game":
-            return None
-        if str(raw.get("status", "active")).strip().casefold() != "active":
-            return None
-
-        source_url = _gamerpower_link(raw.get("gamerpower_url"))
-        store_url = _extract_storefront_link(raw)
-        if not source_url or not store_url:
-            return None
-
-        details_text = " ".join(
-            str(raw.get(key, ""))
-            for key in ("title", "description", "instructions")
-        )
-        non_claimable_pattern = (
-            r"\bfree[- ]to[- ]play\b|\bfree\s+to\s+play\b|\btrial\b|\bdemo\b|"
-            r"\bdownloadable\s+content\b|\bDLC\b|\badd[- ]on\b|"
-            r"\bexpansion(?:\s+pack)?\b|"
-            r"\bin[- ]game\s+(?:loot|items?|currency|content|cosmetics?|skins?)\b|"
-            r"\b(?:free\s+)?(?:loot|cosmetic|skin|currency)\s+(?:drop|pack|bundle|items?)\b|"
-            r"\bfree\s+(?:loot|cosmetics?|skins?|items?|currency)\b"
-        )
-        free_weekend = (
-            re.search(r"\bfree\b", details_text, flags=re.IGNORECASE)
-            and re.search(r"\bweekend\b", details_text, flags=re.IGNORECASE)
-        )
-        if free_weekend or re.search(
-            non_claimable_pattern, details_text, flags=re.IGNORECASE
-        ):
-            return None
-
-        end_ts = _parse_gamerpower_date(raw.get("end_date"))
-        if end_ts is not None and end_ts <= time.time():
-            return None
-        image_url = _gamerpower_link(raw.get("image") or raw.get("thumbnail"))
-        description = str(raw.get("description", "")).strip()
-        # الروابط القابلة للنقر تقتصر على زرّي المطالبة والمصدر اللذين جرى التحقق منهما.
-        description = re.sub(r"https?://\S+", "", description, flags=re.IGNORECASE)
-        description = description.replace("@everyone", "@ everyone").replace("@here", "@ here")
-        description = re.sub(r"\n{3,}", "\n\n", description)[:1400]
-        platforms = re.sub(r"\s+", " ", str(raw.get("platforms", "")).strip())
-        store_name = _storefront_name(store_url)
-        if store_name.casefold() not in platforms.casefold():
-            platforms = f"{platforms} • {store_name}" if platforms else store_name
-        worth = str(raw.get("worth", "")).strip()
-        if worth.casefold() in {"", "n/a", "na", "unknown"}:
-            worth = ""
-        return {
-            "id": offer_id,
-            "title": title[:256],
-            "description": description[:1400],
-            "platforms": platforms[:300],
-            "store_name": store_name,
-            "store_url": store_url,
-            "worth": worth[:100],
-            "image_url": image_url,
-            "source_url": source_url,
-            "published_ts": _parse_gamerpower_date(raw.get("published_date")),
-            "end_ts": end_ts,
-        }
-    except (TypeError, ValueError, AttributeError):
-        return None
 
 
-async def _fetch_free_game_offers() -> list[dict]:
-    """يستخدم GamerPower للاكتشاف فقط، ثم يحل روابط المتاجر الرسمية ويرفض غير القابل للتحقق."""
-    timeout = aiohttp.ClientTimeout(total=25)
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": "ClanOfBrothers-FreeGames/1.0 (+https://www.gamerpower.com)",
-    }
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        async with session.get(
-            C.FREE_GAMES_API_URL,
-            params={"type": "game", "sort-by": "date"},
-        ) as response:
-            if response.status == 201:  # بحسب توثيق GamerPower: لا توجد عروض نشطة حاليًا.
-                return []
-            if response.status != 200:
-                body = (await response.text())[:300]
-                raise RuntimeError(f"GamerPower returned HTTP {response.status}: {body}")
-            payload = await response.json(content_type=None)
-    if payload is None:
-        return []
-    if not isinstance(payload, list):
-        raise RuntimeError("GamerPower API returned a non-list response")
-
-    resolve_candidates = []
-    for index, raw in enumerate(payload):
-        if (
-            isinstance(raw, dict)
-            and str(raw.get("type", "")).casefold() == "game"
-            and not _extract_storefront_link(raw)
-        ):
-            resolve_candidates.append((index, raw))
-    resolve_candidates.sort(
-        key=lambda item: _parse_gamerpower_date(item[1].get("published_date")) or 0,
-        reverse=True,
-    )
-    resolve_limit = 25
-    resolve_indices = {index for index, _ in resolve_candidates[:resolve_limit]}
-    if len(resolve_candidates) > resolve_limit:
-        log.info(
-            "[Free Games] resolving direct storefront links for the %d newest of %d offers",
-            resolve_limit,
-            len(resolve_candidates),
-        )
-
-    semaphore = asyncio.Semaphore(5)
-
-    async def _enrich_with_store_url(index, raw, resolver_session):
-        if (
-            not isinstance(raw, dict)
-            or str(raw.get("type", "")).casefold() != "game"
-            or _extract_storefront_link(raw)
-            or index not in resolve_indices
-        ):
-            return raw
-        open_url = raw.get("open_giveaway_url") or raw.get("open_giveaway")
-        async with semaphore:
-            store_url = await _resolve_gamerpower_store_url(resolver_session, open_url)
-        if store_url:
-            enriched = dict(raw)
-            enriched["store_url"] = store_url
-            return enriched
-        return raw
-
-    resolver_timeout = aiohttp.ClientTimeout(total=12)
-    async with aiohttp.ClientSession(timeout=resolver_timeout, headers=headers) as resolver_session:
-        return await asyncio.gather(
-            *(
-                _enrich_with_store_url(index, raw, resolver_session)
-                for index, raw in enumerate(payload)
-            )
-        )
 
 
-def _free_game_embed(offer: dict) -> discord.Embed:
-    """إعلان ثنائي اللغة، صورة كبيرة، معلومات انتهاء مختصرة، وإسناد واضح للمصدر."""
-    summary = offer.get("description") or "افتح صفحة المطالبة لمعرفة التفاصيل."
-    description = (
-        "🎁 **لعبة مجانية لفترة محدودة** — استخدم زر المطالبة بالأسفل.\n"
-        "🎁 **Free game for a limited time** — use the Claim button below.\n\n"
-        f"{summary}"
-    )
-    embed = discord.Embed(
-        title=f"🎮 {offer['title']}"[:256],
-        description=description[:4096],
-        color=0x35C98A,
-        timestamp=datetime.fromtimestamp(offer["published_ts"], timezone.utc)
-        if offer.get("published_ts") else discord.utils.utcnow(),
-    )
-    embed.add_field(
-        name="🕹️ المنصات | PLATFORMS",
-        value=offer.get("platforms") or "PC",
-        inline=True,
-    )
-    if offer.get("worth"):
-        embed.add_field(name="💎 القيمة | VALUE", value=offer["worth"], inline=True)
-    if offer.get("end_ts"):
-        end_ts = int(offer["end_ts"])
-        embed.add_field(
-            name="⏳ ينتهي | ENDS",
-            value=f"<t:{end_ts}:F> • <t:{end_ts}:R>",
-            inline=False,
-        )
-    if offer.get("image_url"):
-        embed.set_image(url=offer["image_url"])
-    embed.set_footer(
-        text=f"Powered by GamerPower • GP#{offer['id']} • {C.SERVER_NAME_PLAIN}"
-    )
-    return C.bidi_fix_embed(embed)
 
 
-def _free_game_view(offer: dict) -> discord.ui.View:
-    view = discord.ui.View(timeout=None)
-    view.add_item(discord.ui.Button(
-        label=f"🎁 المطالبة عبر {offer.get('store_name', 'المتجر')} | Claim",
-        style=discord.ButtonStyle.link,
-        url=offer["store_url"],
-    ))
-    view.add_item(discord.ui.Button(
-        label="🔎 المصدر | GamerPower",
-        style=discord.ButtonStyle.link,
-        url=offer["source_url"],
-    ))
-    _format_outgoing_view(view)
-    return view
 
 
-async def _find_posted_free_game(channel, offer_id: str):
-    """استعادة حالة إرسال معلّقة بعد انقطاع بين Discord وحفظ SQLite، دون إعادة الإعلان."""
-    own_id = getattr(getattr(bot, "user", None), "id", None)
-    if own_id is None:
-        return None
-    marker_pattern = re.compile(rf"(?<![A-Za-z0-9])GP#{re.escape(offer_id)}(?![0-9])")
-    async for message in channel.history(limit=100):
-        if getattr(getattr(message, "author", None), "id", None) != own_id:
-            continue
-        for embed in getattr(message, "embeds", ()):
-            footer = getattr(getattr(embed, "footer", None), "text", "") or ""
-            if marker_pattern.search(footer):
-                return message
-    return None
 
 
-async def _process_free_game_offers(guild: discord.Guild, channel, raw_offers: list) -> dict:
-    """Legacy publisher; disabled until uncertain sends can be reconciled safely."""
-    if not _LEGACY_FREE_GAME_PUBLISH_ENABLED:
-        raise RuntimeError("نشر العروض القديم معطّل للمراجعة | Legacy offer publisher disabled")
-    if not isinstance(raw_offers, list):
-        raise ValueError("قائمة عروض GamerPower ليست قائمة")
-    offers = []
-    seen_ids = set()
-    for raw in raw_offers:
-        offer = _normalize_gamerpower_offer(raw)
-        if offer is not None and offer["id"] not in seen_ids:
-            offers.append(offer)
-            seen_ids.add(offer["id"])
-    offers.sort(key=lambda item: item.get("published_ts") or 0, reverse=True)
-    result = {
-        "baseline": 0,
-        "posted": 0,
-        "recovered": 0,
-        "skipped": max(0, len(raw_offers) - len(offers)),
-        "errors": [],
-    }
-    if raw_offers and not offers:
-        # لا نثبت baseline على رد لا يحتوي أي رابط متجر رسمي؛ يمكن إعادة فحصه لاحقًا.
-        return result
-
-    initialized = _db.execute(
-        "SELECT 1 FROM free_game_sync_state WHERE guild_id=?", (guild.id,)
-    ).fetchone()
-    max_posts = max(1, int(C.FREE_GAMES_MAX_POSTS_PER_PASS))
-    if initialized is None:
-        # أظهر حتى 3 من أحدث العروض الحالية عند أول تشغيل؛ سجّل الباقي بصمت حتى لا يُغرق الروم.
-        now = time.time()
-        initial_live = {offer["id"] for offer in offers[:max_posts]}
-        _db.execute(
-            "INSERT OR IGNORE INTO free_game_sync_state(guild_id, initial_scan_at) VALUES(?,?)",
-            (guild.id, now),
-        )
-        _db.executemany(
-            "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
-            "VALUES(?, ?, ?, ?)",
-            ((guild.id, offer["id"], "pending" if offer["id"] in initial_live else "baseline", now)
-             for offer in offers),
-        )
-        _db.commit()
-        result["baseline"] = max(0, len(offers) - len(initial_live))
-    for offer in offers:
-        row = _db.execute(
-            "SELECT state FROM free_game_posts WHERE guild_id=? AND offer_id=?",
-            (guild.id, offer["id"]),
-        ).fetchone()
-        if row is None:
-            now = time.time()
-            _db.execute(
-                "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
-                "VALUES(?, ?, 'pending', ?)",
-                (guild.id, offer["id"], now),
-            )
-            _db.commit()
-            state = "pending"
-        else:
-            state = row[0]
-        if state in {"baseline", "posted"}:
-            continue
-        if state != "pending":
-            result["errors"].append(f"حالة غير معروفة للعرض {offer['id']}: {state}")
-            continue
-
-        try:
-            existing = await _find_posted_free_game(channel, offer["id"])
-        except Exception as ex:
-            result["errors"].append(f"تعذر فحص التكرار للعرض {offer['id']}: {ex}")
-            continue
-        if existing is not None:
-            _db.execute(
-                "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
-                "WHERE guild_id=? AND offer_id=?",
-                (existing.id, time.time(), guild.id, offer["id"]),
-            )
-            _db.commit()
-            result["recovered"] += 1
-            continue
-        if result["posted"] >= max_posts:
-            continue
-
-        try:
-            message = await channel.send(
-                embed=_free_game_embed(offer),
-                view=_free_game_view(offer),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            _db.execute(
-                "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
-                "WHERE guild_id=? AND offer_id=?",
-                (message.id, time.time(), guild.id, offer["id"]),
-            )
-            _db.commit()
-            result["posted"] += 1
-        except Exception as ex:
-            # يبقى السجل pending، وتتم المحاولة مجددًا في الدورة التالية؛ لا نسجّل نجاحًا وهميًا.
-            result["errors"].append(f"تعذر نشر العرض {offer['id']} ({offer['title']}): {ex}")
-    return result
 
 
-@tasks.loop(seconds=C.FREE_GAMES_POLL_INTERVAL)
-async def free_games_task():
-    if not _LEGACY_FREE_GAME_PUBLISH_ENABLED:
-        return
-    try:
-        offers = await _fetch_free_game_offers()
-    except Exception as ex:
-        log.warning("[Free Games] تعذر جلب عروض GamerPower؛ سيُعاد الفحص لاحقًا: %s", ex)
-        return
-    for guild in list(bot.guilds):
-        channel = find_text_channel(guild, C.GAM_FREE_GAMES)
-        if channel is None:
-            continue
-        try:
-            result = await _process_free_game_offers(guild, channel, offers)
-            if result["baseline"]:
-                log.info("[Free Games] established initial baseline for guild %s (%d active games)",
-                         guild.id, result["baseline"])
-            if result["posted"] or result["recovered"]:
-                log.info("[Free Games] guild %s: posted=%d recovered=%d",
-                         guild.id, result["posted"], result["recovered"])
-            if result["skipped"]:
-                log.warning("[Free Games] guild %s: ignored %d unverified/malformed offers",
-                            guild.id, result["skipped"])
-            for err in result["errors"]:
-                log.warning("[Free Games] guild %s: %s", guild.id, err)
-        except Exception as ex:
-            log.exception("[Free Games] failed while processing guild %s: %s", guild.id, ex)
 
 
-@free_games_task.before_loop
-async def _wait_free_games_task():
-    await bot.wait_until_ready()
-    await asyncio.sleep(10)
 
 
 @tasks.loop(seconds=C.AUTO_UPDATE_INTERVAL)
@@ -11308,455 +10458,55 @@ _TWT_WEB_CID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # client-id العام بتاع
 _MAX_HTTP_BYTES = 512 * 1024  # حد أقصى 512KB لكل استجابة HTTP لمنع استنزاف الذاكرة
 
 
-async def _fetch_text(url, headers=None, data=None, req_timeout=12):
-    def _go():
-        req = urllib.request.Request(url, data=data,
-                                     headers={**_HTTP_UA, **(headers or {})})
-        with urllib.request.urlopen(req, timeout=req_timeout,
-                                    context=_TLS) as r:
-            return r.read(_MAX_HTTP_BYTES).decode("utf-8", "ignore")
-    return await asyncio.to_thread(_go)
 
 
-def parse_platforms(text: str) -> dict:
-    """يستخرج روابط المنصات من أي نص → {"youtube": "@x", "twitch": "y", ...}"""
-    out = {}
-    if not text:
-        return out
-    m = re.search(r"youtube\.com/(channel/(UC[\w\-]{15,})|(@[\w.\-]+)|c/([\w.\-]+))", text, re.I)
-    if m:
-        out["youtube"] = m.group(2) or m.group(3) or m.group(4)
-    else:
-        m = re.search(r"\b(UC[\w\-]{20,})\b", text)
-        if m:
-            out["youtube"] = m.group(1)
-    m = re.search(r"twitch\.tv/([\w\-]+)", text, re.I)
-    if m and m.group(1).lower() not in ("tv", "videos", "directory", "settings"):
-        out["twitch"] = m.group(1).lower()
-    m = re.search(r"kick\.com/([\w\-]+)", text, re.I)
-    if m and m.group(1).lower() not in ("categories", "category", "api", "login"):
-        out["kick"] = m.group(1).lower()
-    m = re.search(r"tiktok\.com/@([\w.]+)", text, re.I)
-    if m:
-        out["tiktok"] = "@" + m.group(1)
-    m = re.search(r"(?:facebook\.com|fb\.com)/([\w.]+)", text, re.I)
-    if m and m.group(1).lower() not in ("watch", "video", "people", "pages", "gaming", "login"):
-        out["facebook"] = m.group(1)
-    return out
 
 
 _HANDLE_SAFE_RX = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 
 
-def _bare_platform(plat: str, val: str):
-    """قيمة باراميتر خام (اسم من غير رابط) → مفتاح موحّد مع تحقق صارم لمنع الحقن."""
-    v = (val or "").strip().rstrip("/")
-    if not v:
-        return None
-    if "/" in v or "." in v:
-        return parse_platforms(v).get(plat)
-    clean = v.lstrip("@")
-    if not _HANDLE_SAFE_RX.match(clean):
-        return None
-    if plat == "youtube":
-        return clean if clean.startswith("UC") else "@" + clean
-    if plat == "tiktok":
-        return "@" + clean
-    if plat in ("twitch", "kick", "facebook"):
-        return clean.lower()
-    return None
 
 
 _YT_ID_CACHE = {}
 
 
-async def _yt_channel_id(key: str):
-    """@handle أو UC-id → channel_id للاستعلام من RSS."""
-    if key.startswith("UC") and len(key) > 20:
-        return key
-    if key in _YT_ID_CACHE:
-        return _YT_ID_CACHE[key]
-    handle = key if key.startswith("@") else "@" + key
-    try:
-        html = await _fetch_text(
-            f"https://www.youtube.com/{urllib.parse.quote(handle, safe='@._-')}")
-        m = re.search(r'"channelId":"(UC[\w\-]+)"', html)
-        if m:
-            if len(_YT_ID_CACHE) >= 500:
-                _YT_ID_CACHE.clear()
-            _YT_ID_CACHE[key] = m.group(1)
-            return m.group(1)
-    except Exception:
-        pass
-    return None
 
 
-def _yt_feed_parse(xml: str) -> list:
-    entries = []
-    for block in re.findall(r"<entry>(.*?)</entry>", xml, re.S):
-        vid = re.search(r"<yt:videoId>([^<]+)</yt:videoId>", block)
-        title = re.search(r"<title>([^<]*)</title>", block)
-        entries.append({
-            "video_id": vid.group(1) if vid else None,
-            "title": (title.group(1) if title else "بث/فيديو جديد")[:200],
-        })
-    return entries
 
 
-def _yt_watch_live(html: str) -> bool:
-    return '"isLiveBroadcast":true' in html or '"isLive":true' in html
 
 
-async def _youtube_probe(key: str):
-    """يوتيوب: RSS (أحدث دخول) + فحص صفحة الواتش = فيديو عادي أو لايف شغّال."""
-    cid = await _yt_channel_id(key)
-    if not cid:
-        return None
-    xml = await _fetch_text(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}")
-    entries = _yt_feed_parse(xml)
-    if not entries:
-        return {"live": False}
-    top = entries[0]
-    probe = {"live": False, "video_id": top["video_id"], "title": top["title"],
-             "url": f"https://www.youtube.com/watch?v={top['video_id']}"}
-    if top["video_id"]:
-        whtml = await _fetch_text(probe["url"])
-        probe["live"] = _yt_watch_live(whtml)
-    return probe
 
 
-def _twitch_parse(j, login: str):
-    """تحليل رد GQL — نقي وقابل للاختبار."""
-    user = ((j[0].get("data") or {}).get("user")) if isinstance(j, list) and j else None
-    if user is None:
-        raise ValueError(f"twitch: {login} مش موجود")
-    s = user.get("stream")
-    if not s:
-        return {"live": False}
-    return {"live": True, "title": (s.get("title") or "")[:200],
-            "viewers": s.get("viewersCount"),
-            "url": f"https://www.twitch.tv/{login}"}
 
 
-async def _twitch_probe(login: str):
-    """تويتش: GQL بتاع موقعهم العام — باستخدام variables آمنة ضد GraphQL Injection."""
-    q = "query($login: String!) { user(login: $login) { login stream { title createdAt viewersCount } } }"
-    body = json.dumps([{"query": q, "variables": {"login": login}}]).encode()
-    txt = await _fetch_text(
-        "https://gql.twitch.tv/gql", data=body,
-        headers={"Client-ID": _TWT_WEB_CID,
-                 "Content-Type": "application/json"})
-    return _twitch_parse(json.loads(txt), login)
 
 
-def _kick_parse(j, slug: str):
-    """تحليل رد Kick API — نقي وقابل للاختبار."""
-    ls = j.get("livestream")
-    if not ls or not ls.get("is_live"):
-        return {"live": False}
-    return {"live": True, "title": (ls.get("title") or "")[:200],
-            "viewers": ls.get("viewer_count"),
-            "url": f"https://kick.com/{slug}"}
 
 
-async def _kick_probe(slug: str):
-    """كيك: API العام بتاعهم (channels/{slug})."""
-    safe = urllib.parse.quote(slug, safe="_-")
-    txt = await _fetch_text(f"https://kick.com/api/v2/channels/{safe}")
-    return _kick_parse(json.loads(txt), slug)
 
 
-async def _tiktok_probe(handle: str):
-    """تيك توك: فحص الصفحة — لو الحماية مانعتنا نرجع None (مش متأكد)."""
-    safe = urllib.parse.quote(handle, safe="@._-")
-    txt = await _fetch_text(f"https://www.tiktok.com/{safe}")
-    return _tiktok_scan(txt, handle)
 
 
-def _tiktok_scan(txt: str, handle: str):
-    """فحص HTML تيك توك — نقي وقابل للاختبار."""
-    if len(txt) < 50000 or "captcha" in txt[:8000].lower():
-        return None
-    if re.search(r'"isLiveRoom"\s*:\s*(1|true)', txt) or '"isLive":true' in txt:
-        return {"live": True, "title": f"بث تيك توك {handle}",
-                "url": f"https://www.tiktok.com/{handle}"}
-    return {"live": False}
 
 
-async def _fb_probe(page: str):
-    """فيسبوك: أفضل مجهود — الجدار الغامق يرجّع None (مش متأكد)."""
-    safe = urllib.parse.quote(page, safe="._-")
-    for url in (f"https://m.facebook.com/{safe}",
-                f"https://www.facebook.com/{safe}"):
-        try:
-            txt = await _fetch_text(url, req_timeout=10)
-        except Exception:
-            continue
-        low = txt[:4000].lower()
-        if "login" in low and "password" in low:
-            return None
-        if re.search(r'"is_live"\s*:\s*true|isLiveVideo|live_video_id', txt):
-            return {"live": True, "title": f"بث فيسبوك {page}",
-                    "url": f"https://www.facebook.com/{page}"}
-        if len(txt) > 20000:
-            return {"live": False}
-    return None
 
 
-async def _probe_platform(plat: str, key: str):
-    if plat == "youtube":
-        return await _youtube_probe(key)
-    if plat == "twitch":
-        return await _twitch_probe(key)
-    if plat == "kick":
-        return await _kick_probe(key)
-    if plat == "tiktok":
-        return await _tiktok_probe(key)
-    if plat == "facebook":
-        return await _fb_probe(key)
-    return None
 
 
-def _stream_decide(was_live: bool, last_video_id, probe: dict,
-                   platform: str | None = None) -> list:
-    """منطق حواف نقي: بث مستقل لكل منصة، وإشعار فيديو جديد ليوتيوب فقط."""
-    actions = []
-    video_id = probe.get("video_id")
-    if probe.get("live"):
-        if not was_live:
-            actions.append("live_on")
-    else:
-        if was_live:
-            actions.append("live_off")
-        if video_id and video_id != last_video_id and platform in (None, "youtube"):
-            actions.append("video")
-    return actions
 
 
-async def _post_live(guild, uid, fr_id, plat, probe) -> bool:
-    channel_id = _streamer_channel_id(guild.id, uid, plat, "live")
-    channel = guild.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
-        return False
-    member = guild.get_member(uid)
-    followers_role = guild.get_role(fr_id) if fr_id else None
-    thumb = (f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
-             if (plat == "youtube" and probe.get("video_id")) else None)
-    safe_url = _safe_live_url(plat, str(probe.get("url") or ""))
-    ok, _ = await _publish_live_alert(
-        guild, member, channel, followers_role, plat,
-        safe_url=safe_url,
-        stream_title=probe.get("title") or "",
-        viewers=probe.get("viewers"),
-        auto_detected=True,
-        extra_thumb=thumb,
-    )
-    return ok
 
 
-async def _post_off(guild, uid, plat, last_video_id):
-    channel_id = _streamer_channel_id(guild.id, uid, plat, "live")
-    channel = guild.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
-        return False
-    member = guild.get_member(uid)
-    emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
-    theme_row = _db.execute(
-        "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, uid),
-    ).fetchone()
-    theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
-    theme = C.STREAMER_THEMES[theme_key]
-    color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0x95A5A6)
-    embed = discord.Embed(
-        title=f"{emoji} انتهى البث | Stream ended — {name}",
-        color=color,
-        timestamp=discord.utils.utcnow(),
-    )
-    desc = "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\nلو فاتك — شوف الفيديو هنا 👇"
-    if last_video_id and plat == "youtube":
-        desc += f"\n📼 [مشاهدة الـ VOD](https://www.youtube.com/watch?v={last_video_id})"
-    embed.description = desc
-    if member:
-        embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-    embed.set_footer(text=f"كشف تلقائي • {theme['label']} • Auto-detected")
-    try:
-        await channel.send(
-            embed=embed,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return True
-    except Exception:
-        return False
 
 
-async def _post_video(guild, uid, plat, probe) -> bool:
-    channel_id = _streamer_channel_id(guild.id, uid, plat, "videos")
-    channel = guild.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
-        return False
-    member = guild.get_member(uid)
-    emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
-    theme_row = _db.execute(
-        "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, uid),
-    ).fetchone()
-    theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
-    theme = C.STREAMER_THEMES[theme_key]
-    color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
-    video_id = probe.get("video_id")
-    embed = discord.Embed(
-        title=f"{emoji} فيديو جديد | New Video — {name}",
-        color=color,
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.description = (
-        f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
-        f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})"
-    )
-    if member:
-        embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-    if video_id:
-        embed.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
-    embed.set_footer(text=f"فيديوهات {name} • {theme['label']} • Auto-Posted")
-    try:
-        await channel.send(
-            embed=embed,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return True
-    except Exception:
-        return False
 
 
 _STREAM_PLATFORM_IN_FLIGHT: set[tuple[int, int, str]] = set()
 
 
-@tasks.loop(seconds=C.STREAM_TICK)
-async def stream_watch_task():
-    """يراقب كل حساب على حدة؛ البث المتزامن في منصتين يُنشر في قناتيهما المستقلتين."""
-    try:
-        rows = _db.execute(
-            "SELECT guild_id,user_id,platforms,followers_role_id "
-            "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
-        ).fetchall()
-    except Exception as ex:
-        print(f"[stream-watch] db: {ex}")
-        return
-    now = time.time()
-    for guild_id, user_id, platforms_json, followers_role_id in rows:
-        try:
-            platforms = json.loads(platforms_json or "{}")
-        except Exception:
-            continue
-        guild = bot.get_guild(guild_id)
-        if guild is None:
-            continue
-        for platform, key in platforms.items():
-            if platform not in C.PLATFORM_META or not key:
-                continue
-            is_live, auto_live, live_until, last_video_id = _streamer_platform_state(
-                guild_id, user_id, platform,
-            )
-            if auto_live and is_live and live_until and now > live_until:
-                _db.execute(
-                    "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
-                    "WHERE guild_id=? AND user_id=? AND platform=?",
-                    (guild_id, user_id, platform),
-                )
-                _refresh_streamer_live_summary(guild_id, user_id)
-                _db.commit()
-                is_live, auto_live, live_until = 0, 0, 0
-
-            every = C.POLL_EVERY.get(platform, 120)
-            due_key = (guild_id, user_id, platform)
-            if now < STREAM_DUE.get(due_key, 0):
-                continue
-            fails = STREAM_FAILS.get(due_key, 0)
-            if fails >= C.STREAM_FAIL_LIMIT:
-                STREAM_DUE[due_key] = now + C.STREAM_FAIL_COOLDOWN
-                continue
-            try:
-                probe = await _probe_platform(platform, key)
-                if probe is None:
-                    raise ValueError("مش متأكد — الجدار الحماية مانع")
-                STREAM_FAILS[due_key] = 0
-            except Exception as ex:
-                STREAM_FAILS[due_key] = fails + 1
-                STREAM_DUE[due_key] = now + every * 2
-                if STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
-                    print(
-                        f"⚠️ stream-watch {platform}:{key} — {ex} "
-                        f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)"
-                    )
-                continue
-            STREAM_DUE[due_key] = now + every
-            actions = _stream_decide(bool(is_live), last_video_id, probe, platform)
-            flight_key = (guild_id, user_id, platform)
-            if not actions or flight_key in _STREAM_PLATFORM_IN_FLIGHT:
-                continue
-            _STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
-            try:
-                for action in actions:
-                    if action == "live_on":
-                        if _streamer_channel_id(guild_id, user_id, platform, "live") is None:
-                            print(f"⚠️ قناة {platform} للصانع {user_id} غير مهيأة؛ شغّل /update")
-                            continue
-                        ok = await _post_live(
-                            guild, user_id, followers_role_id, platform, probe,
-                        )
-                        if ok:
-                            _db.execute(
-                                "INSERT INTO streamer_platform_state "
-                                "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
-                                "VALUES(?,?,?,1,1,?,?) "
-                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                "is_live=1,auto_live=1,live_until=excluded.live_until, "
-                                "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
-                                (guild_id, user_id, platform, now + 12 * 3600,
-                                 probe.get("video_id")),
-                            )
-                            _refresh_streamer_live_summary(guild_id, user_id)
-                            _db.commit()
-                            is_live, auto_live = 1, 1
-                    elif action == "live_off":
-                        if auto_live:
-                            await _post_off(guild, user_id, platform, last_video_id)
-                        # manual announcements have no end notice, but stale status is cleared too.
-                        _db.execute(
-                            "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
-                            "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
-                            "WHERE guild_id=? AND user_id=? AND platform=?",
-                            (guild_id, user_id, platform),
-                        )
-                        _refresh_streamer_live_summary(guild_id, user_id)
-                        _db.commit()
-                        is_live, auto_live = 0, 0
-                    elif action == "video" and platform == "youtube":
-                        if _streamer_channel_id(guild_id, user_id, platform, "videos") is None:
-                            print(f"⚠️ قناة فيديوهات YouTube للصانع {user_id} غير مهيأة؛ شغّل /update")
-                            continue
-                        ok = await _post_video(guild, user_id, platform, probe)
-                        if ok:
-                            _db.execute(
-                                "INSERT INTO streamer_platform_state "
-                                "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
-                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                "last_video_id=excluded.last_video_id",
-                                (guild_id, user_id, platform, probe.get("video_id")),
-                            )
-                            _refresh_streamer_live_summary(guild_id, user_id)
-                            _db.commit()
-                            last_video_id = probe.get("video_id")
-            except Exception as ex:
-                print(f"[stream-watch] action {guild_id}/{user_id}/{platform}: {ex}")
-            finally:
-                _STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
 
 
-@stream_watch_task.before_loop
-async def _before_stream_watch():
-    await bot.wait_until_ready()
 
 
 @bot.tree.command(name="backup", description="نسخة احتياطية يدوية من قاعدة البيانات")

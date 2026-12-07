@@ -81,6 +81,10 @@ def test_startup_installs_guard_and_persistent_gate():
                 assert instance.get_cog('Verification') is bot._verification_subsystem
                 assert instance.get_cog('Panels') is bot._panels_subsystem
                 assert instance.get_cog('Rooms') is bot._rooms_subsystem
+                assert instance.get_cog('Streamers') is bot._streamers_subsystem
+                assert instance.get_cog('Content') is bot._content_subsystem
+                assert bot.bot.tree.get_command('streamer_audit') is bot.streamer_audit_cmd
+                assert bot.bot.tree.get_command('content_preview') is bot.content_preview_cmd
                 assert bot.bot.tree.get_command('game_room_recover') is bot.game_room_recover_cmd
                 assert all(bot.bot.tree.get_command(name) is not None
                            for name in ('panel_audit', 'panel_recover', 'panel_publish'))

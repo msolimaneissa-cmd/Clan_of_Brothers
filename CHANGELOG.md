@@ -52,3 +52,8 @@
 
 - Extracted smart rooms, temporary voices, game rooms, administration controls and guarded reservation/recovery workflows into `cogs/rooms.py`, retaining compatibility aliases and persistent component IDs.
 - Automatic room cleanup, reservation-backed creation and backfill remain disabled by default; live Discord integration remains unverified.
+
+### Streamers and content
+
+- Extracted streamer polling, live notifications and audit to `cogs/streamers.py`, and content previews/settings and legacy free-game helpers to `cogs/content.py`, retaining compatibility aliases.
+- Legacy free-game publication remains disabled; the tracked content edit primitive remains unwired. Streamer polling behavior is unchanged.
