@@ -62,3 +62,8 @@
 
 - Extracted moderation commands, warning/profanity handling, trap alerts, Anti-Nuke, raid/spam protection and lockdown into `cogs/moderation.py`, preserving compatibility aliases, runtime checks and persistent IDs.
 - Existing Discord side effects, automatic lockdown release and partial-failure limitations remain; no live verification or deployment was performed.
+
+### Community, invitations and welcome
+
+- Extracted welcome greetings and cards, invite tracking and cards, suggestion views and quick guides into `cogs/community.py`, preserving component IDs and transactional XP integrations.
+- Invite attribution and Discord/SQLite coordination remain subject to the existing visibility, concurrency and partial-failure limitations.
