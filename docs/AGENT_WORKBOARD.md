@@ -357,3 +357,27 @@ The merged code explicitly disables `_AUTO_UPDATER_ENABLED`; if deployed, that e
 - **Accounting: 78 → 76 matching direct reference lines in `bot.py`; two moved.** No new migration, no feature flag changes and no E402 cleanup. SQLite bootstrap schema and all manual migrations were exercised only on disposable fixtures.
 - Conditional snapshot record is idempotent against replay of the same unchanged snapshot after successful recording and serializes with cooperating disconnects. It is not an operation receipt: ABA changes (disconnect/reconnect to identical values), old binaries, concurrent legacy ticket/streaming writers and in-flight Discord I/O remain outside its guarantee. A snapshot can change between preflight and send, and a successful send can fail its DB write; this is not atomic or exactly-once notification. The inherited presence announcement has only a process-local in-flight set and five-minute cooldown, not a durable unknown-outcome claim: after timeout, crash or failed post-send persistence a later event/restart can attempt another announcement. No automatic reconciliation or safe retry is established. These unresolved legacy limitations require a separately designed durable intent/recovery workflow and should be reviewed before production rollout. No Discord or production data accessed.
 - Synthetic tests cover success/replay, parallel record contention, disconnect/record race, stale snapshots, unlinked or corrupt data, missing DB/schema, injected summary failure and rollback, and a mocked Discord-send/disconnect interleaving. Isolated full suite: **785 passed, 115 subtests**, one `audioop` deprecation warning. Ruff 0.15.7 default rules passes changed Python files and bot.py; comparison with the same baseline reports zero new diagnostics. No staging/live Discord verification or production migration.
+
+## PR #80 — streamer dashboard and follower-role registry extraction
+
+Before changes, the same textual metric (`rg -n '_db\.(execute|executemany|cursor)|\.cursor\(' bot.py`) classified all 76 reference lines as follows; it excludes aliases, other files, and calls that do not match this pattern:
+
+| Area / main tables | Before | Moved | Remaining |
+|---|---:|---:|---:|
+| Streamer account UI / `streamers` | 8 | 8 | 0 |
+| Streamer hub and channel sync / `streamers`, `streamer_channels` | 28 | 3 | 25 |
+| Startup WAL checkpoint | 1 | 0 | 1 |
+| Setup / legacy streamer cleanup | 4 | 0 | 4 |
+| XP rank | 1 | 0 | 1 |
+| Setup, update and invite cleanup | 5 | 0 | 5 |
+| Health, creator, profile and help reads | 7 | 0 | 7 |
+| Backup maintenance / MVP state | 18 | 0 | 18 |
+| Memory scans | 3 | 0 | 3 |
+| Startup table count | 1 | 0 | 1 |
+| **Total** | **76** | **11** | **65** |
+
+Dashboard platform/theme lookups and theme update now use `db/streamer_registry.py`, as do the hub's follower-role snapshot and registration; the hub's active channel read reuses `db/streamer_accounts.py`. Writes use separate connections and `BEGIN IMMEDIATE`; the role write compares its earlier snapshot and stops subsequent sync on conflict. Theme updates do not recreate a deleted account; a deferred interaction reports the missing account instead. These are deliberate concurrency safety changes. Operations are offloaded from async callbacks and Discord calls stay outside SQLite transactions. No migration or flag activation.
+
+This is not atomic across Discord and SQLite: a role created or edited before a conflict, crash or database failure can remain in Discord without a matching record and requires manual review; an ambiguous role-create outcome also cannot be resolved by this extraction. The compare-and-set is not a durable operation receipt, does not catch ABA, and cannot fence legacy writers or old binaries. Reads before Discord actions can become stale; other streamer synchronization remains legacy. No live integration was verified. Import-time DB bootstrap remains.
+
+Full suite in a copied tree under chroot and a network namespace, with fresh synthetic DB path and offline mock Discord: **790 passed, 115 subtests**, one audioop warning (plus pytest-asyncio configuration deprecation warning). Synthetic tests apply migrations and bootstrap, and cover concurrent role claims, conflict after mocked Discord creation, rollback, missing DB, deleted accounts and preserved fields. Ruff 0.15.7 isolated default rules passes the modified Python files and `bot.py`; same-rule `bot.py` baseline is clean. No production DB, live Discord, production migration or deployment used.
