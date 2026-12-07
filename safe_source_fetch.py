@@ -1,6 +1,6 @@
-"""Bounded, opt-in read-only fetches from two fixed content endpoints.
+"""Bounded, opt-in read-only fetches from fixed content endpoints.
 
-No bot task calls this module yet. It does not validate store price or publish;
+The guarded publisher may call this module when explicitly enabled. It does not validate store price or publish;
 response values remain untrusted. No redirects, proxies, private DNS addresses,
 compressed bodies or unbounded reads are allowed. No secrets are accepted.
 """
@@ -14,10 +14,28 @@ import aiohttp
 _HOST = 'www.gamerpower.com'
 _ENDPOINT = 'https://www.gamerpower.com/api/giveaways'
 _NEWS_HOST = 'api.steampowered.com'
-# Public Steam endpoint, fixed to CS2. The API aggregates news; it does not
-# guarantee all articles originate from the game's publisher.
+# Only reviewed game IDs map to fixed public Steam app IDs; arbitrary URLs and
+# caller-supplied app IDs are not accepted. Steam aggregates outside sources.
+_NEWS_APPS = {'cs2': 730, 'pubg-battlegrounds': 578080,
+              'apex-legends': 1172470, 'overwatch-2': 2357570}
 _NEWS_ENDPOINT = 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&count=20&maxlength=1'
-_NEWS_APP_ID = 730
+_NEWS_APP_ID = _NEWS_APPS['cs2']
+
+
+def supported_news_games():
+    return frozenset(_NEWS_APPS)
+
+
+def _news_app(game_id):
+    if not isinstance(game_id, str) or game_id not in _NEWS_APPS:
+        raise ValueError('Unsupported news game')
+    return _NEWS_APPS[game_id]
+
+
+def _news_endpoint(game_id):
+    app_id = _news_app(game_id)
+    return f'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid={app_id}&count=20&maxlength=1'
+
 _NEWS_MAX_ITEMS = 20
 _MAX_BODY = 512 * 1024
 _MAX_ITEMS = 500
@@ -109,8 +127,9 @@ async def fetch_gamerpower():
         await resolver.close()
 
 
-async def fetch_steam_news():
-    """Fetch one fixed public game feed; never accept arbitrary hosts or game IDs."""
+async def fetch_steam_news(game_id="cs2"):
+    """Fetch one allowlisted public game feed; reject arbitrary hosts or app IDs."""
+    endpoint = _news_endpoint(game_id)
     resolver = PublicAddressResolver(host=_NEWS_HOST)
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
     timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=8)
@@ -118,59 +137,46 @@ async def fetch_steam_news():
         async with (aiohttp.ClientSession(
             connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
             headers={'Accept': 'application/json', 'Accept-Encoding': 'identity'},
-        ) as session, session.get(_NEWS_ENDPOINT, allow_redirects=False) as response):
+        ) as session, session.get(endpoint, allow_redirects=False) as response):
             return await _read_response(response, news=True)
     finally:
         await resolver.close()
 
 
-def summarize_steam_news(payload, *, now=None):
-    """Count conservative recent news candidates; never return article text/links.
-
-    Steam aggregates sources; a syntactically valid item does not prove the
-    publisher, content, final browser destination or accuracy. No publication.
-    """
-    import re
+def news_candidates(payload, *, game_id="cs2", now=None):
+    """Return validated minimal news candidates and skipped count, never article bodies."""
     import time
-    import unicodedata
 
     import content_validation
 
+    app_id = _news_app(game_id)
     if not isinstance(payload, dict) or not isinstance(payload.get('appnews'), dict):
         raise SourceFetchError('Invalid news response')
     data = payload['appnews']
     items = data.get('newsitems')
-    if (not isinstance(data.get('appid'), int) or isinstance(data.get('appid'), bool)
-            or data.get('appid') != _NEWS_APP_ID
+    if (type(data.get('appid')) is not int or data.get('appid') != app_id
             or not isinstance(items, list) or len(items) > _NEWS_MAX_ITEMS):
         raise SourceFetchError('Unexpected game or news item count')
     reference = time.time() if now is None else now
     if (not isinstance(reference, (int, float)) or isinstance(reference, bool)
             or not 0 < reference < 2**40):
         raise ValueError('Invalid reference time')
-    candidates = skipped = 0
-    seen = set()
+    candidates, seen, skipped = [], set(), 0
     for row in items:
-        if not isinstance(row, dict):
+        raw = {**row, 'game_id': game_id} if isinstance(row, dict) else None
+        normalized = content_validation.validate_news(raw, now=reference)
+        if normalized is None or normalized['external_id'] in seen:
             skipped += 1
             continue
-        identity, title, date = row.get('gid'), row.get('title'), row.get('date')
-        url = content_validation.steam_news_url(row.get('url'))
-        valid = (isinstance(identity, str) and re.fullmatch(r'[0-9]{1,30}', identity)
-                 and isinstance(title, str) and 0 < len(title.strip()) <= 200
-                 and not any(unicodedata.category(ch) in ('Cc', 'Cf') for ch in title)
-                 and isinstance(date, int) and not isinstance(date, bool)
-                 and reference - 30 * 86400 <= date <= reference
-                 and isinstance(row.get('appid'), int) and not isinstance(row.get('appid'), bool)
-                 and row.get('appid') == _NEWS_APP_ID
-                 and row.get('is_external_url') is False and url is not None
-                 and identity not in seen)
-        if not valid:
-            skipped += 1
-            continue
-        seen.add(identity)
-        candidates += 1
+        seen.add(normalized['external_id'])
+        candidates.append(raw)
     return candidates, skipped
+
+
+def summarize_steam_news(payload, *, game_id="cs2", now=None):
+    """Count preliminary candidates without returning article content."""
+    candidates, skipped = news_candidates(payload, game_id=game_id, now=now)
+    return len(candidates), skipped
 
 
 def summarize_candidates(payload, *, now=None):

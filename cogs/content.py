@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 import config as C
 import content_game_preferences
 import content_outbox
+import content_publisher
 import game_room_identity
 import guild_content_settings
 import safe_source_fetch
@@ -31,19 +32,24 @@ class _Runtime:
 
 def _make_components(runtime, _SafeView, _SafeModal):
     """Bind shared state and Safe UI classes lazily."""
-    @app_commands.command(name="content_settings", description="⚙️ معاينة أو حفظ قناة العروض بدون تفعيل النشر")
+    @app_commands.command(name="content_settings", description="⚙️ إعداد وجهة المحتوى وتفعيل المصدر للسيرفر")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(action="عرض أو حفظ القناة مع بقاء النشر متوقفًا", channel="قناة نصية من نفس السيرفر",
+    @app_commands.describe(action="عرض أو تعيين أو تفعيل أو إيقاف المصدر", channel="قناة نصية من نفس السيرفر",
                            source="مصدر المحتوى | Source")
     @app_commands.choices(action=[
         app_commands.Choice(name="📋 عرض الإعداد", value="status"),
         app_commands.Choice(name="💾 حفظ قناة والنشر متوقف", value="set_channel"),
         app_commands.Choice(name="🧹 إزالة الوجهة دون نشر", value="clear_channel"),
+        app_commands.Choice(name="▶️ تفعيل المصدر | Enable", value="enable"),
+        app_commands.Choice(name="⏸️ إيقاف المصدر | Disable", value="disable"),
     ])
     @app_commands.choices(source=[
         app_commands.Choice(name="🎁 العروض | GamerPower", value="gamerpower"),
         app_commands.Choice(name="📰 أخبار CS2 | Steam", value="steamnews-cs2"),
+        app_commands.Choice(name="📰 PUBG Battlegrounds | Steam", value="steamnews-pubg-battlegrounds"),
+        app_commands.Choice(name="📰 Apex Legends | Steam", value="steamnews-apex-legends"),
+        app_commands.Choice(name="📰 Overwatch 2 | Steam", value="steamnews-overwatch-2"),
     ])
     @runtime.need_level(4)
     async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
@@ -52,7 +58,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "❌ الأمر للسيرفرات فقط | Server only.", ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
-        if action not in ("status", "set_channel", "clear_channel") or source not in ("gamerpower", "steamnews-cs2"):
+        if action not in ("status", "set_channel", "clear_channel", "enable", "disable") or source not in guild_content_settings._ALLOWED_SOURCES:
             return await interaction.response.send_message(
                 "❌ اختيار غير صالح | Invalid action.", ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
@@ -73,17 +79,28 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                         interaction.guild.id, source, channel.id if action == "set_channel" else None)
             channel_id, enabled = await asyncio.to_thread(
                 guild_content_settings.read, C.DB_FILE, interaction.guild.id, source)
+            if action in ("enable", "disable"):
+                target = interaction.guild.get_channel(channel_id) if channel_id else None
+                if (channel_id is None or (action == "enable" and (
+                        not isinstance(target, discord.TextChannel)
+                        or not guild_content_settings.can_send_embeds(interaction.guild, target)))):
+                    return await interaction.followup.send(
+                        "⚠️ الوجهة غير متاحة أو الصلاحيات ناقصة | Destination unavailable.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                await asyncio.to_thread(guild_content_settings.set_enabled, C.DB_FILE, interaction.guild.id,
+                                        source, channel_id, action == "enable")
+                enabled = int(action == "enable")
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Content settings unavailable")
             return await interaction.followup.send(
                 "❌ تعذّر تأكيد الإعداد؛ قد يكون الحفظ تم. أعد المعاينة | Save outcome may be unknown.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         destination = f"<#{channel_id}>" if channel_id else "غير محددة | Not set"
-        # The legacy task is separately disabled; a database flag alone does not enable publication.
-        note = "تحتاج مراجعة" if enabled else "متوقف"
+        # Both the process-level opt-in and a per-source setting are required.
+        note = "مفعّل" if enabled else "متوقف"
         return await interaction.followup.send(
-            f"⚙️ المصدر: {'GamerPower' if source == 'gamerpower' else 'Steam CS2'} | القناة: {destination}\n"
-            f"النشر الجديد: {note}؛ هذا الإعداد لا يرسل أو ينشئ رسائل. | No publication performed.",
+            f"⚙️ المصدر: {source} | القناة: {destination}\n"
+            f"النشر الجديد: {note}؛ المفتاح العام: {'مفعّل' if C.CONTENT_AUTOPUBLISH_ENABLED else 'متوقف'}. | No publication performed.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -115,7 +132,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
             f"🎮 `{game}`: {'مختارة' if selected else 'غير مختارة'}.\n"
-            "التفضيل مسودة فقط ولا يفعّل جلبًا أو نشرًا | Draft preference; no publication.",
+            "اختيار اللعبة وحده ولا يفعّل النشر | Selection alone does not enable publishing.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -133,7 +150,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         listing = ", ".join(f"`{game}`" for game in games) if games else "لا توجد ألعاب مختارة | None selected"
         return await interaction.followup.send(
-            f"🎮 الألعاب المختارة: {listing}\nلا يُفعّل ذلك النشر | Publishing remains disabled.",
+            f"🎮 الألعاب المختارة: {listing}\nلا يُفعّل ذلك النشر وحده | Selection alone does not enable publishing.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -157,34 +174,43 @@ def _make_components(runtime, _SafeView, _SafeModal):
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-    @app_commands.command(name="news_preview", description="🔎 معاينة أخبار CS2 من Steam بدون نشر")
+    @app_commands.command(name="news_preview", description="🔎 معاينة أخبار لعبة مدعومة من Steam بدون نشر")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(selected_only="افحص فقط لو لعبة CS2 مختارة للسيرفر")
+    @app_commands.describe(selected_only="افحص فقط لو اللعبة مختارة للسيرفر", game="معرّف لعبة مدعومة مثل cs2 أو apex-legends")
     @runtime.need_level(4)
-    async def news_preview_cmd(interaction: discord.Interaction, selected_only: bool = False):
+    async def news_preview_cmd(interaction: discord.Interaction, selected_only: bool = False, game: str = "cs2"):
+        if game not in safe_source_fetch.supported_news_games():
+            return await interaction.response.send_message(
+                "⚠️ اللعبة غير مدعومة للأخبار | Unsupported news game.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if selected_only:
+        # New feeds require explicit guild selection; preserve the legacy CS2 preview.
+        if selected_only or game != "cs2":
             try:
-                selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, "cs2")
+                selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 return await interaction.followup.send(
                     "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if not selected:
                 return await interaction.followup.send(
-                    "⏸️ CS2 غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
+                    "⏸️ اللعبة غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         try:
-            payload = await safe_source_fetch.fetch_steam_news()
-            candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
+            if game == "cs2":
+                payload = await safe_source_fetch.fetch_steam_news()
+                candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
+            else:
+                payload = await safe_source_fetch.fetch_steam_news(game)
+                candidates, skipped = safe_source_fetch.summarize_steam_news(payload, game_id=game)
         except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError, ValueError):
             log.warning("News preview source unavailable or rejected")
             return await interaction.followup.send(
                 "❌ تعذّر فحص الأخبار بأمان؛ لم ننشر شيئًا | News unavailable; nothing published.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
-            f"📰 أخبار CS2 — مرشحات مبدئية: {candidates}، مستبعدة: {skipped}.\n"
+            f"📰 أخبار {game} — مرشحات مبدئية: {candidates}، مستبعدة: {skipped}.\n"
             "Steam يجمع مصادر متعددة؛ لم نتحقق من الخبر أو الرابط النهائي. لا نشر أو تخزين | Unverified preview.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -711,7 +737,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await runtime.bot.wait_until_ready()
         await asyncio.sleep(10)
 
+    @tasks.loop(minutes=30)
+    async def guarded_content_task():
+        if not C.CONTENT_AUTOPUBLISH_ENABLED:
+            return
+        bot_id = getattr(runtime.bot.user, "id", None)
+        for guild in list(runtime.bot.guilds):
+            try:
+                await content_publisher.publish_guild(
+                    C.DB_FILE, guild, bot_id, enabled=lambda: C.CONTENT_AUTOPUBLISH_ENABLED)
+            except Exception:
+                log.exception("Guarded content pass failed; unresolved operations require review")
+
+    @guarded_content_task.before_loop
+    async def _wait_guarded_content_task():
+        await runtime.bot.wait_until_ready()
+
     return SimpleNamespace(
+        guarded_content_task=guarded_content_task,
         content_settings_cmd=content_settings_cmd,
         content_game_cmd=content_game_cmd,
         content_games_cmd=content_games_cmd,
@@ -740,3 +783,10 @@ class Content(commands.Cog):
 
     def __init__(self, bindings, safe_view, safe_modal):
         self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)
+
+    async def cog_load(self):
+        if C.CONTENT_AUTOPUBLISH_ENABLED:
+            self.components.guarded_content_task.start()
+
+    async def cog_unload(self):
+        self.components.guarded_content_task.cancel()

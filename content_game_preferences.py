@@ -1,6 +1,6 @@
-"""Draft per-guild game selections; no network, schema creation or publishing.
+"""Per-guild game selections; no network, schema creation or publishing.
 
-Selections can optionally limit a manual news preview, not scheduled tasks. Only stable IDs explicitly
+The guarded publisher uses selections for allowlisted news games. Only stable IDs explicitly
 listed by game_room_identity are accepted, never a fuzzy match or arbitrary URL.
 """
 import os
