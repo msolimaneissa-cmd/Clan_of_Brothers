@@ -1,8 +1,8 @@
 """Transactional XP primitives, without Discord or implicit schema changes.
 
-This service is not yet wired to legacy awards or purchases. SQLite serializes
-writers only when every operation's balance check and mutation are in the same
-transaction; using these primitives alone does not make a purchase atomic.
+SQLite serializes writers only when every operation's balance check and mutation
+are in the same transaction. Associated business state and idempotency must be
+handled by callers within that transaction.
 """
 import os
 import sqlite3

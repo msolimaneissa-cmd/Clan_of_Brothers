@@ -48,6 +48,7 @@ import runtime_health
 from cogs.welcome_preview import WelcomePreview
 from db import daily as daily_claim
 from db import xp as xp_store
+from db import xp_actions
 
 log = logging.getLogger(__name__)
 
@@ -1294,25 +1295,24 @@ class WelcomeGreetView(_SafeView):
         if msg.mentions and msg.mentions[0].id == interaction.user.id:
             return await interaction.response.send_message(
                 "😄 ما ينفعش ترحّب بنفسك — استنى الإخوة يرحّبوا بيك!", ephemeral=True)
-        # مرة واحدة فقط لكل عضو على نفس رسالة الترحيب
-        exists = _db.execute(
-            "SELECT 1 FROM welcome_greets WHERE guild_id=? AND msg_id=? AND greeter_id=?",
-            (guild.id, msg.id, interaction.user.id)).fetchone()
-        if exists:
-            return await interaction.response.send_message(
-                "✅ إنت بالفعل رحّبت بالعضو ده قبل كده — شكراً على ذوقك!", ephemeral=True)
-        day_key = C.now_cairo().strftime("%Y-%m-%d")
-        daily_cnt = _db.execute(
-            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND greeter_id=? AND day_key=?",
-            (guild.id, interaction.user.id, day_key)).fetchone()[0]
-        _db.execute(
-            "INSERT OR IGNORE INTO welcome_greets (guild_id, msg_id, greeter_id, day_key, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (guild.id, msg.id, interaction.user.id, day_key, time.time()))
-        _db.commit()
-        total_greets = _db.execute(
-            "SELECT COUNT(*) FROM welcome_greets WHERE guild_id=? AND msg_id=?",
-            (guild.id, msg.id)).fetchone()[0]
+        now = C.now_cairo()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            status, daily_cnt, total_greets, old, new = await asyncio.to_thread(
+                xp_actions.welcome, C.DB_FILE, guild.id, msg.id, interaction.user.id,
+                now.strftime("%Y-%m-%d"), time.time(), _WELCOME_GREET_DAILY_CAP, _WELCOME_GREET_XP,
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.exception("Welcome reward outcome unknown")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+        if status == "duplicate":
+            return await interaction.followup.send("✅ إنت بالفعل رحّبت بالعضو ده قبل كده!", ephemeral=True)
+        if status == "awarded" and level_of(new) > level_of(old):
+            try:
+                await grant_level_roles(interaction.user, level_of(new))
+            except Exception:
+                log.exception("Welcome role update failed after commit")
         # تحديث العدّاد في نفس رسالة الترحيب بدون إرسال أي رسالة زيادة في الشات
         try:
             new_view = WelcomeGreetView(guild=guild, greet_count=total_greets)
@@ -1331,15 +1331,14 @@ class WelcomeGreetView(_SafeView):
             F.mark_quest_done(guild.id, interaction.user.id, 1)
         except Exception:
             pass
-        if daily_cnt < _WELCOME_GREET_DAILY_CAP:
-            await award_xp_async(guild, interaction.user, _WELCOME_GREET_XP)
+        if status == "awarded":
             rem = _WELCOME_GREET_DAILY_CAP - daily_cnt - 1
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"👋 تسلم! رحّبت بالعضو الجديد واخدت **+{_WELCOME_GREET_XP} XP** "
                 f"(متبقي لك **{rem}** مكافآت ترحيب اليوم).",
                 ephemeral=True)
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "👋 تسلم على الترحيب! (وصلت للحد اليومي لمكافأة XP الترحيب — 5/يوم لمنع التفريم).",
                 ephemeral=True)
 
@@ -11249,32 +11248,14 @@ CHAT_XP_COOLDOWN = C.CHAT_XP_COOLDOWN
 
 def db_add_xp(guild_id, user_id, amount) -> tuple:
     """يضيف/يخصم خبرة إجمالية (ويسجّل الإضافات الموجبة في الشهري والأسبوعي) ويرجع (old, new)."""
-    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
-                      (guild_id, user_id)).fetchone()
-    old = row[0] if row else 0
-    new = max(0, old + amount)
-    _db.execute("INSERT INTO xp (guild_id, user_id, xp) VALUES (?,?,?) "
-                "ON CONFLICT(guild_id, user_id) DO UPDATE SET xp=excluded.xp",
-                (guild_id, user_id, new))
-    if amount > 0:
-        now_c = C.now_cairo()
-        month = now_c.strftime("%Y-%m")
-        week = now_c.strftime("%G-W%V")
-        _db.execute("INSERT INTO xp_month (guild_id, user_id, month, xp) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id, user_id, month) "
-                    "DO UPDATE SET xp = xp_month.xp + excluded.xp",
-                    (guild_id, user_id, month, amount))
-        _db.execute("INSERT INTO xp_week (guild_id, user_id, week, xp) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id, user_id, week) "
-                    "DO UPDATE SET xp = xp_week.xp + excluded.xp",
-                    (guild_id, user_id, week, amount))
-    _db.commit()
-    return old, new
+    now = C.now_cairo()
+    return xp_store.adjust(C.DB_FILE, guild_id, user_id, amount,
+                           now.strftime("%Y-%m"), now.strftime("%G-W%V"))
 
 
 async def award_xp_async(guild: discord.Guild, member: discord.Member, amount: int) -> tuple[int, int]:
     """مسار موحّد لمنح الخبرة: يحدّث XP + الشهري/الأسبوعي + يمنح رتب المستوى التلقائية عند الترقية."""
-    old, new = db_add_xp(guild.id, member.id, amount)
+    old, new = await _give_passive_xp(guild.id, member.id, amount)
     if amount > 0 and level_of(new) > level_of(old):
         try:
             await grant_level_roles(member, level_of(new))
