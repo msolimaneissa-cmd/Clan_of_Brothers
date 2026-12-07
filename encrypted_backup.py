@@ -36,6 +36,37 @@ def _validate_key(key):
         raise ValueError('A separate 32-byte key is required')
 
 
+def load_key_file(path):
+    """Load a separately stored binary key from an owner-only regular file.
+
+    This is a POSIX-oriented prototype, not a key vault. Caller must protect
+    the parent directory, copies, backups and recovery of the key separately.
+    """
+    path = _validate_path(path)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) & 0o077 or not info.st_mode & stat.S_IRUSR):
+            raise BackupError('Key file must be private, owned and unlinked elsewhere')
+        key = source.read(33)
+    _validate_key(key)
+    return key
+
+
+def create_key_file(path):
+    """Generate one new random key file, never replacing an existing file.
+
+    A failure may leave a partial file; do not automatically remove it. The
+    caller must choose secure storage independent of the encrypted backup.
+    """
+    key = os.urandom(32)
+    _new_file(path, key)
+    if load_key_file(path) != key:
+        raise BackupError('Written key differs from generated key')
+
+
 def _verify_sqlite(data):
     if not isinstance(data, bytes) or not 0 < len(data) <= _MAX_DB_SIZE:
         raise BackupError('Invalid snapshot size')
@@ -72,6 +103,16 @@ def _read_envelope(path):
     if not len(_MAGIC) + _NONCE_SIZE + 16 < len(data) <= _MAX_ENVELOPE or not data.startswith(_MAGIC):
         raise BackupError('Invalid encrypted backup envelope')
     return data
+
+
+def _read_restored_snapshot(path):
+    """Read back the newly written plaintext snapshot with a strict bound."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(_validate_path(path), flags)
+    with os.fdopen(fd, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise BackupError('Restored file must be regular')
+        return source.read(_MAX_DB_SIZE + 1)
 
 
 def _decrypt(envelope, key):
@@ -138,3 +179,7 @@ def restore_backup(backup_path, restore_path, key):
     if any(os.path.lexists(restore_path + suffix) for suffix in ('-wal', '-shm', '-journal')):
         raise BackupError('SQLite sidecars already exist at restore destination')
     _new_file(restore_path, data)
+    restored = _read_restored_snapshot(restore_path)
+    _verify_sqlite(restored)
+    if restored != data:
+        raise BackupError('Restored file differs from authenticated snapshot')

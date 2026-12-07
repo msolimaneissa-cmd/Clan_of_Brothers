@@ -143,3 +143,69 @@ class EncryptedBackupTests(unittest.TestCase):
                 self.assertFalse(self.restored.exists())
                 self.assertEqual(sidecar.read_bytes(), b'synthetic sidecar remains unchanged')
                 sidecar.unlink()
+
+    def test_independent_key_file_round_trip_without_overwrite(self):
+        key_path = self.root / 'separate.key'
+        backup.create_key_file(str(key_path))
+        self.assertEqual(key_path.stat().st_mode & 0o077, 0)
+        key = backup.load_key_file(str(key_path))
+        self.assertEqual(len(key), 32)
+        backup.create_backup(str(self.database), str(self.encrypted), key)
+        self.assertNotIn(key, self.encrypted.read_bytes())
+        backup.restore_backup(str(self.encrypted), str(self.restored), backup.load_key_file(str(key_path)))
+        with sqlite3.connect(self.restored) as conn:
+            self.assertEqual(conn.execute('SELECT value FROM example').fetchone(), ('unique synthetic secret',))
+        with self.assertRaises(FileExistsError):
+            backup.create_key_file(str(key_path))
+        self.assertEqual(backup.load_key_file(str(key_path)), key)
+
+    def test_unsafe_key_permissions_and_wrong_length_are_rejected(self):
+        key_path = self.root / 'separate.key'
+        key_path.write_bytes(b'x' * 32)
+        key_path.chmod(0o644)
+        with self.assertRaises(backup.BackupError):
+            backup.load_key_file(str(key_path))
+        key_path.chmod(0o600)
+        for value in (b'', b'x' * 31, b'x' * 33):
+            key_path.write_bytes(value)
+            with self.subTest(length=len(value)), self.assertRaises(ValueError):
+                backup.load_key_file(str(key_path))
+
+    def test_key_file_rejects_symlinks_hardlinks_and_fifos(self):
+        key_path = self.root / 'separate.key'
+        backup.create_key_file(str(key_path))
+        symlink = self.root / 'symlink.key'
+        symlink.symlink_to(key_path)
+        with self.assertRaises(OSError):
+            backup.load_key_file(str(symlink))
+        hardlink = self.root / 'hardlink.key'
+        os.link(key_path, hardlink)
+        with self.assertRaises(backup.BackupError):
+            backup.load_key_file(str(key_path))
+        self.assertTrue(hardlink.exists())
+        fifo = self.root / 'pipe.key'
+        os.mkfifo(fifo)
+        with self.assertRaises(backup.BackupError):
+            backup.load_key_file(str(fifo))
+
+    def test_key_creation_does_not_follow_existing_symlink(self):
+        target = self.root / 'synthetic-target'
+        target.write_bytes(b'unchanged')
+        link = self.root / 'link.key'
+        link.symlink_to(target)
+        with self.assertRaises(FileExistsError):
+            backup.create_key_file(str(link))
+        self.assertEqual(target.read_bytes(), b'unchanged')
+
+    def test_restore_detects_corruption_during_write_and_leaves_artifact(self):
+        from unittest.mock import patch
+        backup.create_backup(str(self.database), str(self.encrypted), self.key)
+        real_write = backup._new_file
+        def corrupt(path, data):
+            real_write(path, data[:-1])
+        with (patch.object(backup, '_new_file', side_effect=corrupt),
+              self.assertRaises(backup.BackupError)):
+            backup.restore_backup(str(self.encrypted), str(self.restored), self.key)
+        self.assertTrue(self.restored.exists())
+        self.assertTrue(self.encrypted.exists())
+        self.assertTrue(self.database.exists())
