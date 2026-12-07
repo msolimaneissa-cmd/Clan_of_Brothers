@@ -306,13 +306,14 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             "img_sha": "",
         }}})
 
-        asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
         self.assertFalse(member_message.edits)
         self.assertFalse(member_message.deleted)
-        self.assertEqual(len(channel.sends), 1)
+        self.assertEqual(len(channel.sends), 0)
         saved = bot.get_cfg(self.guild_id)["panels"]["sample"]
-        self.assertNotEqual(saved["msg"], member_message.id)
+        self.assertEqual(saved["msg"], member_message.id)
 
     def test_fetch_error_does_not_blindly_send_a_duplicate_panel(self):
         class FetchFailChannel(_FakePanelChannel):
@@ -434,7 +435,7 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         sender = asyncio.run(bot._panel_sender(channel, discord.Embed(title="Panel"), self._view()))
         bot.save_cfg(self.guild_id, {"panels": {"sample": {
             "ch": self.channel_id + 1, "msg": 102, "hash": "", "img_sha": ""}}})
-        with self.assertRaisesRegex(RuntimeError, "قناة أخرى"):
+        with self.assertRaisesRegex(RuntimeError, "غير متاحة"):
             asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
         self.assertEqual(channel.sends, [])
 
@@ -454,9 +455,9 @@ class UpsertPanelCleanupTests(unittest.TestCase):
                 return await original_send(**kwargs)
 
             channel.send = delayed_send
-            one = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", first))
+            one = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", first, allow_create=True))
             await entered.wait()
-            two = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", second))
+            two = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", second, allow_create=True))
             await asyncio.sleep(0)
             self.assertFalse(two.done())
             release.set()
@@ -468,7 +469,9 @@ class UpsertPanelCleanupTests(unittest.TestCase):
     def test_roles_sync_does_not_delete_duplicates_when_all_hashes_match(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
-        for embed in embeds:
+        for key, embed in zip(("roles_countries", "roles_ranks", "roles_alerts"), embeds, strict=True):
+            C.bidi_fix_embed(embed)
+            bot._mark_panel_embed(embed, key)
             C.bidi_fix_embed(embed)
         views = [bot.NationPanelView(guild), bot.GamesPanelView(guild), bot.StreamerPanelView(guild)]
         for view in views:
@@ -895,7 +898,9 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
     def test_failed_role_edit_keeps_panel_and_retry_leaves_duplicates(self):
         guild = SimpleNamespace(id=self.guild_id, text_channels=[])
         embeds = bot.roles_panel_embeds()
-        for embed in embeds:
+        for key, embed in zip(("roles_countries", "roles_ranks", "roles_alerts"), embeds, strict=True):
+            C.bidi_fix_embed(embed)
+            bot._mark_panel_embed(embed, key)
             C.bidi_fix_embed(embed)
         views = [bot.NationPanelView(guild), bot.GamesPanelView(guild), bot.StreamerPanelView(guild)]
         for view in views:

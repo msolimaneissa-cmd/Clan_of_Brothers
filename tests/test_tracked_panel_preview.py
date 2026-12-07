@@ -46,8 +46,8 @@ class TrackedPanelPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["member"], "not_bot")
         self.assertEqual(result["failed"], "unavailable")
         self.assertEqual(result["untracked"], "untracked")
-        self.assertEqual(result["wrong_channel"], "different_channel")
-        self.assertEqual(result["no_channel"], "channel_missing")
+        self.assertEqual(result["wrong_channel"], "unavailable")
+        self.assertEqual(result["no_channel"], "untracked")
         upsert.assert_not_awaited()
         same.edit.assert_not_awaited()
         same.delete.assert_not_awaited()
@@ -85,3 +85,37 @@ class TrackedPanelPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(followup.send.await_args.kwargs["allowed_mentions"].everyone)
         self.assertIn("gate", followup.send.await_args.args[0])
         self.assertIn("Sticky", followup.send.await_args.args[0])
+
+    async def test_role_panels_are_reported_without_writes(self):
+        role_message = SimpleNamespace(author=SimpleNamespace(id=1), edit=AsyncMock(), delete=AsyncMock())
+        role_channel = SimpleNamespace(id=301, name="roles", fetch_message=AsyncMock(return_value=role_message))
+        guild = SimpleNamespace(id=99, text_channels=[role_channel])
+        sender = SimpleNamespace(_meta={"content": None, "embed": discord.Embed(), "view": None,
+                                        "image_name": None, "img_sha": ""})
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=1))),
+              patch.object(bot, "find_text_channel", side_effect=lambda _guild, name: role_channel if name == bot.C.CH_ROLES else None),
+              patch.object(bot, "get_cfg", return_value={"panels": {"roles_multi": [42]}}),
+              patch.object(bot, "_get_static_panel_specs", return_value=()),
+              patch.object(bot, "_get_guide_panel_specs", return_value=()),
+              patch.object(bot, "_panel_sender", new=AsyncMock(return_value=sender)),
+              patch.object(bot, "_message_matches_panel", return_value=True),
+              patch.object(bot, "save_cfg", side_effect=AssertionError("write"))):
+            result = dict(await bot.preview_tracked_panels(guild))
+        self.assertEqual(result["roles_countries"], "unchanged")
+        self.assertEqual(result["roles_ranks"], "untracked")
+        self.assertEqual(result["roles_alerts"], "untracked")
+        role_message.edit.assert_not_awaited()
+        role_message.delete.assert_not_awaited()
+
+    async def test_preview_reports_differences_skips_and_candidate_command(self):
+        response = SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock())
+        followup = SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=99), response=response, followup=followup)
+        results = [("gate", "different"), ("rules", "unchanged"),
+                   ("shop", "message_missing"), ("roles_alerts", "untracked")]
+        with patch.object(bot, "preview_tracked_panels", new=AsyncMock(return_value=results)):
+            await bot.update_cmd.callback(interaction, "preview_panels")
+        text = followup.send.await_args.args[0]
+        self.assertIn("مختلفة قد تحتاج تعديلًا: 1", text)
+        self.assertIn("متخطّاة أو تحتاج مراجعة: 2", text)
+        self.assertIn("/panel_recover", text)

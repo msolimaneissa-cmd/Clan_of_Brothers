@@ -30,7 +30,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
 
         sender.assert_not_awaited()
         roles.assert_awaited_once_with(guild, tracked_only=True)
-        self.assertEqual(stats["untracked_skipped"], 2)
+        self.assertEqual(stats["untracked_skipped"], 5)
         self.assertEqual(stats["changed"], 0)
         self.assertEqual(errors, [])
 
@@ -47,6 +47,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "StreamerPanelView", return_value=dummy_view),
               patch.object(bot, "_format_outgoing_view"),
               patch.object(bot.C, "bidi_fix_embed"),
+              patch.object(bot, "_apply_panel_marker"),
               patch.object(bot, "asset_path", return_value=None),
               patch.object(bot, "_asset_file_sha1", return_value=""),
               patch.object(bot, "_find_panel_history_matches", new=AsyncMock(return_value=([], []))),
@@ -58,7 +59,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channel.send.await_count, 0)
         self.assertEqual(cfg["panels"], {})
 
-    async def test_untracked_exact_role_panels_are_adopted_without_sending(self):
+    async def test_untracked_exact_role_panels_require_approval(self):
         guild = SimpleNamespace(id=616)
         channel = SimpleNamespace(id=23, send=AsyncMock())
         existing = [
@@ -99,15 +100,19 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "StreamerPanelView", return_value=dummy_view),
               patch.object(bot, "_format_outgoing_view"),
               patch.object(bot.C, "bidi_fix_embed"),
+              patch.object(bot, "_apply_panel_marker"),
               patch.object(bot, "asset_path", return_value=None),
               patch.object(bot, "_asset_file_sha1", return_value=""),
               patch.object(bot, "_panel_fingerprint", return_value="fingerprint"),
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
               patch.object(bot, "_message_matches_panel",
                            side_effect=lambda message, _content, embed, *_: message.role_index == embed.role_index)):
-            changed, cleaned, errors = await bot._sync_roles_panels(guild)
+            changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=False)
 
-        self.assertEqual((changed, cleaned, errors), (0, 0, []))
+        self.assertEqual((changed, cleaned), (0, 0))
+        self.assertTrue(errors)
         self.assertEqual(channel.send.await_count, 0)
-        self.assertEqual(cfg["panels"]["roles_multi"], [701, 702, 703])
-        self.assertEqual(channel.history_limits, [100, 100, 100])
+        self.assertEqual(cfg["panels"], {})
+        for message in existing:
+            message.delete.assert_not_awaited()
+            message.edit.assert_not_awaited()
