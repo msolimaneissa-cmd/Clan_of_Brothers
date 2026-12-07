@@ -124,3 +124,12 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
         self.message.edit.assert_not_awaited()
         self.channel.send.assert_not_awaited()
         self.message.delete.assert_not_awaited()
+
+    async def test_controlled_title_is_rejected_before_read_or_network(self):
+        with (patch.object(content_sync.content_outbox, 'get_unique') as read,
+              self.assertRaises(content_sync.ContentSyncError)):
+            await content_sync.update_recorded_offer('synthetic', self.guild,
+                                                     {**self.offer, 'title': 'game\u202e'}, 7, now=self.now)
+        read.assert_not_called()
+        self.channel.fetch_message.assert_not_awaited()
+        self.channel.send.assert_not_awaited()

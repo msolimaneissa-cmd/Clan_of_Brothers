@@ -178,6 +178,16 @@ def create_backup(database_path, backup_path, key):
         raise BackupError('Written backup differs from snapshot')
 
 
+def verify_backup(backup_path, key):
+    """Authenticate and integrity-check an encrypted backup without restoring it.
+
+    This proves only that this envelope can be decrypted and SQLite can read its
+    contents; it does not validate business data, key custody, or recovery plans.
+    """
+    data = _decrypt(_read_envelope(backup_path), key)
+    _verify_sqlite(data)
+
+
 def restore_backup(backup_path, restore_path, key):
     """Verify and restore to a NEW plaintext file; never replace an existing file."""
     _validate_key(key)

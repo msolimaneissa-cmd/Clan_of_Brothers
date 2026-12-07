@@ -29,3 +29,9 @@ class ContentValidationTests(unittest.TestCase):
                     'https://store.steampowered.com:444/app/123',
                     'https://127.0.0.1/app/123', 'https://store.steampowered.com\\@evil.example/'):
             self.assertIsNone(validation.validate_offer({**self.offer, 'store_url': url}, now=self.now))
+
+    def test_hidden_direction_and_control_characters_rejected_before_normalization(self):
+        for title in ('A\u202egame', 'A\u200bgame', 'A\ngame', 'A\tgame', 'A\x00game'):
+            with self.subTest(title=title):
+                self.assertIsNone(validation.validate_offer({**self.offer, 'title': title}, now=self.now))
+        self.assertIsNotNone(validation.validate_offer({**self.offer, 'title': 'لعبة آمنة'}, now=self.now))

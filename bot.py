@@ -14258,11 +14258,12 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = T
     role_ids = role_cfg.get("roles_multi", []) if isinstance(role_cfg, dict) else []
     if not isinstance(role_ids, (list, tuple)):
         role_ids = []
-    st["untracked_skipped"] += sum(not (index < len(role_ids) and role_ids[index]) for index in range(3))
+    tracked_roles = sum(bool(index < len(role_ids) and role_ids[index]) for index in range(3))
+    st["untracked_skipped"] += 3 - tracked_roles
     r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=True)
     st["changed"] += r_changed
     if not r_errs:
-        st["unchanged"] += max(0, 3 - r_changed)
+        st["unchanged"] += max(0, tracked_roles - r_changed)
     st["duplicates_cleaned"] += r_cleaned
     errors.extend(r_errs)
     return st, errors
@@ -15319,6 +15320,7 @@ async def preview_upgrade_overview(guild):
     app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
     app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
     app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
+    app_commands.Choice(name="🔄 حالة التحديث التلقائي", value="updater_status"),
     app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
     app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
     app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
@@ -15338,6 +15340,26 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
             allowed_mentions=discord.AllowedMentions.none())
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if scope == "updater_status":
+        saved_sha = await asyncio.to_thread(_read_saved_sha)
+        saved = saved_sha[:7] if re.fullmatch(r"[0-9a-fA-F]{40}", saved_sha) else None
+        if not _AUTO_UPDATER_ENABLED:
+            state = "متوقف للحماية | Disabled for safety"
+        elif not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
+            state = "الإعداد غير مكتمل | Configuration missing"
+        elif auto_update_task.is_running():
+            state = "مهمة الفحص تعمل | Polling task running"
+        else:
+            state = "مهمة الفحص لا تعمل | Polling task stopped"
+        version = f"`{saved}`" if saved else "غير معروف | Unknown"
+        return await interaction.followup.send(
+            "🔄 **حالة التحديث الذاتي | Self-update status**\n"
+            f"الحالة: {state}.\n"
+            f"آخر معرّف محفوظ: {version} (قد لا يطابق النسخة العاملة).\n"
+            "الدمج على GitHub لا يثبت وصول التحديث للاستضافة؛ عند التوقف لن يظهر إشعار تحديث تلقائي. "
+            "هذه معاينة فقط؛ لم نتصل بـGitHub أو نحدّث الملفات.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     if scope == "review_all":
         return await interaction.followup.send(
@@ -15628,8 +15650,22 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                 if tdata.get("truncated"):
                     _LAST_UPDATE_ETAG = None
                     return False, "قائمة ملفات التحديث غير كاملة | Update tree is incomplete."
+                tree = tdata.get("tree")
+                if not isinstance(tree, list) or any(not isinstance(item, dict) for item in tree):
+                    _LAST_UPDATE_ETAG = None
+                    return False, "قائمة ملفات التحديث غير صالحة | Invalid update tree."
+                # Never call an update complete if root Python modules would be
+                # ignored. Newer versions import files outside the legacy list.
+                omitted_modules = any(
+                    item.get("type") == "blob" and isinstance(item.get("path"), str)
+                    and "/" not in item["path"] and item["path"].endswith(".py")
+                    and not _is_safe_update_path(item["path"])
+                    for item in tree)
+                if omitted_modules:
+                    _LAST_UPDATE_ETAG = None
+                    return False, "توجد ملفات كود خارج نطاق المُحدّث؛ لم نطبّق شيئًا | Incomplete updater coverage."
                 to_download = []
-                for item in tdata.get("tree", []):
+                for item in tree:
                     if item.get("type") != "blob":
                         continue
                     rel = item.get("path", "")
@@ -15708,7 +15744,8 @@ async def _trigger_clean_restart(summary: str):
         log_ch = find_text_channel(g, C.CH_SERVER_LOG)
         if log_ch:
             try:
-                await log_ch.send(f"🔄 **تحديث تلقائي للبوت:** {summary}\n⏳ جاري إعادة التشغيل خلال ثوانٍ...")
+                await log_ch.send(f"🔄 **تحديث تلقائي للبوت:** {summary}\n⏳ جاري إعادة التشغيل خلال ثوانٍ...",
+                                  allowed_mentions=discord.AllowedMentions.none())
             except Exception:
                 pass
     _RESTART_AFTER_CLOSE = True

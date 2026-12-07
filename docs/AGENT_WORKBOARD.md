@@ -118,3 +118,23 @@ The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individua
 ## Proposed migration schema preview
 
 `/update preview_schema` and `review_all` now report absent, text-matching, and differing proposed table/index definitions. The reference is constructed in memory from the five SQL proposals; the target is opened SQLite read-only and never altered. Comparison is intentionally conservative, not a semantic compatibility check; matching definitions do not check existing rows or authorize migration. Case-variant names are reported for review rather than missing. SQLite read-only access may still interact with WAL/SHM; never run on frozen evidence. Tests use synthetic fixtures only.
+
+## Offline migration rehearsal and settings guards
+
+`migration_rehearsal.rehearse` takes a bounded read-only SQLite snapshot into memory and tries all proposals in one transaction only on that snapshot, checks integrity and exact reference schema, and accepts existing proposed objects only if their exact schema matches. It never emits a migrated database or applies changes to the source. Limits are best-effort; SQLite may touch WAL/SHM, and sensitive data may reach RAM/swap/temp; never use on frozen evidence and use only approved isolated copies. No production, Discord, or network tests. Corrupt or duplicate content setting/game preference rows now fail closed even on older unconstrained schemas. Content publication and cleanup are still disabled.
+
+## Offline backup interface and content input hardening
+
+`backup_cli.py` exposes key generation, encrypted snapshot, authenticated verification without restoration, and restore to a new plaintext file. The CLI does not connect to Discord or run automatically. Tested using subprocesses and synthetic data only; no operational/key-management approval or production readiness claim. See `docs/OFFLINE_BACKUP_GUIDE.md` for hazards. Offer titles containing control or invisible format characters are rejected before normalization; this does not validate prices or final URLs and publishing stays disabled.
+
+## Partial-schema migration rehearsal and panel counts
+
+The offline in-memory rehearsal can now handle previously installed matching proposal objects, while rejecting different definitions and duplicate rows that prevent a missing unique index. Nothing is applied to the source. `/update panels_diff` no longer counts untracked role panels as unchanged. Tests use only synthetic SQLite and mocks; no claim of production verification.
+
+## Local end-to-end operational drill
+
+`tests/test_operational_drill.py` runs standalone CLI subprocesses against an isolated synthetic SQLite WAL writer, captures and restores a point-in-time encrypted backup, rehearses migrations in memory, then creates an outbox only on the disposable restored fixture. A subprocess writes a simulated-send receipt and exits before recording the result; a fresh process is refused a duplicate reservation. Wrong-key and tampering cases fail before a restore is created. Two operational drill scenarios passed and the complete suite passed 497 tests in the chroot/network namespace, SQLite 3.40.1, discord.py 2.7.1, cryptography 50.0.2. The receipt is a local simulation, not Discord; this does not validate host persistence, key custody, production data, real sends, power-loss durability, or approve production use.
+
+## Auto-updater diagnosis and status
+
+The merged code explicitly disables `_AUTO_UPDATER_ENABLED`; if deployed, that explains why its periodic updates and restart notification do not run. The actual hosted version remains unknown. The legacy updater whitelist omits newer root Python modules and cannot safely install the current project; a conservative tree guard now aborts when unhandled root Python blobs are present. It does not repair an old updater on the host, check all required assets/migrations/dependencies, or make updater activation safe. `/update updater_status` reports runtime flags and a validated saved SHA as an unverified hint, without network, writes or credential output; it requires deployment to become available. The updater remains disabled and the first installation must not rely on an older updater.

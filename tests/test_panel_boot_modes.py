@@ -32,6 +32,17 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
         roles.assert_awaited_once_with(guild, tracked_only=True)
         self.assertEqual(stats["untracked_skipped"], 5)
         self.assertEqual(stats["changed"], 0)
+        self.assertEqual(stats["unchanged"], 0)
+        self.assertEqual(errors, [])
+
+    async def test_partial_roles_are_counted_without_treating_missing_as_unchanged(self):
+        guild = SimpleNamespace(id=415)
+        with (patch.object(bot, "get_cfg", return_value={"panels": {"roles_multi": [1]}}),
+              patch.object(bot, "_get_static_panel_specs", return_value=[]),
+              patch.object(bot, "_get_guide_panel_specs", return_value=[]),
+              patch.object(bot, "_sync_roles_panels", new=AsyncMock(return_value=(0, 0, [])))):
+            stats, errors = await bot.run_panels_diff_update(guild)
+        self.assertEqual((stats["unchanged"], stats["untracked_skipped"]), (1, 3))
         self.assertEqual(errors, [])
 
     async def test_tracked_only_roles_sync_does_not_create_missing_role_panels(self):
