@@ -4,6 +4,7 @@ import atexit
 import asyncio
 import inspect
 import io
+import json
 import os
 import tempfile
 import time
@@ -2528,6 +2529,311 @@ class PrivacyBoundaryTests(unittest.TestCase):
         salute = bot.bot.tree.get_command("salute")
         self.assertIn("عامة", salute.description)
         self.assertIn("سينشر", F.SaluteReasonModal.reason_in.text)
+
+
+class StreamerApplicationApprovalTests(unittest.IsolatedAsyncioTestCase):
+    def test_pending_application_is_saved_separately_from_approved_streamers(self):
+        guild_id = 987654321012345691
+        user_id = 987654321012345692
+        ticket_id = 987654321012345693
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://kick.com/pendingtest",
+                "followers": "250",
+                "platforms": {"kick": "pendingtest"},
+            },
+        )
+
+        pending = bot._db.execute(
+            "SELECT status,platforms_json FROM streamer_applications "
+            "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
+            (guild_id, user_id, ticket_id),
+        ).fetchone()
+        self.assertEqual(pending[0], "pending")
+        self.assertEqual(json.loads(pending[1]), {"kick": "pendingtest"})
+        self.assertFalse(bot._is_registered_streamer(guild_id, user_id))
+
+    def test_closing_ticket_cancels_pending_application_for_safe_reapplication(self):
+        guild_id = 987654321012345694
+        user_id = 987654321012345695
+        ticket_id = 987654321012345696
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://tiktok.com/@canceltest",
+                "followers": "20",
+                "platforms": {"tiktok": "canceltest"},
+            },
+        )
+
+        bot._cancel_pending_streamer_application(
+            guild_id, user_id, ticket_id, reviewer_id=987654321012345697,
+        )
+
+        status = bot._db.execute(
+            "SELECT status FROM streamer_applications WHERE ticket_channel_id=?",
+            (ticket_id,),
+        ).fetchone()[0]
+        self.assertEqual(status, "cancelled")
+
+    async def test_close_button_cancels_pending_request_before_deleting_ticket(self):
+        guild_id = 987654321012345698
+        user_id = 987654321012345699
+        ticket_id = 987654321012345700
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://facebook.com/closepending",
+                "followers": "30",
+                "platforms": {"facebook": "closepending"},
+            },
+        )
+
+        class FakeMessageable:
+            id = ticket_id
+            name = "streamer-test"
+            topic = f"ticket|{user_id}|streamer"
+
+            async def history(self, **_kwargs):
+                if False:
+                    yield None
+
+            async def delete(self, **_kwargs):
+                return None
+
+        channel = FakeMessageable()
+        channel.delete = AsyncMock()
+        member = SimpleNamespace(id=user_id, mention=f"<@{user_id}>")
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=guild_id),
+            user=member,
+            channel=channel,
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+        close_button = next(
+            item for item in bot.TicketCloseView().children
+            if item.custom_id == "ticket_close"
+        )
+
+        with (
+            patch.object(bot.discord.abc, "Messageable", FakeMessageable),
+            patch.object(bot, "log_channel", new_callable=AsyncMock, return_value=None),
+            patch.object(bot.asyncio, "sleep", new_callable=AsyncMock),
+        ):
+            await close_button.callback(interaction)
+
+        status = bot._db.execute(
+            "SELECT status FROM streamer_applications WHERE ticket_channel_id=?",
+            (ticket_id,),
+        ).fetchone()[0]
+        self.assertEqual(status, "cancelled")
+        channel.delete.assert_awaited_once()
+
+    async def test_submission_does_not_register_creator_before_staff_approval(self):
+        guild_id = 987654321012345678
+        user_id = 987654321012345679
+        bot._db.execute(
+            "DELETE FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id),
+        )
+        bot._db.commit()
+
+        modal = bot.TicketStreamerModal()
+        modal.channel_url.component._value = "https://youtube.com/@approvaltest"
+        modal.followers.component._value = "1000"
+        modal.platforms_url.component._value = "https://twitch.tv/approvaltest"
+        interaction = SimpleNamespace(
+            guild_id=guild_id,
+            user=SimpleNamespace(id=user_id),
+        )
+
+        with patch.object(bot, "_create_ticket", new_callable=AsyncMock) as create_ticket:
+            await modal.on_submit(interaction)
+
+        self.assertFalse(bot._is_registered_streamer(guild_id, user_id))
+        create_ticket.assert_awaited_once()
+        self.assertIn("application_data", create_ticket.await_args.kwargs)
+
+    async def test_accept_button_requires_a_pending_application_for_its_ticket(self):
+        guild_id = 987654321012345678
+        user_id = 987654321012345680
+
+        class FakeTextChannel:
+            id = 987654321012345681
+            topic = f"ticket|{user_id}|streamer"
+
+        response = SimpleNamespace(
+            send_message=AsyncMock(),
+            defer=AsyncMock(),
+        )
+        member = SimpleNamespace(roles=[], add_roles=AsyncMock())
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(
+                id=guild_id,
+                roles=[],
+                get_member=lambda _user_id: member,
+                get_role=lambda _role_id: None,
+            ),
+            guild_id=guild_id,
+            user=SimpleNamespace(id=987654321012345682),
+            channel=FakeTextChannel(),
+            response=response,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+        with (
+            patch.object(bot.discord, "TextChannel", FakeTextChannel),
+            patch.object(bot, "staff_level", return_value=3),
+            patch.object(bot, "create_streamer_hub", new_callable=AsyncMock) as create_hub,
+        ):
+            await bot._do_streamer_accept(interaction)
+
+        create_hub.assert_not_awaited()
+        response.send_message.assert_awaited_once()
+
+    async def test_accept_button_cannot_approve_a_cancelled_application(self):
+        guild_id = 987654321012345701
+        user_id = 987654321012345702
+        ticket_id = 987654321012345703
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://youtube.com/@cancelledtest",
+                "followers": "15",
+                "platforms": {"youtube": "@cancelledtest"},
+            },
+        )
+        bot._cancel_pending_streamer_application(
+            guild_id, user_id, ticket_id, reviewer_id=987654321012345704,
+        )
+
+        class FakeTextChannel:
+            id = ticket_id
+            topic = f"ticket|{user_id}|streamer"
+
+        response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+        guild = SimpleNamespace(id=guild_id, get_member=lambda _user_id: SimpleNamespace())
+        interaction = SimpleNamespace(
+            guild=guild,
+            user=SimpleNamespace(id=987654321012345705),
+            channel=FakeTextChannel(),
+            response=response,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with (
+            patch.object(bot.discord, "TextChannel", FakeTextChannel),
+            patch.object(bot, "staff_level", return_value=3),
+            patch.object(bot, "create_streamer_hub", new_callable=AsyncMock,
+                         return_value="✅ تم اعتماد الصانع") as create_hub,
+            patch.object(bot, "_sync_streamer_platform_channels", new_callable=AsyncMock,
+                         return_value=[]),
+            patch.object(bot, "refresh_streamer_select", new_callable=AsyncMock),
+        ):
+            await bot._do_streamer_accept(interaction)
+
+        create_hub.assert_not_awaited()
+        response.send_message.assert_awaited_once()
+
+    def test_streamer_ticket_has_an_explicit_reject_button(self):
+        view = bot.StreamerTicketCloseView()
+        custom_ids = {item.custom_id for item in view.children}
+        self.assertIn("ticket_st_reject", custom_ids)
+
+    async def test_accepting_pending_application_registers_platforms_and_marks_approved(self):
+        guild_id = 987654321012345683
+        user_id = 987654321012345684
+        ticket_id = 987654321012345685
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://youtube.com/@approvedtest",
+                "followers": "1000",
+                "platforms": {"youtube": "@approvedtest", "twitch": "approvedtest"},
+            },
+        )
+
+        class FakeTextChannel:
+            id = ticket_id
+            topic = f"ticket|{user_id}|streamer"
+
+        member = SimpleNamespace(roles=[])
+        guild = SimpleNamespace(
+            id=guild_id,
+            get_member=lambda _user_id: member,
+        )
+        interaction = SimpleNamespace(
+            guild=guild,
+            user=SimpleNamespace(id=987654321012345686),
+            channel=FakeTextChannel(),
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+
+        with (
+            patch.object(bot.discord, "TextChannel", FakeTextChannel),
+            patch.object(bot, "staff_level", return_value=3),
+            patch.object(bot, "create_streamer_hub", new_callable=AsyncMock,
+                         return_value="✅ تم اعتماد الصانع") as create_hub,
+            patch.object(bot, "_sync_streamer_platform_channels", new_callable=AsyncMock,
+                         return_value=[]),
+            patch.object(bot, "refresh_streamer_select", new_callable=AsyncMock),
+        ):
+            await bot._do_streamer_accept(interaction)
+
+        app = bot._db.execute(
+            "SELECT status FROM streamer_applications WHERE ticket_channel_id=?",
+            (ticket_id,),
+        ).fetchone()
+        streamer = bot._db.execute(
+            "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id),
+        ).fetchone()
+        self.assertEqual(app[0], "approved")
+        self.assertEqual(
+            json.loads(streamer[0]),
+            {"youtube": "@approvedtest", "twitch": "approvedtest"},
+        )
+        create_hub.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once()
+
+    async def test_rejection_marks_pending_application_without_registering_creator(self):
+        guild_id = 987654321012345687
+        user_id = 987654321012345688
+        ticket_id = 987654321012345689
+        bot._save_streamer_application(
+            guild_id, user_id, ticket_id,
+            {
+                "channel_url": "https://twitch.tv/rejecttest",
+                "followers": "10",
+                "platforms": {"twitch": "rejecttest"},
+            },
+        )
+
+        class FakeTextChannel:
+            id = ticket_id
+            topic = f"ticket|{user_id}|streamer"
+
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=guild_id),
+            user=SimpleNamespace(id=987654321012345690),
+            channel=FakeTextChannel(),
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+
+        with (
+            patch.object(bot.discord, "TextChannel", FakeTextChannel),
+            patch.object(bot, "staff_level", return_value=3),
+        ):
+            await bot._do_streamer_reject(interaction)
+
+        app = bot._db.execute(
+            "SELECT status FROM streamer_applications WHERE ticket_channel_id=?",
+            (ticket_id,),
+        ).fetchone()
+        self.assertEqual(app[0], "rejected")
+        self.assertFalse(bot._is_registered_streamer(guild_id, user_id))
+        interaction.response.send_message.assert_awaited_once()
 
 
 if __name__ == "__main__":

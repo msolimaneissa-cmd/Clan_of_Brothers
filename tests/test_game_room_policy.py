@@ -1,0 +1,283 @@
+"""Behavioral tests for one shared game room per canonical game."""
+
+import asyncio
+import atexit
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+_TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="cb-game-room-tests-")
+os.environ["DB_FILE"] = os.path.join(_TEST_DB_DIR.name, "test.db")
+atexit.register(_TEST_DB_DIR.cleanup)
+
+import discord
+
+import bot
+
+
+class _FakeGuild:
+    def __init__(self, guild_id):
+        self.id = guild_id
+        self.channels = {}
+        self.create_voice_channel = AsyncMock(side_effect=self._create_voice_channel)
+
+    async def _create_voice_channel(self, name, **_kwargs):
+        channel = MagicMock(spec=discord.VoiceChannel)
+        channel.id = 970000000000000000 + len(self.channels) + 1
+        channel.name = name
+        channel.members = []
+        channel.user_limit = 0
+        channel.send = AsyncMock(return_value=SimpleNamespace(id=channel.id + 1000))
+        channel.edit = AsyncMock()
+        self.channels[channel.id] = channel
+        return channel
+
+    def get_channel(self, channel_id):
+        return self.channels.get(channel_id)
+
+
+class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.guild = _FakeGuild(970000000000000001)
+        self._cleanup_guild_rows()
+        self.patches = [
+            patch.object(bot, "_gr_build_overwrites", return_value={}),
+            patch.object(bot, "find_category", return_value=None),
+            patch.object(bot, "_gr_apply_status", new_callable=AsyncMock),
+            patch.object(bot, "_gr_panel_embed", return_value=discord.Embed(title="test")),
+        ]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self._cleanup_guild_rows()
+        bot._GR_COOLDOWN.clear()
+
+    def _cleanup_guild_rows(self):
+        bot._db.execute("DELETE FROM game_rooms WHERE guild_id=?", (self.guild.id,))
+        bot._db.execute("DELETE FROM game_room_presets WHERE guild_id=?", (self.guild.id,))
+        bot._db.commit()
+
+    @staticmethod
+    def _member(user_id, *, voice=None):
+        member = SimpleNamespace(
+            id=user_id,
+            display_name=f"player-{user_id}",
+            mention=f"<@{user_id}>",
+            voice=voice,
+        )
+        member.move_to = AsyncMock()
+        return member
+
+    async def test_alias_request_reuses_the_existing_canonical_game_room(self):
+        first_owner = self._member(970000000000000011)
+        requester = self._member(
+            970000000000000012,
+            voice=SimpleNamespace(channel=SimpleNamespace(id=123)),
+        )
+
+        created, error = await bot.create_game_room(
+            self.guild, first_owner, "PUBG Mobile", "🪖", "squad", auto_move=False,
+        )
+        self.assertEqual(error, "")
+        reused, error = await bot.create_game_room(
+            self.guild, requester, "PUBG: Battlegrounds", "🎮", "duo", auto_move=True,
+        )
+
+        self.assertEqual(error, "")
+        self.assertEqual(created["channel_id"], reused["channel_id"])
+        self.assertEqual(reused["game"], "PUBG Mobile")
+        self.assertEqual(reused["mode"], "squad")
+        self.assertTrue(reused["reused"])
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+        requester.move_to.assert_awaited_once_with(
+            self.guild.get_channel(created["channel_id"]),
+            reason="الانضمام إلى روم اللعبة المشتركة",
+        )
+
+    async def test_full_shared_room_rejects_creation_instead_of_making_a_duplicate(self):
+        room_owner = self._member(970000000000000021)
+        requester = self._member(970000000000000022)
+        existing, error = await bot.create_game_room(
+            self.guild, room_owner, "Valorant", "🎯", "squad", auto_move=False,
+        )
+        self.assertEqual(error, "")
+        vc = self.guild.get_channel(existing["channel_id"])
+        vc.members = [SimpleNamespace(id=970000000000000030 + i, bot=False) for i in range(5)]
+
+        result, error = await bot.create_game_room(
+            self.guild, requester, "valorant", "🎮", "general", auto_move=True,
+        )
+
+        self.assertIsNone(result)
+        self.assertIn("ممتلئة", error)
+        self.assertIn(f"<#{existing['channel_id']}>", error)
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+        requester.move_to.assert_not_awaited()
+
+    async def test_member_already_inside_full_shared_room_can_reuse_it_without_move(self):
+        owner = self._member(970000000000000023)
+        requester = self._member(
+            970000000000000024,
+            voice=SimpleNamespace(channel=SimpleNamespace(id=456)),
+        )
+        room, error = await bot.create_game_room(
+            self.guild, owner, "Fortnite", "🛡️", "squad", auto_move=False,
+        )
+        self.assertEqual(error, "")
+        channel = self.guild.get_channel(room["channel_id"])
+        channel.members = [
+            SimpleNamespace(id=owner.id, bot=False),
+            SimpleNamespace(id=requester.id, bot=False),
+            SimpleNamespace(id=970000000000000025, bot=False),
+            SimpleNamespace(id=970000000000000026, bot=False),
+        ]
+
+        reused, error = await bot.create_game_room(
+            self.guild, requester, "Fortnite", "🎮", "general", auto_move=True,
+        )
+
+        self.assertEqual(error, "")
+        self.assertEqual(reused["channel_id"], room["channel_id"])
+        self.assertTrue(reused["reused"])
+        requester.move_to.assert_not_awaited()
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+    async def test_room_filling_during_move_reports_full_without_creating_duplicate(self):
+        owner = self._member(970000000000000027)
+        requester = self._member(
+            970000000000000028,
+            voice=SimpleNamespace(channel=SimpleNamespace(id=789)),
+        )
+        room, error = await bot.create_game_room(
+            self.guild, owner, "Fortnite", "🛡️", "squad", auto_move=False,
+        )
+        self.assertEqual(error, "")
+        channel = self.guild.get_channel(room["channel_id"])
+        channel.members = [
+            SimpleNamespace(id=970000000000000029 + i, bot=False)
+            for i in range(3)
+        ]
+
+        async def fill_last_slot_then_reject_move(destination, **_kwargs):
+            self.assertIs(destination, channel)
+            channel.members.append(SimpleNamespace(id=970000000000000039, bot=False))
+            raise RuntimeError("the last slot was taken")
+
+        requester.move_to.side_effect = fill_last_slot_then_reject_move
+        result, error = await bot.create_game_room(
+            self.guild, requester, "Fortnite", "🎮", "trio", auto_move=True,
+        )
+
+        self.assertIsNone(result)
+        self.assertIn("امتلأت أثناء الانضمام", error)
+        self.assertIn(f"<#{room['channel_id']}>", error)
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+    async def test_concurrent_requests_for_same_game_cannot_create_duplicate_channels(self):
+        creator = self._member(970000000000000041)
+        concurrent_requester = self._member(970000000000000042)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        original_create = self.guild._create_voice_channel
+
+        async def delayed_create(name, **kwargs):
+            started.set()
+            await release.wait()
+            return await original_create(name, **kwargs)
+
+        self.guild.create_voice_channel = AsyncMock(side_effect=delayed_create)
+        first_task = asyncio.create_task(bot.create_game_room(
+            self.guild, creator, "Fortnite", "🛡️", "squad", auto_move=False,
+        ))
+        await started.wait()
+        second_task = asyncio.create_task(bot.create_game_room(
+            self.guild, concurrent_requester, "FORTNITE", "🎮", "trio", auto_move=False,
+        ))
+        await asyncio.sleep(0)
+        release.set()
+        (first, first_error), (second, second_error) = await asyncio.gather(
+            first_task, second_task,
+        )
+
+        self.assertEqual(first_error, "")
+        self.assertIsNone(second)
+        self.assertIn("قيد الإنشاء", second_error)
+        self.assertEqual(first["game"], "Fortnite")
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+        later, later_error = await bot.create_game_room(
+            self.guild, concurrent_requester, "Fortnite", "🛡️", "trio", auto_move=False,
+        )
+        self.assertEqual(later_error, "")
+        self.assertEqual(later["channel_id"], first["channel_id"])
+        self.assertTrue(later["reused"])
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+    async def test_auto_detect_menu_renames_the_room_without_referencing_missing_slot(self):
+        owner = self._member(970000000000000051)
+        room, error = await bot.create_game_room(
+            self.guild, owner, "Valorant", "🎯", "squad", auto_move=False,
+        )
+        self.assertEqual(error, "")
+        channel = self.guild.get_channel(room["channel_id"])
+        channel.mention = f"<#{channel.id}>"
+        self.guild.get_member = lambda _user_id: owner
+        interaction = SimpleNamespace(
+            guild=self.guild,
+            user=owner,
+            channel=channel,
+            response=SimpleNamespace(defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        view = bot.GameRoomPanelView()
+        select = next(
+            item for item in view.children if item.custom_id == "grp_more"
+        )
+        select._values = ["detect_game"]
+
+        with (
+            patch.object(bot, "_gr_detect_member_game", return_value=("🎯", "Valorant")),
+            patch.object(bot, "_gr_refresh_panel", new_callable=AsyncMock),
+        ):
+            await select.callback(interaction)
+
+        channel.edit.assert_awaited_once()
+        self.assertTrue(channel.edit.await_args.kwargs["name"])
+        self.assertEqual(channel.edit.await_args.kwargs["reason"], "auto-detect game rename")
+        interaction.followup.send.assert_awaited_once()
+
+    async def test_join_to_play_prefers_the_detected_games_shared_room_over_owner_old_room(self):
+        returning_player = self._member(
+            970000000000000061,
+            voice=SimpleNamespace(channel=SimpleNamespace(id=456)),
+        )
+        returning_player.guild = self.guild
+        other_owner = self._member(970000000000000062)
+        owned_room, owned_error = await bot.create_game_room(
+            self.guild, returning_player, "Valorant", "🎯", "squad", auto_move=False,
+        )
+        shared_room, shared_error = await bot.create_game_room(
+            self.guild, other_owner, "Fortnite", "🛡️", "squad", auto_move=False,
+        )
+        self.assertEqual(owned_error, "")
+        self.assertEqual(shared_error, "")
+
+        with patch.object(
+            bot, "_gr_detect_member_game", return_value=("🛡️", "Fortnite"),
+        ):
+            await bot.handle_game_join_voice(returning_player, SimpleNamespace())
+
+        returning_player.move_to.assert_awaited_once_with(
+            self.guild.get_channel(shared_room["channel_id"]),
+            reason="الانضمام إلى روم اللعبة المشتركة",
+        )
+        self.assertNotEqual(owned_room["channel_id"], shared_room["channel_id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

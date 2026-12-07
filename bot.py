@@ -274,6 +274,25 @@ for _c, _ddl in (
     if _c not in _st_cols:
         _db.execute(_ddl)
 _db.commit()
+_db.execute("""CREATE TABLE IF NOT EXISTS streamer_applications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    ticket_channel_id INTEGER NOT NULL UNIQUE,
+    channel_url TEXT NOT NULL,
+    followers TEXT NOT NULL,
+    platforms_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approving', 'approved', 'rejected', 'cancelled')),
+    created_at REAL NOT NULL,
+    reviewed_by INTEGER,
+    reviewed_at REAL
+)""")
+_db.execute(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_streamer_applications_one_pending "
+    "ON streamer_applications(guild_id,user_id) WHERE status IN ('pending','approving')"
+)
+_db.commit()
 _db.execute("""CREATE TABLE IF NOT EXISTS streamer_channels (
     guild_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
@@ -486,6 +505,7 @@ _db.commit()
 _BOT_STARTED_AT: float = time.time()
 _LOCKDOWN_LOCKS: dict[int, asyncio.Lock] = {}
 _USER_CREATE_INFLIGHT: set[tuple[str, int, int]] = set()
+_STREAMER_REVIEW_INFLIGHT: set[tuple[int, int]] = set()
 _CLOSING_CHANNELS: set[int] = set()
 TEMP_VOICE_COOLDOWN: dict[tuple[int, int], float] = {}
 _BOOT_RECONCILED: set[int] = set()
@@ -1650,6 +1670,55 @@ class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات |
                              intro=str(self.about.component.value))
 
 
+def _save_streamer_application(
+    guild_id: int,
+    user_id: int,
+    ticket_channel_id: int,
+    application_data: dict,
+) -> None:
+    """يحفظ بيانات الطلب في جدول منفصل؛ لا يمنح التسجيل أو الصلاحيات قبل القبول."""
+    platforms = application_data.get("platforms", {})
+    if not isinstance(platforms, dict):
+        platforms = {}
+    platforms = {
+        str(platform): str(handle).strip()
+        for platform, handle in platforms.items()
+        if platform in C.PLATFORM_META and isinstance(handle, str) and handle.strip()
+    }
+    _db.execute(
+        "INSERT INTO streamer_applications "
+        "(guild_id,user_id,ticket_channel_id,channel_url,followers,platforms_json,status,created_at) "
+        "VALUES(?,?,?,?,?,?, 'pending', ?)",
+        (
+            guild_id,
+            user_id,
+            ticket_channel_id,
+            str(application_data.get("channel_url", "")).strip(),
+            str(application_data.get("followers", "")).strip(),
+            json.dumps(platforms, ensure_ascii=False),
+            time.time(),
+        ),
+    )
+    _db.commit()
+
+
+def _cancel_pending_streamer_application(
+    guild_id: int,
+    user_id: int,
+    ticket_channel_id: int,
+    *,
+    reviewer_id: int,
+) -> bool:
+    """يلغي الطلب المعلّق عند إغلاق التذكرة، ويسمح بإعادة التقديم لاحقًا."""
+    cursor = _db.execute(
+        "UPDATE streamer_applications SET status='cancelled',reviewed_by=?,reviewed_at=? "
+        "WHERE guild_id=? AND user_id=? AND ticket_channel_id=? AND status='pending'",
+        (reviewer_id, time.time(), guild_id, user_id, ticket_channel_id),
+    )
+    _db.commit()
+    return cursor.rowcount == 1
+
+
 class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Streamer App"):
     channel_url = discord.ui.Label(text="رابط قناتك | Channel URL", component=discord.ui.TextInput(
                                        placeholder="https://youtube.com/@..."))
@@ -1660,29 +1729,34 @@ class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Stre
         required=False, style=discord.TextStyle.paragraph, max_length=500))
 
     async def on_submit(self, interaction: discord.Interaction):
-        # حفظ المنصات فورًا (الكشف التلقائي يبدأ أول ما الإدارة تقبل)
-        try:
-            text = f"{self.channel_url.component.value}\n{self.platforms_url.component.value or ''}"
-            found = parse_platforms(text)
-            if found:
-                row = _db.execute(
-                    "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                    (interaction.guild_id, interaction.user.id)).fetchone()
-                merged = json.loads(row[0] or "{}") if row else {}
-                merged.update(found)
-                _db.execute(
-                    "INSERT INTO streamers (guild_id, user_id, platforms) "
-                    "VALUES (?,?,?) ON CONFLICT(guild_id, user_id) "
-                    "DO UPDATE SET platforms=excluded.platforms",
-                    (interaction.guild_id, interaction.user.id,
-                     json.dumps(merged, ensure_ascii=False)))
-                _db.commit()
-        except Exception:
-            pass
-        intro = f"🔗 {self.channel_url.component.value}\n👥 Followers: {self.followers.component.value}"
+        channel_url = str(self.channel_url.component.value or "").strip()
+        followers = str(self.followers.component.value or "").strip()
+        text = f"{channel_url}\n{self.platforms_url.component.value or ''}"
+        found = parse_platforms(text)
+        if not found:
+            return await interaction.response.send_message(
+                "❌ أضف رابطًا صحيحًا لقناة على منصة مدعومة قبل إرسال الطلب.",
+                ephemeral=True,
+            )
+        if _is_registered_streamer(interaction.guild_id, interaction.user.id):
+            return await interaction.response.send_message(
+                "✅ حسابك مسجل بالفعل؛ استخدم لوحة `/creator` لتعديل منصاتك.",
+                ephemeral=True,
+            )
+        intro = f"🔗 {channel_url}\n👥 Followers: {followers}"
         if self.platforms_url.component.value:
             intro += f"\n📡 منصات: {self.platforms_url.component.value}"
-        await _create_ticket(interaction, "streamer", "📺 تقديم ستريمر", intro=intro)
+        await _create_ticket(
+            interaction,
+            "streamer",
+            "📺 تقديم ستريمر",
+            intro=intro,
+            application_data={
+                "channel_url": channel_url,
+                "followers": followers,
+                "platforms": found,
+            },
+        )
 
 
 class TicketAppealModal(_SafeModal, title="⚖️ استئناف عقوبة | Appeal"):
@@ -1766,29 +1840,157 @@ class TicketPanelView(_SafeView):
 
 
 async def _do_streamer_accept(interaction: discord.Interaction):
-    """منطق قبول تذكرة الستريمر — مشترك بين الواجهتين (الـ View والـ Button)
-    عشان التغيير في مكان واحد يكفي."""
+    """لا يعتمد صانعًا إلا من طلب معلّق مرتبط بنفس تذكرة الستريمر."""
     if not interaction.guild or staff_level(interaction.user) < 3:
         return await interaction.response.send_message(
             "❌ للمشرف فما فوق.", ephemeral=True)
     ch = interaction.channel
-    opener_id = None
-    if isinstance(ch, discord.TextChannel) and ch.topic and ch.topic.startswith("ticket|"):
-        try:
-            opener_id = int(ch.topic.split("|")[1])
-        except Exception:
-            pass
-    if opener_id is None:
+    topic = getattr(ch, "topic", None) if isinstance(ch, discord.TextChannel) else None
+    parts = topic.split("|") if topic and topic.startswith("ticket|") else []
+    if len(parts) != 3 or parts[2] != "streamer":
+        return await interaction.response.send_message(
+            "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
+    try:
+        opener_id = int(parts[1])
+    except (TypeError, ValueError):
         return await interaction.response.send_message(
             "❌ معرفتش صاحب التذكرة.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True)
-    result = await create_streamer_hub(interaction.guild, opener_id)
-    await interaction.followup.send(result, ephemeral=False)
-    # منح رتبة الستريمر لصاحب التذكرة
-    member = interaction.guild.get_member(opener_id)
-    st_role = get_role(interaction.guild, C.STREAMER_ROLE)
-    if member and st_role and st_role not in member.roles:
-        await member.add_roles(st_role, reason="قبول تقديم ستريمر")
+    application = _db.execute(
+        "SELECT id,platforms_json,status FROM streamer_applications "
+        "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
+        (interaction.guild.id, opener_id, ch.id),
+    ).fetchone()
+    if not application or application[2] in ("approved", "rejected", "cancelled"):
+        return await interaction.response.send_message(
+            "❌ مفيش طلب معلّق مرتبط بالتذكرة دي؛ مش هاعتمد الحساب تلقائيًا.",
+            ephemeral=True,
+        )
+    review_key = (interaction.guild.id, ch.id)
+    if review_key in _STREAMER_REVIEW_INFLIGHT:
+        return await interaction.response.send_message(
+            "⏳ الطلب ده بيتراجع بالفعل.", ephemeral=True)
+    _STREAMER_REVIEW_INFLIGHT.add(review_key)
+    try:
+        if application[2] == "pending":
+            _db.execute(
+                "UPDATE streamer_applications SET status='approving',reviewed_by=? "
+                "WHERE id=? AND status='pending'",
+                (interaction.user.id, application[0]),
+            )
+            _db.commit()
+        await interaction.response.defer(ephemeral=True)
+        try:
+            result = await create_streamer_hub(
+                interaction.guild, opener_id, refresh_select=False,
+            )
+        except Exception as ex:
+            log.exception("فشل اعتماد طلب الستريمر %s", application[0])
+            _db.execute(
+                "UPDATE streamer_applications SET status='pending' "
+                "WHERE id=? AND status='approving'",
+                (application[0],),
+            )
+            _db.commit()
+            return await interaction.followup.send(
+                f"❌ حصل خطأ أثناء الاعتماد؛ الطلب ما زال للمراجعة ويمكن إعادة المحاولة. ({ex})",
+                ephemeral=True,
+            )
+        if result.startswith("❌"):
+            _db.execute(
+                "UPDATE streamer_applications SET status='pending' "
+                "WHERE id=? AND status='approving'",
+                (application[0],),
+            )
+            _db.commit()
+            return await interaction.followup.send(result, ephemeral=True)
+
+        try:
+            platforms = json.loads(application[1] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            platforms = {}
+        if not isinstance(platforms, dict):
+            platforms = {}
+        platforms = {
+            platform: str(handle).strip()
+            for platform, handle in platforms.items()
+            if platform in C.PLATFORM_META and isinstance(handle, str) and handle.strip()
+        }
+        sync_errors = []
+        if platforms:
+            row = _db.execute(
+                "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                (interaction.guild.id, opener_id),
+            ).fetchone()
+            try:
+                merged = json.loads(row[0] or "{}") if row else {}
+            except (TypeError, json.JSONDecodeError):
+                merged = {}
+            if not isinstance(merged, dict):
+                merged = {}
+            merged.update(platforms)
+            _db.execute(
+                "INSERT INTO streamers(guild_id,user_id,platforms) VALUES(?,?,?) "
+                "ON CONFLICT(guild_id,user_id) DO UPDATE SET platforms=excluded.platforms",
+                (interaction.guild.id, opener_id, json.dumps(merged, ensure_ascii=False)),
+            )
+            _db.commit()
+            try:
+                member = interaction.guild.get_member(opener_id)
+                sync_errors = await _sync_streamer_platform_channels(
+                    interaction.guild, opener_id, member,
+                )
+            except Exception as ex:
+                log.exception("تعذّرت مزامنة منصات طلب الستريمر %s", application[0])
+                sync_errors = [f"تعذّرت مزامنة قنوات المنصات: {ex}"]
+        _db.execute(
+            "UPDATE streamer_applications SET status='approved',reviewed_by=?,reviewed_at=? "
+            "WHERE id=? AND status='approving'",
+            (interaction.user.id, time.time(), application[0]),
+        )
+        _db.commit()
+        try:
+            await refresh_streamer_select(interaction.guild)
+        except Exception:
+            log.exception("تعذّر تحديث قائمة صناع المحتوى بعد قبول الطلب %s", application[0])
+        if sync_errors:
+            result += "\n⚠️ الاعتماد تم، لكن مزامنة بعض القنوات تحتاج مراجعة:\n" + "\n".join(
+                f"• {error}" for error in sync_errors[:5]
+            )
+        await interaction.followup.send(result, ephemeral=False)
+    finally:
+        _STREAMER_REVIEW_INFLIGHT.discard(review_key)
+
+
+async def _do_streamer_reject(interaction: discord.Interaction):
+    """يرفض طلبًا معلّقًا مرتبطًا بالتذكرة دون إنشاء سجل صانع أو منحه رتبة."""
+    if not interaction.guild or staff_level(interaction.user) < 3:
+        return await interaction.response.send_message(
+            "❌ للمشرف فما فوق.", ephemeral=True)
+    ch = interaction.channel
+    topic = getattr(ch, "topic", None) if isinstance(ch, discord.TextChannel) else None
+    parts = topic.split("|") if topic and topic.startswith("ticket|") else []
+    if len(parts) != 3 or parts[2] != "streamer":
+        return await interaction.response.send_message(
+            "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
+    try:
+        opener_id = int(parts[1])
+    except (TypeError, ValueError):
+        return await interaction.response.send_message(
+            "❌ معرفتش صاحب التذكرة.", ephemeral=True)
+    cursor = _db.execute(
+        "UPDATE streamer_applications SET status='rejected',reviewed_by=?,reviewed_at=? "
+        "WHERE guild_id=? AND user_id=? AND ticket_channel_id=? AND status='pending'",
+        (interaction.user.id, time.time(), interaction.guild.id, opener_id, ch.id),
+    )
+    _db.commit()
+    if cursor.rowcount != 1:
+        return await interaction.response.send_message(
+            "❌ مفيش طلب معلّق مرتبط بالتذكرة دي لرفضه.", ephemeral=True)
+    await interaction.response.send_message(
+        f"⛔ تم رفض طلب صانع المحتوى لصاحب التذكرة <@{opener_id}>. "
+        "ممكن تقفل التذكرة بعد إرسال أي توضيح مناسب.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
 
 
 class StreamerTicketAcceptView(_SafeView):
@@ -1818,6 +2020,16 @@ class _AcceptButton(discord.ui.Button):
         await _do_streamer_accept(interaction)
 
 
+class _RejectButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="⛔ رفض الطلب | Reject",
+                         style=discord.ButtonStyle.danger,
+                         custom_id="ticket_st_reject")
+
+    async def callback(self, interaction: discord.Interaction):
+        await _do_streamer_reject(interaction)
+
+
 class TicketCloseView(_SafeView):
     def __init__(self, with_accept: bool = False):
         super().__init__(timeout=None)
@@ -1844,6 +2056,38 @@ class TicketCloseView(_SafeView):
         if ch.id in _CLOSING_CHANNELS:
             return await interaction.response.send_message(
                 "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
+        topic_parts = ch.topic.split("|") if getattr(ch, "topic", None) else []
+        if len(topic_parts) == 3 and topic_parts[2] == "streamer" and opener_id is not None:
+            application = _db.execute(
+                "SELECT status FROM streamer_applications "
+                "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
+                (interaction.guild.id, opener_id, ch.id),
+            ).fetchone()
+            if application and application[0] == "approving":
+                return await interaction.response.send_message(
+                    "⏳ طلب الستريمر بيتعتمد دلوقتي؛ استنى ما يخلص قبل إغلاق التذكرة.",
+                    ephemeral=True,
+                )
+            try:
+                _cancel_pending_streamer_application(
+                    interaction.guild.id, opener_id, ch.id, reviewer_id=member.id,
+                )
+            except Exception:
+                log.exception("تعذّر إلغاء طلب الستريمر قبل إغلاق التذكرة %s", ch.id)
+                return await interaction.response.send_message(
+                    "❌ ماقدرتش أغيّر حالة الطلب بأمان؛ التذكرة ما اتقفلتش.",
+                    ephemeral=True,
+                )
+            latest = _db.execute(
+                "SELECT status FROM streamer_applications "
+                "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
+                (interaction.guild.id, opener_id, ch.id),
+            ).fetchone()
+            if latest and latest[0] == "approving":
+                return await interaction.response.send_message(
+                    "⏳ طلب الستريمر بدأ اعتماده للتو؛ استنى ما يخلص قبل إغلاق التذكرة.",
+                    ephemeral=True,
+                )
         _CLOSING_CHANNELS.add(ch.id)
         try:
             await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
@@ -2740,9 +2984,10 @@ class StreamerLiveButtonView(_SafeView):
 
 
 class StreamerTicketCloseView(TicketCloseView):
-    """تذكرة ستريمر: زر إغلاق + زر قبول وإنشاء القسم."""
+    """تذكرة ستريمر: إغلاق، وقبول، ورفض صريح لطلب التقديم."""
     def __init__(self):
         super().__init__(with_accept=True)
+        self.add_item(_RejectButton())
 
 
 # ── المتجر (حماية مزدوجة: لفل 5+ + تذكرة صفقة) ──
@@ -8551,6 +8796,7 @@ _GR_CALL_CD: dict[tuple[int, int], float] = {}       # (guild_id, user_id) -> la
 _GR_RENAME_TS: dict[int, list[float]] = {}           # channel_id -> [rename_timestamps in 10m]
 _GR_JOIN_ORDER: dict[int, dict[int, float]] = {}     # channel_id -> {member_id: joined_ts}
 _GR_DELETING: set[int] = set()
+_GAME_CREATE_INFLIGHT: set[tuple[int, str]] = set()  # (guild_id, canonical_game)
 
 
 def _gr_row(channel_id: int) -> dict | None:
@@ -8705,6 +8951,34 @@ def _gr_match_game_name(raw_name: str) -> tuple[str, str]:
     return "🎮", clean
 
 
+def _gr_canonical_game(game: str, emoji: str = "🎮") -> tuple[str, str]:
+    """توحيد الاسم المستعار/الحالة الكتابية إلى اسم لعبة ثابت قبل البحث أو الإنشاء."""
+    raw = (game or "Gamer").strip()[:30] or "Gamer"
+    canonical_emoji, canonical_name = _gr_match_game_name(raw)
+    if canonical_emoji == "🎮" and canonical_name == raw:
+        canonical_emoji = (emoji or "🎮")[:16]
+    return canonical_emoji, canonical_name
+
+
+def _gr_find_active_game_room(guild: discord.Guild, canonical_game: str):
+    """يرجع أقدم روم نشطة للعبة، وينظف صفوف قاعدة البيانات التي فقدت قناتها."""
+    target = canonical_game.casefold()
+    rows = _db.execute(
+        "SELECT channel_id, game, emoji FROM game_rooms "
+        "WHERE guild_id=? ORDER BY created_at ASC, channel_id ASC",
+        (guild.id,),
+    ).fetchall()
+    for channel_id, saved_game, saved_emoji in rows:
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.VoiceChannel):
+            _gr_delete_db(channel_id)
+            continue
+        _, normalized_saved = _gr_canonical_game(saved_game, saved_emoji)
+        if normalized_saved.casefold() == target:
+            return _gr_row(channel_id), channel
+    return None, None
+
+
 def _gr_detect_member_game(member: discord.Member) -> tuple[str, str] | None:
     """قراءة اللعبة المفتوحة حاليًا من حالة العضو في ديسكورد (Presence)."""
     for act in getattr(member, "activities", []) or []:
@@ -8813,9 +9087,10 @@ def game_hub_panel_embed() -> discord.Embed:
             "**أنشئ روم لعبك**\n"
             "• اختر حجم الروم من زر الإنشاء: عام، سكواد، تريو، ديو، أو سولو.\n"
             "• استخدم اكتشاف اللعبة لتسمية الروم تلقائيًا إذا كانت لعبتك ظاهرة في Discord.\n"
+            "• لكل لعبة روم عامة واحدة: هنستخدم الموجودة، ولو ممتلئة مش هنعمل نسخة مكررة.\n"
             "• استأذن المالك قبل دخول الرومات المقفولة.\n"
             f"• تُحذف الروم وشاتها بعد {C.GAME_ROOM_EMPTY_GRACE} ثانية من مغادرة آخر لاعب.",
-            f"Create a public game room and choose its size. Discord can detect your active game. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds.",
+            f"Create or join the shared room for your game and choose its size when creating it. Only one room is kept per game; if it is full, no duplicate is created. Ask the owner before joining a locked room. Empty rooms and their chat are deleted after {C.GAME_ROOM_EMPTY_GRACE} seconds.",
         ),
         color=0x5865F2)
     e.set_footer(text="إنشاء روم • اكتشاف اللعبة • طلب الإذن للدخول")
@@ -8912,10 +9187,57 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
                            game: str, emoji: str, mode: str,
                            custom_status: str = "",
                            auto_move: bool = True) -> tuple[dict | None, str]:
-    """إنشاء روم صوتي ذكي للعبة تحت قسم ساحة الألعاب مباشرة."""
+    """استخدم رومًا مشتركة واحدة لكل لعبة canonical، أو أنشئها إن لم تكن موجودة."""
+    emoji, game = _gr_canonical_game(game, emoji)
+    active_room, active_channel = _gr_find_active_game_room(guild, game)
+    if active_room is not None:
+        humans = _gr_humans(active_channel)
+        already_inside = any(member.id == owner.id for member in humans)
+        cap = int(active_room["limit_n"] or 0)
+        if cap > 0 and len(humans) >= cap and not already_inside:
+            return None, (
+                f"⛔ الروم المشتركة للعبة **{active_room['game']}** ممتلئة بالفعل "
+                f"(`{len(humans)}/{cap}`): <#{active_room['channel_id']}>. "
+                "مش هنعمل نسخة تانية؛ جرّب لاحقًا أو استأذن صاحب الروم من لوحة الألعاب."
+            )
+
+        permitted = owner.id in active_room["permitted_ids"]
+        join_blocked = bool(
+            (active_room["locked"] or active_room["mode"] == "solo")
+            and owner.id != active_room["owner_id"]
+            and not permitted
+            and not already_inside
+        )
+        move_failed = False
+        if (auto_move and owner.voice and owner.voice.channel is not None
+                and not join_blocked and not already_inside):
+            try:
+                await owner.move_to(
+                    active_channel, reason="الانضمام إلى روم اللعبة المشتركة")
+            except Exception:
+                latest_humans = _gr_humans(active_channel)
+                if (cap > 0 and len(latest_humans) >= cap
+                        and not any(member.id == owner.id for member in latest_humans)):
+                    return None, (
+                        f"⛔ الروم المشتركة للعبة **{active_room['game']}** امتلأت أثناء الانضمام "
+                        f"(`{len(latest_humans)}/{cap}`): <#{active_room['channel_id']}>. "
+                        "مش هنعمل نسخة تانية؛ جرّب بعد ما يفضى مكان."
+                    )
+                move_failed = True
+        reused_room = dict(active_room)
+        reused_room["reused"] = True
+        reused_room["join_blocked"] = join_blocked
+        reused_room["move_failed"] = move_failed
+        return reused_room, ""
+
+    game_key = (guild.id, game.casefold())
+    if game_key in _GAME_CREATE_INFLIGHT:
+        return None, f"⏳ روم لعبة **{game}** قيد الإنشاء بالفعل — استنى لحظات وجرب تاني."
+
     inflight_key = ("gr", guild.id, owner.id)
     if inflight_key in _USER_CREATE_INFLIGHT:
         return None, "⏳ جاري إنشاء رومك دلوقتي بالفعل — انتظر ثانية."
+    _GAME_CREATE_INFLIGHT.add(game_key)
     _USER_CREATE_INFLIGHT.add(inflight_key)
     try:
         now = time.time()
@@ -8996,6 +9318,7 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         return room, ""
     finally:
         _USER_CREATE_INFLIGHT.discard(inflight_key)
+        _GAME_CREATE_INFLIGHT.discard(game_key)
 
 
 async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ثوانٍ"):
@@ -9045,12 +9368,35 @@ async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ث�
 
 
 async def handle_game_join_voice(member: discord.Member, channel: discord.VoiceChannel):
-    """دخول ➕・join-to-play-ادخل-للعب → يكتشف اللعبة تلقائيًا وينشئ الروم وينقلك جوّاه."""
+    """دخول Join-to-Play يفضّل روم اللعبة المكتشفة، ثم يرجع للروم الشخصية عند غياب اللعبة."""
     guild = member.guild
-    # لو عنده روم شغّالة أصلًا ننقله لها مباشرة
+    # اللعبة الحالية لها الأولوية على أي روم قديمة يملكها العضو.
+    preset = _gr_get_preset(guild.id, member.id)
+    detected = _gr_detect_member_game(member)
+    if detected:
+        emoji, game = detected
+        preset_game = _gr_canonical_game(preset["game"], preset["emoji"])[1] if preset else ""
+        mode = preset["mode"] if (
+            preset and preset_game.casefold() == game.casefold()
+        ) else "squad"
+        _, error = await create_game_room(
+            guild, member, game, emoji, mode, auto_move=True)
+        if error:
+            try:
+                await channel.send(
+                    f"{member.mention} — {error}", delete_after=15,
+                    allowed_mentions=discord.AllowedMentions(
+                        users=[member], everyone=False, roles=False),
+                )
+            except Exception:
+                pass
+        return
+
+    # بدون لعبة ظاهرة، رجّعه لرومه الحالية إن وجدت؛ وإلا استخدم الروم العامة المشتركة.
     own = _db.execute(
         "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=?",
-        (guild.id, member.id)).fetchone()
+        (guild.id, member.id),
+    ).fetchone()
     if own:
         existing = guild.get_channel(own[0])
         if isinstance(existing, discord.VoiceChannel):
@@ -9061,18 +9407,17 @@ async def handle_game_join_voice(member: discord.Member, channel: discord.VoiceC
             return
         _gr_delete_db(own[0])
 
-    # أولوية الاكتشاف الذكية (بعد دمج الصوت المؤقت):
-    # 1) فاتح لعبة حاليًا في Presence → روم باسم اللعبة فورًا (بآخر وضع أو Squad)
-    # 2) مش فاتح لعبة → روم صوتي عام (🌐 General) فورًا بنفس لوحة التحكم الكاملة (/gameroom)
-    preset = _gr_get_preset(guild.id, member.id)
-    detected = _gr_detect_member_game(member)
-    if detected:
-        emoji, game = detected
-        mode = preset["mode"] if (preset and preset.get("game") == game) else "squad"
-    else:
-        emoji, game, mode = "🌐", "General", "general"
-
-    await create_game_room(guild, member, game, emoji, mode, auto_move=True)
+    _, error = await create_game_room(
+        guild, member, "Gamer", "🎮", "general", auto_move=True)
+    if error:
+        try:
+            await channel.send(
+                f"{member.mention} — {error}", delete_after=15,
+                allowed_mentions=discord.AllowedMentions(
+                    users=[member], everyone=False, roles=False),
+            )
+        except Exception:
+            pass
 
 
 async def game_voice_track(member: discord.Member, before, after):
@@ -9358,7 +9703,7 @@ class GameHubPanelView(_SafeView):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="🎮 إنشاء روم عام | Create Gamer Room",
+    @discord.ui.button(label="🎮 إنشاء/دخول روم اللعبة | Create / Join",
                        style=discord.ButtonStyle.success, custom_id="ghub_create")
     async def create_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
@@ -9369,15 +9714,16 @@ class GameHubPanelView(_SafeView):
                 f"⏳ انتظر {wait}ث قبل الضغط مرة أخرى.", ephemeral=True)
         det = _gr_detect_member_game(interaction.user)
         det_line = (
-            f"\n🤖 **تم اكتشاف لعبتك المفتوحة الآن:** {det[0]} **{det[1]}** (تقدر تنشئ لها روم فورية بزر **⚡ اسحب لعبتي تلقائيًا**)"
+            f"\n🤖 **تم اكتشاف لعبتك المفتوحة:** {det[0]} **{det[1]}** — هنستخدم الروم المشتركة أو ننشئها لو مش موجودة."
             if det else
             "\n💡 الروم بيتفتح عام (`🎮 Gamer`)، وأول ما تفتح أي لعبة على ديسكورد البوت هيسحب اسمها تلقائيًا!"
         )
         e = C.bidi_fix_embed(discord.Embed(
-            title="🎮 إنشاء روم جيمرز عام | Create Gamer Room",
+            title="🎮 إنشاء أو دخول روم اللعبة | Create or Join",
             description=(
-                "**اختار حجم/وضع الروم المناسب تحت بضغطة واحدة:**\n"
+                "**اختار الوضع المطلوب لو هتتعمل روم جديدة:**\n"
                 "◈ 🌐 `General` (مفتوح) • ⚔️ `Squad` (4) • 🔺 `Trio` (3) • ✌️ `Duo` (2) • 🧍 `Solo` (1)"
+                "\n♻️ هنستخدم الروم الموجودة لنفس اللعبة؛ لو ممتلئة مش هنعمل نسخة تانية."
                 + det_line),
             color=0x5865F2))
         await interaction.response.send_message(
@@ -9403,9 +9749,29 @@ class GameHubPanelView(_SafeView):
             if err:
                 return await interaction.followup.send(err, ephemeral=True)
             vc = interaction.guild.get_channel(room["channel_id"])
+            if room.get("reused"):
+                if room.get("join_blocked"):
+                    return await interaction.followup.send(
+                        C.bidi_fix(
+                            f"🔒 لقيت الروم المشتركة للعبة **{room['game']}** لكنها مقفولة: "
+                            f"{vc.mention if vc else ''}\n"
+                            f"استخدم زر **Knock / استئذان للدخول** من `{C.CH_GAME_PLAY}`."),
+                        ephemeral=True)
+                if room.get("move_failed"):
+                    return await interaction.followup.send(
+                        C.bidi_fix(
+                            f"♻️ الروم المشتركة موجودة: {vc.mention if vc else ''}\n"
+                            "تعذر نقلك تلقائيًا؛ اضغط الروم للانضمام يدويًا."),
+                        ephemeral=True)
+                return await interaction.followup.send(
+                    C.bidi_fix(
+                        f"♻️ استخدمنا الروم المشتركة الموجودة للعبة **{room['emoji']} {room['game']}**: "
+                        f"{vc.mention if vc else ''}\n"
+                        "لو مش كنت داخل فويس، اضغط الروم للانضمام. مفيش نسخة تانية اتعملت."),
+                    ephemeral=True)
             return await interaction.followup.send(
                 C.bidi_fix(
-                    f"⚡ **تم سحب لعبتك المفتوحة تلقائيًا!**\n"
+                    f"✅ **اتعملت الروم المشتركة للعبتك المفتوحة!**\n"
                     f"🎮 الروم جاهزة باسم **{em} {gn}**: {vc.mention if vc else ''}"),
                 ephemeral=True)
         # لو العضو لسه ما فتحش لعبة على ديسكورد → ننشئ له روم عام Gamer ويتحدّث أول ما يفتحها
@@ -9414,6 +9780,14 @@ class GameHubPanelView(_SafeView):
         if err:
             return await interaction.followup.send(err, ephemeral=True)
         vc = interaction.guild.get_channel(room["channel_id"])
+        if room.get("reused"):
+            if room.get("join_blocked"):
+                return await interaction.followup.send(
+                    f"🔒 الروم العامة المشتركة موجودة لكنها مقفولة: {vc.mention if vc else ''} — "
+                    f"اطلب الإذن من `{C.CH_GAME_PLAY}`.", ephemeral=True)
+            return await interaction.followup.send(
+                f"♻️ الروم العامة المشتركة موجودة بالفعل: {vc.mention if vc else ''} — "
+                "لو مش داخل فويس، اضغط الروم للانضمام.", ephemeral=True)
         await interaction.followup.send(
             C.bidi_fix(
                 f"🎮 لم نجد لعبة مفتوحة حاليًا في حالة ديسكورد (`Activity Status`) — فتحنالك روم عام **🎮 Gamer**: {vc.mention if vc else ''}\n"
@@ -9482,9 +9856,35 @@ class GameCreateWizardView(_SafeView):
         room, err = await create_game_room(
             interaction.guild, member, g_name, g_em, mode, auto_move=True)
         if err:
+            self.stop()
             return await interaction.followup.send(err, ephemeral=True)
         vc = interaction.guild.get_channel(room["channel_id"])
-        m_icon, m_en, _, _, _ = _gr_mode_meta(mode)
+        if room.get("reused"):
+            self.stop()
+            if room.get("join_blocked"):
+                return await interaction.followup.send(
+                    C.bidi_fix(
+                        f"🔒 الروم المشتركة للعبة **{room['game']}** موجودة لكنها مقفولة: "
+                        f"{vc.mention if vc else ''}\n"
+                        f"اطلب الإذن من زر Knock في `{C.CH_GAME_PLAY}`."),
+                    ephemeral=True)
+            if room.get("move_failed"):
+                return await interaction.followup.send(
+                    C.bidi_fix(
+                        f"♻️ الروم المشتركة موجودة: {vc.mention if vc else ''}\n"
+                        "تعذر نقلك تلقائيًا؛ اضغط الروم للانضمام يدويًا."),
+                    ephemeral=True)
+            m_icon, m_en, _, _, _ = _gr_mode_meta(room["mode"])
+            humans = _gr_humans(vc)
+            cap = room["limit_n"] or "∞"
+            return await interaction.followup.send(
+                C.bidi_fix(
+                    f"♻️ استخدمنا الروم المشتركة الموجودة للعبة **{room['emoji']} {room['game']}**: "
+                    f"{vc.mention if vc else ''}\n"
+                    f"الوضع: {m_icon} {m_en} • اللاعبون: `{len(humans)}/{cap}`\n"
+                    "لو مش كنت داخل فويس، اضغط الروم للانضمام."),
+                ephemeral=True)
+        m_icon, m_en, _, _, _ = _gr_mode_meta(room["mode"])
         auto_note = (
             "⚡ تم سحب اسم لعبتك المفتوحة تلقائيًا!"
             if det else
@@ -9845,7 +10245,7 @@ class GameRoomPanelView(_SafeView):
             room["emoji"] = em
             room["game"] = gn
             room["name_pinned"] = False
-            new_name = _gr_channel_name(em, gn, room["mode"], room["slot"])
+            new_name = _gr_channel_name(em, gn, room["mode"])
             try:
                 await vc.edit(name=new_name, reason="auto-detect game rename")
                 _gr_record_rename(vc.id)
@@ -10313,7 +10713,13 @@ async def gameroom_cmd(interaction: discord.Interaction):
 
 
 # ══════════════════════ التذاكر ══════════════════════
-async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
+async def _create_ticket(
+    interaction,
+    kind_key,
+    kind_label,
+    intro: str = "",
+    application_data: dict | None = None,
+):
     guild = interaction.guild
     member = interaction.user
     if guild is None or not isinstance(member, discord.Member):
@@ -10355,9 +10761,32 @@ async def _create_ticket(interaction, kind_key, kind_label, intro: str = ""):
                 reason=f"تذكرة {kind_key}")
         except Exception as e:
             return await interaction.followup.send(f"❌ {e}", ephemeral=True)
+        if application_data is not None:
+            if kind_key != "streamer":
+                try:
+                    await ch.delete(reason="رفض بيانات طلب ستريمر على نوع تذكرة غير مطابق")
+                except Exception:
+                    log.exception("تعذّر حذف تذكرة بنوع بيانات غير مطابق: %s", ch.id)
+                return await interaction.followup.send(
+                    "❌ نوع التذكرة لا يطابق بيانات طلب صانع المحتوى.", ephemeral=True
+                )
+            try:
+                _save_streamer_application(
+                    guild.id, member.id, ch.id, application_data,
+                )
+            except Exception as e:
+                log.exception("تعذّر حفظ طلب الستريمر للتذكرة %s", ch.id)
+                try:
+                    await ch.delete(reason="تعذّر حفظ سجل طلب صانع المحتوى")
+                except Exception:
+                    log.exception("تعذّر حذف تذكرة بلا سجل طلب: %s", ch.id)
+                return await interaction.followup.send(
+                    f"❌ ماقدرتش أحفظ طلبك بأمان؛ حاول تاني أو تواصل مع الإدارة. ({e})",
+                    ephemeral=True,
+                )
         intro_map = {
             "support": "اكتب مشكلتك بالتفصيل — فريق الدعم معاك قريبًا.\nDescribe your issue — support will reply soon.",
-            "streamer": "اضغط زر القبول بعد مراجعة طلبك — وسيتم إنشاء قسمك تلقائيًا.\nStaff: press Approve to auto-create your hub.",
+            "streamer": "الإدارة هتراجع طلبك من أزرار القبول أو الرفض.\nStaff: review the application, then approve or reject it.",
             "princess": "ابعتي رسالة قصيرة عن نفسك — والفريق هيراجع طلبك.\nSay a bit about yourself — staff will review.",
             "appeal": "فريق الإدارة هيراجع حالك بإنصاف — اكتب بصراحة والقرار هيوصلك هنا.\nStaff will review your case fairly — write honestly, the decision comes here.",
         }
