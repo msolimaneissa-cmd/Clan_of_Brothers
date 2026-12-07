@@ -56,3 +56,124 @@ class DefaultUpdatePreviewTests(unittest.IsolatedAsyncioTestCase):
               self.assertRaisesRegex(RuntimeError, "disabled")):
             await bot._mig_2026_r47_polish_and_deduplicate_panels(SimpleNamespace(id=22))
         panels.assert_not_awaited()
+
+
+class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_never_runs_repair_and_warns_about_omissions(self):
+        guild = SimpleNamespace(roles=[], categories=[], channels=[])
+        interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot, "run_full_setup_repair", new=AsyncMock()) as repair,
+              patch.object(bot, "run_fixperms", new=AsyncMock()) as perms,
+              patch.object(bot, "run_panels_diff_update", new=AsyncMock()) as panels):
+            await bot.update_cmd.callback(interaction, scope="preview_structure")
+        repair.assert_not_awaited()
+        perms.assert_not_awaited()
+        panels.assert_not_awaited()
+        message = interaction.followup.send.await_args.args[0]
+        self.assertIn("الكاش", message)
+        self.assertIn("الستريمرز", message)
+        self.assertIn("نتائج إضافية", message)
+        self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
+        self.assertFalse(interaction.followup.send.await_args.kwargs["allowed_mentions"].everyone)
+
+    def test_name_in_wrong_category_or_duplicate_is_never_a_clean_match(self):
+        category = SimpleNamespace(name=C.CAT_GATEWAY, id=10)
+        other = SimpleNamespace(name=C.CAT_GATEWAY, id=11)
+        guild = SimpleNamespace(roles=[], categories=[category, other], channels=[])
+        findings = bot.preview_server_structure(guild)
+        self.assertIn(("category", C.CAT_GATEWAY, "ambiguous"), findings)
+        self.assertIn(("text", C.CH_RULES, "ambiguous"), findings)
+
+    def test_wrong_parent_and_duplicate_channel_are_reported(self):
+        class FakeText:
+            def __init__(self, category_id):
+                self.name = C.CH_RULES
+                self.category_id = category_id
+        parent = SimpleNamespace(name=C.CAT_GATEWAY, id=10)
+        guild = SimpleNamespace(roles=[], categories=[parent], channels=[FakeText(11)])
+        with patch.object(bot.discord, "TextChannel", FakeText):
+            self.assertIn(("text", C.CH_RULES, "review"), bot.preview_server_structure(guild))
+            guild.channels.append(FakeText(10))
+            self.assertIn(("text", C.CH_RULES, "ambiguous"), bot.preview_server_structure(guild))
+
+
+class GatewayPermissionsPreviewTests(unittest.IsolatedAsyncioTestCase):
+    def test_incomplete_cache_fails_closed_as_candidates(self):
+        default = SimpleNamespace(name='everyone')
+        guild = SimpleNamespace(roles=[], default_role=default, text_channels=[])
+        findings = bot.preview_gateway_permissions(guild)
+        self.assertEqual(len(findings), 5)
+        self.assertEqual(sum(status == 'role_unavailable' for _, _, status in findings), 2)
+        self.assertEqual(sum(status == 'channel_unavailable' for _, _, status in findings), 3)
+
+    def test_effective_role_permissions_are_compared_without_edits(self):
+        default = SimpleNamespace(name='everyone')
+        verified = SimpleNamespace(name=C.VERIFIED_ROLE)
+        def channel(name, base_view, base_send, verified_view, verified_send):
+            def permissions_for(role):
+                view, send = ((base_view, base_send) if role is default else (verified_view, verified_send))
+                return SimpleNamespace(view_channel=view, send_messages=send)
+            return SimpleNamespace(name=name, permissions_for=permissions_for, edit=AsyncMock())
+        rules = channel(C.CH_RULES, True, False, True, False)
+        verify = channel(C.CH_VERIFY, True, False, False, False)
+        trap = channel(C.CH_TRAP, False, False, True, True)
+        guild = SimpleNamespace(roles=[verified], default_role=default, text_channels=[rules, verify, trap])
+        self.assertEqual(bot.preview_gateway_permissions(guild), [])
+        trap.permissions_for = lambda role: SimpleNamespace(view_channel=True, send_messages=True)
+        self.assertIn((C.CH_TRAP, 'everyone', 'different'), bot.preview_gateway_permissions(guild))
+        rules.edit.assert_not_awaited()
+        verify.edit.assert_not_awaited()
+        trap.edit.assert_not_awaited()
+
+    async def test_command_does_not_apply_permissions(self):
+        guild = SimpleNamespace(roles=[], default_role=SimpleNamespace(name='everyone'), text_channels=[])
+        interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with patch.object(bot, 'run_fixperms', new=AsyncMock()) as fix:
+            await bot.update_cmd.callback(interaction, scope='preview_gateway')
+        fix.assert_not_awaited()
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+        self.assertIn('لا تشمل الأعضاء', interaction.followup.send.await_args.args[0])
+
+
+class UpgradeOverviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overview_reports_sections_and_never_repairs(self):
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        summary = {key: 0 for key in ('category_unavailable', 'channel_unavailable', 'invalid_platforms',
+                                      'invalid_channels', 'duplicate_channels', 'orphan_rows',
+                                      'shared_categories', 'wrong_category', 'missing_expected',
+                                      'unexpected_active')}
+        summary['creators'] = 2
+        with (patch.object(bot, 'preview_server_structure', return_value=[('role', 'x', 'missing')]),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(return_value=[('a', 'different'), ('b', 'untracked')])),
+              patch.object(bot.game_room_identity, 'read_report', return_value=({}, [], True, {})),
+              patch.object(bot.streamer_audit, 'snapshot', return_value=([], [], False)),
+              patch.object(bot.streamer_audit, 'summarize', return_value=summary),
+              patch.object(bot, 'run_full_setup_repair', new=AsyncMock()) as repair,
+              patch.object(bot, 'run_panels_diff_update', new=AsyncMock()) as panels,
+              patch.object(bot, 'run_fixperms', new=AsyncMock()) as perms):
+            await bot.update_cmd.callback(interaction, scope='review_all')
+        repair.assert_not_awaited()
+        panels.assert_not_awaited()
+        perms.assert_not_awaited()
+        msg = interaction.followup.send.await_args.args[0]
+        for fragment in ('الهيكل', 'البوابة', 'اللوحات', 'الغرف', 'الصنّاع', 'العينة مقطوعة', 'panels_diff'):
+            self.assertIn(fragment, msg)
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+        self.assertFalse(interaction.followup.send.await_args.kwargs['allowed_mentions'].everyone)
+
+    async def test_failures_are_independent_and_not_reported_as_clean(self):
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        with (patch.object(bot, 'preview_server_structure', side_effect=ValueError()),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(side_effect=OSError())),
+              patch.object(bot.game_room_identity, 'read_report', side_effect=OSError()),
+              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError())):
+            msg = await bot.preview_upgrade_overview(guild)
+        self.assertEqual(msg.count('تعذّر الفحص'), 4)
+        self.assertIn('البوابة: 0', msg)
+        self.assertIn('لا يثبتان', msg)

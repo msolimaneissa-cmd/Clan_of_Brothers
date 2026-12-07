@@ -1,0 +1,385 @@
+"""SQLite reservation primitives for a disabled, proposed game-room creation path.
+
+The primary key limits one intent per guild and canonical game. A reservation
+never expires automatically: interruption after Discord create requires human
+review. This module performs no schema migration, network call or channel action.
+"""
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from urllib.parse import quote
+
+
+class RoomReservationConflict(RuntimeError):
+    """Existing or changed room intent requires manual review."""
+
+
+def _connect(path):
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=rw'
+    return sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+
+
+def _key(guild_id, game_id):
+    if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
+            or not isinstance(game_id, str) or not re.fullmatch(r'[a-z0-9-]{1,80}', game_id)):
+        raise ValueError('Invalid game identity')
+    return guild_id, game_id
+
+
+def lookup(path, guild_id, game_id):
+    key = _key(guild_id, game_id)
+    with closing(_connect(path)) as conn:
+        return conn.execute(
+            'SELECT state, attempt_nonce, channel_id FROM game_room_reservations '
+            'WHERE guild_id=? AND game_id=?', key).fetchone()
+
+
+def reserve(path, guild_id, game_id):
+    key = _key(guild_id, game_id)
+    nonce = secrets.token_hex(16)
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            if conn.execute('SELECT 1 FROM game_room_reservations WHERE guild_id=? AND game_id=?', key).fetchone():
+                raise RoomReservationConflict('Existing reservation requires review')
+            conn.execute(
+                "INSERT INTO game_room_reservations (guild_id, game_id, state, attempt_nonce, updated_at) "
+                "VALUES (?, ?, 'reserved', ?, ?)", (*key, nonce, time.time()))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    return nonce
+
+
+def mark_unknown(path, guild_id, game_id, nonce):
+    _transition(path, guild_id, game_id, nonce, 'unknown', None)
+
+
+def record(path, guild_id, game_id, nonce, channel_id):
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+        raise ValueError('Invalid channel')
+    _transition(path, guild_id, game_id, nonce, 'recorded', channel_id)
+
+
+def _transition(path, guild_id, game_id, nonce, state, channel_id):
+    key = _key(guild_id, game_id)
+    if not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce):
+        raise ValueError('Invalid nonce')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            row = conn.execute(
+                'SELECT state, attempt_nonce FROM game_room_reservations '
+                'WHERE guild_id=? AND game_id=?', key).fetchone()
+            allowed = ('reserved',) if state == 'unknown' else ('reserved', 'unknown')
+            if row is None or row[0] not in allowed or row[1] != nonce:
+                raise RoomReservationConflict('Reservation changed or missing')
+            if state == 'recorded' and conn.execute(
+                    'SELECT 1 FROM game_room_reservations '
+                    'WHERE guild_id=? AND channel_id=? AND game_id<>? LIMIT 1',
+                    (guild_id, channel_id, game_id)).fetchone():
+                raise RoomReservationConflict('Channel already belongs to another intent')
+            conn.execute(
+                'UPDATE game_room_reservations SET state=?, channel_id=?, updated_at=? '
+                'WHERE guild_id=? AND game_id=?', (state, channel_id, time.time(), *key))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def _historical_plan(conn, guild_id):
+    """Inspect a consistent DB snapshot; unknown or duplicate games block backfill."""
+    import hashlib
+    import json
+
+    import game_room_identity
+
+    rows = conn.execute(
+        'SELECT channel_id, game FROM game_rooms WHERE guild_id=? ORDER BY channel_id LIMIT 2001', (guild_id,)
+    ).fetchall()
+    if len(rows) > 2000:
+        raise RoomReservationConflict('Too many rooms for a safe review')
+    identities = []
+    seen = set()
+    seen_channels = set()
+    for channel_id, game_name in rows:
+        if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+            raise RoomReservationConflict('Invalid historical room requires review')
+        if channel_id in seen_channels:
+            raise RoomReservationConflict('Channel recorded more than once requires review')
+        seen_channels.add(channel_id)
+        try:
+            game_id = game_room_identity.identify(game_name)
+        except (TypeError, ValueError) as ex:
+            raise RoomReservationConflict('Invalid game name requires review') from ex
+        if game_id is None or game_id in seen:
+            raise RoomReservationConflict('Unknown or duplicated game requires review')
+        seen.add(game_id)
+        identities.append((game_id, channel_id))
+    digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    return identities, digest
+
+
+def preview_backfill(path, guild_id):
+    """Preview existing records; no SQLite writes or Discord reads/changes."""
+    _key(guild_id, 'review')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN')
+        try:
+            result = _historical_plan(conn, guild_id)
+            existing = conn.execute(
+                'SELECT 1 FROM game_room_reservations WHERE guild_id=? LIMIT 1', (guild_id,)
+            ).fetchone()
+            if existing or conn.execute(
+                    'SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? LIMIT 1', (guild_id,)).fetchone():
+                raise RoomReservationConflict('Existing intent requires manual review')
+            conn.commit()
+            return result
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def backfill_reviewed(path, guild_id, expected_digest):
+    """Insert reviewed historical records atomically; never contact Discord.
+
+    The caller must separately confirm ownership, visibility and authorization.
+    Reject stale previews and any prior intent rather than merging automatically.
+    """
+    _key(guild_id, 'review')
+    if not isinstance(expected_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', expected_digest):
+        raise ValueError('Invalid reviewed snapshot digest')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            identities, digest = _historical_plan(conn, guild_id)
+            if digest != expected_digest:
+                raise RoomReservationConflict('Records changed after review')
+            if (conn.execute('SELECT 1 FROM game_room_reservations WHERE guild_id=? LIMIT 1', (guild_id,)).fetchone()
+                    or conn.execute('SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? LIMIT 1',
+                                    (guild_id,)).fetchone()):
+                raise RoomReservationConflict('Existing intent requires manual review')
+            for game_id, channel_id in identities:
+                conn.execute(
+                    "INSERT INTO game_room_reservations "
+                    "(guild_id, game_id, state, attempt_nonce, channel_id, updated_at) "
+                    "VALUES (?, ?, 'recorded', ?, ?, ?)",
+                    (guild_id, game_id, secrets.token_hex(16), channel_id, time.time()))
+            conn.commit()
+            return len(identities)
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def _ensure_reviewed(conn, guild_id):
+    """Reject untracked or stale historical records; pending intents remain blocked."""
+    identities, _digest = _historical_plan(conn, guild_id)
+    rows = conn.execute(
+        'SELECT game_id, state, channel_id FROM game_room_reservations WHERE guild_id=?',
+        (guild_id,)).fetchall()
+    recorded = {game_id: channel_id for game_id, state, channel_id in rows if state == 'recorded'}
+    if dict(identities) != recorded:
+        raise RoomReservationConflict('Room history and reviewed intents disagree')
+    return dict(identities)
+
+
+def _ensure_owner_intents(conn, guild_id):
+    """Any pending or owner lock without an exact counterpart blocks new work."""
+    missing = conn.execute(
+        "SELECT 1 FROM game_room_reservations r LEFT JOIN game_room_owner_reservations o "
+        "ON r.guild_id=o.guild_id AND r.game_id=o.game_id AND r.attempt_nonce=o.attempt_nonce "
+        "WHERE r.guild_id=? AND r.state IN ('reserved','unknown') AND "
+        "(o.owner_id IS NULL OR typeof(o.owner_id)<>'integer' OR o.owner_id<=0 "
+        "OR typeof(r.attempt_nonce)<>'text' OR length(r.attempt_nonce)<>32 "
+        "OR r.attempt_nonce GLOB '*[^0-9a-f]*') LIMIT 1",
+        (guild_id,)).fetchone()
+    orphan = conn.execute(
+        "SELECT 1 FROM game_room_owner_reservations o LEFT JOIN game_room_reservations r "
+        "ON r.guild_id=o.guild_id AND r.game_id=o.game_id AND r.attempt_nonce=o.attempt_nonce "
+        "AND r.state IN ('reserved','unknown') WHERE o.guild_id=? AND r.game_id IS NULL LIMIT 1",
+        (guild_id,)).fetchone()
+    if missing or orphan:
+        raise RoomReservationConflict('Owner intents require manual review')
+
+
+def reserve_reviewed(path, guild_id, game_id, owner_id, max_per_owner, max_active):
+    """Atomically reserve game, owner and capacity before any Discord create."""
+    import game_room_identity
+
+    key = _key(guild_id, game_id)
+    if (game_id not in game_room_identity.known_ids()
+            or not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0
+            or not isinstance(max_per_owner, int) or isinstance(max_per_owner, bool) or max_per_owner <= 0
+            or not isinstance(max_active, int) or isinstance(max_active, bool) or max_active <= 0):
+        raise ValueError('Invalid owner or capacity')
+    nonce = secrets.token_hex(16)
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            identities = _ensure_reviewed(conn, guild_id)
+            _ensure_owner_intents(conn, guild_id)
+            if game_id in identities or conn.execute(
+                    'SELECT 1 FROM game_room_reservations WHERE guild_id=? AND game_id=?', key).fetchone():
+                raise RoomReservationConflict('Existing room or intent requires review')
+            if conn.execute('SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? AND owner_id=?',
+                            (guild_id, owner_id)).fetchone():
+                raise RoomReservationConflict('Owner has an unresolved intent')
+            owned = conn.execute('SELECT count(*) FROM game_rooms WHERE guild_id=? AND owner_id=?',
+                                 (guild_id, owner_id)).fetchone()[0]
+            total = conn.execute('SELECT count(*) FROM game_room_reservations WHERE guild_id=?',
+                                 (guild_id,)).fetchone()[0]
+            if owned >= max_per_owner or total >= max_active:
+                raise RoomReservationConflict('Room capacity reached')
+            conn.execute(
+                "INSERT INTO game_room_reservations (guild_id, game_id, state, attempt_nonce, updated_at) "
+                "VALUES (?, ?, 'reserved', ?, ?)", (*key, nonce, time.time()))
+            conn.execute('INSERT INTO game_room_owner_reservations (guild_id, owner_id, game_id, attempt_nonce) '
+                         'VALUES (?,?,?,?)', (guild_id, owner_id, game_id, nonce))
+            conn.commit()
+            return nonce
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def record_created(path, guild_id, game_id, nonce, room):
+    """Atomically insert an initial room and finish its intent, with no network I/O.
+
+    Call only after an externally verified channel creation. Any failure leaves
+    the intent unresolved; never automatically create another Discord channel.
+    """
+    import json
+
+    import game_room_identity
+
+    key = _key(guild_id, game_id)
+    if (not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)
+            or not isinstance(room, dict) or room.get('guild_id') != guild_id
+            or game_room_identity.identify(room.get('game')) != game_id):
+        raise ValueError('Room and reservation identity mismatch')
+    owner_id = room.get('owner_id')
+    if not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0:
+        raise ValueError('Invalid room owner')
+    channel_id = room.get('channel_id')
+    if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+        raise ValueError('Invalid room channel')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            _ensure_reviewed(conn, guild_id)
+            _ensure_owner_intents(conn, guild_id)
+            row = conn.execute(
+                'SELECT state, attempt_nonce FROM game_room_reservations WHERE guild_id=? AND game_id=?', key
+            ).fetchone()
+            owner = conn.execute('SELECT owner_id,attempt_nonce FROM game_room_owner_reservations '
+                                 'WHERE guild_id=? AND game_id=?', key).fetchone()
+            if row != ('reserved', nonce) or owner != (room.get('owner_id'), nonce):
+                raise RoomReservationConflict('Room or owner intent changed or requires review')
+            if conn.execute('SELECT 1 FROM game_room_reservations WHERE guild_id=? AND channel_id=?',
+                            (guild_id, channel_id)).fetchone():
+                raise RoomReservationConflict('Channel already belongs to another intent')
+            conn.execute(
+                'INSERT INTO game_rooms (channel_id, guild_id, owner_id, game, emoji, mode, limit_n, '
+                'locked, name_pinned, status_text, panel_msg_id, lfg_msg_id, lfg_channel_id, '
+                'permitted_ids, blocked_ids, peak, joined_ever, empty_since, created_at) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (channel_id, guild_id, room['owner_id'], room['game'], room['emoji'], room['mode'],
+                 int(room['limit_n']), int(room['locked']), int(room['name_pinned']), room['status_text'],
+                 int(room['panel_msg_id']), int(room['lfg_msg_id']), int(room['lfg_channel_id']),
+                 json.dumps(room['permitted_ids']), json.dumps(room['blocked_ids']), int(room['peak']),
+                 int(room['joined_ever']), float(room['empty_since']), float(room['created_at'])))
+            changed = conn.execute(
+                "UPDATE game_room_reservations SET state='recorded', channel_id=?, updated_at=? "
+                "WHERE guild_id=? AND game_id=? AND state='reserved' AND attempt_nonce=?",
+                (channel_id, time.time(), *key, nonce)).rowcount
+            if changed != 1:
+                raise RoomReservationConflict('Room intent changed')
+            removed = conn.execute('DELETE FROM game_room_owner_reservations '
+                                   'WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                                   (*key, nonce)).rowcount
+            if removed != 1:
+                raise RoomReservationConflict('Owner intent changed')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def audit_ledger(path, guild_id, *, limit=2000):
+    """Compare bounded room and intent records in one read-only DB snapshot.
+
+    Returns aggregate counts only. Discord state and the outcome of an unknown
+    create are not checked, and an incomplete snapshot cannot justify repair.
+    """
+    import game_room_identity
+
+    _key(guild_id, 'review')
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
+        raise ValueError('Invalid audit limit')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)) as conn:
+        conn.execute('BEGIN')
+        try:
+            rooms = conn.execute('SELECT channel_id,game FROM game_rooms WHERE guild_id=? '
+                                 'ORDER BY channel_id LIMIT ?', (guild_id, limit + 1)).fetchall()
+            intents = conn.execute('SELECT game_id,state,channel_id,attempt_nonce FROM game_room_reservations '
+                                   'WHERE guild_id=? ORDER BY game_id LIMIT ?', (guild_id, limit + 1)).fetchall()
+            owners = conn.execute('SELECT owner_id,game_id,attempt_nonce FROM game_room_owner_reservations '
+                                  'WHERE guild_id=? ORDER BY owner_id LIMIT ?', (guild_id, limit + 1)).fetchall()
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    counts = {'rooms': len(rooms[:limit]), 'reserved': 0, 'unknown': 0, 'recorded': 0,
+              'invalid_intents': 0, 'unresolved_rooms': 0, 'duplicate_games': 0,
+              'untracked_rooms': 0, 'stale_recorded': 0, 'owner_locks': len(owners[:limit]),
+              'unpaired_pending': 0, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0}
+    room_pairs, intent_pairs, group_sizes = set(), set(), {}
+    pending_pairs, owner_pairs = set(), set()
+    for channel_id, name in rooms[:limit]:
+        try:
+            if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
+                raise ValueError('Invalid channel')
+            game_id = game_room_identity.identify(name)
+            if game_id is None:
+                raise ValueError('Unknown identity')
+        except (TypeError, ValueError):
+            counts['unresolved_rooms'] += 1
+            continue
+        group_sizes[game_id] = group_sizes.get(game_id, 0) + 1
+        room_pairs.add((game_id, channel_id))
+    for game_id, state, channel_id, nonce in intents[:limit]:
+        valid_channel = isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0
+        if (game_id not in game_room_identity.known_ids() or state not in ('reserved', 'unknown', 'recorded')
+                or (state == 'recorded' and not valid_channel)
+                or (state in ('reserved', 'unknown') and channel_id is not None)):
+            counts['invalid_intents'] += 1
+            continue
+        counts[state] += 1
+        if state == 'recorded':
+            intent_pairs.add((game_id, channel_id))
+        else:
+            pending_pairs.add((game_id, nonce))
+    for owner_id, game_id, nonce in owners[:limit]:
+        if (not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0
+                or game_id not in game_room_identity.known_ids() or not isinstance(nonce, str)
+                or not re.fullmatch(r'[0-9a-f]{32}', nonce)):
+            counts['invalid_owner_locks'] += 1
+            continue
+        owner_pairs.add((game_id, nonce))
+    counts['unpaired_pending'] = len(pending_pairs - owner_pairs)
+    counts['orphan_owner_locks'] = len(owner_pairs - pending_pairs)
+    counts['duplicate_games'] = sum(size > 1 for size in group_sizes.values())
+    counts['untracked_rooms'] = len(room_pairs - intent_pairs)
+    counts['stale_recorded'] = len(intent_pairs - room_pairs)
+    return counts, len(rooms) > limit or len(intents) > limit or len(owners) > limit

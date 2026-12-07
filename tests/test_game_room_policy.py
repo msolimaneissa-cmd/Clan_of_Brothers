@@ -3,6 +3,7 @@
 import asyncio
 import atexit
 import os
+import sqlite3
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -218,6 +219,34 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(later["reused"])
         self.assertEqual(self.guild.create_voice_channel.await_count, 1)
 
+    async def test_missing_cached_room_keeps_record_and_refuses_replacement(self):
+        owner = self._member(970000000000000071)
+        room, error = await bot.create_game_room(self.guild, owner, "Valorant", "🎯", "general", auto_move=False)
+        self.assertEqual(error, "")
+        self.guild.channels.pop(room["channel_id"])
+        requester = self._member(970000000000000072)
+        new_room, error = await bot.create_game_room(self.guild, requester, "Valorant", "🎯", "general", auto_move=False)
+        self.assertIsNone(new_room)
+        self.assertIn("غير متاحة", error)
+        self.assertIsNotNone(bot._gr_row(room["channel_id"]))
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+
+    async def test_duplicate_records_refuse_auto_reuse_or_move(self):
+        owner = self._member(970000000000000073)
+        room, error = await bot.create_game_room(self.guild, owner, "Valorant", "🎯", "general", auto_move=False)
+        self.assertEqual(error, "")
+        duplicate = dict(room)
+        duplicate["channel_id"] += 1
+        duplicate["owner_id"] += 1
+        bot._gr_save(duplicate)
+        requester = self._member(970000000000000074, voice=SimpleNamespace(channel=SimpleNamespace(id=9)))
+        reused, error = await bot.create_game_room(self.guild, requester, "Valorant", "🎯", "general")
+        self.assertIsNone(reused)
+        self.assertIn("متعددة", error)
+        requester.move_to.assert_not_awaited()
+        self.assertEqual(self.guild.create_voice_channel.await_count, 1)
+        self.assertIsNotNone(bot._gr_row(duplicate["channel_id"]))
+
     async def test_auto_detect_menu_renames_the_room_without_referencing_missing_slot(self):
         owner = self._member(970000000000000051)
         room, error = await bot.create_game_room(
@@ -281,3 +310,122 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GameRoomAuditCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_audit_is_ephemeral_read_only_and_warns_on_incomplete(self):
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=8),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot.game_room_identity, 'read_report',
+                           return_value=({(8, 'valorant'): [(1, 'Valorant'), (2, 'VALORANT')]},
+                                         [(8, 3, 'Unknown')], True, {1: ['Valorant', 'Unknown']})),
+              patch.object(bot, 'delete_game_room', new=AsyncMock()) as delete,
+              patch.object(bot, 'create_game_room', new=AsyncMock()) as create):
+            await bot.game_room_audit_cmd.callback(interaction)
+        delete.assert_not_awaited()
+        create.assert_not_awaited()
+        sent = interaction.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
+        self.assertIn('مقطوع', sent.args[0])
+        self.assertIn('لا نفحص', sent.args[0])
+        self.assertIn('سجلات لنفس القناة', sent.args[0])
+
+
+class ReservationCreationPolicyTests(GameRoomPolicyTests):
+    async def test_reservation_enabled_rejects_unknown_and_missing_schema_without_creation(self):
+        owner = self._member(970000000000000011)
+        with patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True):
+            room, error = await bot.create_game_room(self.guild, owner, 'Some Unknown Game', '🎮', 'general', auto_move=False)
+            self.assertIsNone(room)
+            self.assertIn('غير معروفة', error)
+            with patch.object(bot.game_room_reservations, 'reserve_reviewed', side_effect=sqlite3.OperationalError('missing')):
+                room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+        self.assertIsNone(room)
+        self.assertIn('مراجعة', error)
+        self.guild.create_voice_channel.assert_not_awaited()
+
+    async def test_uncertain_discord_create_keeps_reservation_and_does_not_record(self):
+        owner = self._member(970000000000000011)
+        self.guild.create_voice_channel.side_effect = OSError('network failed')
+        with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
+              patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32) as reserve,
+              patch.object(bot.game_room_reservations, 'record_created') as record):
+            room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+        self.assertIsNone(room)
+        self.assertIn('غير مؤكدة', error)
+        reserve.assert_called_once()
+        record.assert_not_called()
+        self.guild.create_voice_channel.assert_awaited_once()
+
+    async def test_failed_atomic_record_never_deletes_or_retries_created_channel(self):
+        owner = self._member(970000000000000011)
+        with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
+              patch.object(bot.game_room_reservations, 'reserve_reviewed', return_value='a'*32),
+              patch.object(bot.game_room_reservations, 'record_created', side_effect=sqlite3.OperationalError('synthetic'))):
+            room, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+        self.assertIsNone(room)
+        self.assertIn('غير مؤكدة', error)
+        self.guild.create_voice_channel.assert_awaited_once()
+        channel = next(iter(self.guild.channels.values()))
+        channel.delete.assert_not_called()
+
+    async def test_reservation_backed_success_and_reuse_on_synthetic_database(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix='cb-integrated-room-') as root:
+            path = os.path.join(root, 'synthetic.db')
+            conn = sqlite3.connect(path)
+            self.addCleanup(conn.close)
+            for name in ('game_rooms', 'game_room_presets'):
+                ddl = bot._db.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', ('table', name)).fetchone()[0]
+                conn.execute(ddl)
+            migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
+            conn.executescript(migration.read_text(encoding='utf-8'))
+            owner = self._member(970000000000000011)
+            other = self._member(970000000000000012)
+            with (patch.object(bot, '_db', conn), patch.object(bot.C, 'DB_FILE', path),
+                  patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True)):
+                created, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+                self.assertEqual(error, '')
+                self.assertIsNotNone(created)
+                reused, error = await bot.create_game_room(self.guild, other, 'valorant', '🎮', 'general', auto_move=False)
+                self.assertEqual(error, '')
+                self.assertEqual(created['channel_id'], reused['channel_id'])
+                self.assertTrue(reused['reused'])
+                self.assertEqual(conn.execute('SELECT count(*) FROM game_rooms').fetchone()[0], 1)
+                self.assertEqual(conn.execute('SELECT state,channel_id FROM game_room_reservations').fetchone(),
+                                 ('recorded', created['channel_id']))
+            self.guild.create_voice_channel.assert_awaited_once()
+
+    async def test_legacy_canonicalization_cannot_merge_distinct_known_games(self):
+        owner = self._member(970000000000000011)
+        with patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True):
+            room, error = await bot.create_game_room(self.guild, owner, 'PUBG: Battlegrounds', '🎮', 'general', auto_move=False)
+        self.assertIsNone(room)
+        self.assertIn('ملتبسة', error)
+        self.guild.create_voice_channel.assert_not_awaited()
+
+    async def test_persistent_reservation_blocks_retry_after_uncertain_create(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix='cb-integrated-uncertain-') as root:
+            path = os.path.join(root, 'synthetic.db')
+            conn = sqlite3.connect(path)
+            self.addCleanup(conn.close)
+            for name in ('game_rooms', 'game_room_presets'):
+                ddl = bot._db.execute('SELECT sql FROM sqlite_master WHERE type=? AND name=?', ('table', name)).fetchone()[0]
+                conn.execute(ddl)
+            migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
+            conn.executescript(migration.read_text(encoding='utf-8'))
+            self.guild.create_voice_channel.side_effect = OSError('synthetic disconnect')
+            owner = self._member(970000000000000011)
+            with (patch.object(bot, '_db', conn), patch.object(bot.C, 'DB_FILE', path),
+                  patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True)):
+                first, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+                self.assertIsNone(first)
+                self.assertIn('غير مؤكدة', error)
+                second, error = await bot.create_game_room(self.guild, owner, 'Valorant', '🎮', 'general', auto_move=False)
+                self.assertIsNone(second)
+                self.assertIn('مراجعة', error)
+                self.assertEqual(conn.execute('SELECT state FROM game_room_reservations').fetchone(), ('reserved',))
+            self.guild.create_voice_channel.assert_awaited_once()

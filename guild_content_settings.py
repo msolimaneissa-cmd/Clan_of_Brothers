@@ -1,0 +1,52 @@
+"""Draft per-guild content settings; contains no Discord commands or network.
+
+Callers are responsible for checking staff permissions and verifying that the
+channel belongs to the guild. Writes cannot enable publishing in this draft.
+"""
+import os
+import sqlite3
+import time
+from contextlib import closing
+from urllib.parse import quote
+
+_ALLOWED_SOURCES = frozenset({'gamerpower', 'steamnews-cs2'})
+
+
+def _validate(guild_id, source, channel_id=None):
+    if (not isinstance(guild_id, int) or isinstance(guild_id, bool) or guild_id <= 0
+            or not isinstance(source, str) or source not in _ALLOWED_SOURCES
+            or (channel_id is not None and (not isinstance(channel_id, int)
+                or isinstance(channel_id, bool) or channel_id <= 0))):
+        raise ValueError('Invalid content settings')
+
+
+def _connect(path):
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=rw'
+    return sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+
+
+def read(path, guild_id, source):
+    _validate(guild_id, source)
+    with closing(_connect(path)) as conn:
+        row = conn.execute('SELECT channel_id, enabled FROM guild_content_settings '
+                           'WHERE guild_id=? AND source=?', (guild_id, source)).fetchone()
+    return row if row is not None else (None, 0)
+
+
+def configure_disabled(path, guild_id, source, channel_id):
+    """Set a destination and force disabled; never performs Discord operations."""
+    _validate(guild_id, source, channel_id)
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute(
+                'INSERT INTO guild_content_settings (guild_id, source, channel_id, enabled, updated_at) '
+                'VALUES (?, ?, ?, 0, ?) ON CONFLICT(guild_id, source) DO UPDATE SET '
+                'channel_id=excluded.channel_id, enabled=0, updated_at=excluded.updated_at',
+                (guild_id, source, channel_id, time.time()))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
