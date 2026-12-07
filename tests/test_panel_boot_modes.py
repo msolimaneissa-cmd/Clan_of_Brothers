@@ -1,0 +1,113 @@
+"""Boot panel reconciliation skips untracked messages and never creates missing role panels."""
+import atexit
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+_test_dir = tempfile.TemporaryDirectory(prefix="cb-panel-boot-mode-")
+atexit.register(_test_dir.cleanup)
+os.environ["DB_FILE"] = os.path.join(_test_dir.name, "test.db")
+
+import bot
+
+
+class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tracked_only_delta_skips_untracked_panels_without_sending(self):
+        guild = SimpleNamespace(id=414)
+        channel = SimpleNamespace(id=21, name="test", send=AsyncMock())
+        sender = AsyncMock()
+        roles = AsyncMock(return_value=(0, 0, []))
+        with (patch.object(bot, "find_text_channel", return_value=channel),
+              patch.object(bot, "get_cfg", return_value={"panels": {}}),
+              patch.object(bot, "_get_static_panel_specs", return_value=[
+                  ("gate", "gate", lambda: bot.discord.Embed(title="Gate"), None, None)]),
+              patch.object(bot, "_get_guide_panel_specs", return_value=[]),
+              patch.object(bot, "_panel_sender", new=sender),
+              patch.object(bot, "_sync_roles_panels", new=roles)):
+            stats, errors = await bot.run_panels_diff_update(guild, only_tracked=True)
+
+        sender.assert_not_awaited()
+        roles.assert_awaited_once_with(guild, tracked_only=True)
+        self.assertEqual(stats["untracked_skipped"], 2)
+        self.assertEqual(stats["changed"], 0)
+        self.assertEqual(errors, [])
+
+    async def test_tracked_only_roles_sync_does_not_create_missing_role_panels(self):
+        guild = SimpleNamespace(id=515)
+        channel = SimpleNamespace(id=22, send=AsyncMock())
+        dummy_view = SimpleNamespace(children=[])
+        cfg = {"panels": {}}
+        with (patch.object(bot, "find_text_channel", return_value=channel),
+              patch.object(bot, "get_cfg", return_value=cfg),
+              patch.object(bot, "roles_panel_embeds", return_value=[object(), object(), object()]),
+              patch.object(bot, "NationPanelView", return_value=dummy_view),
+              patch.object(bot, "GamesPanelView", return_value=dummy_view),
+              patch.object(bot, "StreamerPanelView", return_value=dummy_view),
+              patch.object(bot, "_format_outgoing_view"),
+              patch.object(bot.C, "bidi_fix_embed"),
+              patch.object(bot, "asset_path", return_value=None),
+              patch.object(bot, "_asset_file_sha1", return_value=""),
+              patch.object(bot, "_find_panel_history_matches", new=AsyncMock(return_value=([], []))),
+              patch.object(bot, "_panel_fingerprint", return_value="fingerprint")):
+            changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=True)
+
+        self.assertEqual((changed, cleaned), (0, 0))
+        self.assertEqual(len(errors), 3)
+        self.assertEqual(channel.send.await_count, 0)
+        self.assertEqual(cfg["panels"], {})
+
+    async def test_untracked_exact_role_panels_are_adopted_without_sending(self):
+        guild = SimpleNamespace(id=616)
+        channel = SimpleNamespace(id=23, send=AsyncMock())
+        existing = [
+            SimpleNamespace(id=701 + index, role_index=index,
+                            author=SimpleNamespace(id=77), attachments=[], embeds=[], components=[],
+                            delete=AsyncMock(), edit=AsyncMock())
+            for index in range(3)
+        ]
+
+        async def history(*, limit):
+            for message in existing[:limit]:
+                yield message
+
+        channel.history = history
+        channel.history_limits = []
+        original_history = channel.history
+
+        async def tracked_history(*, limit):
+            channel.history_limits.append(limit)
+            async for message in original_history(limit=limit):
+                yield message
+
+        channel.history = tracked_history
+        embeds = [SimpleNamespace(role_index=index, title=f"Roles {index}") for index in range(3)]
+        dummy_view = SimpleNamespace(children=[])
+        cfg = {"panels": {}}
+        role_keys = ("roles_countries", "roles_ranks", "roles_alerts")
+        signatures = {key: ({f"role:{index}"}, f"roles {index}")
+                      for index, key in enumerate(role_keys)}
+
+        with (patch.object(bot, "find_text_channel", return_value=channel),
+              patch.object(bot, "get_cfg", return_value=cfg),
+              patch.object(bot, "save_cfg"),
+              patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=77))),
+              patch.object(bot, "roles_panel_embeds", return_value=embeds),
+              patch.object(bot, "NationPanelView", return_value=dummy_view),
+              patch.object(bot, "GamesPanelView", return_value=dummy_view),
+              patch.object(bot, "StreamerPanelView", return_value=dummy_view),
+              patch.object(bot, "_format_outgoing_view"),
+              patch.object(bot.C, "bidi_fix_embed"),
+              patch.object(bot, "asset_path", return_value=None),
+              patch.object(bot, "_asset_file_sha1", return_value=""),
+              patch.object(bot, "_panel_fingerprint", return_value="fingerprint"),
+              patch.object(bot, "_panel_audit_signatures", return_value=signatures),
+              patch.object(bot, "_message_matches_panel",
+                           side_effect=lambda message, _content, embed, *_: message.role_index == embed.role_index)):
+            changed, cleaned, errors = await bot._sync_roles_panels(guild)
+
+        self.assertEqual((changed, cleaned, errors), (0, 0, []))
+        self.assertEqual(channel.send.await_count, 0)
+        self.assertEqual(cfg["panels"]["roles_multi"], [701, 702, 703])
+        self.assertEqual(channel.history_limits, [100, 100, 100])

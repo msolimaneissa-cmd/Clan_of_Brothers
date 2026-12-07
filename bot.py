@@ -3541,7 +3541,7 @@ async def handle_profanity(message: discord.Message, member: discord.Member) -> 
 
     # 1) مسح الرسالة فورًا
     try:
-        await message.delete(reason=f"فلتر الشتائم المتدرج — مخالفة #{strikes}")
+        await message.delete()
     except Exception:
         pass
 
@@ -3648,7 +3648,7 @@ async def handle_trap(message: discord.Message, member: discord.Member) -> bool:
         return False
     # مسح فوري + Timeout 7 أيام
     try:
-        await message.delete(reason="مصيدة dont-type")
+        await message.delete()
     except Exception:
         pass
     until = discord.utils.utcnow() + timedelta(days=C.TRAP_TIMEOUT_DAYS)
@@ -3760,7 +3760,7 @@ async def handle_everyone_here_guard(message: discord.Message, member: discord.M
     if not (message.mention_everyone or _EVERYONE_HERE_RX.search(content)):
         return False
     try:
-        await message.delete(reason="صفر إزعاج: منع @everyone / @here")
+        await message.delete()
     except Exception:
         pass
     try:
@@ -3788,7 +3788,7 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
     # 1) منع جدران النص وإغراق السطور الفارغة (Wall-of-Text / Newline Flood)
     if (raw_content.count("\n") >= C.SPAM_MAX_LINES or len(raw_content) > C.SPAM_MAX_CHARS) and staff_level(member) < 2:
         try:
-            await message.delete(reason="إغراق الشات بسطور/نص طويل جدًا")
+            await message.delete()
         except Exception:
             pass
         try:
@@ -3821,7 +3821,7 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
                     if other_ch is not None:
                         try:
                             om = await other_ch.fetch_message(mid)
-                            await om.delete(reason="سبام عابر للقنوات")
+                            await om.delete()
                         except Exception:
                             pass
             _CROSS_CH_SPAM.get(gid, {}).pop(uid, None)
@@ -3846,7 +3846,7 @@ async def handle_spam(message: discord.Message, member: discord.Member) -> bool:
         await message.channel.purge(limit=15, check=_mine, reason="صيد السبام")
     except Exception:
         try:
-            await message.delete(reason="صيد السبام")
+            await message.delete()
         except Exception:
             pass
     SPAM_BUF.get(gid, {}).pop(uid, None)
@@ -4019,7 +4019,7 @@ async def handle_links(message: discord.Message, member: discord.Member) -> bool
         any(rx.search(content) for rx in STRONG_SCAM_RX)
     if is_scam:
         try:
-            await message.delete(reason="رابط احتيالي")
+            await message.delete()
         except Exception:
             pass
         # الخاص الأول — لأن بعد الحظر مش بيوصل أبدًا
@@ -4041,7 +4041,7 @@ async def handle_links(message: discord.Message, member: discord.Member) -> bool
     is_invite = any(rx.search(content) for rx in INVITE_RX)
     if is_invite:
         try:
-            await message.delete(reason="رابط دعوة سيرفر")
+            await message.delete()
         except Exception:
             pass
         now = time.time()
@@ -5384,20 +5384,84 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
 
 
 _PANEL_UPSERT_LOCKS: dict[int, asyncio.Lock] = {}
+_PANEL_RECONCILE_HISTORY_LIMIT = 100
+
+
+def _panel_history_identity_match(message, key: str, signatures: dict) -> bool:
+    """هوية محدّدة بالـcustom_id والعنوان، مع رفض أي بصمة مشتركة بين لوحتين."""
+    expected = signatures.get(key)
+    if not expected:
+        return False
+    expected_ids, expected_title = expected
+    expected_ids = {str(value) for value in expected_ids}
+    expected_title = C._BIDI_CLEAN_RX.sub("", str(expected_title or "")).strip().casefold()
+    identities = []
+    for other_key, (other_ids, other_title) in signatures.items():
+        other_ids = {str(value) for value in other_ids}
+        other_title = C._BIDI_CLEAN_RX.sub("", str(other_title or "")).strip().casefold()
+        if other_ids == expected_ids and other_title == expected_title:
+            identities.append(other_key)
+    if identities != [key]:
+        return False
+
+    actual_ids = {
+        str(child.custom_id)
+        for row in (getattr(message, "components", ()) or ())
+        for child in (getattr(row, "children", ()) or ())
+        if getattr(child, "custom_id", None)
+    }
+    actual_titles = {
+        C._BIDI_CLEAN_RX.sub("", str(getattr(embed, "title", "") or "")).strip().casefold()
+        for embed in (getattr(message, "embeds", ()) or ())
+    }
+    if expected_ids:
+        return actual_ids == expected_ids and (not expected_title or expected_title in actual_titles)
+    return bool(expected_title and expected_title in actual_titles)
+
+
+async def _find_panel_history_matches(guild, channel, key, meta) -> tuple[list, list]:
+    """يعثر على اللوحة المملوكة للبوت فقط؛ فشل قراءة السجل يمنع نشر نسخة عمياء."""
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        raise RuntimeError("تعذّر التحقق من هوية البوت قبل فحص اللوحات غير المسجّلة")
+    try:
+        signatures = _panel_audit_signatures(guild)
+        exact, identified = [], []
+        img_sha = meta.get("img_sha", "")
+        image_name = meta.get("image_name") if img_sha else None
+        async for message in channel.history(limit=_PANEL_RECONCILE_HISTORY_LIMIT):
+            if getattr(getattr(message, "author", None), "id", None) != own_id:
+                continue
+            if _message_matches_panel(
+                message, meta.get("content"), meta.get("embed"), image_name, meta.get("view")
+            ):
+                exact.append(message)
+            elif _panel_history_identity_match(message, key, signatures):
+                identified.append(message)
+    except Exception as ex:
+        raise RuntimeError(
+            f"تعذّر فحص آخر {_PANEL_RECONCILE_HISTORY_LIMIT} رسالة في القناة؛ "
+            f"لم تُنشر نسخة لتجنّب التكرار: {ex}"
+        ) from ex
+    if exact:
+        return exact, []
+    if len(identified) > 1:
+        raise RuntimeError(f"وجدت أكثر من لوحة بوت محتملة للمفتاح {key}؛ أُوقف التحديث لتجنّب الالتباس")
+    return [], identified
 
 
 async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
-                       *, skip_if_unchanged: bool = True) -> int:
+                       *, skip_if_unchanged: bool = True, allow_create: bool = True) -> int:
     # أقفال العملية الواحدة فقط؛ لا تُغني عن منع تشغيل أكثر من نسخة من البوت.
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
         return await _upsert_panel_locked(
             guild, channel, key, sender, extra_titles, extra_files,
-            skip_if_unchanged=skip_if_unchanged)
+            skip_if_unchanged=skip_if_unchanged, allow_create=allow_create)
 
 
 async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, extra_files=None,
-                               *, skip_if_unchanged: bool = True) -> int:
+                               *, skip_if_unchanged: bool = True, allow_create: bool = True) -> int:
     """
     يحتفظ باللوحة المطابقة، ويعدّل المتغيّرة في مكانها دون حذف النسخ المكتشفة.
     أخطاء الجلب لا تؤدي إلى نشر نسخة عمياء، ورسائل الأعضاء لا تُعدّل أو تُحذف.
@@ -5415,6 +5479,7 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
     panels = cfg.setdefault("panels", {})
     entry = panels.get(key)
     tracked_msg = None
+    duplicates_cleaned = 0
     if entry and isinstance(entry, dict) and entry.get("msg"):
         if entry.get("ch") and entry["ch"] != channel.id:
             raise RuntimeError(f"اللوحة المسجّلة {key} في قناة أخرى؛ لم يُنشر بديل")
@@ -5437,6 +5502,26 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
             else:
                 # قد يكون معرّف الإعداد تالفًا؛ اترك رسالة العضو كما هي وأنشئ لوحة بوت مستقلة.
                 log.warning("معرّف اللوحة %s يشير إلى رسالة ليست للبوت؛ تُركت دون تعديل", key)
+
+    if tracked_msg is None:
+        exact_matches, identity_matches = await _find_panel_history_matches(
+            guild, channel, key, meta)
+        if exact_matches:
+            tracked_msg = exact_matches[0]
+            for duplicate in exact_matches[1:]:
+                try:
+                    await duplicate.delete()
+                    duplicates_cleaned += 1
+                except Exception as ex:
+                    sender._cleanup_errors.append(f"تعذّر حذف نسخة لوحة مطابقة {key} #{duplicate.id}: {ex}")
+        elif identity_matches:
+            tracked_msg = identity_matches[0]
+        if tracked_msg is not None:
+            # البصمة القديمة لا تثبت حالة الرسالة التي عُثر عليها؛ افحص المحتوى/الصورة من جديد.
+            entry = {"ch": channel.id, "msg": tracked_msg.id, "hash": "", "img_sha": ""}
+
+    if tracked_msg is None and not allow_create:
+        raise RuntimeError(f"لم توجد لوحة بوت موثوقة للمفتاح {key}؛ لم تُنشأ نسخة جديدة في وضع المزامنة الآمنة")
 
     if tracked_msg is not None:
         expected_image = meta.get("image_name") if img_sha else None
@@ -5462,7 +5547,7 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
                     "hash": fp, "img_sha": img_sha,
                 }
                 save_cfg(guild.id, cfg)
-            return 0
+            return duplicates_cleaned
 
         # التعديل في مكان الرسالة يحافظ على التثبيت والمعرّف ولا ينشئ نسخة ثانية.
         updated = await sender(tracked_msg)
@@ -5476,7 +5561,7 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
         }
         save_cfg(guild.id, cfg)
         # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
-        return 0
+        return duplicates_cleaned
 
     # لوحة غير موجودة، أو أن الإعداد كان يشير إلى رسالة عضو؛ أنشئ/اعتمد لوحة البوت فقط.
     replacement = await sender(None)
@@ -5489,7 +5574,7 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
         "hash": fp, "img_sha": img_sha,
     }
     save_cfg(guild.id, cfg)
-    return 0
+    return duplicates_cleaned
 
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None):
@@ -12512,13 +12597,17 @@ def _get_guide_panel_specs():
     )
 
 
-async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
+async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
+                             tracked_only: bool = False) -> tuple[int, int, list[str]]:
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
-        return await _sync_roles_panels_locked(guild, silent_fingerprint_only=silent_fingerprint_only)
+        return await _sync_roles_panels_locked(
+            guild, silent_fingerprint_only=silent_fingerprint_only,
+            tracked_only=tracked_only)
 
 
-async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_only: bool = False) -> tuple[int, int, list[str]]:
+async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
+                                   tracked_only: bool = False) -> tuple[int, int, list[str]]:
     """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف."""
     changed, cleaned, errs = 0, 0, []
     roles_ch = find_text_channel(guild, C.CH_ROLES)
@@ -12569,7 +12658,10 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
     for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
         has_slot = idx < len(kept_ids)
         message_id = kept_ids[idx] if has_slot else 0
-        if not message_id and idx > len(kept_ids):
+        if tracked_only and has_slot and not message_id:
+            errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ تم تجاوزها دون نشر نسخة")
+            continue
+        if not tracked_only and not message_id and idx > len(kept_ids):
             # لا ننشئ فجوة وسط المصفوفة؛ المحاولة التالية ستكمل من أول خانة ناقصة.
             break
         if not has_slot and not may_create_later_slots:
@@ -12595,6 +12687,44 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
             if author_id != own_id:
                 log.warning("معرّف لوحة الرتب #%d يشير إلى رسالة عضو؛ تُركت دون تعديل", idx + 1)
                 message = None
+
+        if message is None:
+            panel_key = ("roles_countries", "roles_ranks", "roles_alerts")[idx]
+            panel_meta = {
+                "content": None,
+                "embed": emb,
+                "view": view,
+                "image_name": "roles" if idx == 0 and roles_path else None,
+                "img_sha": img_sha if idx == 0 and roles_path else "",
+            }
+            try:
+                exact_matches, identity_matches = await _find_panel_history_matches(
+                    guild, roles_ch, panel_key, panel_meta)
+            except Exception as ex:
+                errs.append(f"تعذر فحص لوحة الرتب #{idx + 1} دون سجل: {ex}")
+                may_create_later_slots = False
+                continue
+            if exact_matches:
+                message = exact_matches[0]
+                for duplicate in exact_matches[1:]:
+                    try:
+                        await duplicate.delete()
+                        cleaned += 1
+                    except Exception as ex:
+                        errs.append(f"تعذر حذف نسخة لوحة الرتب المطابقة #{idx + 1} ({duplicate.id}): {ex}")
+            elif identity_matches:
+                message = identity_matches[0]
+
+        if message is None and tracked_only:
+            errs.append(f"لوحة الرتب #{idx + 1} غير متاحة أو ليست للبوت؛ لم تُنشأ نسخة بديلة")
+            continue
+
+        if message is not None and not has_slot:
+            while len(kept_ids) <= idx:
+                kept_ids.append(0)
+            kept_ids[idx] = message.id
+            while len(final_hashes) <= idx:
+                final_hashes.append("")
 
         if message is not None:
             has_roles_image = any(
@@ -13155,9 +13285,9 @@ async def run_delta_update(guild: discord.Guild) -> tuple[list[tuple[str, str, s
     return done, errors
 
 
-async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]:
+async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = False) -> tuple[dict, list[str]]:
     """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-1)، ويتخطى كل الثابت بصفر تعديلات."""
-    st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0}
+    st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0, "untracked_skipped": 0}
     errors: list[str] = []
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning", True),
@@ -13169,9 +13299,17 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
         if ch is None:
             errors.append(f"لوحة {key}: القناة غير موجودة ({ch_name})")
             continue
+        if only_tracked:
+            panels = get_cfg(guild.id).get("panels", {})
+            entry = panels.get(key) if isinstance(panels, dict) else None
+            if not isinstance(entry, dict) or not entry.get("msg"):
+                st["untracked_skipped"] += 1
+                continue
         try:
             snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
-            st["duplicates_cleaned"] += await upsert_panel(guild, ch, key, snd, skip_if_unchanged=True)
+            st["duplicates_cleaned"] += await upsert_panel(
+                guild, ch, key, snd, skip_if_unchanged=True,
+                allow_create=not only_tracked)
             errors.extend(getattr(snd, "_cleanup_errors", ()))
             if snd._last_changed:
                 if should_pin:
@@ -13182,7 +13320,7 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
         except Exception as ex:
             errors.append(f"لوحة {key}: {ex}")
 
-    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
+    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=only_tracked)
     st["changed"] += r_changed
     if find_text_channel(guild, C.CH_ROLES) is not None and not r_errs:
         st["unchanged"] += max(0, 3 - r_changed)
@@ -16493,7 +16631,7 @@ async def handle_suggestions(message: discord.Message) -> bool:
         return True  # متجاهَلة
     card = suggest_card_embed(message)
     try:
-        await message.delete(reason="تحويل لكارت تصويت")
+        await message.delete()
     except Exception:
         pass
     try:
@@ -16527,7 +16665,7 @@ async def handle_gentle_filters(message: discord.Message) -> bool:
         content))
     if emoji_count > C.EMOJI_MAX:
         try:
-            await message.delete(reason="إيموجي سبام")
+            await message.delete()
         except Exception:
             pass
         return True
@@ -16537,7 +16675,7 @@ async def handle_gentle_filters(message: discord.Message) -> bool:
         caps = sum(1 for c in ascii_letters if c.isupper())
         if caps / len(ascii_letters) > C.CAPS_MAX_RATIO:
             try:
-                await message.delete(reason="حروف كبيرة زائدة")
+                await message.delete()
             except Exception:
                 pass
             return True
@@ -16566,7 +16704,7 @@ async def handle_media_filter(message: discord.Message) -> bool:
     if has_attachment or has_media_embed or has_allowed_link:
         return False
     try:
-        await message.delete(reason="فلتر الميديا — صور/فيديو/لقطات موثوقة فقط")
+        await message.delete()
     except Exception:
         pass
     return True
@@ -17938,7 +18076,7 @@ async def on_message(message: discord.Message):
         wh_txt = message.content or ""
         if message.mention_everyone or _EVERYONE_HERE_RX.search(wh_txt) or _has_blocked_link(wh_txt):
             try:
-                await message.delete(reason="حماية الويب هوك: منع @everyone أو رابط احتيالي")
+                await message.delete()
             except Exception:
                 pass
             await log_action(
@@ -18254,7 +18392,7 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
             tot_m = max(len(after.mentions) + len(after.role_mentions), raw_m)
             if tot_m >= C.SPAM_MENTION_COUNT:
                 try:
-                    await after.delete(reason="تجاوز حد المنشن عبر تعديل الرسالة")
+                    await after.delete()
                 except Exception:
                     pass
                 return
@@ -18514,6 +18652,21 @@ async def on_ready():
                     pass
             await smart_reconcile(g)
             await game_rooms_reconcile(g)
+            try:
+                panel_stats, panel_errors = await run_panels_diff_update(g, only_tracked=True)
+                log.info("[Startup panel sync] guild %s: changed=%s unchanged=%s skipped_untracked=%s",
+                         g.id, panel_stats.get("changed", 0), panel_stats.get("unchanged", 0),
+                         panel_stats.get("untracked_skipped", 0))
+                for error in panel_errors:
+                    log.warning("[Startup panel sync] guild %s: %s", g.id, error)
+            except Exception as ex:
+                log.warning("[Startup panel sync] guild %s failed safely: %s", g.id, ex)
+            try:
+                _sticky_changed, _sticky_unchanged, sticky_errors = await F.refresh_sticky_guides_diff(g)
+                for error in sticky_errors:
+                    log.warning("[Startup sticky sync] guild %s: %s", g.id, error)
+            except Exception as ex:
+                log.warning("[Startup sticky sync] guild %s failed safely: %s", g.id, ex)
     await _apply_smart_presence()
     await asyncio.to_thread(update_recovery.mark_ready, update_recovery._BASE_DIR)
     await _notify_updater_rollback()
