@@ -64,18 +64,7 @@ def disconnect(path, guild_id, user_id, platform, platform_order):
             if platform == 'all':
                 conn.execute('UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 '
                              'WHERE guild_id=? AND user_id=?', (guild_id, user_id))
-            states = conn.execute('SELECT platform,is_live,auto_live,live_until,last_video_id '
-                                  'FROM streamer_platform_state WHERE guild_id=? AND user_id=?',
-                                  (guild_id, user_id)).fetchall()
-            live = [state for state in states if state[1]]
-            order = {key: index for index, key in enumerate(platform_order)}
-            live.sort(key=lambda state: order.get(state[0], 999))
-            youtube = next((state for state in states if state[0] == 'youtube'), None)
-            conn.execute('UPDATE streamers SET is_live=?,auto_live=?,live_platform=?,live_until=?,last_video_id=? '
-                         'WHERE guild_id=? AND user_id=?',
-                         (int(bool(live)), int(any(state[2] for state in live)), live[0][0] if live else None,
-                          max((float(state[3] or 0) for state in live), default=0.0),
-                          youtube[4] if youtube else None, guild_id, user_id))
+            refresh_live_summary_locked(conn, guild_id, user_id, platform_order)
             conn.commit()
             return 'ok', old_handle, selected
         except BaseException:
@@ -89,3 +78,21 @@ def active_channels(path, guild_id, user_id):
         return conn.execute('SELECT platform,kind,channel_id FROM streamer_channels '
                             'WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind',
                             (guild_id, user_id)).fetchall()
+
+
+def refresh_live_summary_locked(conn, guild_id, user_id, platform_order):
+    """Update the legacy aggregate inside the caller's write transaction."""
+    if not conn.in_transaction:
+        raise RuntimeError('A write transaction is required')
+    states = conn.execute('SELECT platform,is_live,auto_live,live_until,last_video_id '
+                          'FROM streamer_platform_state WHERE guild_id=? AND user_id=?',
+                          (guild_id, user_id)).fetchall()
+    live = [state for state in states if state[1]]
+    order = {key: index for index, key in enumerate(platform_order)}
+    live.sort(key=lambda state: order.get(state[0], 999))
+    youtube = next((state for state in states if state[0] == 'youtube'), None)
+    conn.execute('UPDATE streamers SET is_live=?,auto_live=?,live_platform=?,live_until=?,last_video_id=? '
+                 'WHERE guild_id=? AND user_id=?',
+                 (int(bool(live)), int(any(state[2] for state in live)), live[0][0] if live else None,
+                  max((float(state[3] or 0) for state in live), default=0.0),
+                  youtube[4] if youtube else None, guild_id, user_id))
