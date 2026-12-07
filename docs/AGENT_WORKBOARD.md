@@ -130,3 +130,7 @@ The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individua
 ## Partial-schema migration rehearsal and panel counts
 
 The offline in-memory rehearsal can now handle previously installed matching proposal objects, while rejecting different definitions and duplicate rows that prevent a missing unique index. Nothing is applied to the source. `/update panels_diff` no longer counts untracked role panels as unchanged. Tests use only synthetic SQLite and mocks; no claim of production verification.
+
+## Local end-to-end operational drill
+
+`tests/test_operational_drill.py` runs standalone CLI subprocesses against an isolated synthetic SQLite WAL writer, captures and restores a point-in-time encrypted backup, rehearses migrations in memory, then creates an outbox only on the disposable restored fixture. A subprocess writes a simulated-send receipt and exits before recording the result; a fresh process is refused a duplicate reservation. Wrong-key and tampering cases fail before a restore is created. Two operational drill scenarios passed and the complete suite passed 497 tests in the chroot/network namespace, SQLite 3.40.1, discord.py 2.7.1, cryptography 50.0.2. The receipt is a local simulation, not Discord; this does not validate host persistence, key custody, production data, real sends, power-loss durability, or approve production use.
