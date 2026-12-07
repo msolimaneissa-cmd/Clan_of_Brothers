@@ -16,3 +16,14 @@ CREATE TABLE IF NOT EXISTS game_room_reservations (
 -- Existing conflicting rows make index creation fail and require manual review.
 CREATE UNIQUE INDEX IF NOT EXISTS game_room_reservations_channel_unique
     ON game_room_reservations (guild_id, channel_id) WHERE channel_id IS NOT NULL;
+
+-- Proposed owner locks: retain pending/unknown locks for manual review.
+-- No automatic expiry: a Discord request might have succeeded despite an error.
+CREATE TABLE IF NOT EXISTS game_room_owner_reservations (
+    guild_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    game_id TEXT NOT NULL,
+    attempt_nonce TEXT NOT NULL,
+    PRIMARY KEY (guild_id, owner_id),
+    UNIQUE (guild_id, game_id)
+);

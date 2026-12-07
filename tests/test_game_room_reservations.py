@@ -198,7 +198,8 @@ class GameRoomReservationsTests(unittest.TestCase):
         self.assertFalse(truncated)
         self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 2,
                                   'invalid_intents': 0, 'unresolved_rooms': 1, 'duplicate_games': 1,
-                                  'untracked_rooms': 1, 'stale_recorded': 1})
+                                  'untracked_rooms': 1, 'stale_recorded': 1, 'owner_locks': 0,
+                                  'unpaired_pending': 2, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0})
         self.assertNotIn(first, str(counts))
         self.assertNotIn('Unknown', str(counts))
         self.assertTrue(reservations.audit_ledger(self.path, 1, limit=2)[1])
@@ -227,3 +228,17 @@ class GameRoomReservationsTests(unittest.TestCase):
         self.assertEqual(counts['reserved'], 0)
         self.assertNotIn('not-a-known-game', str(counts))
         self.assertFalse(truncated)
+
+    def test_backfill_refuses_orphan_owner_intent_in_preview_and_commit(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_rooms VALUES (1, 10, 'Valorant')")
+        _, digest = reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_room_owner_reservations VALUES (1,2,'minecraft',?)", ('a'*32,))
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.preview_backfill(self.path, 1)
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.backfill_reviewed(self.path, 1, digest)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_owner_reservations').fetchone()[0], 1)

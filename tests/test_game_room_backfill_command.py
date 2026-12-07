@@ -102,7 +102,8 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_intent_audit_is_ephemeral_counts_only_and_never_repairs(self):
         counts = {'rooms': 3, 'reserved': 1, 'unknown': 2, 'recorded': 1, 'invalid_intents': 0,
-                  'unresolved_rooms': 1, 'duplicate_games': 1, 'untracked_rooms': 1, 'stale_recorded': 0}
+                  'unresolved_rooms': 1, 'duplicate_games': 1, 'untracked_rooms': 1, 'stale_recorded': 0,
+                  'owner_locks': 1, 'unpaired_pending': 1, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0}
         with (patch.object(bot.game_room_reservations, 'audit_ledger', return_value=(counts, True)),
               patch.object(bot.game_room_reservations, 'backfill_reviewed') as backfill,
               patch.object(bot.game_room_reservations, 'reserve_reviewed') as reserve):

@@ -9226,6 +9226,8 @@ async def game_room_intents_cmd(interaction: discord.Interaction):
         f"نتيجة مجهولة: {counts['unknown']}، مراجع مسجلة: {counts['recorded']}.\n"
         f"غرف بلا هوية: {counts['unresolved_rooms']}، ألعاب مكررة: {counts['duplicate_games']}، "
         f"نيات غير صالحة: {counts['invalid_intents']}.\n"
+        f"حجوزات مالكين: {counts['owner_locks']}، نيات بلا مالك مطابق: {counts['unpaired_pending']}، "
+        f"حجوزات مالكين بلا نية مطابقة: {counts['orphan_owner_locks']}، غير صالحة: {counts['invalid_owner_locks']}.\n"
         f"غرف بلا حجز مطابق: {counts['untracked_rooms']}، مراجع بلا غرفة مطابقة: {counts['stale_recorded']}.\n"
         f"{'⚠️ العينة مقطوعة؛ المقارنات غير شاملة. ' if truncated else ''}"
         "السجل لا يثبت حالة Discord؛ لا حذف أو تحرير أو إعادة إنشاء | No reconciliation performed.",
@@ -9634,7 +9636,8 @@ async def create_game_room(guild: discord.Guild, owner: discord.Member,
         if _GAME_ROOM_RESERVATIONS_ENABLED:
             try:
                 reservation_nonce = await asyncio.to_thread(
-                    game_room_reservations.reserve_reviewed, C.DB_FILE, guild.id, reservation_game)
+                    game_room_reservations.reserve_reviewed, C.DB_FILE, guild.id, reservation_game,
+                    owner.id, C.GAME_ROOM_MAX_PER_OWNER, C.GAME_ROOM_MAX_ACTIVE)
             except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError, ValueError, TypeError):
                 return None, "⚠️ السجل أو الحجز يحتاج مراجعة؛ لم ننشئ روم | Reservation requires review."
         try:
