@@ -125,6 +125,11 @@ def preview_backfill(path, guild_id):
         conn.execute('BEGIN')
         try:
             result = _historical_plan(conn, guild_id)
+            existing = conn.execute(
+                'SELECT 1 FROM game_room_reservations WHERE guild_id=? LIMIT 1', (guild_id,)
+            ).fetchone()
+            if existing:
+                raise RoomReservationConflict('Existing intent requires manual review')
             conn.commit()
             return result
         except BaseException:

@@ -36,6 +36,7 @@ import config as C
 import main as update_recovery
 import panel_publish_store
 import game_room_identity
+import game_room_reservations
 import guild_content_settings
 import streamer_audit
 import safe_source_fetch
@@ -49,6 +50,8 @@ _AUTO_UPDATER_ENABLED = False
 _LEGACY_PLAINTEXT_BACKUP_ENABLED = False
 # Automatic room cleanup is not safe until integration and recovery are verified.
 _AUTO_ROOM_CLEANUP_ENABLED = False
+# Administrative room-ledger import requires separately approved staging first.
+_GAME_ROOM_BACKFILL_ENABLED = False
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
 _LEGACY_FREE_GAME_PUBLISH_ENABLED = False
 
@@ -9129,6 +9132,95 @@ async def game_room_audit_cmd(interaction: discord.Interaction):
     lines.append(f"⚠️ غير مصنف: {len(unresolved)}؛ {'السجل مقطوع' if truncated else 'ضمن حد الفحص'}؛ "
                  f"{'بعض النتائج غير معروضة' if omitted else 'لا نتائج معروفة مخفية'}. لا إثبات للشمول.")
     return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                           allowed_mentions=discord.AllowedMentions.none())
+
+
+_ROOM_BACKFILL_PREVIEW_LIMIT = 12
+
+
+def _room_backfill_visible(guild, identities):
+    """Check only cached channel identity; not a live or occupancy verification."""
+    if not identities or len(identities) > _ROOM_BACKFILL_PREVIEW_LIMIT:
+        return False
+    seen = set()
+    for _game_id, channel_id in identities:
+        channel = guild.get_channel(channel_id)
+        if (channel_id in seen or not isinstance(channel, discord.VoiceChannel)
+                or getattr(channel, "id", None) != channel_id
+                or getattr(getattr(channel, "guild", None), "id", None) != guild.id):
+            return False
+        seen.add(channel_id)
+    return True
+
+
+async def _apply_room_backfill(guild, identities, expected_digest):
+    if not _GAME_ROOM_BACKFILL_ENABLED:
+        raise RuntimeError("الاعتماد معطّل للمراجعة | Backfill disabled")
+    current, digest = await asyncio.to_thread(game_room_reservations.preview_backfill, C.DB_FILE, guild.id)
+    if (current != identities or digest != expected_digest or not _room_backfill_visible(guild, current)):
+        raise RuntimeError("المعاينة تغيّرت أو الرومات غير ظاهرة | Preview changed or unavailable")
+    # Atomic snapshot recheck and SQLite writes; no Discord requests while locked.
+    return await asyncio.to_thread(game_room_reservations.backfill_reviewed, C.DB_FILE, guild.id, digest)
+
+
+class RoomBackfillConfirmView(_SafeView):
+    def __init__(self, guild_id, user_id, identities, digest):
+        super().__init__(timeout=120)
+        self.guild_id, self.user_id = guild_id, user_id
+        self.identities, self.digest = tuple(identities), digest
+        self.used = False
+
+    @discord.ui.button(label="اعتماد السجل | Confirm records", style=discord.ButtonStyle.danger)
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if (not interaction.guild or interaction.guild.id != self.guild_id
+                or not isinstance(interaction.user, discord.Member) or interaction.user.id != self.user_id
+                or staff_level(interaction.user) < 4):
+            return await interaction.response.send_message("❌ غير مصرح | Not authorized.", ephemeral=True,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+        if self.used:
+            return await interaction.response.send_message("⚠️ التأكيد استُخدم | Already used.", ephemeral=True,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+        self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            count = await _apply_room_backfill(interaction.guild, list(self.identities), self.digest)
+        except (RuntimeError, ValueError, TypeError, sqlite3.Error, OSError):
+            log.exception("Room reservation backfill failed")
+            return await interaction.followup.send(
+                "❌ لم يكتمل الاعتماد؛ راجع السجل قبل أي محاولة | Review records.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+        return await interaction.followup.send(
+            f"✅ سُجّل {count} مرجع فقط؛ لم تُعدل أو تُحذف روم | Records saved only.", ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="game_room_prepare", description="🔎 معاينة اعتماد سجلات رومات الألعاب")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@need_level(4)
+async def game_room_prepare_cmd(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        identities, digest = await asyncio.to_thread(game_room_reservations.preview_backfill,
+                                                     C.DB_FILE, interaction.guild.id)
+    except (RuntimeError, ValueError, TypeError, sqlite3.Error, OSError):
+        return await interaction.followup.send(
+            "⚠️ السجل مكرر أو غير مصنف أو جدول الاعتماد غير جاهز؛ راجع الإدارة | Review required.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    lines = ["🔎 **معاينة فقط — اعتماد سجلات الألعاب | Read-only preview**",
+             "التقرير من السجل والكاش فقط؛ لا يثبت حالة الرومات أو إشغالها."]
+    for game_id, channel_id in identities[:_ROOM_BACKFILL_PREVIEW_LIMIT]:
+        lines.append(f"• `{game_id}`: <#{channel_id}>")
+    if len(identities) > _ROOM_BACKFILL_PREVIEW_LIMIT:
+        lines.append("⚠️ نتائج إضافية غير معروضة؛ الاعتماد متوقف | More results; approval blocked.")
+    view = None
+    if _GAME_ROOM_BACKFILL_ENABLED and _room_backfill_visible(interaction.guild, identities):
+        view = RoomBackfillConfirmView(interaction.guild.id, interaction.user.id, identities, digest)
+        lines.append("راجع كل روم أولًا؛ التأكيد يسجّل المرجع فقط ولا ينقل أو يحذف.")
+    else:
+        lines.append("⚠️ الاعتماد غير متاح أو الرومات غير ظاهرة؛ لم نغيّر شيئًا | Approval unavailable.")
+    return await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
                                            allowed_mentions=discord.AllowedMentions.none())
 
 

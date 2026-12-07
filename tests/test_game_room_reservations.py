@@ -95,3 +95,43 @@ class GameRoomReservationsTests(unittest.TestCase):
         with sqlite3.connect(backup) as source, sqlite3.connect(restored) as target:
             source.backup(target)
         self.assertEqual(reservations.lookup(restored, 1, 'minecraft'), ('reserved', nonce, None))
+
+    def test_preview_requires_table_and_existing_reservations_block_it(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_rooms VALUES (1, 10, 'Valorant')")
+        reservations.reserve(self.path, 1, 'minecraft')
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP TABLE game_room_reservations')
+        with self.assertRaises(sqlite3.OperationalError):
+            reservations.preview_backfill(self.path, 1)
+
+    def test_concurrent_review_commits_once_without_partial_writes(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
+                             [(1, 10, 'Valorant'), (1, 11, 'Minecraft')])
+        _, digest = reservations.preview_backfill(self.path, 1)
+        def attempt():
+            try:
+                return reservations.backfill_reviewed(self.path, 1, digest)
+            except reservations.RoomReservationConflict:
+                return 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            counts = list(pool.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sorted(counts), [0, 2])
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 2)
+
+    def test_database_failure_rolls_back_whole_reviewed_backfill(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
+                             [(1, 10, 'Valorant'), (1, 11, 'Minecraft')])
+            conn.execute("CREATE TRIGGER deny_minecraft BEFORE INSERT ON game_room_reservations "
+                         "WHEN NEW.game_id='minecraft' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        _, digest = reservations.preview_backfill(self.path, 1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            reservations.backfill_reviewed(self.path, 1, digest)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_rooms').fetchone()[0], 2)

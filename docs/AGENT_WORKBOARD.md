@@ -27,10 +27,14 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 345 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 355 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
 ## Latest source-preview increment
 
 The fixed GamerPower endpoint has no arbitrary URL input and rejects non-public DNS answers, redirect responses, compressed/oversized bodies and unexpected content. Tests mock DNS and HTTP; no actual source call or live Discord test was performed. The exact-host store URL policy does not prove that a destination is safe after browser redirects or that an offer is actually free. Existing legacy publication remains disabled in this branch; no changes to the hosted bot.
+
+## Room-ledger review increment
+
+`/game_room_prepare` previews up to 12 known, unique historical room records from SQLite and cached voice channels. Unknown/duplicate records, an absent schema or an existing reservation block review. A separate `_SafeView` rechecks the requesting administrator, cache and snapshot before an atomic transaction, but `_GAME_ROOM_BACKFILL_ENABLED` is hard-disabled until separately authorized integration/staging. It changes only a ledger, never channels; it does not resolve duplicate groups or prove room occupancy. Room creation is not wired to this ledger, so it does not enforce cross-process uniqueness. No production migration has run. Tests include changed snapshots, unauthorized clicks, concurrent commits and injected SQLite rollback.
