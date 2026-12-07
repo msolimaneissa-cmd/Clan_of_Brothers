@@ -79,6 +79,9 @@ def test_startup_installs_guard_and_persistent_gate():
             try:
                 await instance.setup_hook()
                 assert instance.get_cog('Verification') is bot._verification_subsystem
+                assert instance.get_cog('Panels') is bot._panels_subsystem
+                assert all(bot.bot.tree.get_command(name) is not None
+                           for name in ('panel_audit', 'panel_recover', 'panel_publish'))
                 assert instance.tree.interaction_check is bot._verified_slash_guard
                 assert 'gate_verify' in {x.custom_id for v in instance.persistent_views for x in v.children}
                 instance.tree.sync.assert_awaited_once()

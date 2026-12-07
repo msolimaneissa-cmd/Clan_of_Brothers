@@ -175,3 +175,7 @@ python -m pytest -q -p no:cacheprovider
 تحديث علامة المسح: تُستخدم القيمة الأكبر من ساعة المضيف وتوقيتَي أمر `/wipe` وتأكيده من Discord. هذا يحمي حتى توقيت التأكيد، لكنه لا يثبت منع التفاعلات التي تبدأ بعد التأكيد وقبل إتمام المسح إذا كانت ساعة المضيف متأخرة.
 
 > **استعادة حجز الغرف:** `/game_room_recover` أداة طوارئ للمالك أو الأدمن المعتمد، مع فحص Discord حي وتأكيد وتدقيق داخل SQLite. لا تعمل إلا في وضع الحجز المحمي (المعطّل افتراضيًا) وبعد مراجعة الترحيل اليدوي `phase8_room_recovery.sql`. ترفض الحجز الحديث أو غير المحمي، وأي إنشاء بدأ إرساله أو نتيجته مجهولة؛ لا يكفي مرور الوقت أو غياب الروم من الكاش. فحص الأسماء لا يثبت غياب غرفة أُعيدت تسميتها، وDiscord وSQLite ليسا معاملة واحدة.
+
+### Panels implementation
+
+Panel role-selection views, synchronization, bounded audit/recovery and gated publication live in [`cogs/panels.py`](cogs/panels.py); transactional publication reservations are in [`panel_publish_store.py`](panel_publish_store.py). New panel publication remains disabled by default. An uncertain send remains pending for manual review, and audit results cover only bounded, visible history; they do not prove a panel is absent throughout Discord. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for current verification and limitations.

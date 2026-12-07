@@ -51,6 +51,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
                               "AND panel_key='gate'").fetchone()[0]
 
     async def test_publish_reserves_then_releases_db_lock_before_network(self):
+        self.assertIs(bot._publish_new_panel, bot._panels_subsystem.components._publish_new_panel)
         async def send(_old):
             self.assertEqual(self.status(), "pending")
             def other_writer():
