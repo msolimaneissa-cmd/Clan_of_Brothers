@@ -1,0 +1,259 @@
+"""Tickets extraction: offline Discord doubles and disposable SQLite only."""
+import asyncio
+import sqlite3
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+import pytest
+from discord.ext import commands
+
+import bot
+from cogs.tickets import Tickets
+
+
+@pytest.fixture
+def application_db(tmp_path):
+    db = sqlite3.connect(tmp_path / 'synthetic.sqlite')
+    db.executescript('''
+        CREATE TABLE streamer_applications (
+          id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER, ticket_channel_id INTEGER,
+          channel_url TEXT, followers TEXT, platforms_json TEXT, status TEXT,
+          created_at REAL, reviewed_by INTEGER, reviewed_at REAL);
+        CREATE TABLE streamers (guild_id INTEGER, user_id INTEGER, platforms TEXT,
+                                PRIMARY KEY (guild_id, user_id));
+    ''')
+    yield db
+    db.close()
+
+
+def interaction():
+    return SimpleNamespace(
+        guild=SimpleNamespace(id=1, get_member=lambda _: object()),
+        user=SimpleNamespace(id=3),
+        channel=SimpleNamespace(id=4, topic='ticket|2|streamer'),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+def test_cog_registration_persistent_views_and_safe_bases():
+    async def run():
+        discord_bot = commands.Bot(command_prefix='!', intents=discord.Intents.none())
+        cog = bot._tickets_subsystem
+        try:
+            await discord_bot.add_cog(cog)
+            assert discord_bot.get_cog('Tickets') is cog
+            with patch.object(discord_bot, 'add_view', wraps=discord_bot.add_view) as register:
+                cog.register_persistent_views(discord_bot)
+            views = [call.args[0] for call in register.call_args_list]
+            assert len(views) == 5
+            # discord.py replaces handlers for duplicate IDs; the final streamer
+            # view deliberately handles both the old accept and close IDs.
+            assert len(discord_bot.persistent_views) == 3
+            ids = [{item.custom_id for item in view.children} for view in views]
+            assert ids == [
+                {'ticket_support', 'ticket_streamer', 'ticket_princess', 'ticket_deal', 'ticket_appeal'},
+                {'ticket_close'}, {'ticket_st_accept'}, {'deal_confirm', 'deal_dispute', 'deal_close'},
+                {'ticket_close', 'ticket_st_accept', 'ticket_st_reject'},
+            ]
+            assert all(isinstance(view, bot._SafeView) and view.is_persistent() for view in views)
+            assert isinstance(cog.components.TicketStreamerModal(), bot._SafeModal)
+            assert isinstance(cog.components.TicketPrincessModal(), bot._SafeModal)
+            assert isinstance(cog.components.TicketAppealModal(), bot._SafeModal)
+            assert isinstance(cog.components.TicketDealModal(), bot._SafeModal)
+            assert isinstance(cog.components.ServiceDealModal(1, 2, 'title', 'price'), bot._SafeModal)
+            assert bot.TicketPanelView.__module__ == 'cogs.tickets'
+        finally:
+            await discord_bot.close()
+    asyncio.run(run())
+
+
+def test_review_buttons_check_staff_at_execution(application_db):
+    async def run():
+        i = interaction()
+        with (patch.object(bot, '_db', application_db), patch.object(bot, 'staff_level', return_value=2),
+              patch.object(bot, 'create_streamer_hub', new_callable=AsyncMock) as create):
+            for view_type, button_id in [(bot.StreamerTicketAcceptView, 'ticket_st_accept'),
+                                         (bot.StreamerTicketCloseView, 'ticket_st_accept'),
+                                         (bot.StreamerTicketCloseView, 'ticket_st_reject')]:
+                click = interaction()
+                button = next(x for x in view_type().children if x.custom_id == button_id)
+                await button.callback(click)
+                click.response.send_message.assert_awaited_once()
+                assert click.response.send_message.await_args.kwargs['ephemeral']
+            create.assert_not_awaited()
+            assert application_db.execute('SELECT count(*) FROM streamer_applications').fetchone() == (0,)
+        assert not i.response.defer.await_count
+    asyncio.run(run())
+
+
+def test_parallel_approvals_share_guard_and_only_one_calls_hub(application_db):
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def hub(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return '✅ approved'
+        a, b = interaction(), interaction()
+        with (patch.object(bot, '_db', application_db),
+              patch.object(bot.discord, 'TextChannel', SimpleNamespace),
+              patch.object(bot, 'staff_level', return_value=3),
+              patch.object(bot, 'create_streamer_hub', new=AsyncMock(side_effect=hub)) as create,
+              patch.object(bot, 'refresh_streamer_select', new=AsyncMock())):
+            bot._save_streamer_application(1, 2, 4, {'channel_url': 'example', 'platforms': {}})
+            first = asyncio.create_task(bot._do_streamer_accept(a))
+            try:
+                await entered.wait()
+                assert (1, 4) in bot._STREAMER_REVIEW_INFLIGHT
+                await bot._do_streamer_accept(b)
+                assert 'بالفعل' in b.response.send_message.await_args.args[0]
+                create.assert_awaited_once()
+            finally:
+                release.set()
+                await first
+            assert (1, 4) not in bot._STREAMER_REVIEW_INFLIGHT
+            assert application_db.execute('SELECT status FROM streamer_applications').fetchone() == ('approved',)
+    asyncio.run(run())
+
+
+def test_failed_hub_releases_guard_and_restores_pending(application_db):
+    async def run():
+        i = interaction()
+        with (patch.object(bot, '_db', application_db), patch.object(bot.discord, 'TextChannel', SimpleNamespace),
+              patch.object(bot, 'staff_level', return_value=3),
+              patch.object(bot, 'create_streamer_hub', new=AsyncMock(side_effect=RuntimeError('synthetic')))):
+            bot._save_streamer_application(1, 2, 4, {'platforms': {}})
+            await bot._do_streamer_accept(i)
+            assert (1, 4) not in bot._STREAMER_REVIEW_INFLIGHT
+            assert application_db.execute('SELECT status FROM streamer_applications').fetchone() == ('pending',)
+            i.followup.send.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_cog_requires_no_database_during_component_construction():
+    class SafeView(discord.ui.View):
+        pass
+    class SafeModal(discord.ui.Modal):
+        pass
+    cog = Tickets({}, SafeView, SafeModal)
+    assert cog.components.TicketPanelView.__module__ == 'cogs.tickets'
+
+
+def test_bot_startup_registers_cog_and_old_component_handlers():
+    from contextlib import ExitStack
+
+    async def run():
+        instance = bot.SamBot()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(bot.C, 'GUILD_ID', 0))
+            stack.enter_context(patch.object(instance.tree, 'sync', new=AsyncMock()))
+            stack.enter_context(patch.object(bot.F, 'register_persistent_views'))
+            for name in ('lockdown_watchdog', 'voice_xp_task', 'stats_task', 'auto_slow_task',
+                         'stream_watch_task', 'mvp_spotlight_task', 'memory_janitor_task', 'presence_rotator_task'):
+                stack.enter_context(patch.object(getattr(bot, name), 'start'))
+            try:
+                await instance.setup_hook()
+                assert instance.get_cog('Tickets') is bot._tickets_subsystem
+                ids = {item.custom_id for view in instance.persistent_views for item in view.children}
+                assert {'ticket_support', 'ticket_st_accept', 'ticket_st_reject',
+                        'ticket_close', 'deal_confirm', 'deal_close'} <= ids
+                instance.tree.sync.assert_awaited_once()
+            finally:
+                # Avoid SamBot.close(), which closes the shared synthetic connection.
+                await commands.Bot.close(instance)
+    asyncio.run(run())
+
+
+def test_support_ticket_creation_and_duplicate_inflight_block():
+    class Member:
+        id = 2
+        display_name = 'Tester'
+        mention = '<@2>'
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        created_channel = SimpleNamespace(id=4, mention='<#4>', send=AsyncMock())
+        category = SimpleNamespace(name=bot.C.CAT_SHOP, text_channels=[])
+        async def create_channel(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return created_channel
+        category.create_text_channel = AsyncMock(side_effect=create_channel)
+        guild = SimpleNamespace(id=1, categories=[category], default_role=object(), me=object())
+        def new_interaction():
+            return SimpleNamespace(guild=guild, user=Member(),
+                                   response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+                                   followup=SimpleNamespace(send=AsyncMock()))
+        first, second = new_interaction(), new_interaction()
+        with (patch.object(bot.discord, 'Member', Member), patch.object(bot, 'ov', return_value=object()),
+              patch.object(bot, 'staff_ows', return_value={})):
+            task = asyncio.create_task(bot._create_ticket(first, 'support', 'Support'))
+            try:
+                await entered.wait()
+                await bot._create_ticket(second, 'support', 'Support')
+                assert 'بالفعل' in second.response.send_message.await_args.args[0]
+                category.create_text_channel.assert_awaited_once()
+            finally:
+                release.set()
+                await task
+            assert ('ticket', 1, 2) not in bot._USER_CREATE_INFLIGHT
+            assert category.create_text_channel.await_args.kwargs['topic'] == 'ticket|2|support'
+            view = created_channel.send.await_args.kwargs['view']
+            assert isinstance(view, bot.TicketCloseView)
+            first.followup.send.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_panel_routes_to_existing_ticket_and_deal_modals():
+    async def run():
+        i = SimpleNamespace(response=SimpleNamespace(send_modal=AsyncMock()))
+        panel = bot.TicketPanelView()
+        for custom_id, modal_type in [('ticket_streamer', bot.TicketStreamerModal),
+                                      ('ticket_princess', bot.TicketPrincessModal),
+                                      ('ticket_appeal', bot.TicketAppealModal),
+                                      ('ticket_deal', bot.TicketDealModal)]:
+            await next(item for item in panel.children if item.custom_id == custom_id).callback(i)
+            assert isinstance(i.response.send_modal.await_args.args[0], modal_type)
+        with patch.object(bot, '_create_ticket', new=AsyncMock()) as create:
+            await next(item for item in panel.children if item.custom_id == 'ticket_support').callback(i)
+            create.assert_awaited_once_with(i, 'support', '🛠️ دعم فني')
+    asyncio.run(run())
+
+
+def test_deal_creation_and_buyer_confirmation(tmp_path):
+    class Member:
+        id = 2
+        display_name = 'Buyer'
+        mention = '<@2>'
+
+    async def run():
+        conn = sqlite3.connect(tmp_path / 'deal.sqlite')
+        conn.executescript('''
+            CREATE TABLE shop_deals (id INTEGER PRIMARY KEY, guild_id INTEGER, channel_id INTEGER,
+               service_id INTEGER, buyer_id INTEGER, seller_id INTEGER, details TEXT, price TEXT,
+               status TEXT, created_at REAL, buyer_ok INTEGER DEFAULT 0, seller_ok INTEGER DEFAULT 0);
+        ''')
+        channel = SimpleNamespace(id=4, mention='<#4>', send=AsyncMock())
+        category = SimpleNamespace(name=bot.C.CAT_SHOP, create_text_channel=AsyncMock(return_value=channel))
+        guild = SimpleNamespace(id=1, categories=[category], default_role=object(), me=object(),
+                                get_channel=lambda _: None)
+        i = SimpleNamespace(guild=guild, user=Member(), response=SimpleNamespace(defer=AsyncMock()),
+                            followup=SimpleNamespace(send=AsyncMock()))
+        try:
+            with (patch.object(bot, '_db', conn), patch.object(bot.discord, 'Member', Member),
+                  patch.object(bot, 'ov', return_value=object()), patch.object(bot, 'staff_ows', return_value={}),
+                  patch.object(bot, 'log_action', new=AsyncMock())):
+                await bot._create_deal_ticket(i, seller=None, seller_label='Unknown', service_id=0,
+                                              service_title='Test', details='details', price='10')
+                assert category.create_text_channel.await_args.kwargs['topic'] == 'deal|2|0|0'
+                view = channel.send.await_args.kwargs['view']
+                assert isinstance(view, bot.DealTicketView)
+                assert conn.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
+                confirm = SimpleNamespace(channel_id=4, user=Member(), guild=guild,
+                                          response=SimpleNamespace(send_message=AsyncMock()))
+                await next(x for x in view.children if x.custom_id == 'deal_confirm').callback(confirm)
+                assert conn.execute('SELECT status,buyer_ok FROM shop_deals').fetchone() == ('completed', 1)
+        finally:
+            conn.close()
+    asyncio.run(run())

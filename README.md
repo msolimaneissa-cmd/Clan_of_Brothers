@@ -34,6 +34,7 @@ Python · discord.py · SQLite
 | [`features.py`](features.py) | ميزات وأوامر إضافية مرتبطة بالبوت. |
 | [`cogs/welcome_preview.py`](cogs/welcome_preview.py) | أمر معاينة الترحيب؛ يستخدم مُنشئ البطاقة والواجهة الموجودين في البوت. |
 | [`cogs/profile_leaderboard.py`](cogs/profile_leaderboard.py) | منطق البروفايل والترتيب الخاص؛ يعتمد على الخدمات المشتركة في البوت. |
+| [`cogs/tickets.py`](cogs/tickets.py) | واجهات التذاكر والصفقات ومراجعة طلبات صناع المحتوى؛ تعتمد على خدمات البوت المشتركة. |
 | [`requirements.txt`](requirements.txt) | مكتبات التشغيل الأساسية وإصداراتها. |
 | [`assets/`](assets/) | الصور والخطوط والأصول؛ بعض صور `discord_portal/` مخصصة للهوية وليست كودًا. |
 
