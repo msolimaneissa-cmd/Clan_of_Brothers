@@ -135,3 +135,45 @@ class GatewayPermissionsPreviewTests(unittest.IsolatedAsyncioTestCase):
         fix.assert_not_awaited()
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
         self.assertIn('لا تشمل الأعضاء', interaction.followup.send.await_args.args[0])
+
+
+class UpgradeOverviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overview_reports_sections_and_never_repairs(self):
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+        summary = {key: 0 for key in ('category_unavailable', 'channel_unavailable', 'invalid_platforms',
+                                      'invalid_channels', 'duplicate_channels', 'orphan_rows',
+                                      'shared_categories', 'wrong_category', 'missing_expected',
+                                      'unexpected_active')}
+        summary['creators'] = 2
+        with (patch.object(bot, 'preview_server_structure', return_value=[('role', 'x', 'missing')]),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(return_value=[('a', 'different'), ('b', 'untracked')])),
+              patch.object(bot.game_room_identity, 'read_report', return_value=({}, [], True, {})),
+              patch.object(bot.streamer_audit, 'snapshot', return_value=([], [], False)),
+              patch.object(bot.streamer_audit, 'summarize', return_value=summary),
+              patch.object(bot, 'run_full_setup_repair', new=AsyncMock()) as repair,
+              patch.object(bot, 'run_panels_diff_update', new=AsyncMock()) as panels,
+              patch.object(bot, 'run_fixperms', new=AsyncMock()) as perms):
+            await bot.update_cmd.callback(interaction, scope='review_all')
+        repair.assert_not_awaited()
+        panels.assert_not_awaited()
+        perms.assert_not_awaited()
+        msg = interaction.followup.send.await_args.args[0]
+        for fragment in ('الهيكل', 'البوابة', 'اللوحات', 'الغرف', 'الصنّاع', 'العينة مقطوعة', 'panels_diff'):
+            self.assertIn(fragment, msg)
+        self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+        self.assertFalse(interaction.followup.send.await_args.kwargs['allowed_mentions'].everyone)
+
+    async def test_failures_are_independent_and_not_reported_as_clean(self):
+        guild = SimpleNamespace(id=22, categories=[], text_channels=[])
+        with (patch.object(bot, 'preview_server_structure', side_effect=ValueError()),
+              patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+              patch.object(bot, 'preview_tracked_panels', new=AsyncMock(side_effect=OSError())),
+              patch.object(bot.game_room_identity, 'read_report', side_effect=OSError()),
+              patch.object(bot.streamer_audit, 'snapshot', side_effect=OSError())):
+            msg = await bot.preview_upgrade_overview(guild)
+        self.assertEqual(msg.count('تعذّر الفحص'), 4)
+        self.assertIn('البوابة: 0', msg)
+        self.assertIn('لا يثبتان', msg)

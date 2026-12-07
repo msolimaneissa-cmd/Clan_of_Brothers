@@ -15237,6 +15237,54 @@ def preview_gateway_permissions(guild):
     return findings
 
 
+async def preview_upgrade_overview(guild):
+    """Independent bounded checks; failures are reported, never treated as clean."""
+    lines = ["📋 **ملخص الترقية | Upgrade overview — read only**"]
+    try:
+        findings = preview_server_structure(guild)
+        lines.append(f"🏗️ الهيكل: {len(findings)} يحتاج مراجعة من الكاش | /update preview_structure")
+    except (AttributeError, TypeError, ValueError):
+        lines.append("⚠️ الهيكل: تعذّر الفحص | Unavailable")
+    try:
+        findings = preview_gateway_permissions(guild)
+        lines.append(f"🔐 البوابة: {len(findings)} يحتاج مراجعة جزئية | /update preview_gateway")
+    except (AttributeError, TypeError, ValueError):
+        lines.append("⚠️ البوابة: تعذّر الفحص | Unavailable")
+    try:
+        panels = await preview_tracked_panels(guild)
+        different = sum(state == "different" for _, state in panels)
+        unchanged = sum(state == "unchanged" for _, state in panels)
+        lines.append(f"🖼️ اللوحات المسجّلة: {different} مختلفة، {unchanged} مطابقة، "
+                     f"{len(panels) - different - unchanged} تحتاج مراجعة | /update preview_panels")
+    except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError, AttributeError):
+        lines.append("⚠️ اللوحات: تعذّر الفحص | Unavailable")
+    try:
+        groups, unresolved, truncated, shared = await asyncio.to_thread(
+            game_room_identity.read_report, C.DB_FILE, guild.id, include_shared_channels=True)
+        lines.append(f"🎮 الغرف بالسجل: {len(groups)} مجموعات مكررة، {len(unresolved)} غير مصنفة، "
+                     f"{len(shared)} مراجع مشتركة{'؛ العينة مقطوعة' if truncated else ''} | /game_room_audit")
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        lines.append("⚠️ الغرف: تعذّر الفحص | Unavailable")
+    try:
+        creators, channels, truncated = await asyncio.to_thread(streamer_audit.snapshot, C.DB_FILE, guild.id)
+        summary = streamer_audit.summarize(
+            creators, channels, {c.id for c in guild.categories}, {c.id for c in guild.text_channels},
+            set(C.PLATFORM_META), channel_parents={c.id: c.category_id for c in guild.text_channels})
+        issues = sum(summary[key] for key in (
+            "category_unavailable", "channel_unavailable", "invalid_platforms", "invalid_channels",
+            "duplicate_channels", "orphan_rows", "shared_categories", "wrong_category",
+            "missing_expected", "unexpected_active"))
+        lines.append(f"📺 الصنّاع: {summary['creators']}، مؤشرات مراجعة: {issues}"
+                     f"{'؛ العينة مقطوعة' if truncated else ''} | /streamer_audit")
+    except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+        lines.append("⚠️ الصنّاع: تعذّر الفحص | Unavailable")
+    lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
+                 "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
+                 "غير المسجّل يحتاج /panel_audit و/panel_recover. "
+                 "الإصلاح الشامل والصلاحيات خيارات منفصلة وقد تغيّر موارد.")
+    return "\n".join(lines)
+
+
 @bot.tree.command(name="update",
                   description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
 @app_commands.guild_only()
@@ -15245,6 +15293,7 @@ def preview_gateway_permissions(guild):
 @app_commands.choices(scope=[
     app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
     app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
+    app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
     app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
     app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
     app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
@@ -15263,6 +15312,11 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
             allowed_mentions=discord.AllowedMentions.none())
 
     await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if scope == "review_all":
+        return await interaction.followup.send(
+            await preview_upgrade_overview(interaction.guild), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
     if scope == "preview_gateway":
         try:

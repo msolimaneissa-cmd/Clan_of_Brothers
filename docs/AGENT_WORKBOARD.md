@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 463 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 465 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff for this increment: 803 → 803 diagnostics, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -100,3 +100,7 @@ Automatic presence updates and the manual detect-game action now refuse to alter
 ## Optional game-room owner and capacity reservation
 
 The disabled reservation-backed creation path now atomically reserves a per-owner lock alongside the per-game intent, checks existing per-owner room count and guild capacity including pending intents, and validates both records before recording a new room. The owner lock is released only in the same SQLite transaction that records the created room; unknown outcomes remain locked for manual review. Orphan/missing/invalid locks block creation and backfill, and `/game_room_intents` reports bounded aggregate owner-lock discrepancies. The separate owner table is a manual migration proposal; earlier deployments lacking it fail closed. An older bot process, legacy mode, human Discord actions, in-flight requests and DB/Discord separation are not protected by this mechanism. No live Discord, migration or production verification occurred.
+
+## One-command overview
+
+`/update review_all` independently aggregates bounded structure, gateway permissions, tracked panel, room and streamer checks, identifies unavailable sections and truncated samples, and links to detailed previews. It makes no repairs. `/update panels_diff` remains the separate tracked-only mutation; unmanaged panel candidates require manual audit/recovery. These checks do not discover every historic message, prove Discord state, or enable disabled publishing, migrations, updater or cleanup. User plans to test on their own server, but no real server was contacted. Automatic deletion remains disabled without explicitly approved integration testing.
