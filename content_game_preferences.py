@@ -29,13 +29,13 @@ def _connect(path):
 def read(path, guild_id, game_id):
     key = _key(guild_id, game_id)
     with closing(_connect(path)) as conn:
-        row = conn.execute('SELECT selected FROM guild_content_game_preferences '
-                           'WHERE guild_id=? AND game_id=?', key).fetchone()
-    if row is None:
+        rows = conn.execute('SELECT selected FROM guild_content_game_preferences '
+                            'WHERE guild_id=? AND game_id=? LIMIT 2', key).fetchall()
+    if not rows:
         return False
-    if row[0] not in (0, 1):
-        raise ValueError('Invalid stored preference')
-    return bool(row[0])
+    if len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] not in (0, 1):
+        raise ValueError('Ambiguous or invalid stored preference')
+    return bool(rows[0][0])
 
 
 def list_selected(path, guild_id):
@@ -49,9 +49,11 @@ def list_selected(path, guild_id):
     if len(rows) > len(known):
         raise ValueError('Too many game preference records')
     selected = []
+    seen = set()
     for game_id, flag in rows:
-        if game_id not in known or flag not in (0, 1):
-            raise ValueError('Invalid stored preference')
+        if game_id not in known or game_id in seen or type(flag) is not int or flag not in (0, 1):
+            raise ValueError('Ambiguous or invalid stored preference')
+        seen.add(game_id)
         if flag == 1:
             selected.append(game_id)
     return selected

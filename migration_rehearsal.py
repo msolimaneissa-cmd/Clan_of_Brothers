@@ -1,0 +1,82 @@
+"""Offline in-memory rehearsal of proposed migrations; never changes the source.
+
+Not invoked by the bot. This is not a backup, a production migration runner,
+proof of compatibility, or authorization to migrate. The snapshot includes
+sensitive data in memory and may be paged to swap. Do not use on frozen evidence.
+"""
+import os
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import quote
+
+import migration_readiness
+
+_MAX_BYTES = 64 * 1024 * 1024
+_TIMEOUT = 15.0
+
+
+class RehearsalError(RuntimeError):
+    """The source or proposal is not safe to rehearse without manual review."""
+
+
+def rehearse(path):
+    """Apply all five proposals only to a bounded in-memory snapshot.
+
+    Refuses any pre-existing proposed object rather than assuming a partial or
+    differently constrained schema is compatible. Never writes a migrated DB.
+    SQLite/OS may access or create WAL/SHM or temporary files; callers must use
+    only an approved, isolated disposable copy and protect memory and swap.
+    """
+    if not isinstance(path, str) or not path or path == ':memory:':
+        raise ValueError('An explicit existing database path is required')
+    uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
+    deadline = time.monotonic() + _TIMEOUT
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
+        pages = source.execute('PRAGMA page_count').fetchone()[0]
+        page_size = source.execute('PRAGMA page_size').fetchone()[0]
+        if not 0 < pages * page_size <= _MAX_BYTES:
+            raise RehearsalError('Source size outside rehearsal limit')
+
+        def progress(_status, _remaining, total):
+            if time.monotonic() >= deadline or total * page_size > _MAX_BYTES:
+                raise RehearsalError('Snapshot exceeded limits')
+
+        with closing(sqlite3.connect(':memory:')) as stage:
+            source.backup(stage, pages=128, progress=progress, sleep=0.05)
+            # Existing names, including case variants and unrelated objects,
+            # are never silently accepted by IF NOT EXISTS.
+            existing = stage.execute(
+                'SELECT name FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
+                ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
+                tuple(migration_readiness._OBJECTS)).fetchall()
+            if existing:
+                raise RehearsalError('Proposed object already exists; manual review required')
+            expected = migration_readiness._proposed_schema()
+            if set(expected) != set(migration_readiness._OBJECTS):
+                raise RehearsalError('Proposed schema incomplete')
+            directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'
+            scripts = [(directory / name).read_text(encoding='utf-8')
+                       for name in migration_readiness._MIGRATIONS]
+            if time.monotonic() >= deadline:
+                raise RehearsalError('Rehearsal exceeded time limit')
+            stage.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            try:
+                stage.executescript('BEGIN IMMEDIATE;\n' + '\n'.join(scripts) + '\nCOMMIT;')
+                if stage.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+                    raise RehearsalError('Staged integrity check failed')
+                rows = stage.execute(
+                    'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
+                    ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
+                    tuple(migration_readiness._OBJECTS)).fetchall()
+                actual = {name: (kind, sql) for name, kind, sql in rows}
+                if actual != expected:
+                    raise RehearsalError('Staged schema differs from proposal')
+            except sqlite3.Error as ex:
+                if stage.in_transaction:
+                    stage.rollback()
+                raise RehearsalError('Staged migration or integrity check failed') from ex
+            finally:
+                stage.set_progress_handler(None, 0)
+    return {'migrations': len(scripts), 'objects': len(actual)}

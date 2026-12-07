@@ -118,3 +118,7 @@ The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individua
 ## Proposed migration schema preview
 
 `/update preview_schema` and `review_all` now report absent, text-matching, and differing proposed table/index definitions. The reference is constructed in memory from the five SQL proposals; the target is opened SQLite read-only and never altered. Comparison is intentionally conservative, not a semantic compatibility check; matching definitions do not check existing rows or authorize migration. Case-variant names are reported for review rather than missing. SQLite read-only access may still interact with WAL/SHM; never run on frozen evidence. Tests use synthetic fixtures only.
+
+## Offline migration rehearsal and settings guards
+
+`migration_rehearsal.rehearse` takes a bounded read-only SQLite snapshot into memory and tries all proposals in one transaction only on that snapshot, checks integrity and exact reference schema, and refuses any existing proposed object. It never emits a migrated database or applies changes to the source. Limits are best-effort; SQLite may touch WAL/SHM, and sensitive data may reach RAM/swap/temp; never use on frozen evidence and use only approved isolated copies. No production, Discord, or network tests. Corrupt or duplicate content setting/game preference rows now fail closed even on older unconstrained schemas. Content publication and cleanup are still disabled.

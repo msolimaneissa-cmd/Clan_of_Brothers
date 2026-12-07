@@ -45,3 +45,20 @@ class GuildContentSettingsTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             settings.configure_disabled(path, 1, 'steamnews-cs2', 3)
         self.assertFalse(os.path.exists(path))
+
+    def test_corrupt_or_duplicate_rows_fail_closed(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP TABLE guild_content_settings')
+            conn.execute('CREATE TABLE guild_content_settings (guild_id INTEGER, source TEXT, channel_id, enabled)')
+            conn.execute("INSERT INTO guild_content_settings VALUES (1,'gamerpower',-5,0)")
+        with self.assertRaises(ValueError):
+            settings.read(self.path, 1, 'gamerpower')
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("UPDATE guild_content_settings SET channel_id=5, enabled='1'")
+        with self.assertRaises(ValueError):
+            settings.read(self.path, 1, 'gamerpower')
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('UPDATE guild_content_settings SET enabled=0')
+            conn.execute("INSERT INTO guild_content_settings VALUES (1,'gamerpower',5,0)")
+        with self.assertRaises(ValueError):
+            settings.read(self.path, 1, 'gamerpower')

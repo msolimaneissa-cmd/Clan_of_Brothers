@@ -30,9 +30,17 @@ def _connect(path):
 def read(path, guild_id, source):
     _validate(guild_id, source)
     with closing(_connect(path)) as conn:
-        row = conn.execute('SELECT channel_id, enabled FROM guild_content_settings '
-                           'WHERE guild_id=? AND source=?', (guild_id, source)).fetchone()
-    return row if row is not None else (None, 0)
+        rows = conn.execute('SELECT channel_id, enabled FROM guild_content_settings '
+                            'WHERE guild_id=? AND source=? LIMIT 2', (guild_id, source)).fetchall()
+    if not rows:
+        return None, 0
+    if len(rows) != 1:
+        raise ValueError('Ambiguous content settings')
+    channel_id, enabled = rows[0]
+    _validate(guild_id, source, channel_id)
+    if type(enabled) is not int or enabled not in (0, 1):
+        raise ValueError('Invalid stored publishing flag')
+    return channel_id, enabled
 
 
 def configure_disabled(path, guild_id, source, channel_id):

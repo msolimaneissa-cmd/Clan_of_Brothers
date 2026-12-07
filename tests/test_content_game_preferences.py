@@ -60,3 +60,20 @@ class ContentGamePreferencesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prefs.list_selected(self.path, 1)
         self.assertEqual(prefs.list_selected(self.path, 2), ['minecraft'])
+
+    def test_ambiguous_or_invalid_legacy_schema_fails_closed(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP TABLE guild_content_game_preferences')
+            conn.execute('CREATE TABLE guild_content_game_preferences (guild_id INTEGER, game_id TEXT, selected)')
+            conn.execute("INSERT INTO guild_content_game_preferences VALUES (1,'cs2','1')")
+        with self.assertRaises(ValueError):
+            prefs.read(self.path, 1, 'cs2')
+        with self.assertRaises(ValueError):
+            prefs.list_selected(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('UPDATE guild_content_game_preferences SET selected=1')
+            conn.execute("INSERT INTO guild_content_game_preferences VALUES (1,'cs2',0)")
+        with self.assertRaises(ValueError):
+            prefs.read(self.path, 1, 'cs2')
+        with self.assertRaises(ValueError):
+            prefs.list_selected(self.path, 1)
