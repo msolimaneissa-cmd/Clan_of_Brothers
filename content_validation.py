@@ -62,10 +62,11 @@ def validate_offer(record, *, now=None):
     title = record.get('title')
     if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', identity):
         return None
-    if not isinstance(title, str):
+    if (not isinstance(title, str)
+            or any(unicodedata.category(c) in ('Cc', 'Cf') for c in title)):
         return None
     title = ' '.join(unicodedata.normalize('NFKC', title).split())
-    if not title or len(title) > 200 or any(unicodedata.category(c) == 'Cc' for c in title):
+    if not title or len(title) > 200 or any(unicodedata.category(c) in ('Cc', 'Cf') for c in title):
         return None
     # Explicit upstream classification is mandatory; never infer a free game
     # merely from a title or an unverified URL.

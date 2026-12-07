@@ -122,3 +122,7 @@ The GitHub Dependabot repository alerts endpoint returned HTTP 403, so individua
 ## Offline migration rehearsal and settings guards
 
 `migration_rehearsal.rehearse` takes a bounded read-only SQLite snapshot into memory and tries all proposals in one transaction only on that snapshot, checks integrity and exact reference schema, and refuses any existing proposed object. It never emits a migrated database or applies changes to the source. Limits are best-effort; SQLite may touch WAL/SHM, and sensitive data may reach RAM/swap/temp; never use on frozen evidence and use only approved isolated copies. No production, Discord, or network tests. Corrupt or duplicate content setting/game preference rows now fail closed even on older unconstrained schemas. Content publication and cleanup are still disabled.
+
+## Offline backup interface and content input hardening
+
+`backup_cli.py` exposes key generation, encrypted snapshot, authenticated verification without restoration, and restore to a new plaintext file. The CLI does not connect to Discord or run automatically. Tested using subprocesses and synthetic data only; no operational/key-management approval or production readiness claim. See `docs/OFFLINE_BACKUP_GUIDE.md` for hazards. Offer titles containing control or invisible format characters are rejected before normalization; this does not validate prices or final URLs and publishing stays disabled.
