@@ -10,6 +10,30 @@ from contextlib import closing
 from urllib.parse import quote
 
 
+def parse_platforms(raw, known_platforms):
+    """Reject corrupt, ambiguous or unknown metadata instead of treating it as empty."""
+    if not isinstance(raw, str) or len(raw) > 16384:
+        raise ValueError('Invalid platform metadata')
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate platform key')
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique_object)
+    except (ValueError, TypeError, RecursionError) as ex:
+        raise ValueError('Invalid platform metadata') from ex
+    if (not isinstance(value, dict) or any(
+            key not in known_platforms or not isinstance(handle, str) or not handle.strip()
+            for key, handle in value.items())):
+        raise ValueError('Invalid platform metadata')
+    return value
+
+
 def snapshot(path, guild_id, *, creator_limit=500, channel_limit=2000):
     if not isinstance(path, str) or not path or path == ':memory:':
         raise ValueError('An explicit existing database path is required')
@@ -48,9 +72,7 @@ def summarize(creators, channels, visible_categories, visible_text_channels, kno
         if category_id not in visible_categories:
             summary['category_unavailable'] += 1
         try:
-            platforms = json.loads(raw)
-            if not isinstance(platforms, dict) or any(key not in known_platforms for key in platforms):
-                raise ValueError('Invalid platform data')
+            parse_platforms(raw, known_platforms)
         except (ValueError, TypeError):
             summary['invalid_platforms'] += 1
     for user_id, platform, kind, channel_id, active in channels:

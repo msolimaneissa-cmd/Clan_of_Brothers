@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 365 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 370 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -46,3 +46,7 @@ The room audit now reports channel references repeated across records, including
 ## Content outbox shared-message conflict checks
 
 The DB-only outbox refuses to mark two distinct intents as sent with the same message within a guild, checking within `BEGIN IMMEDIATE` even on an older schema without the proposed index. The tracked-message editing primitive uses a snapshot check that refuses already-conflicting references, including before the edit. A proposed partial unique index provides additional DB protection but fails on existing conflicts, which need manual review. Neither mechanism is wired to a live publisher; SQLite and Discord still cannot be made atomic, and concurrent changes after the final check remain possible. No migration or live source/Discord call was performed.
+
+## Streamer sync fail-closed guards
+
+Streamer synchronization rejects malformed, duplicate-key, unknown-platform or invalid-handle metadata rather than interpreting it as an empty platform list. Missing cached recorded categories or channels now block the sync before a replacement is created. Automatic retirement/archive of old creator channels and deletion of the old category in this particular sync are disabled; when deferred, old summary references are retained and reported for review. Ordinary sync can still create/edit channels and permissions, and other paths may have independent behavior: this is not a comprehensive repair plan or a guarantee of complete cache visibility. Tested with mocks and synthetic DB only; the deployed bot is unchanged.

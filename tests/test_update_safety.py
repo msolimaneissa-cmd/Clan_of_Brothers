@@ -2118,7 +2118,8 @@ class StreamerCategoryLayoutTests(unittest.TestCase):
                 bot.discord, "TextChannel", FakeTextChannel,
             ), patch.object(bot, "stream_channel_ows", return_value={}), patch.object(
                 bot, "_archive_streamer_channel", side_effect=archive_once_failing,
-            ), patch.object(bot, "_order_channels", new_callable=AsyncMock):
+            ), patch.object(bot, "_STREAMER_AUTO_ARCHIVE_ENABLED", True), patch.object(
+                bot, "_order_channels", new_callable=AsyncMock):
                 first = await bot._sync_streamer_platform_channels(
                     guild, self.OWNER_ID, member,
                 )

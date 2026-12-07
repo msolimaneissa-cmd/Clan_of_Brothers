@@ -39,3 +39,11 @@ class StreamerAuditTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             streamer_audit.snapshot(path, 1)
         self.assertFalse(os.path.exists(path))
+
+    def test_invalid_and_ambiguous_platform_data_rejected(self):
+        for raw in (None, '', 'null', '[]', '{bad', '{"youtube":"x","youtube":"y"}',
+                    '{"unknown":"x"}', '{"youtube":null}', '{"youtube":"  "}', ' '*16385):
+            with self.subTest(raw=str(raw)[:80]), self.assertRaises(ValueError):
+                streamer_audit.parse_platforms(raw, {'youtube'})
+        self.assertEqual(streamer_audit.parse_platforms('{}', {'youtube'}), {})
+        self.assertEqual(streamer_audit.parse_platforms('{"youtube":"x"}', {'youtube'}), {'youtube': 'x'})

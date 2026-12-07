@@ -6839,6 +6839,11 @@ def _creator_platform_channel_name(platform: str, kind: str) -> str:
     return f"{emoji}・{suffix}"[:100]
 
 
+# Retiring/moving old creator channels or deleting their category is disabled
+# until an explicit reviewed staging workflow exists.
+_STREAMER_AUTO_ARCHIVE_ENABLED = False
+
+
 async def _sync_streamer_platform_channels(
     guild: discord.Guild,
     user_id: int,
@@ -6855,18 +6860,20 @@ async def _sync_streamer_platform_channels(
         return [f"لا يوجد سجل صانع محتوى للعضو {user_id}"]
     platforms_json, previous_category_id, previous_live_id, previous_yt_id, previous_fans_id = row
     try:
-        platforms = json.loads(platforms_json or "{}")
-    except Exception:
-        platforms = {}
-        errors.append(f"بيانات المنصات لصانع المحتوى {user_id} غير صالحة؛ لم تُحذف")
-    if not isinstance(platforms, dict):
-        platforms = {}
-        errors.append(f"بيانات المنصات لصانع المحتوى {user_id} ليست كائنًا صالحًا؛ لم تُحذف")
-    platforms = {
-        platform: str(handle)
-        for platform, handle in platforms.items()
-        if platform in C.PLATFORM_META and handle
-    }
+        platforms = streamer_audit.parse_platforms(platforms_json, set(C.PLATFORM_META))
+    except (ValueError, TypeError):
+        return ["بيانات المنصات غير صالحة أو ملتبسة؛ لم نغيّر قنوات | Invalid platform data; no changes"]
+    if previous_category_id and not isinstance(guild.get_channel(previous_category_id), discord.CategoryChannel):
+        return ["قسم الصانع المسجل غير ظاهر؛ لم نُنشئ بديلًا | Recorded category unavailable"]
+    existing_rows = _db.execute(
+        "SELECT platform,kind,channel_id,active FROM streamer_channels "
+        "WHERE guild_id=? AND user_id=?",
+        (guild.id, user_id),
+    ).fetchall()
+    recorded_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
+    recorded_ids.update(value for value in (previous_live_id, previous_yt_id, previous_fans_id) if value)
+    if any(not isinstance(guild.get_channel(channel_id), discord.TextChannel) for channel_id in recorded_ids):
+        return ["قناة صانع مسجلة غير ظاهرة؛ لم نُنشئ بديلًا | Recorded channel unavailable"]
     member = member or guild.get_member(user_id)
     if member is None:
         try:
@@ -6920,11 +6927,6 @@ async def _sync_streamer_platform_channels(
             desired.append((platform, "live"))
             if platform == "youtube":
                 desired.append((platform, "videos"))
-    existing_rows = _db.execute(
-        "SELECT platform,kind,channel_id,active FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchall()
     if previous_category is None:
         old_channel_ids = [previous_live_id, previous_yt_id, previous_fans_id]
         old_channel_ids.extend(channel_id for _platform, _kind, channel_id, _active in existing_rows)
@@ -7019,8 +7021,13 @@ async def _sync_streamer_platform_channels(
         ordered_channels.append(channel)
 
     wanted = set(desired)
+    retirement_pending = False
     for platform, kind, channel_id, _active in existing_rows:
         if (platform, kind) in wanted:
+            continue
+        if not _STREAMER_AUTO_ARCHIVE_ENABLED:
+            retirement_pending = True
+            errors.append("قناة منصة قديمة تحتاج مراجعة؛ لم تُنقل أو يُغيّر سجلها | Review old channel")
             continue
         # أعِد محاولة أرشفة الصفوف غير النشطة أيضًا؛ قد تكون محاولة نقل سابقة قد فشلت.
         _db.execute(
@@ -7040,6 +7047,10 @@ async def _sync_streamer_platform_channels(
         if legacy_id in known_ids or legacy_id in active_ids:
             continue
         legacy_channel = guild.get_channel(legacy_id)
+        if isinstance(legacy_channel, discord.TextChannel) and not _STREAMER_AUTO_ARCHIVE_ENABLED:
+            retirement_pending = True
+            errors.append("قناة قديمة تحتاج مراجعة؛ لم تُنقل | Review legacy channel")
+            continue
         if isinstance(legacy_channel, discord.TextChannel):
             await _archive_streamer_channel(
                 guild, legacy_channel, user_id, "legacy", "hub", errors,
@@ -7047,7 +7058,14 @@ async def _sync_streamer_platform_channels(
 
     if (isinstance(previous_category, discord.CategoryChannel)
             and previous_category.id != category.id
-            and _is_streamer_category_name(previous_category.name)):
+            and _is_streamer_category_name(previous_category.name)
+            and not _STREAMER_AUTO_ARCHIVE_ENABLED):
+        retirement_pending = True
+        errors.append("القسم القديم يحتاج مراجعة؛ لم يُنقل أو يُحذف | Review legacy category")
+    if (isinstance(previous_category, discord.CategoryChannel)
+            and previous_category.id != category.id
+            and _is_streamer_category_name(previous_category.name)
+            and _STREAMER_AUTO_ARCHIVE_ENABLED):
         shared_legacy_category = _db.execute(
             "SELECT 1 FROM streamers WHERE guild_id=? AND category_id=? AND user_id!=? LIMIT 1",
             (guild.id, previous_category.id, user_id),
@@ -7090,11 +7108,12 @@ async def _sync_streamer_platform_channels(
                     for platform in C.PLATFORM_META if (platform, "live") in ensured_ids), None)
     youtube_id = ensured_ids.get(("youtube", "videos"))
     category_id = category.id
-    _db.execute(
-        "UPDATE streamers SET category_id=?,ch_live=?,ch_yt=?,ch_fans=? "
-        "WHERE guild_id=? AND user_id=?",
-        (category_id, live_id, youtube_id, live_id, guild.id, user_id),
-    )
+    if not retirement_pending:
+        _db.execute(
+            "UPDATE streamers SET category_id=?,ch_live=?,ch_yt=?,ch_fans=? "
+            "WHERE guild_id=? AND user_id=?",
+            (category_id, live_id, youtube_id, live_id, guild.id, user_id),
+        )
     if ordered_channels:
         try:
             await _order_channels(ordered_channels)
