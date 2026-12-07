@@ -265,9 +265,9 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_publication_refuses_before_scan_or_send(self):
         with (patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", False),
-              patch.object(bot, "_scan_panel_candidates", new=AsyncMock()) as scan):
-            with self.assertRaisesRegex(RuntimeError, "معطّل"):
-                await bot._publish_new_panel(self.guild, "gate")
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock()) as scan,
+              self.assertRaisesRegex(RuntimeError, "معطّل")):
+            await bot._publish_new_panel(self.guild, "gate")
         scan.assert_not_awaited()
         self.channel.send.assert_not_awaited()
         self.assertEqual(self.saves, 0)
