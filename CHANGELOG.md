@@ -47,3 +47,8 @@
 
 - Extracted panel views, role selection, synchronization, audit/recovery and gated publishing to `cogs/panels.py` with compatibility aliases and unchanged persistent IDs.
 - Publishing new panels remains disabled by default; uncertain sends remain pending for manual review. Audit coverage is bounded, not a complete Discord inventory.
+
+### Rooms and temporary voices
+
+- Extracted smart rooms, temporary voices, game rooms, administration controls and guarded reservation/recovery workflows into `cogs/rooms.py`, retaining compatibility aliases and persistent component IDs.
+- Automatic room cleanup, reservation-backed creation and backfill remain disabled by default; live Discord integration remains unverified.

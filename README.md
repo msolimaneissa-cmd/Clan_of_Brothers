@@ -179,3 +179,7 @@ python -m pytest -q -p no:cacheprovider
 ### Panels implementation
 
 Panel role-selection views, synchronization, bounded audit/recovery and gated publication live in [`cogs/panels.py`](cogs/panels.py); transactional publication reservations are in [`panel_publish_store.py`](panel_publish_store.py). New panel publication remains disabled by default. An uncertain send remains pending for manual review, and audit results cover only bounded, visible history; they do not prove a panel is absent throughout Discord. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for current verification and limitations.
+
+### Rooms implementation
+
+Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, reservation-backed creation and backfill remain disabled by default. Recovery and Discord/SQLite boundaries have important limitations; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
