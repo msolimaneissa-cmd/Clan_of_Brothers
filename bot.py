@@ -5841,7 +5841,9 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
     duplicates_cleaned = 0
     if entry and isinstance(entry, dict) and entry.get("msg"):
         if entry.get("ch") and entry["ch"] != channel.id:
-            raise RuntimeError(f"اللوحة المسجّلة {key} في قناة أخرى؛ لم يُنشر بديل")
+            channel = _recorded_panel_channel(guild, channel, entry["ch"])
+            if channel is None:
+                raise RuntimeError(f"قناة اللوحة المسجّلة {key} غير متاحة؛ لم يُنشر بديل")
         try:
             candidate = await channel.fetch_message(entry["msg"])
         except discord.NotFound:
@@ -6014,6 +6016,11 @@ async def _pin_panel(channel, key: str, errors: list[str] | None = None) -> bool
         if not panel:
             if errors is not None:
                 errors.append(f"تعذّر تثبيت اللوحة {key}: لا يوجد معرّف محفوظ")
+            return False
+        channel = _recorded_panel_channel(channel.guild, channel, panel.get("ch"))
+        if channel is None:
+            if errors is not None:
+                errors.append(f"تعذّر تثبيت اللوحة {key}: القناة المسجّلة غير متاحة")
             return False
         message = await channel.fetch_message(panel["msg"])
         own_id = getattr(getattr(bot, "user", None), "id", None)
@@ -13145,13 +13152,14 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
     """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف."""
     changed, cleaned, errs = 0, 0, []
     roles_ch = find_text_channel(guild, C.CH_ROLES)
-    if roles_ch is None:
-        return 0, 0, [f"قناة لوحات الرتب غير موجودة: {C.CH_ROLES}"]
 
     cfg = get_cfg(guild.id)
     panels_ids = cfg.setdefault("panels", {})
     raw_roles_msgs = panels_ids.get("roles_multi") or []
     roles_msgs = list(raw_roles_msgs) if isinstance(raw_roles_msgs, (list, tuple)) else []
+    role_channels = panels_ids.get("roles_multi_channels", [])
+    if not isinstance(role_channels, (list, tuple)):
+        return 0, 0, ["سجل قنوات الرتب غير صالح | Invalid role channel records"]
     prev_hashes = panels_ids.get("roles_multi_hashes") or []
     prev_hashes = list(prev_hashes) if isinstance(prev_hashes, (list, tuple)) else []
     prev_img_sha = panels_ids.get("roles_img_sha", "")
@@ -13163,7 +13171,7 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
     for view in views:
         _format_outgoing_view(view)
     roles_path = asset_path("roles")
-    img_sha = _asset_file_sha1(roles_path)
+    img_sha = await asyncio.to_thread(_asset_file_sha1, roles_path)
     if roles_path:
         ems[0].set_image(url="attachment://roles.gif")
     new_hashes = [
@@ -13201,11 +13209,17 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
             break
         if not has_slot and not may_create_later_slots:
             break
+        recorded_channel = role_channels[idx] if idx < len(role_channels) else None
+        slot_channel = _recorded_panel_channel(guild, roles_ch, recorded_channel)
+        if slot_channel is None:
+            errs.append(f"قناة لوحة الرتب #{idx + 1} غير متاحة | Recorded role channel unavailable")
+            may_create_later_slots = False
+            continue
 
         message = None
         if message_id:
             try:
-                message = await roles_ch.fetch_message(message_id)
+                message = await slot_channel.fetch_message(message_id)
             except discord.NotFound:
                 message = None
             except Exception as ex:
@@ -13236,7 +13250,7 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
                           "img_sha": img_sha if idx == 0 and roles_path else ""}
             try:
                 exact_matches, identity_matches = await _find_panel_history_matches(
-                    guild, roles_ch, panel_key, panel_meta)
+                    guild, slot_channel, panel_key, panel_meta)
             except Exception as ex:
                 errs.append(f"تعذر فحص لوحة الرتب #{idx + 1}: {ex}")
                 may_create_later_slots = False
@@ -13286,7 +13300,7 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
         # الرسالة مفقودة/غير مملوكة للبوت، أو اللوحة جديدة: انشر بديلًا دون لمس رسالة العضو.
         try:
             file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-            replacement = await roles_ch.send(embed=emb, view=view, file=file_arg,
+            replacement = await slot_channel.send(embed=emb, view=view, file=file_arg,
                                               allowed_mentions=discord.AllowedMentions.none())
         except Exception as ex:
             errs.append(f"تعذر نشر لوحة الرتب #{idx + 1}: {ex}")
@@ -13813,6 +13827,23 @@ async def run_delta_update(guild: discord.Guild) -> tuple[list[tuple[str, str, s
     return done, errors
 
 
+def _visible_panel_channel(guild, channel_id):
+    """Only use cached guild text channels and active threads; never fetch outside the guild."""
+    if not channel_id:
+        return None
+    return next((channel for channel in (*getattr(guild, "text_channels", ()),
+                                        *getattr(guild, "threads", ()))
+                 if getattr(channel, "id", None) == channel_id), None)
+
+
+def _recorded_panel_channel(guild, default_channel, channel_id):
+    if not channel_id:
+        return default_channel
+    if default_channel is not None and channel_id == getattr(default_channel, "id", None):
+        return default_channel
+    return _visible_panel_channel(guild, channel_id)
+
+
 async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = True) -> tuple[dict, list[str]]:
     """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-1)، ويتخطى كل الثابت بصفر تعديلات."""
     st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0, "untracked_skipped": 0}
@@ -13823,14 +13854,14 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = T
         *((ch, key, emb_fn, vw_fn, None, True) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
     ]
     for ch_name, key, emb_fn, vw_fn, img_nm, should_pin in all_specs:
-        ch = find_text_channel(guild, ch_name)
-        if ch is None:
-            errors.append(f"لوحة {key}: القناة غير موجودة ({ch_name})")
-            continue
         panels = get_cfg(guild.id).get("panels", {})
         entry = panels.get(key) if isinstance(panels, dict) else None
         if not isinstance(entry, dict) or not entry.get("msg"):
             st["untracked_skipped"] += 1
+            continue
+        ch = _recorded_panel_channel(guild, find_text_channel(guild, ch_name), entry.get("ch"))
+        if ch is None:
+            errors.append(f"لوحة {key}: القناة المسجّلة غير متاحة | Recorded channel unavailable")
             continue
         try:
             snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm, panel_key=key)
@@ -13854,7 +13885,7 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = T
     st["untracked_skipped"] += sum(not (index < len(role_ids) and role_ids[index]) for index in range(3))
     r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=True)
     st["changed"] += r_changed
-    if find_text_channel(guild, C.CH_ROLES) is not None and not r_errs:
+    if not r_errs:
         st["unchanged"] += max(0, 3 - r_changed)
     st["duplicates_cleaned"] += r_cleaned
     errors.extend(r_errs)
@@ -13875,16 +13906,13 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
              *((ch, key, factory, view, None) for ch, key, factory, view in _get_guide_panel_specs())]
     results = []
     for ch_name, key, factory, view_factory, image_name in specs:
-        channel = find_text_channel(guild, ch_name)
-        if channel is None:
-            results.append((key, "channel_missing"))
-            continue
         entry = panels.get(key)
         if not isinstance(entry, dict) or not entry.get("msg"):
             results.append((key, "untracked"))
             continue
-        if entry.get("ch") and entry["ch"] != channel.id:
-            results.append((key, "different_channel"))
+        channel = _recorded_panel_channel(guild, find_text_channel(guild, ch_name), entry.get("ch"))
+        if channel is None:
+            results.append((key, "channel_missing"))
             continue
         try:
             message = await channel.fetch_message(entry["msg"])
@@ -13910,15 +13938,21 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
         except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
             results.append((key, "unavailable"))
     roles = panels.get("roles_multi") or []
-    role_channel = find_text_channel(guild, C.CH_ROLES)
+    role_channels = panels.get("roles_multi_channels", [])
+    default_role_channel = find_text_channel(guild, C.CH_ROLES)
     role_embeds = roles_panel_embeds()
     role_views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
     for index, key in enumerate(("roles_countries", "roles_ranks", "roles_alerts")):
-        if role_channel is None:
-            results.append((key, "channel_missing"))
-            continue
         if not isinstance(roles, (list, tuple)) or index >= len(roles) or not roles[index]:
             results.append((key, "untracked"))
+            continue
+        if not isinstance(role_channels, (list, tuple)):
+            results.append((key, "unavailable"))
+            continue
+        channel_id = role_channels[index] if index < len(role_channels) else None
+        role_channel = _recorded_panel_channel(guild, default_role_channel, channel_id)
+        if role_channel is None:
+            results.append((key, "channel_missing"))
             continue
         try:
             message = await role_channel.fetch_message(int(roles[index]))
@@ -14157,10 +14191,15 @@ def _panel_recovery_target(guild, key):
 def _panel_recovery_reference(panels, key):
     if key in _PANEL_ROLE_KEYS:
         values = panels.get("roles_multi") or []
-        if not isinstance(values, (list, tuple)):
+        channels = panels.get("roles_multi_channels", [])
+        if not isinstance(values, (list, tuple)) or not isinstance(channels, (list, tuple)):
             raise TypeError("سجل الرتب غير صالح | Invalid role panel record")
         index = _PANEL_ROLE_KEYS.index(key)
-        return values[index] if index < len(values) else None
+        message_id = values[index] if index < len(values) else None
+        if not message_id:
+            return None
+        channel_id = channels[index] if index < len(channels) else None
+        return (channel_id or None, message_id)
     entry = panels.get(key)
     if entry is not None and not isinstance(entry, dict):
         raise RuntimeError("سجل اللوحة غير صالح | Invalid panel record")
@@ -14236,16 +14275,17 @@ async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_
     """Revalidate everything after confirmation; only the stored reference is changed."""
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
-        target = _panel_recovery_target(guild, key)
-        if target is None or target.id != channel_id:
-            raise RuntimeError("المرشح خارج القناة المخصصة | Candidate is outside the configured channel")
+        default_channel = _panel_recovery_target(guild, key)
+        target = _recorded_panel_channel(guild, default_channel, channel_id)
+        if target is None:
+            raise RuntimeError("قناة المرشح غير متاحة | Candidate channel unavailable")
         panels = get_cfg(guild.id).get("panels", {})
         if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != expected_reference:
             raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد | Record changed; preview again")
-        old_id = expected_reference if key in _PANEL_ROLE_KEYS else (expected_reference or (None, None))[1]
-        old_channel_id = target.id if key in _PANEL_ROLE_KEYS else (expected_reference or (None, None))[0]
+        old_id = (expected_reference or (None, None))[1]
+        old_channel_id = (expected_reference or (None, None))[0]
         if old_id:
-            old_channel = guild.get_channel_or_thread(old_channel_id or target.id)
+            old_channel = _recorded_panel_channel(guild, default_channel, old_channel_id)
             if old_channel is None:
                 raise RuntimeError("القناة القديمة غير متاحة | Old channel unavailable")
             try:
@@ -14328,9 +14368,7 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
     await interaction.response.defer(ephemeral=True, thinking=True)
     guild = interaction.guild
     try:
-        target = _panel_recovery_target(guild, key)
-        if target is None:
-            raise ValueError("Unknown key or missing channel")
+        default_channel = _panel_recovery_target(guild, key)
         cfg = get_cfg(guild.id)
         panels = cfg.get("panels", {})
         reference = _panel_recovery_reference(panels, key)
@@ -14351,15 +14389,16 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
     view = None
     if len(candidates) == 1 and not failed and not truncated:
         ch_id, msg_id, identity = candidates[0]
+        target = _recorded_panel_channel(guild, default_channel, ch_id)
         ledger_allows = attempt is None or (attempt[1] in ("recorded", "adopted")
                                             and attempt[0] == ch_id and attempt[2] == msg_id)
         legacy_allows = isinstance(legacy_pending, dict) and key not in legacy_pending
-        if identity in ("marker", "legacy") and ch_id == target.id and ledger_allows and legacy_allows:
+        if identity in ("marker", "legacy") and target is not None and ledger_allows and legacy_allows:
             view = PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference)
             lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق ولن نعدّل الرسالة. | Review before approval.")
-        elif (identity == "marker" and ch_id == target.id and legacy_allows and attempt
+        elif (identity == "marker" and target is not None and legacy_allows and attempt
               and attempt[1] == "pending" and attempt[0] == ch_id and attempt[3]
-              and not (reference and (key in _PANEL_ROLE_KEYS or reference[1]))):
+              and not (reference and reference[1])):
             try:
                 message = await target.fetch_message(msg_id)
                 own_id = getattr(getattr(bot, "user", None), "id", None)
@@ -14409,7 +14448,7 @@ async def _publish_new_panel(guild, key):
         if not isinstance(panels, dict):
             raise TypeError("سجل اللوحات غير صالح | Invalid panel record")
         ref = _panel_recovery_reference(panels, key)
-        if ref and (key in _PANEL_ROLE_KEYS or ref[1]):
+        if ref and ref[1]:
             raise RuntimeError("اللوحة مسجّلة؛ لا تنشر نسخة | Panel already tracked")
         pending = cfg.get("panel_publish_pending", {})
         if not isinstance(pending, dict) or key in pending:
@@ -14480,7 +14519,7 @@ async def panel_publish_cmd(interaction: discord.Interaction, key: str):
         pending = cfg.get("panel_publish_pending", {})
         attempt = await _panel_attempt_status(guild.id, key)
         candidates, failed, truncated = await _scan_panel_candidates(guild, key)
-        eligible = (channel is not None and not (ref and (key in _PANEL_ROLE_KEYS or ref[1]))
+        eligible = (channel is not None and not (ref and ref[1])
                     and isinstance(pending, dict) and key not in pending and attempt is None
                     and not candidates and not failed and not truncated)
     except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):

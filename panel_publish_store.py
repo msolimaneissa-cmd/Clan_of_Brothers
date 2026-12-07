@@ -34,8 +34,15 @@ def _reference(panels, key):
         roles = panels.get("roles_multi") or []
         if not isinstance(roles, (list, tuple)):
             raise TypeError("Invalid role panel records")
+        channels = panels.get("roles_multi_channels", [])
+        if not isinstance(channels, (list, tuple)):
+            raise TypeError("Invalid role panel channels")
         index = _ROLE_KEYS.index(key)
-        return roles[index] if index < len(roles) else None
+        message_id = roles[index] if index < len(roles) else None
+        if not message_id:
+            return None
+        channel_id = channels[index] if index < len(channels) else None
+        return (channel_id or None, message_id)
     entry = panels.get(key)
     if entry is not None and not isinstance(entry, dict):
         raise ValueError("Invalid panel record")
@@ -43,7 +50,7 @@ def _reference(panels, key):
 
 
 def _has_ref(key, ref):
-    return bool(ref and (key in _ROLE_KEYS or ref[1]))
+    return bool(ref and ref[1])
 
 
 def _store_ref(cfg, key, channel_id, message_id):
@@ -63,6 +70,14 @@ def _store_ref(cfg, key, channel_id, message_id):
             roles.append(0)
         roles[index] = message_id
         panels["roles_multi"] = roles
+        channels = panels.get("roles_multi_channels", [])
+        if not isinstance(channels, (list, tuple)):
+            raise TypeError("Invalid role panel channels")
+        channels = list(channels)
+        while len(channels) <= index:
+            channels.append(0)
+        channels[index] = channel_id
+        panels["roles_multi_channels"] = channels
         hashes = panels.get("roles_multi_hashes") or []
         if not isinstance(hashes, (list, tuple)):
             raise ValueError("Invalid role panel fingerprints")
@@ -114,7 +129,7 @@ def record_sent(path, guild_id, key, channel_id, message_id, expected_ref, attem
                                "WHERE guild_id=? AND panel_key=?", (guild_id, key)).fetchone()
             cfg = _read_cfg(conn, guild_id)
             current_ref = _reference(cfg.get("panels", {}), key)
-            recorded_ref = message_id if key in _ROLE_KEYS else (channel_id, message_id)
+            recorded_ref = (channel_id, message_id)
             if row == (channel_id, "recorded", message_id, attempt_marker) and current_ref == recorded_ref:
                 conn.execute("COMMIT")
                 return

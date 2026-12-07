@@ -260,3 +260,21 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await bot._approve_panel_candidate(self.guild, "gate", 2, 3, None, "a" * 32)
         self.assertEqual(self.status(), "pending")
         self.assertEqual(self.cfg(1), {"panels": {}})
+
+    async def test_role_candidate_in_other_channel_is_recorded_with_its_channel(self):
+        other = SimpleNamespace(id=9, fetch_message=AsyncMock(return_value=self.item), send=AsyncMock())
+        self.guild.text_channels = [self.channel, other]
+        embed = discord.Embed(title="Old roles")
+        bot._apply_panel_marker(embed, "roles_ranks")
+        self.item.embeds = [embed]
+        signatures = {"roles_ranks": ({"role:id"}, "old roles")}
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value=signatures),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=([(9, 3, "marker")], 0, 0)))):
+            await bot._approve_panel_candidate(self.guild, "roles_ranks", 9, 3, None)
+        panels = self.cfg(1)["panels"]
+        self.assertEqual(panels["roles_multi"], [0, 3])
+        self.assertEqual(panels["roles_multi_channels"], [0, 9])
+        self.item.edit.assert_not_awaited()
+        self.item.delete.assert_not_awaited()
+        other.send.assert_not_awaited()

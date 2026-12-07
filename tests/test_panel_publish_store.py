@@ -273,3 +273,32 @@ class PanelPublishStoreTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                 process.communicate(timeout=5)
+
+    def test_role_adoption_records_channel_and_keeps_other_role_slots(self):
+        with sqlite3.connect(self.path) as db:
+            cfg = {"panels": {"roles_multi": [20, 0, 22], "roles_multi_channels": [9, 0, 8]}}
+            db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1", (json.dumps(cfg),))
+        store.adopt(self.path, 1, "roles_ranks", 2, 3, None)
+        panels = self.cfg()["panels"]
+        self.assertEqual(panels["roles_multi"], [20, 3, 22])
+        self.assertEqual(panels["roles_multi_channels"], [9, 2, 8])
+        self.assertEqual(store._reference(panels, "roles_ranks"), (2, 3))
+
+    def test_role_reference_channel_change_rejects_stale_approval(self):
+        cfg = {"panels": {"roles_multi": [0, 7], "roles_multi_channels": [0, 2]}}
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1", (json.dumps(cfg),))
+        expected = store._reference(cfg["panels"], "roles_ranks")
+        cfg["panels"]["roles_multi_channels"][1] = 9
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1", (json.dumps(cfg),))
+        with self.assertRaises(RuntimeError):
+            store.adopt(self.path, 1, "roles_ranks", 2, 3, expected)
+        self.assertEqual(self.cfg(), cfg)
+
+    def test_missing_legacy_role_channels_are_compatible_without_guessing_new_ids(self):
+        cfg = {"panels": {"roles_multi": [20, 21, 22]}}
+        self.assertEqual(store._reference(cfg["panels"], "roles_ranks"), (None, 21))
+        store._store_ref(cfg, "roles_ranks", 2, 3)
+        self.assertEqual(cfg["panels"]["roles_multi_channels"], [0, 2])
+        self.assertEqual(cfg["panels"]["roles_multi"], [20, 3, 22])

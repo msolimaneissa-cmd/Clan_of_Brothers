@@ -435,7 +435,7 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         sender = asyncio.run(bot._panel_sender(channel, discord.Embed(title="Panel"), self._view()))
         bot.save_cfg(self.guild_id, {"panels": {"sample": {
             "ch": self.channel_id + 1, "msg": 102, "hash": "", "img_sha": ""}}})
-        with self.assertRaisesRegex(RuntimeError, "قناة أخرى"):
+        with self.assertRaisesRegex(RuntimeError, "غير متاحة"):
             asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
         self.assertEqual(channel.sends, [])
 
