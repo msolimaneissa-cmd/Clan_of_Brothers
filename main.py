@@ -79,8 +79,8 @@ def _safe_target(base, rel, db_path):
     return path
 
 
-def _saved_sha_path():
-    return os.path.abspath(".last_commit_sha")
+def _saved_sha_path(base=None):
+    return os.path.join(os.path.abspath(base or _BASE_DIR), ".last_commit_sha")
 
 
 def prepare_update(base, staged, db_path, sha):
@@ -118,7 +118,7 @@ def prepare_update(base, staged, db_path, sha):
             manifest[rel] = hashlib.sha256(contents).hexdigest()
         else:
             manifest[rel] = None
-    previous_sha_path = _saved_sha_path()
+    previous_sha_path = _saved_sha_path(base)
     if os.path.islink(previous_sha_path):
         raise RuntimeError("Update state must not be a symlink")
     for protected in (os.path.abspath(db_path), os.path.abspath(db_path) + "-wal",

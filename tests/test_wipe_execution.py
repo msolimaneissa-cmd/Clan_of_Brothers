@@ -1,0 +1,101 @@
+"""Exercise the real wipe executor with isolated Discord doubles."""
+import atexit
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+_TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-wipe-execution-")
+atexit.register(_TEST_DIR.cleanup)
+os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
+
+import discord
+
+import bot
+
+
+class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_kept_channel_edit_failure_stops_before_deleting_or_clearing_data(self):
+        kept = MagicMock(spec=discord.TextChannel)
+        kept.id = 101
+        kept.mention = "#setup"
+        kept.edit = AsyncMock(side_effect=RuntimeError("cannot configure kept channel"))
+        kept.send = AsyncMock()
+
+        other = MagicMock(spec=discord.TextChannel)
+        other.id = 102
+        other.delete = AsyncMock()
+
+        admin = SimpleNamespace(id=5, mention="<@5>", roles=[])
+        bot_member = SimpleNamespace(roles=[], top_role=object())
+        guild = SimpleNamespace(
+            id=7,
+            channels=[kept, other],
+            text_channels=[kept, other],
+            threads=[],
+            roles=[],
+            owner_id=9,
+            default_role=object(),
+            me=bot_member,
+            get_member=lambda _member_id: None,
+            fetch_scheduled_events=AsyncMock(return_value=[]),
+            fetch_automod_rules=AsyncMock(return_value=[]),
+        )
+        interaction = SimpleNamespace(
+            guild=guild,
+            channel=kept,
+            user=admin,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        fake_db = MagicMock()
+
+        with patch.object(bot, "_db", fake_db):
+            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+
+        other.delete.assert_not_awaited()
+        fake_db.execute.assert_not_called()
+        fake_db.commit.assert_not_called()
+        interaction.followup.send.assert_awaited_once()
+        self.assertIn("ممسحتش حاجة", interaction.followup.send.await_args.args[0])
+
+    async def test_successful_wipe_reports_deleted_channel_count(self):
+        kept = MagicMock(spec=discord.TextChannel)
+        kept.id = 101
+        kept.mention = "#setup"
+        kept.edit = AsyncMock()
+        kept.send = AsyncMock()
+
+        other = MagicMock(spec=discord.TextChannel)
+        other.id = 102
+        other.delete = AsyncMock()
+
+        admin = SimpleNamespace(id=5, mention="<@5>", roles=[])
+        bot_member = SimpleNamespace(roles=[], top_role=object())
+        guild = SimpleNamespace(
+            id=7,
+            channels=[kept, other],
+            text_channels=[kept, other],
+            threads=[],
+            roles=[],
+            owner_id=9,
+            default_role=object(),
+            me=bot_member,
+            get_member=lambda _member_id: None,
+            fetch_scheduled_events=AsyncMock(return_value=[]),
+            fetch_automod_rules=AsyncMock(return_value=[]),
+        )
+        interaction = SimpleNamespace(
+            guild=guild,
+            channel=kept,
+            user=admin,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        fake_db = MagicMock()
+
+        with patch.object(bot, "_db", fake_db):
+            await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
+
+        other.delete.assert_awaited_once_with(reason="wipe")
+        interaction.followup.send.assert_awaited_once()
+        self.assertIn("اتمسح **1** عنصر", interaction.followup.send.await_args.args[0])

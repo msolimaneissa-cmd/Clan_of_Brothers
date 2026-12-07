@@ -912,7 +912,7 @@ def _stale_click(interaction) -> bool:
         age = (discord.utils.utcnow() - interaction.created_at).total_seconds()
     except Exception:
         return False
-    if age > 2.5:
+    if age > 3.0:
         print(f"⚠️ ضغطة وصلت متأخرة ({age:.1f} ثانية) — تجاهلتها بأمان، اضغط تاني.")
         return True
     return False
@@ -944,10 +944,11 @@ _CAPTCHA_COOLDOWN = 5.0
 _CAPTCHA_LOCKOUT = 600.0
 
 
-def _captcha_state(user_id, now):
-    state = _CAPTCHA_STATES.get(user_id)
+def _captcha_state(user_id, guild_id, now):
+    key = (guild_id, user_id)
+    state = _CAPTCHA_STATES.get(key)
     if state and now >= state["retain_until"] and now >= state["locked_until"]:
-        _CAPTCHA_STATES.pop(user_id, None)
+        _CAPTCHA_STATES.pop(key, None)
         state = None
     return state
 
@@ -955,15 +956,16 @@ def _captcha_state(user_id, now):
 def _captcha_issue(user_id, guild_id, now):
     # Expired, inactive entries are discarded on future challenge requests.
     for key in list(_CAPTCHA_STATES):
-        _captcha_state(key, now)
-    state = _captcha_state(user_id, now)
+        _captcha_state(key[1], key[0], now)
+    key = (guild_id, user_id)
+    state = _captcha_state(user_id, guild_id, now)
     if state and now < state["locked_until"]:
         return "locked", None
     if state and now < state["issued_at"] + _CAPTCHA_COOLDOWN:
         return "cooldown", None
     if state is None:
         state = {"failures": 0, "locked_until": 0.0}
-        _CAPTCHA_STATES[user_id] = state
+        _CAPTCHA_STATES[key] = state
     code = "".join(secrets.choice(_CAPTCHA_ALPHABET) for _ in range(5))
     state.update(code=code, guild_id=guild_id, challenge_id=secrets.token_hex(16),
                  issued_at=now, expires_at=now + _CAPTCHA_LIFETIME,
@@ -971,14 +973,15 @@ def _captcha_issue(user_id, guild_id, now):
     return "ok", state["challenge_id"]
 
 
-def _captcha_expire(user_id, challenge_id):
-    state = _CAPTCHA_STATES.get(user_id)
+def _captcha_expire(user_id, guild_id, challenge_id):
+    state = _CAPTCHA_STATES.get((guild_id, user_id))
     if state and state["challenge_id"] == challenge_id:
         state.pop("code", None)
 
 
 def _captcha_check(user_id, guild_id, challenge_id, entered, now):
-    state = _captcha_state(user_id, now)
+    key = (guild_id, user_id)
+    state = _captcha_state(user_id, guild_id, now)
     if state and now < state["locked_until"]:
         return "locked"
     if (not state or state["guild_id"] != guild_id
@@ -986,7 +989,7 @@ def _captcha_check(user_id, guild_id, challenge_id, entered, now):
             or "code" not in state):
         return "expired"
     if entered.isascii() and secrets.compare_digest(entered.upper(), state["code"]):
-        _CAPTCHA_STATES.pop(user_id, None)
+        _CAPTCHA_STATES.pop(key, None)
         return "ok"
     state["failures"] += 1
     state["retain_until"] = now + _CAPTCHA_LOCKOUT
@@ -1028,9 +1031,10 @@ async def _captcha_send(interaction):
         text = ("⏳ استنى 5 ثواني | Wait 5 seconds." if status == "cooldown"
                 else "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.")
         return await interaction.response.send_message(text, ephemeral=True)
-    code = _CAPTCHA_STATES[interaction.user.id]["code"]
+    code = _CAPTCHA_STATES[(interaction.guild.id, interaction.user.id)]["code"]
     asyncio.get_running_loop().call_later(
-        _CAPTCHA_LIFETIME, _captcha_expire, interaction.user.id, challenge_id)
+        _CAPTCHA_LIFETIME, _captcha_expire, interaction.user.id,
+        interaction.guild.id, challenge_id)
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
         image = await asyncio.to_thread(_render_captcha, code)
@@ -1271,7 +1275,7 @@ class AskCodeView(_SafeView):
     @discord.ui.button(label="🚀 أنا جاهز — افتح الكابتشا | Continue",
                        style=discord.ButtonStyle.success)
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
-        state = _captcha_state(self.user_id, time.monotonic())
+        state = _captcha_state(self.user_id, interaction.guild.id, time.monotonic())
         if (not state or state["guild_id"] != interaction.guild.id
                 or state["challenge_id"] != self.challenge_id
                 or time.monotonic() >= state["expires_at"]):
@@ -13686,7 +13690,8 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
 _RESTART_AFTER_CLOSE = False
 _UPDATER_LOCK = asyncio.Lock()
 _LAST_UPDATE_ETAG = None
-_UPDATER_STATE_FILE = ".last_commit_sha"
+_UPDATER_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   ".last_commit_sha")
 _UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "features.py", "requirements.txt"}
 
 
@@ -14867,9 +14872,11 @@ class WipeConfirmView(_SafeView):
                                                    send_messages=True,
                                                    read_message_history=True)},
                 reason="wipe: keep one channel")
-            deleted += 1
         except Exception:
-            skipped += 1
+            log.exception("تعذر تجهيز قناة الإبقاء أثناء wipe في السيرفر %s", guild.id)
+            return await interaction.followup.send(
+                "❌ مقدرتش أجهّز روم الإبقاء — اتأكد من صلاحيات البوت وجرّب تاني. "
+                "**(ممسحتش حاجة)**")
         kept_id = kept.id
         try:
             await kept.send(
@@ -14940,7 +14947,7 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (29 جدول: 21 أساسي + 8 ميزات V2 — استعلامات ثابتة) ──
+        # ── 5) تفريغ كل جداول السيرفر (31 جدول: 21 أساسي + 10 ميزات V2 — استعلامات ثابتة) ──
         for sql in (
             "DELETE FROM guild_cfg WHERE guild_id=?",
             "DELETE FROM warnings WHERE guild_id=?",
@@ -14964,6 +14971,8 @@ class WipeConfirmView(_SafeView):
             "DELETE FROM profanity_strikes WHERE guild_id=?",
             "DELETE FROM shop_deals WHERE guild_id=?",
             "DELETE FROM clip_marks WHERE guild_id=?",
+            "DELETE FROM after_action_reports WHERE guild_id=?",
+            "DELETE FROM after_action_gg_votes WHERE guild_id=?",
             "DELETE FROM daily_quests WHERE guild_id=?",
             "DELETE FROM gift_daily WHERE guild_id=?",
             "DELETE FROM salutes WHERE guild_id=?",
@@ -15074,6 +15083,7 @@ async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
     if member.bot or staff_level(member) >= staff_level(interaction.user):
         return await interaction.response.send_message(
             "❌ مقدرش تعاقب عضو بنفس مستواك أو أعلى.", ephemeral=True)
+    reason = str(reason or "بدون سبب").strip() or "بدون سبب"
     _db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
                 "VALUES (?,?,?,?,?)",
                 (interaction.guild_id, member.id, reason,
@@ -15081,18 +15091,30 @@ async def warn_cmd(interaction: discord.Interaction, member: discord.Member,
     _db.commit()
     n = _db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
                     (interaction.guild_id, member.id)).fetchone()[0]
+    dm_header = (f"⚠️ إنذار في **{interaction.guild.name}**\n"
+                 f"Warning in **{interaction.guild.name}**\nالسبب / Reason: ")
+    reason_limit = max(0, 2000 - len(dm_header))
+    dm_reason = reason if len(reason) <= reason_limit else reason[:max(0, reason_limit - 1)] + "…"
+    dm_sent = False
     try:
-        await member.send(f"⚠️ إنذار في **{interaction.guild.name}**: {reason}\n"
-                          f"Warning in {interaction.guild.name}: {reason}")
+        await member.send(_format_outgoing_text(dm_header + dm_reason),
+                          allowed_mentions=discord.AllowedMentions.none())
+        dm_sent = True
+    except (discord.Forbidden, discord.HTTPException):
+        log.info("Warning recorded but DM could not be delivered to member %s", member.id)
     except Exception:
-        pass
+        log.exception("Warning recorded but DM delivery failed for member %s", member.id)
+    delivery = ("✅ وصل إشعار الخاص | DM delivered."
+                if dm_sent else
+                "⚠️ تعذّر إرسال الخاص (قد تكون رسائل العضو مقفولة) | DM not delivered.")
     await interaction.response.send_message(
-        f"✅ تم تسجيل الإنذار رقم **{n}** للعضو المحدد. يُرسل إشعار له في الخاص.",
+        f"✅ تم تسجيل الإنذار رقم **{n}** للعضو المحدد. {delivery}",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
     await log_action(interaction.guild, "⚠️ إنذار",
-                     f"{member.mention} من {interaction.user.mention} — {reason}",
+                     f"{member.mention} من {interaction.user.mention} — "
+                     f"{reason[:3299] + '…' if len(reason) > 3300 else reason}",
                      0xE67E22)
 
 
@@ -15107,10 +15129,20 @@ async def warnings_cmd(interaction: discord.Interaction, member: discord.Member)
     if not rows:
         return await interaction.response.send_message(
             f"🕊️ {member.mention} نظيف.", ephemeral=True)
-    lines = [f"`#{i}` {r} — بواسطة <@{b}>" for i, r, b in rows]
+    lines = []
+    shortened = 0
+    for i, reason, by_id in rows:
+        reason = " ".join(str(reason or "بدون سبب").split())
+        if len(reason) > 180:
+            reason = reason[:179] + "…"
+            shortened += 1
+        lines.append(f"`#{i}` {reason} — بواسطة <@{by_id}>")
+    if shortened:
+        lines.append(f"… تم اختصار أسباب {shortened} إنذارًا لتناسب عرض Discord.")
     e = discord.Embed(title=f"⚠️ إنذارات {member.display_name} ({len(rows)})",
                       description="\n".join(lines), color=0xE67E22)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+    await interaction.response.send_message(
+        embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")

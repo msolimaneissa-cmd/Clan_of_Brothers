@@ -53,9 +53,18 @@ STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not
 _extra_gids = [int(x.strip()) for x in os.environ.get("ALLOWED_GUILD_IDS", "").split(",") if x.strip().isdigit()]
 ALLOWED_GUILD_IDS = {PRIMARY_GUILD_ID, *_extra_gids} | ({GUILD_ID} if GUILD_ID else set())
 
-DB_FILE = os.environ.get("DB_FILE", "clan_brothers.db")
-ASSETS_DIR = "assets"                                # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
-BACKUP_DIR = "backups"                               # نسخ احتياطية تلقائية يومية
+_PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _project_path(path: str) -> str:
+    if path == ":memory:":
+        return path
+    return os.path.abspath(path if os.path.isabs(path) else os.path.join(_PROJECT_DIR, path))
+
+
+DB_FILE = _project_path(os.environ.get("DB_FILE") or "clan_brothers.db")
+ASSETS_DIR = _project_path("assets")                  # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
+BACKUP_DIR = _project_path("backups")                 # نسخ احتياطية تلقائية يومية
 BACKUP_KEEP = 7                                      # الاحتفاظ بآخر 7 نسخ
 
 # ── تنسيق النصوص ومراعاة اتجاه العربية والإنجليزية داخل ديسكورد ──

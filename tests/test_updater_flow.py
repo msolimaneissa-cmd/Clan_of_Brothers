@@ -72,6 +72,7 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
                       patch.object(bot.C, "AUTO_UPDATE_TOKEN", "test-token"),
                       patch.object(bot.C, "AUTO_UPDATE_TAG", "release-test"),
                       patch.object(bot, "_UPDATER_BASE_DIR", str(base)),
+                      patch.object(bot, "_UPDATER_STATE_FILE", str(base / ".last_commit_sha")),
                       patch.object(bot, "_LAST_UPDATE_ETAG", None),
                       patch.object(bot.aiohttp, "ClientSession", return_value=FakeSession()),
                       patch.object(bot, "_notify_updater_requirements", new=AsyncMock()) as notify):
