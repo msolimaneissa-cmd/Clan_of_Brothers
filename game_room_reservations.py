@@ -80,6 +80,11 @@ def _transition(path, guild_id, game_id, nonce, state, channel_id):
             allowed = ('reserved',) if state == 'unknown' else ('reserved', 'unknown')
             if row is None or row[0] not in allowed or row[1] != nonce:
                 raise RoomReservationConflict('Reservation changed or missing')
+            if state == 'recorded' and conn.execute(
+                    'SELECT 1 FROM game_room_reservations '
+                    'WHERE guild_id=? AND channel_id=? AND game_id<>? LIMIT 1',
+                    (guild_id, channel_id, game_id)).fetchone():
+                raise RoomReservationConflict('Channel already belongs to another intent')
             conn.execute(
                 'UPDATE game_room_reservations SET state=?, channel_id=?, updated_at=? '
                 'WHERE guild_id=? AND game_id=?', (state, channel_id, time.time(), *key))
@@ -103,9 +108,13 @@ def _historical_plan(conn, guild_id):
         raise RoomReservationConflict('Too many rooms for a safe review')
     identities = []
     seen = set()
+    seen_channels = set()
     for channel_id, game_name in rows:
         if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
             raise RoomReservationConflict('Invalid historical room requires review')
+        if channel_id in seen_channels:
+            raise RoomReservationConflict('Channel recorded more than once requires review')
+        seen_channels.add(channel_id)
         try:
             game_id = game_room_identity.identify(game_name)
         except (TypeError, ValueError) as ex:

@@ -9109,8 +9109,8 @@ def _gr_find_active_game_room(guild: discord.Guild, canonical_game: str):
 async def game_room_audit_cmd(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     try:
-        groups, unresolved, truncated = await asyncio.to_thread(
-            game_room_identity.read_report, C.DB_FILE, interaction.guild.id)
+        groups, unresolved, truncated, shared = await asyncio.to_thread(
+            game_room_identity.read_report, C.DB_FILE, interaction.guild.id, include_shared_channels=True)
     except (sqlite3.Error, OSError, ValueError, TypeError):
         log.exception("Game room audit failed")
         return await interaction.followup.send(
@@ -9129,6 +9129,12 @@ async def game_room_audit_cmd(interaction: discord.Interaction):
         omitted |= len(rooms) > 6
     if not groups:
         lines.append("لا مرشح تكرار معروف في السجل المفحوص | No known duplicate in scanned records.")
+    for channel_id, names in shared.items():
+        line = f"• ⚠️ <#{channel_id}>: {len(names)} سجلات لنفس القناة | Shared channel records"
+        if sum(len(item) + 1 for item in lines) + len(line) > 1500:
+            omitted = True
+            break
+        lines.append(line)
     lines.append(f"⚠️ غير مصنف: {len(unresolved)}؛ {'السجل مقطوع' if truncated else 'ضمن حد الفحص'}؛ "
                  f"{'بعض النتائج غير معروضة' if omitted else 'لا نتائج معروفة مخفية'}. لا إثبات للشمول.")
     return await interaction.followup.send("\n".join(lines), ephemeral=True,

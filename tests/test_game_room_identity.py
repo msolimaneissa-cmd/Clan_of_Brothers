@@ -60,3 +60,13 @@ class GameRoomReadReportTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             games.read_report(path, 1)
         self.assertFalse(os.path.exists(path))
+
+    def test_audit_identifies_shared_channel_even_with_unknown_game(self):
+        import sqlite3
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("INSERT INTO game_rooms VALUES (1, 10, 'unrecognized')")
+        _groups, unresolved, truncated, shared = games.read_report(self.path, 1, include_shared_channels=True)
+        self.assertEqual(shared, {10: ['PUBG Mobile', 'unrecognized']})
+        self.assertIn((1, 10, 'unrecognized'), unresolved)
+        self.assertFalse(truncated)
+        self.assertTrue(games.read_report(self.path, 1, limit=1, include_shared_channels=True)[2])

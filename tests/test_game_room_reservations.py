@@ -135,3 +135,47 @@ class GameRoomReservationsTests(unittest.TestCase):
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
             self.assertEqual(conn.execute('SELECT count(*) FROM game_rooms').fetchone()[0], 2)
+
+    def test_backfill_rejects_same_channel_for_different_games(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
+                             [(1, 10, 'Valorant'), (1, 10, 'Minecraft')])
+        with self.assertRaises(reservations.RoomReservationConflict):
+            reservations.preview_backfill(self.path, 1)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 0)
+
+    def test_two_intents_cannot_record_same_channel_even_without_optional_index(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP INDEX game_room_reservations_channel_unique')
+        tokens = [reservations.reserve(self.path, 1, game) for game in ('valorant', 'minecraft')]
+        def attempt(args):
+            game, nonce = args
+            try:
+                reservations.record(self.path, 1, game, nonce, 10)
+                return True
+            except reservations.RoomReservationConflict:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, zip(('valorant', 'minecraft'), tokens)))
+        self.assertEqual(sorted(results), [False, True])
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM game_room_reservations WHERE state='recorded'").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM game_room_reservations WHERE state='reserved'").fetchone()[0], 1)
+
+    def test_proposed_index_rejects_direct_conflicting_insert_but_allows_other_guild(self):
+        reservations.record(self.path, 1, 'valorant', reservations.reserve(self.path, 1, 'valorant'), 10)
+        with sqlite3.connect(self.path) as conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO game_room_reservations VALUES (1, 'minecraft', 'recorded', ?, 10, 1)", ('a'*32,))
+            conn.execute("INSERT INTO game_room_reservations VALUES (2, 'minecraft', 'recorded', ?, 10, 1)", ('a'*32,))
+
+    def test_index_creation_refuses_preexisting_conflicts_without_changing_rows(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP INDEX game_room_reservations_channel_unique')
+            conn.executemany("INSERT INTO game_room_reservations VALUES (1, ?, 'recorded', ?, 10, 1)",
+                             [('valorant', 'a'*32), ('minecraft', 'b'*32)])
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute('CREATE UNIQUE INDEX game_room_reservations_channel_unique '
+                             'ON game_room_reservations (guild_id, channel_id) WHERE channel_id IS NOT NULL')
+            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone()[0], 2)

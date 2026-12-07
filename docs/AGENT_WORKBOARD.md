@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 355 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 360 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -38,3 +38,7 @@ The fixed GamerPower endpoint has no arbitrary URL input and rejects non-public 
 ## Room-ledger review increment
 
 `/game_room_prepare` previews up to 12 known, unique historical room records from SQLite and cached voice channels. Unknown/duplicate records, an absent schema or an existing reservation block review. A separate `_SafeView` rechecks the requesting administrator, cache and snapshot before an atomic transaction, but `_GAME_ROOM_BACKFILL_ENABLED` is hard-disabled until separately authorized integration/staging. It changes only a ledger, never channels; it does not resolve duplicate groups or prove room occupancy. Room creation is not wired to this ledger, so it does not enforce cross-process uniqueness. No production migration has run. Tests include changed snapshots, unauthorized clicks, concurrent commits and injected SQLite rollback.
+
+## Shared channel conflict checks
+
+The room audit now reports channel references repeated across records, including unknown game names, within its bounded snapshot. Historical backfill refuses repeated channel IDs; the reservation record transition checks conflicts inside `BEGIN IMMEDIATE`, even without the proposed index. The manual migration now proposes a unique partial `(guild_id, channel_id)` index for defense in depth. Creating it against conflicting existing data fails and requires review; no migration was applied. A cached snapshot is not proof of real Discord state and the ledger remains disconnected from room creation.

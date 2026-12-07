@@ -11,3 +11,8 @@ CREATE TABLE IF NOT EXISTS game_room_reservations (
     CHECK ((state = 'recorded' AND channel_id IS NOT NULL) OR
            (state IN ('reserved', 'unknown') AND channel_id IS NULL))
 );
+
+-- Reject a channel being attributed to multiple games in the same guild.
+-- Existing conflicting rows make index creation fail and require manual review.
+CREATE UNIQUE INDEX IF NOT EXISTS game_room_reservations_channel_unique
+    ON game_room_reservations (guild_id, channel_id) WHERE channel_id IS NOT NULL;

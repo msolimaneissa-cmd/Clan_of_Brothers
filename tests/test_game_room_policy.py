@@ -318,7 +318,7 @@ class GameRoomAuditCommandTests(unittest.IsolatedAsyncioTestCase):
                                       followup=SimpleNamespace(send=AsyncMock()))
         with (patch.object(bot.game_room_identity, 'read_report',
                            return_value=({(8, 'valorant'): [(1, 'Valorant'), (2, 'VALORANT')]},
-                                         [(8, 3, 'Unknown')], True)),
+                                         [(8, 3, 'Unknown')], True, {1: ['Valorant', 'Unknown']})),
               patch.object(bot, 'delete_game_room', new=AsyncMock()) as delete,
               patch.object(bot, 'create_game_room', new=AsyncMock()) as create):
             await bot.game_room_audit_cmd.callback(interaction)
@@ -329,3 +329,4 @@ class GameRoomAuditCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sent.kwargs['allowed_mentions'].everyone)
         self.assertIn('مقطوع', sent.args[0])
         self.assertIn('لا نفحص', sent.args[0])
+        self.assertIn('سجلات لنفس القناة', sent.args[0])

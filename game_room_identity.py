@@ -68,7 +68,7 @@ def report(rows):
     return {key: values for key, values in groups.items() if len(values) > 1}, unresolved
 
 
-def read_report(path, guild_id, *, limit=2000):
+def read_report(path, guild_id, *, limit=2000, include_shared_channels=False):
     """Read a bounded snapshot of recorded rooms; never initializes a DB.
 
     This reports only records, not actual channel visibility or occupancy. A
@@ -84,5 +84,13 @@ def read_report(path, guild_id, *, limit=2000):
         rows = conn.execute(
             'SELECT guild_id, channel_id, game FROM game_rooms WHERE guild_id=? '
             'ORDER BY channel_id LIMIT ?', (guild_id, limit + 1)).fetchall()
-    duplicates, unresolved = report(rows[:limit])
+    scanned = rows[:limit]
+    duplicates, unresolved = report(scanned)
+    if include_shared_channels:
+        channels = defaultdict(list)
+        for guild, channel, name in scanned:
+            if isinstance(channel, int) and not isinstance(channel, bool) and channel > 0:
+                channels[channel].append(name)
+        shared = {channel: names for channel, names in channels.items() if len(names) > 1}
+        return duplicates, unresolved, len(rows) > limit, shared
     return duplicates, unresolved, len(rows) > limit
