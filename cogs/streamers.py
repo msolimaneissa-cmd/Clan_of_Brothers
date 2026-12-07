@@ -1,0 +1,799 @@
+"""Streamers subsystem; shared services are injected without opening a DB."""
+import asyncio
+import logging
+from types import SimpleNamespace
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+import config as C
+
+log = logging.getLogger(__name__)
+
+
+class _Runtime:
+    def __init__(self, bindings):
+        self._bindings = bindings
+
+    def __getattr__(self, name):
+        try:
+            return self._bindings[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+def _make_components(runtime, _SafeView, _SafeModal):
+    """Bind shared state and Safe UI classes lazily."""
+    def _streamer_channel_id(guild_id: int, user_id: int,
+                             platform: str, kind: str = "live") -> int | None:
+        row = runtime._db.execute(
+            "SELECT channel_id FROM streamer_channels "
+            "WHERE guild_id=? AND user_id=? AND platform=? AND kind=? AND active=1",
+            (guild_id, user_id, platform, kind),
+        ).fetchone()
+        return int(row[0]) if row else None
+
+
+    def _streamer_platform_state(guild_id: int, user_id: int, platform: str):
+        row = runtime._db.execute(
+            "SELECT is_live, auto_live, live_until, last_video_id "
+            "FROM streamer_platform_state WHERE guild_id=? AND user_id=? AND platform=?",
+            (guild_id, user_id, platform),
+        ).fetchone()
+        return row or (0, 0, 0.0, None)
+
+
+    def _refresh_streamer_live_summary(guild_id: int, user_id: int) -> None:
+        states = runtime._db.execute(
+            "SELECT platform,is_live,auto_live,live_until,last_video_id "
+            "FROM streamer_platform_state WHERE guild_id=? AND user_id=?",
+            (guild_id, user_id),
+        ).fetchall()
+        live = [row for row in states if row[1]]
+        order = {platform: index for index, platform in enumerate(C.PLATFORM_META)}
+        live.sort(key=lambda row: order.get(row[0], 999))
+        youtube_state = next((row for row in states if row[0] == "youtube"), None)
+        runtime._db.execute(
+            "UPDATE streamers SET is_live=?, auto_live=?, live_platform=?, live_until=?, last_video_id=? "
+            "WHERE guild_id=? AND user_id=?",
+            (int(bool(live)), int(any(row[2] for row in live)),
+             live[0][0] if live else None,
+             max((float(row[3] or 0) for row in live), default=0.0),
+             youtube_state[4] if youtube_state else None, guild_id, user_id),
+        )
+
+
+    async def _publish_live_alert(guild: discord.Guild, member: discord.Member | None,
+                                  ch: discord.TextChannel, fr: discord.Role | None,
+                                  plat: str, safe_url: str | None = None,
+                                  stream_title: str | None = None,
+                                  viewers: int | None = None,
+                                  auto_detected: bool = False,
+                                  video_id: str | None = None,
+                                  extra_thumb: str | None = None) -> tuple[bool, None]:
+        """ينشر التنبيه في قناة هذا الصانع وهذه المنصة فقط، بقالب اللون الذي اختاره."""
+        p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
+        theme_key = "platform"
+        if member is not None:
+            theme_row = runtime._db.execute(
+                "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+                (guild.id, member.id),
+            ).fetchone()
+            if theme_row and theme_row[0] in C.STREAMER_THEMES:
+                theme_key = theme_row[0]
+        theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
+        p_col = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
+        sname = member.display_name if member is not None else f"{p_nm} Streamer"
+        headline = (stream_title or "").strip()[:200] or f"{sname} دخل لايف على {p_nm}!"
+        desc_lines = [f"### 🎬 **{headline}**"]
+        if fr is not None and not auto_detected:
+            desc_lines.append(f"> {fr.mention}")
+        if isinstance(viewers, int) and viewers > 0:
+            desc_lines.append(f"> 👥 المشاهدون الآن: **`{viewers:,}`**")
+        if safe_url:
+            desc_lines.append(f"> ▶️ [**اضغط هنا لمشاهدة البث على {p_nm}**]({safe_url})")
+        desc_lines.append(f"-# ✦ {p_nm} Live • {'Auto-Detected Free Alert' if auto_detected else 'Come Hang Out!'}")
+
+        e = discord.Embed(
+            title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
+            description="\n".join(desc_lines),
+            color=p_col, timestamp=discord.utils.utcnow())
+        if member is not None:
+            e.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+        if extra_thumb:
+            e.set_thumbnail(url=extra_thumb)
+        elif plat == "youtube" and video_id:
+            e.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+        elif member is not None:
+            e.set_thumbnail(url=member.display_avatar.url)
+        e.set_footer(text=f"✦ بث {p_nm} • القالب: {theme['label']} ｜ {C.SERVER_NAME}")
+
+        btns = discord.ui.View(timeout=None)
+        if safe_url:
+            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
+
+        live_png = None
+        try:
+            lbuf = await runtime.make_live_card(
+                member, plat,
+                stream_title=stream_title or f"{sname} Live on {p_nm}",
+                fallback_name=sname,
+                theme_color=p_col,
+            )
+            live_png = lbuf.getvalue()
+            e.set_image(url="attachment://live_now.png")
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            live_png = None
+
+        # وجهة النشر الوحيدة لهذه المنصة هي قناة هذا الصانع المخصصة لها.
+        try:
+            await ch.send(
+                content=fr.mention if fr else None,
+                embed=e,
+                file=discord.File(runtime.io.BytesIO(live_png), "live_now.png") if live_png else None,
+                view=btns if safe_url else None,
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False, users=False, roles=[fr] if fr else False))
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            return False, None
+
+        # لا توجد قنوات عامة منفصلة للمنصات؛ غرفة الصانع هي وجهة البث الوحيدة.
+        # إشعار ذكي فوري في حالة البوت على اليمين بأن هناك بثًا مباشرًا الآن
+        runtime.push_presence_alert(
+            "live",
+            f"🔴 {sname[:24]} مباشر الآن على {p_nm}!",
+            ttl_seconds=3 * 3600,
+            status=discord.Status.dnd,
+        )
+        return True, None
+
+
+    class _StreamerGoLiveSelect(discord.ui.Select):
+        def __init__(self, owner_id: int, platforms: dict[str, str]):
+            options = [
+                discord.SelectOption(
+                    label=name, value=key, description=str(platforms[key])[:100], emoji=emoji,
+                )
+                for key, (emoji, name) in C.PLATFORM_META.items()
+                if platforms.get(key)
+            ]
+            super().__init__(
+                placeholder="اختر المنصة التي ستبث عليها",
+                min_values=1, max_values=1, options=options,
+                custom_id="streamer_go_live_platform_select",
+            )
+            self.owner_id = owner_id
+
+        async def callback(self, interaction: discord.Interaction):
+            if (interaction.guild is None or interaction.user.id != self.owner_id
+                    or not runtime._is_registered_streamer(interaction.guild_id, self.owner_id)):
+                return await interaction.response.send_message(
+                    "🔒 اختيار منصة الإعلان متاح لصانع المحتوى صاحب الحساب فقط.", ephemeral=True
+                )
+            row = runtime._db.execute(
+                "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                (interaction.guild_id, self.owner_id),
+            ).fetchone()
+            current = runtime.json.loads(row[0] or "{}") if row and row[0] else {}
+            platform = self.values[0]
+            if platform not in C.PLATFORM_META or not current.get(platform):
+                return await interaction.response.send_message(
+                    "⚠️ الحساب لم يعد مربوطًا. حدّث بيانات منصاتك أولًا.", ephemeral=True,
+                )
+            if runtime._streamer_channel_id(interaction.guild_id, self.owner_id, platform, "live") is None:
+                return await interaction.response.send_message(
+                    "⚠️ قناة هذه المنصة غير جاهزة بعد؛ شغّل `/update` أو أبلغ الإدارة.",
+                    ephemeral=True,
+                )
+            await interaction.response.send_modal(runtime.StreamerLiveModal(self.owner_id, platform))
+
+
+    class StreamerGoLiveView(_SafeView):
+        def __init__(self, owner_id: int, platforms: dict[str, str]):
+            super().__init__(timeout=120)
+            self.add_item(runtime._StreamerGoLiveSelect(owner_id, platforms))
+
+
+    class StreamerLiveModal(_SafeModal):
+        def __init__(self, target_uid: int, platform_key: str):
+            super().__init__(title="🔴 إعلان بث مباشر")
+            self.target_uid = target_uid
+            self.platform_key = platform_key
+            self.stream_url = discord.ui.Label(text="رابط البث المباشر (اختياري)", component=discord.ui.TextInput(
+                placeholder="https://…",
+                required=False,
+                max_length=300,
+            ))
+            self.add_item(self.stream_url)
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            member = interaction.user
+            if guild is None or not isinstance(member, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            if member.id != self.target_uid or not runtime._is_registered_streamer(guild.id, member.id):
+                return await interaction.response.send_message(
+                    "🔒 إعلان البث متاح لصاحب حساب صانع المحتوى فقط.", ephemeral=True,
+                )
+            row = runtime._db.execute(
+                "SELECT followers_role_id, platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                (guild.id, member.id),
+            ).fetchone()
+            if not row:
+                return await interaction.response.send_message(
+                    "❌ لا توجد بيانات صانع محتوى لهذا العضو.", ephemeral=True)
+            followers_role_id, plats_json = row
+            platforms = runtime.json.loads(plats_json or "{}")
+            if self.platform_key not in platforms:
+                return await interaction.response.send_message(
+                    "⚠️ المنصة لم تعد مرتبطة. حدّث بيانات منصاتك ثم أعد المحاولة.", ephemeral=True)
+            now = runtime.time.time()
+            _is_live, _auto, live_until, _last_video = runtime._streamer_platform_state(
+                guild.id, member.id, self.platform_key)
+            if now < live_until:
+                return await interaction.response.send_message(
+                    f"⏳ متاح الإعلان التالي {C.discord_ts_full(live_until)} (مهلة 4 ساعات لكل منصة).",
+                    ephemeral=True,
+                )
+            ch_id = runtime._streamer_channel_id(guild.id, member.id, self.platform_key, "live")
+            ch = guild.get_channel(ch_id) if ch_id else None
+            if not isinstance(ch, discord.TextChannel):
+                return await interaction.response.send_message(
+                    "❌ قناة المنصة غير موجودة؛ أعد مزامنتها باستخدام `/update` أو أبلغ الإدارة.",
+                    ephemeral=True,
+                )
+            raw_url = (self.stream_url.component.value or "").strip()
+            safe_url = runtime._safe_live_url(self.platform_key, raw_url) if raw_url else None
+            if raw_url and safe_url is None:
+                return await interaction.response.send_message(
+                    "❌ الرابط غير صالح لهذه المنصة. استخدم رابط HTTPS رسميًا أو اتركه فارغًا.",
+                    ephemeral=True,
+                )
+            flight_key = (guild.id, member.id, self.platform_key)
+            if flight_key in runtime._STREAM_PLATFORM_IN_FLIGHT:
+                return await interaction.response.send_message(
+                    "⏳ يجري تجهيز إعلان لهذه المنصة بالفعل؛ انتظر لحظة.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            runtime._STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
+            try:
+                platform_name = C.PLATFORM_META.get(self.platform_key, ("🔴", "YouTube"))[1]
+                followers_role = guild.get_role(followers_role_id) if followers_role_id else None
+                ok, _ = await runtime._publish_live_alert(
+                    guild, member, ch, followers_role, self.platform_key,
+                    safe_url=safe_url, auto_detected=False,
+                )
+                if not ok:
+                    return await interaction.followup.send(
+                        "⚠️ تعذّر النشر في قناة هذه المنصة؛ تحقّق من صلاحيات البوت.", ephemeral=True)
+                runtime._db.execute(
+                    "INSERT INTO streamer_platform_state "
+                    "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
+                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                    "is_live=1,auto_live=0,live_until=excluded.live_until",
+                    (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
+                )
+                runtime._refresh_streamer_live_summary(guild.id, member.id)
+                runtime._db.commit()
+                await interaction.followup.send(
+                    f"🚀 نُشر إعلان **{platform_name}** في قناته المخصصة لك: {ch.mention}.",
+                    ephemeral=True,
+                )
+            finally:
+                runtime._STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
+
+
+    @app_commands.command(name="streamer_audit", description="🔎 معاينة سجلات وقنوات صناع المحتوى دون تعديل")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    @runtime.need_level(4)
+    async def streamer_audit_cmd(interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            creators, channels, truncated = await asyncio.to_thread(
+                runtime.streamer_audit.snapshot, C.DB_FILE, interaction.guild.id)
+            categories = {category.id for category in interaction.guild.categories}
+            text_channels = {channel.id for channel in interaction.guild.text_channels}
+            parents = {channel.id: channel.category_id for channel in interaction.guild.text_channels}
+            summary = runtime.streamer_audit.summarize(creators, channels, categories, text_channels,
+                                               set(C.PLATFORM_META), channel_parents=parents)
+        except (runtime.sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+            log.exception("Streamer audit failed")
+            return await interaction.followup.send(
+                "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا | Audit unavailable.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        text = ("📺 **معاينة السجلات والكاش فقط | Read-only streamer audit**\n"
+                f"صنّاع: {summary['creators']}، قنوات نشطة مسجلة: {summary['active_channels']}.\n"
+                f"أقسام غير ظاهرة: {summary['category_unavailable']}، قنوات غير ظاهرة: {summary['channel_unavailable']}.\n"
+                f"بيانات منصات غير صالحة: {summary['invalid_platforms']}، سجلات قنوات غير صالحة: {summary['invalid_channels']}، "
+                f"مراجع قنوات متكررة: {summary['duplicate_channels']}، سجلات بلا صانع في العينة: {summary['orphan_rows']}.\n"
+                f"أقسام مشتركة في السجل: {summary['shared_categories']}، قنوات خارج القسم المسجل: {summary['wrong_category']}.\n"
+                f"مراجع متوقعة غير نشطة/غير موجودة في العينة: {summary['missing_expected']}، "
+                f"قنوات نشطة غير متوقعة: {summary['unexpected_active']}.\n"
+                f"{'⚠️ النتائج مقطوعة؛ الأرقام غير شاملة وقد تتأثر تقديرات النقص. ' if truncated else ''}"
+                "عدم الظهور في الكاش لا يثبت الحذف؛ لم نفحص صلاحيات أو نعدل شيئًا.")
+        return await interaction.followup.send(text, ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
+
+
+    async def _fetch_text(url, headers=None, data=None, req_timeout=12):
+        def _go():
+            req = runtime.urllib.request.Request(url, data=data,
+                                         headers={**runtime._HTTP_UA, **(headers or {})})
+            with runtime.urllib.request.urlopen(req, timeout=req_timeout,
+                                        context=runtime._TLS) as r:
+                return r.read(runtime._MAX_HTTP_BYTES).decode("utf-8", "ignore")
+        return await asyncio.to_thread(_go)
+
+
+    def parse_platforms(text: str) -> dict:
+        """يستخرج روابط المنصات من أي نص → {"youtube": "@x", "twitch": "y", ...}"""
+        out = {}
+        if not text:
+            return out
+        m = runtime.re.search(r"youtube\.com/(channel/(UC[\w\-]{15,})|(@[\w.\-]+)|c/([\w.\-]+))", text, runtime.re.I)
+        if m:
+            out["youtube"] = m.group(2) or m.group(3) or m.group(4)
+        else:
+            m = runtime.re.search(r"\b(UC[\w\-]{20,})\b", text)
+            if m:
+                out["youtube"] = m.group(1)
+        m = runtime.re.search(r"twitch\.tv/([\w\-]+)", text, runtime.re.I)
+        if m and m.group(1).lower() not in ("tv", "videos", "directory", "settings"):
+            out["twitch"] = m.group(1).lower()
+        m = runtime.re.search(r"kick\.com/([\w\-]+)", text, runtime.re.I)
+        if m and m.group(1).lower() not in ("categories", "category", "api", "login"):
+            out["kick"] = m.group(1).lower()
+        m = runtime.re.search(r"tiktok\.com/@([\w.]+)", text, runtime.re.I)
+        if m:
+            out["tiktok"] = "@" + m.group(1)
+        m = runtime.re.search(r"(?:facebook\.com|fb\.com)/([\w.]+)", text, runtime.re.I)
+        if m and m.group(1).lower() not in ("watch", "video", "people", "pages", "gaming", "login"):
+            out["facebook"] = m.group(1)
+        return out
+
+
+    def _bare_platform(plat: str, val: str):
+        """قيمة باراميتر خام (اسم من غير رابط) → مفتاح موحّد مع تحقق صارم لمنع الحقن."""
+        v = (val or "").strip().rstrip("/")
+        if not v:
+            return None
+        if "/" in v or "." in v:
+            return runtime.parse_platforms(v).get(plat)
+        clean = v.lstrip("@")
+        if not runtime._HANDLE_SAFE_RX.match(clean):
+            return None
+        if plat == "youtube":
+            return clean if clean.startswith("UC") else "@" + clean
+        if plat == "tiktok":
+            return "@" + clean
+        if plat in ("twitch", "kick", "facebook"):
+            return clean.lower()
+        return None
+
+
+    async def _yt_channel_id(key: str):
+        """@handle أو UC-id → channel_id للاستعلام من RSS."""
+        if key.startswith("UC") and len(key) > 20:
+            return key
+        if key in runtime._YT_ID_CACHE:
+            return runtime._YT_ID_CACHE[key]
+        handle = key if key.startswith("@") else "@" + key
+        try:
+            html = await runtime._fetch_text(
+                f"https://www.youtube.com/{runtime.urllib.parse.quote(handle, safe='@._-')}")
+            m = runtime.re.search(r'"channelId":"(UC[\w\-]+)"', html)
+            if m:
+                if len(runtime._YT_ID_CACHE) >= 500:
+                    runtime._YT_ID_CACHE.clear()
+                runtime._YT_ID_CACHE[key] = m.group(1)
+                return m.group(1)
+        except Exception:
+            log.exception("Streamer probe failed")
+        return None
+
+
+    def _yt_feed_parse(xml: str) -> list:
+        entries = []
+        for block in runtime.re.findall(r"<entry>(.*?)</entry>", xml, runtime.re.S):
+            vid = runtime.re.search(r"<yt:videoId>([^<]+)</yt:videoId>", block)
+            title = runtime.re.search(r"<title>([^<]*)</title>", block)
+            entries.append({
+                "video_id": vid.group(1) if vid else None,
+                "title": (title.group(1) if title else "بث/فيديو جديد")[:200],
+            })
+        return entries
+
+
+    def _yt_watch_live(html: str) -> bool:
+        return '"isLiveBroadcast":true' in html or '"isLive":true' in html
+
+
+    async def _youtube_probe(key: str):
+        """يوتيوب: RSS (أحدث دخول) + فحص صفحة الواتش = فيديو عادي أو لايف شغّال."""
+        cid = await runtime._yt_channel_id(key)
+        if not cid:
+            return None
+        xml = await runtime._fetch_text(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}")
+        entries = runtime._yt_feed_parse(xml)
+        if not entries:
+            return {"live": False}
+        top = entries[0]
+        probe = {"live": False, "video_id": top["video_id"], "title": top["title"],
+                 "url": f"https://www.youtube.com/watch?v={top['video_id']}"}
+        if top["video_id"]:
+            whtml = await runtime._fetch_text(probe["url"])
+            probe["live"] = runtime._yt_watch_live(whtml)
+        return probe
+
+
+    def _twitch_parse(j, login: str):
+        """تحليل رد GQL — نقي وقابل للاختبار."""
+        user = ((j[0].get("data") or {}).get("user")) if isinstance(j, list) and j else None
+        if user is None:
+            raise ValueError(f"twitch: {login} مش موجود")
+        s = user.get("stream")
+        if not s:
+            return {"live": False}
+        return {"live": True, "title": (s.get("title") or "")[:200],
+                "viewers": s.get("viewersCount"),
+                "url": f"https://www.twitch.tv/{login}"}
+
+
+    async def _twitch_probe(login: str):
+        """تويتش: GQL بتاع موقعهم العام — باستخدام variables آمنة ضد GraphQL Injection."""
+        q = "query($login: String!) { user(login: $login) { login stream { title createdAt viewersCount } } }"
+        body = runtime.json.dumps([{"query": q, "variables": {"login": login}}]).encode()
+        txt = await runtime._fetch_text(
+            "https://gql.twitch.tv/gql", data=body,
+            headers={"Client-ID": runtime._TWT_WEB_CID,
+                     "Content-Type": "application/json"})
+        return runtime._twitch_parse(runtime.json.loads(txt), login)
+
+
+    def _kick_parse(j, slug: str):
+        """تحليل رد Kick API — نقي وقابل للاختبار."""
+        ls = j.get("livestream")
+        if not ls or not ls.get("is_live"):
+            return {"live": False}
+        return {"live": True, "title": (ls.get("title") or "")[:200],
+                "viewers": ls.get("viewer_count"),
+                "url": f"https://kick.com/{slug}"}
+
+
+    async def _kick_probe(slug: str):
+        """كيك: API العام بتاعهم (channels/{slug})."""
+        safe = runtime.urllib.parse.quote(slug, safe="_-")
+        txt = await runtime._fetch_text(f"https://kick.com/api/v2/channels/{safe}")
+        return runtime._kick_parse(runtime.json.loads(txt), slug)
+
+
+    async def _tiktok_probe(handle: str):
+        """تيك توك: فحص الصفحة — لو الحماية مانعتنا نرجع None (مش متأكد)."""
+        safe = runtime.urllib.parse.quote(handle, safe="@._-")
+        txt = await runtime._fetch_text(f"https://www.tiktok.com/{safe}")
+        return runtime._tiktok_scan(txt, handle)
+
+
+    def _tiktok_scan(txt: str, handle: str):
+        """فحص HTML تيك توك — نقي وقابل للاختبار."""
+        if len(txt) < 50000 or "captcha" in txt[:8000].lower():
+            return None
+        if runtime.re.search(r'"isLiveRoom"\s*:\s*(1|true)', txt) or '"isLive":true' in txt:
+            return {"live": True, "title": f"بث تيك توك {handle}",
+                    "url": f"https://www.tiktok.com/{handle}"}
+        return {"live": False}
+
+
+    async def _fb_probe(page: str):
+        """فيسبوك: أفضل مجهود — الجدار الغامق يرجّع None (مش متأكد)."""
+        safe = runtime.urllib.parse.quote(page, safe="._-")
+        for url in (f"https://m.facebook.com/{safe}",
+                    f"https://www.facebook.com/{safe}"):
+            try:
+                txt = await runtime._fetch_text(url, req_timeout=10)
+            except Exception:
+                log.exception("Streamer probe failed")
+                continue
+            low = txt[:4000].lower()
+            if "login" in low and "password" in low:
+                return None
+            if runtime.re.search(r'"is_live"\s*:\s*true|isLiveVideo|live_video_id', txt):
+                return {"live": True, "title": f"بث فيسبوك {page}",
+                        "url": f"https://www.facebook.com/{page}"}
+            if len(txt) > 20000:
+                return {"live": False}
+        return None
+
+
+    async def _probe_platform(plat: str, key: str):
+        if plat == "youtube":
+            return await runtime._youtube_probe(key)
+        if plat == "twitch":
+            return await runtime._twitch_probe(key)
+        if plat == "kick":
+            return await runtime._kick_probe(key)
+        if plat == "tiktok":
+            return await runtime._tiktok_probe(key)
+        if plat == "facebook":
+            return await runtime._fb_probe(key)
+        return None
+
+
+    def _stream_decide(was_live: bool, last_video_id, probe: dict,
+                       platform: str | None = None) -> list:
+        """منطق حواف نقي: بث مستقل لكل منصة، وإشعار فيديو جديد ليوتيوب فقط."""
+        actions = []
+        video_id = probe.get("video_id")
+        if probe.get("live"):
+            if not was_live:
+                actions.append("live_on")
+        else:
+            if was_live:
+                actions.append("live_off")
+            if video_id and video_id != last_video_id and platform in (None, "youtube"):
+                actions.append("video")
+        return actions
+
+
+    async def _post_live(guild, uid, fr_id, plat, probe) -> bool:
+        channel_id = runtime._streamer_channel_id(guild.id, uid, plat, "live")
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        member = guild.get_member(uid)
+        followers_role = guild.get_role(fr_id) if fr_id else None
+        thumb = (f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
+                 if (plat == "youtube" and probe.get("video_id")) else None)
+        safe_url = runtime._safe_live_url(plat, str(probe.get("url") or ""))
+        ok, _ = await runtime._publish_live_alert(
+            guild, member, channel, followers_role, plat,
+            safe_url=safe_url,
+            stream_title=probe.get("title") or "",
+            viewers=probe.get("viewers"),
+            auto_detected=True,
+            extra_thumb=thumb,
+        )
+        return ok
+
+
+    async def _post_off(guild, uid, plat, last_video_id):
+        channel_id = runtime._streamer_channel_id(guild.id, uid, plat, "live")
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        member = guild.get_member(uid)
+        emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
+        theme_row = runtime._db.execute(
+            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild.id, uid),
+        ).fetchone()
+        theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
+        theme = C.STREAMER_THEMES[theme_key]
+        color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0x95A5A6)
+        embed = discord.Embed(
+            title=f"{emoji} انتهى البث | Stream ended — {name}",
+            color=color,
+            timestamp=discord.utils.utcnow(),
+        )
+        desc = "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\nلو فاتك — شوف الفيديو هنا 👇"
+        if last_video_id and plat == "youtube":
+            desc += f"\n📼 [مشاهدة الـ VOD](https://www.youtube.com/watch?v={last_video_id})"
+        embed.description = desc
+        if member:
+            embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+        embed.set_footer(text=f"كشف تلقائي • {theme['label']} • Auto-detected")
+        try:
+            await channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            return False
+
+
+    async def _post_video(guild, uid, plat, probe) -> bool:
+        channel_id = runtime._streamer_channel_id(guild.id, uid, plat, "videos")
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            return False
+        member = guild.get_member(uid)
+        emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
+        theme_row = runtime._db.execute(
+            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+            (guild.id, uid),
+        ).fetchone()
+        theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
+        theme = C.STREAMER_THEMES[theme_key]
+        color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
+        video_id = probe.get("video_id")
+        embed = discord.Embed(
+            title=f"{emoji} فيديو جديد | New Video — {name}",
+            color=color,
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.description = (
+            f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
+            f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})"
+        )
+        if member:
+            embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+        if video_id:
+            embed.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+        embed.set_footer(text=f"فيديوهات {name} • {theme['label']} • Auto-Posted")
+        try:
+            await channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        except Exception:  # noqa: BLE001 - preserve existing behavior
+            return False
+
+
+    @tasks.loop(seconds=C.STREAM_TICK)
+    async def stream_watch_task():
+        """يراقب كل حساب على حدة؛ البث المتزامن في منصتين يُنشر في قناتيهما المستقلتين."""
+        try:
+            rows = runtime._db.execute(
+                "SELECT guild_id,user_id,platforms,followers_role_id "
+                "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
+            ).fetchall()
+        except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+            print(f"[stream-watch] db: {ex}")
+            return
+        now = runtime.time.time()
+        for guild_id, user_id, platforms_json, followers_role_id in rows:
+            try:
+                platforms = runtime.json.loads(platforms_json or "{}")
+            except Exception:
+                log.exception("Streamer probe failed")
+                continue
+            guild = runtime.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            for platform, key in platforms.items():
+                if platform not in C.PLATFORM_META or not key:
+                    continue
+                is_live, auto_live, live_until, last_video_id = runtime._streamer_platform_state(
+                    guild_id, user_id, platform,
+                )
+                if auto_live and is_live and live_until and now > live_until:
+                    runtime._db.execute(
+                        "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
+                        "WHERE guild_id=? AND user_id=? AND platform=?",
+                        (guild_id, user_id, platform),
+                    )
+                    runtime._refresh_streamer_live_summary(guild_id, user_id)
+                    runtime._db.commit()
+                    is_live, auto_live, live_until = 0, 0, 0
+
+                every = C.POLL_EVERY.get(platform, 120)
+                due_key = (guild_id, user_id, platform)
+                if now < runtime.STREAM_DUE.get(due_key, 0):
+                    continue
+                fails = runtime.STREAM_FAILS.get(due_key, 0)
+                if fails >= C.STREAM_FAIL_LIMIT:
+                    runtime.STREAM_DUE[due_key] = now + C.STREAM_FAIL_COOLDOWN
+                    continue
+                try:
+                    probe = await runtime._probe_platform(platform, key)
+                    if probe is None:
+                        raise ValueError("مش متأكد — الجدار الحماية مانع")
+                    runtime.STREAM_FAILS[due_key] = 0
+                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+                    runtime.STREAM_FAILS[due_key] = fails + 1
+                    runtime.STREAM_DUE[due_key] = now + every * 2
+                    if runtime.STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
+                        print(
+                            f"⚠️ stream-watch {platform}:{key} — {ex} "
+                            f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)"
+                        )
+                    continue
+                runtime.STREAM_DUE[due_key] = now + every
+                actions = runtime._stream_decide(bool(is_live), last_video_id, probe, platform)
+                flight_key = (guild_id, user_id, platform)
+                if not actions or flight_key in runtime._STREAM_PLATFORM_IN_FLIGHT:
+                    continue
+                runtime._STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
+                try:
+                    for action in actions:
+                        if action == "live_on":
+                            if runtime._streamer_channel_id(guild_id, user_id, platform, "live") is None:
+                                print(f"⚠️ قناة {platform} للصانع {user_id} غير مهيأة؛ شغّل /update")
+                                continue
+                            ok = await runtime._post_live(
+                                guild, user_id, followers_role_id, platform, probe,
+                            )
+                            if ok:
+                                runtime._db.execute(
+                                    "INSERT INTO streamer_platform_state "
+                                    "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+                                    "VALUES(?,?,?,1,1,?,?) "
+                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                    "is_live=1,auto_live=1,live_until=excluded.live_until, "
+                                    "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
+                                    (guild_id, user_id, platform, now + 12 * 3600,
+                                     probe.get("video_id")),
+                                )
+                                runtime._refresh_streamer_live_summary(guild_id, user_id)
+                                runtime._db.commit()
+                                is_live, auto_live = 1, 1
+                        elif action == "live_off":
+                            if auto_live:
+                                await runtime._post_off(guild, user_id, platform, last_video_id)
+                            # manual announcements have no end notice, but stale status is cleared too.
+                            runtime._db.execute(
+                                "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
+                                "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
+                                "WHERE guild_id=? AND user_id=? AND platform=?",
+                                (guild_id, user_id, platform),
+                            )
+                            runtime._refresh_streamer_live_summary(guild_id, user_id)
+                            runtime._db.commit()
+                            is_live, auto_live = 0, 0
+                        elif action == "video" and platform == "youtube":
+                            if runtime._streamer_channel_id(guild_id, user_id, platform, "videos") is None:
+                                print(f"⚠️ قناة فيديوهات YouTube للصانع {user_id} غير مهيأة؛ شغّل /update")
+                                continue
+                            ok = await runtime._post_video(guild, user_id, platform, probe)
+                            if ok:
+                                runtime._db.execute(
+                                    "INSERT INTO streamer_platform_state "
+                                    "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
+                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                    "last_video_id=excluded.last_video_id",
+                                    (guild_id, user_id, platform, probe.get("video_id")),
+                                )
+                                runtime._refresh_streamer_live_summary(guild_id, user_id)
+                                runtime._db.commit()
+                                last_video_id = probe.get("video_id")
+                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+                    print(f"[stream-watch] action {guild_id}/{user_id}/{platform}: {ex}")
+                finally:
+                    runtime._STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
+
+
+    @stream_watch_task.before_loop
+    async def _before_stream_watch():
+        await runtime.bot.wait_until_ready()
+
+    return SimpleNamespace(
+        _streamer_channel_id=_streamer_channel_id,
+        _streamer_platform_state=_streamer_platform_state,
+        _refresh_streamer_live_summary=_refresh_streamer_live_summary,
+        _publish_live_alert=_publish_live_alert,
+        _StreamerGoLiveSelect=_StreamerGoLiveSelect,
+        StreamerGoLiveView=StreamerGoLiveView,
+        StreamerLiveModal=StreamerLiveModal,
+        streamer_audit_cmd=streamer_audit_cmd,
+        _fetch_text=_fetch_text,
+        parse_platforms=parse_platforms,
+        _bare_platform=_bare_platform,
+        _yt_channel_id=_yt_channel_id,
+        _yt_feed_parse=_yt_feed_parse,
+        _yt_watch_live=_yt_watch_live,
+        _youtube_probe=_youtube_probe,
+        _twitch_parse=_twitch_parse,
+        _twitch_probe=_twitch_probe,
+        _kick_parse=_kick_parse,
+        _kick_probe=_kick_probe,
+        _tiktok_probe=_tiktok_probe,
+        _tiktok_scan=_tiktok_scan,
+        _fb_probe=_fb_probe,
+        _probe_platform=_probe_platform,
+        _stream_decide=_stream_decide,
+        _post_live=_post_live,
+        _post_off=_post_off,
+        _post_video=_post_video,
+        stream_watch_task=stream_watch_task,
+        _before_stream_watch=_before_stream_watch,
+    )
+
+
+class Streamers(commands.Cog):
+    """Streamers logic with the existing host services and feature flags."""
+
+    def __init__(self, bindings, safe_view, safe_modal):
+        self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)
