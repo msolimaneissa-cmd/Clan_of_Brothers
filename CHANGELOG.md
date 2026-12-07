@@ -42,3 +42,8 @@
 - أُضيف حد أدنى لعمر حجز الغرفة قبل السماح باستعادة السجل؛ انتهاء المدة وحده لا يثبت انتهاء طلب Discord، وأمر الاستعادة الآمن لم يُوصل.
 - أضيفت مهارة مراجعة مخطط SQLite وحالات الاستعادة.
 - أداة `/game_room_recover` للطوارئ تستعيد فقط الحجز المحمي القديم الذي لم يبدأ إرساله، بعد فحص قنوات Discord حيًا وتأكيد الأدمن، مع تدقيق ذري. ترحيل phase 8 يدوي ووضع الحجز المحمي ما زال معطّلًا افتراضيًا؛ النتائج المجهولة لا تتحرر تلقائيًا.
+
+### Panels and role selection
+
+- Extracted panel views, role selection, synchronization, audit/recovery and gated publishing to `cogs/panels.py` with compatibility aliases and unchanged persistent IDs.
+- Publishing new panels remains disabled by default; uncertain sends remain pending for manual review. Audit coverage is bounded, not a complete Discord inventory.
