@@ -74,3 +74,9 @@ def check_epoch_locked(conn, guild_id, interaction_id):
     row = conn.execute('SELECT cutoff_snowflake FROM xp_wipe_epochs WHERE guild_id=?', (guild_id,)).fetchone()
     if row and interaction_id <= row[0]:
         raise StaleInteraction('Interaction predates wipe')
+
+
+def read_balance(conn, guild_id, user_id):
+    """Read the legacy balance without opening a connection or modifying state."""
+    row = conn.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()
+    return row[0] if row else 0

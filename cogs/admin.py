@@ -1,0 +1,665 @@
+"""Administrative previews, update routing and confirmed wipe workflow.
+
+Services and Safe UI bases are injected; import does not open a database or
+contact Discord. Wipe and non-preview update scopes remain destructive.
+"""
+import asyncio
+import logging
+from types import SimpleNamespace
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+import config as C
+
+log = logging.getLogger(__name__)
+
+
+class _Runtime:
+    def __init__(self, bindings):
+        self._bindings = bindings
+
+    def __getattr__(self, name):
+        try:
+            return self._bindings[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+def _make_components(runtime, _SafeView, _SafeModal):
+    """Bind host dependencies and safety bases without importing the bot."""
+    def preview_server_structure(guild):
+        """Compare a limited set of setup resources with the guild cache, without I/O.
+
+        This is not an authorization, permission, or repair plan. A missing cache
+        entry is a candidate only and must never be used to auto-create resources.
+        """
+        categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS)
+        specs = [
+            (C.CAT_GATEWAY, "text", name) for name in
+            (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
+        ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
+        specs += [(C.CAT_GENERAL, "text", name) for name in
+                  (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
+                   C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
+        specs += [(C.CAT_GAMING, "voice", name) for name in (C.CH_VOICE_MAIN, C.CH_AFK)]
+        if not C.GAME_SECTIONS_SEPARATE:
+            specs += [(C.CAT_GAMING, "text", name) for name in
+                      (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
+            specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+        specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
+        specs += [(C.CAT_OPS, "text", name) for name in
+                  (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
+        specs.append((C.CAT_OPS, "voice", C.CH_ADMIN_VOICE))
+
+        roles = list(guild.roles)
+        cached_categories = list(guild.categories)
+        channels = list(guild.channels)
+        findings = []
+        for name in [*(item[0] for item in C.STAFF_ROLE_DEFS),
+                     *(item[0] for item in C.SPECIAL_ROLE_DEFS), *C.ALL_NATION_NAMES]:
+            count = sum(role.name == name for role in roles)
+            if count != 1:
+                findings.append(("role", name, "missing" if count == 0 else "ambiguous"))
+        for name in categories:
+            count = sum(category.name == name for category in cached_categories)
+            if count != 1:
+                findings.append(("category", name, "missing" if count == 0 else "ambiguous"))
+        for parent, kind, name in specs:
+            parent_matches = [category for category in cached_categories if category.name == parent]
+            # A duplicate name anywhere is ambiguous: do not suggest creation based on
+            # a channel found in a wrong category, or on a partial cached view.
+            matches = [channel for channel in channels if channel.name == name]
+            if len(parent_matches) != 1 or len(matches) > 1:
+                findings.append((kind, name, "ambiguous"))
+            elif not matches:
+                findings.append((kind, name, "missing"))
+            else:
+                channel = matches[0]
+                expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
+                if (not isinstance(channel, expected)
+                        or getattr(channel, "category_id", None) != parent_matches[0].id):
+                    findings.append((kind, name, "review"))
+        return findings
+
+
+    def preview_gateway_permissions(guild):
+        """Compare a few effective role permissions from cached channels only.
+
+        This is deliberately not a complete security audit. It does not evaluate
+        individual members, arbitrary role combinations, member overwrites, or live
+        Discord state; an ambiguous name must not be selected for repair.
+        """
+        roles = [role for role in guild.roles if role.name == C.VERIFIED_ROLE]
+        verified = roles[0] if len(roles) == 1 else None
+        checks = [
+            (C.CH_RULES, guild.default_role, {"view_channel": True, "send_messages": False}),
+            (C.CH_VERIFY, guild.default_role, {"view_channel": True, "send_messages": False}),
+            (C.CH_TRAP, guild.default_role, {"view_channel": False, "send_messages": False}),
+            (C.CH_VERIFY, verified, {"view_channel": False}),
+            (C.CH_TRAP, verified, {"view_channel": True, "send_messages": True}),
+        ]
+        findings = []
+        for channel_name, role, expected in checks:
+            matches = [channel for channel in guild.text_channels if channel.name == channel_name]
+            role_label = "everyone" if role is guild.default_role else "verified"
+            if role is None:
+                findings.append((channel_name, "verified", "role_unavailable"))
+            elif len(matches) != 1:
+                findings.append((channel_name, role_label, "channel_unavailable"))
+            else:
+                try:
+                    permissions = matches[0].permissions_for(role)
+                    if any(getattr(permissions, key) != value for key, value in expected.items()):
+                        findings.append((channel_name, role_label, "different"))
+                except (AttributeError, TypeError, ValueError):
+                    findings.append((channel_name, role_label, "unavailable"))
+        return findings
+
+
+    async def preview_upgrade_overview(guild):
+        """Independent bounded checks; failures are reported, never treated as clean."""
+        lines = ["📋 **ملخص الترقية | Upgrade overview — read only**"]
+        try:
+            findings = runtime.preview_server_structure(guild)
+            lines.append(f"🏗️ الهيكل: {len(findings)} يحتاج مراجعة من الكاش | /update preview_structure")
+        except (AttributeError, TypeError, ValueError):
+            lines.append("⚠️ الهيكل: تعذّر الفحص | Unavailable")
+        try:
+            findings = runtime.preview_gateway_permissions(guild)
+            lines.append(f"🔐 البوابة: {len(findings)} يحتاج مراجعة جزئية | /update preview_gateway")
+        except (AttributeError, TypeError, ValueError):
+            lines.append("⚠️ البوابة: تعذّر الفحص | Unavailable")
+        try:
+            panels = await runtime.preview_tracked_panels(guild)
+            different = sum(state == "different" for _, state in panels)
+            unchanged = sum(state == "unchanged" for _, state in panels)
+            lines.append(f"🖼️ اللوحات المسجّلة: {different} مختلفة، {unchanged} مطابقة، "
+                         f"{len(panels) - different - unchanged} تحتاج مراجعة | /update preview_panels")
+        except (RuntimeError, ValueError, TypeError, runtime.sqlite3.Error, discord.HTTPException, OSError, AttributeError):
+            lines.append("⚠️ اللوحات: تعذّر الفحص | Unavailable")
+        try:
+            groups, unresolved, truncated, shared = await asyncio.to_thread(
+                runtime.game_room_identity.read_report, C.DB_FILE, guild.id, include_shared_channels=True)
+            lines.append(f"🎮 الغرف بالسجل: {len(groups)} مجموعات مكررة، {len(unresolved)} غير مصنفة، "
+                         f"{len(shared)} مراجع مشتركة{'؛ العينة مقطوعة' if truncated else ''} | /game_room_audit")
+        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            lines.append("⚠️ الغرف: تعذّر الفحص | Unavailable")
+        try:
+            creators, channels, truncated = await asyncio.to_thread(runtime.streamer_audit.snapshot, C.DB_FILE, guild.id)
+            summary = runtime.streamer_audit.summarize(
+                creators, channels, {c.id for c in guild.categories}, {c.id for c in guild.text_channels},
+                set(C.PLATFORM_META), channel_parents={c.id: c.category_id for c in guild.text_channels})
+            issues = sum(summary[key] for key in (
+                "category_unavailable", "channel_unavailable", "invalid_platforms", "invalid_channels",
+                "duplicate_channels", "orphan_rows", "shared_categories", "wrong_category",
+                "missing_expected", "unexpected_active"))
+            lines.append(f"📺 الصنّاع: {summary['creators']}، مؤشرات مراجعة: {issues}"
+                         f"{'؛ العينة مقطوعة' if truncated else ''} | /streamer_audit")
+        except (runtime.sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+            lines.append("⚠️ الصنّاع: تعذّر الفحص | Unavailable")
+        try:
+            counts, truncated = await asyncio.to_thread(runtime.game_room_reservations.audit_ledger, C.DB_FILE, guild.id)
+            issues = sum(counts[key] for key in (
+                "reserved", "unknown", "invalid_intents", "unresolved_rooms", "duplicate_games",
+                "untracked_rooms", "stale_recorded", "unpaired_pending", "orphan_owner_locks",
+                "invalid_owner_locks"))
+            lines.append(f"📋 حجز الغرف: مؤشرات مراجعة {issues}"
+                         f"{'؛ العينة مقطوعة' if truncated else ''} | /game_room_intents")
+        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            lines.append("⚠️ حجز الغرف: غير متاح أو غير مجهز | /game_room_intents")
+        try:
+            counts, truncated = await asyncio.to_thread(runtime.content_outbox.audit, C.DB_FILE, guild.id)
+            issues = sum(counts[key] for key in ("reserved", "unknown", "invalid", "shared_message"))
+            lines.append(f"📰 سجل المحتوى: مؤشرات مراجعة {issues}"
+                         f"{'؛ العينة مقطوعة' if truncated else ''} | /content_audit")
+        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            lines.append("⚠️ سجل المحتوى: غير متاح أو غير مجهز | /content_audit")
+        try:
+            schema = await asyncio.to_thread(runtime.migration_readiness.inspect, C.DB_FILE)
+            missing = sum(state == "missing" for _, state in schema)
+            review = sum(state == "review" for _, state in schema)
+            lines.append(f"🗃️ مخطط الترقية: {missing} غير موجود، {review} مختلف يحتاج مراجعة | /update preview_schema")
+        except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            lines.append("⚠️ مخطط الترقية: تعذّر الفحص | /update preview_schema")
+        lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
+                     "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
+                     "غير المسجّل يحتاج /panel_audit و/panel_recover. "
+                     "الإصلاح الشامل والصلاحيات خيارات منفصلة وقد تغيّر موارد.")
+        return "\n".join(lines)
+
+
+    @app_commands.command(name="update",
+                      description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    @app_commands.describe(scope="الافتراضي معاينة فقط؛ اختر نطاقًا آخر للتنفيذ")
+    @app_commands.choices(scope=[
+        app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
+        app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
+        app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
+        app_commands.Choice(name="🔄 حالة التحديث التلقائي", value="updater_status"),
+        app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
+        app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
+        app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
+        app_commands.Choice(name="🗃️ فحص مخطط الترحيلات دون تطبيق", value="preview_schema"),
+        app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
+        app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
+        app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
+    ])
+    @runtime.need_level(4)
+    async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+
+        if scope == "status":
+            return await interaction.response.send_message(
+                runtime.build_update_status_text(interaction.guild), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        if scope == "updater_status":
+            saved_sha = await asyncio.to_thread(runtime._read_saved_sha)
+            saved = saved_sha[:7] if runtime.re.fullmatch(r"[0-9a-fA-F]{40}", saved_sha) else None
+            if not runtime._AUTO_UPDATER_ENABLED:
+                state = "متوقف للحماية | Disabled for safety"
+            elif not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
+                state = "الإعداد غير مكتمل | Configuration missing"
+            elif runtime.auto_update_task.is_running():
+                state = "مهمة الفحص تعمل | Polling task running"
+            else:
+                state = "مهمة الفحص لا تعمل | Polling task stopped"
+            version = f"`{saved}`" if saved else "غير معروف | Unknown"
+            return await interaction.followup.send(
+                "🔄 **حالة التحديث الذاتي | Self-update status**\n"
+                f"الحالة: {state}.\n"
+                f"آخر معرّف محفوظ: {version} (قد لا يطابق النسخة العاملة).\n"
+                "الدمج على GitHub لا يثبت وصول التحديث للاستضافة؛ عند التوقف لن يظهر إشعار تحديث تلقائي. "
+                "هذه معاينة فقط؛ لم نتصل بـGitHub أو نحدّث الملفات.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "review_all":
+            return await interaction.followup.send(
+                await runtime.preview_upgrade_overview(interaction.guild), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "preview_schema":
+            try:
+                schema = await asyncio.to_thread(runtime.migration_readiness.inspect, C.DB_FILE)
+            except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+                log.warning("Migration schema preview unavailable")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر فحص المخطط؛ لم نطبّق ترحيلًا | Schema preview unavailable.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            labels = {"missing": "غير موجود", "matching": "مطابق للنص المقترح", "review": "مختلف؛ يحتاج مراجعة"}
+            lines = ["🗃️ **معاينة المخطط فقط | Read-only schema preview**"]
+            lines.extend(f"• `{name}`: {labels[state]}" for name, state in schema)
+            lines.append("المطابقة النصية لا تفحص البيانات أو التكرار ولا تعني أمان الترحيل. "
+                         "لم نغيّر شيئًا | Not migration approval.")
+            return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "preview_gateway":
+            try:
+                findings = runtime.preview_gateway_permissions(interaction.guild)
+            except (AttributeError, TypeError, ValueError):
+                log.exception("Gateway permission preview failed")
+                return await interaction.followup.send(
+                    "❌ تعذّرت معاينة البوابة | Gateway preview failed.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            labels = {"different": "تحتاج مراجعة", "role_unavailable": "رتبة غير متاحة أو مكررة",
+                      "channel_unavailable": "قناة غير متاحة أو مكررة", "unavailable": "تعذّر الفحص"}
+            lines = ["🔐 **معاينة جزئية من الكاش فقط | Partial gateway preview**",
+                     f"حالات تحتاج مراجعة: {len(findings)}."]
+            for name, role, status in findings:
+                safe_name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
+                lines.append(f"• {safe_name} / {role}: {labels[status]}")
+            lines.append("فقط القوانين والتفعيل والمصيدة لرتبتي الجميع والموثّق؛ لا تشمل الأعضاء أو كل الرتب أو الصلاحيات. لم نعدّل شيئًا.")
+            return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "preview_structure":
+            try:
+                findings = runtime.preview_server_structure(interaction.guild)
+            except (AttributeError, TypeError, ValueError):
+                log.exception("Server structure preview failed")
+                return await interaction.followup.send(
+                    "❌ تعذّرت معاينة الهيكل | Structure preview failed.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            lines = ["🏗️ **معاينة مبدئية من الكاش فقط | Read-only structure preview**",
+                     f"للمراجعة: {len(findings)} عنصر؛ لا يعني الغياب ضرورة الإنشاء."]
+            labels = {"missing": "غير ظاهر", "ambiguous": "ملتبس", "review": "نوع أو قسم مختلف"}
+            for kind, name, status in findings[:12]:
+                safe = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
+                lines.append(f"• {kind}: {safe} — {labels[status]}")
+            if len(findings) > 12:
+                lines.append("⚠️ نتائج إضافية غير معروضة | More results omitted.")
+            lines.append("لا تشمل المعاينة الصلاحيات والترتيب والستريمرز وSticky؛ الكاش قد يكون ناقصًا. لم يُعدّل شيء.")
+            return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "preview_panels":
+            try:
+                results = await runtime.preview_tracked_panels(interaction.guild)
+            except (RuntimeError, ValueError, TypeError, runtime.sqlite3.Error, discord.HTTPException, OSError):
+                log.exception("Tracked panel preview failed")
+                return await interaction.followup.send(
+                    "❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            labels = {"unchanged": "مطابقة | Unchanged", "different": "مختلفة | Different",
+                      "untracked": "غير مسجّلة | Untracked", "channel_missing": "القناة غير موجودة",
+                      "different_channel": "مسجّلة بقناة أخرى", "message_missing": "الرسالة مفقودة",
+                      "not_bot": "ليست رسالة البوت", "unavailable": "تعذّر الفحص"}
+            counts = {state: sum(result_state == state for _key, result_state in results) for state in labels}
+            skipped = sum(counts[state] for state in ("untracked", "channel_missing", "different_channel",
+                                                       "message_missing", "not_bot", "unavailable"))
+            lines = ["🔎 **معاينة اللوحات والرتب — بدون تعديل | Read-only preview**",
+                     (f"✏️ مختلفة قد تحتاج تعديلًا: {counts['different']} | مطابقة: {counts['unchanged']} | "
+                      f"متخطّاة أو تحتاج مراجعة: {skipped}")]
+            lines.extend(f"• `{key}`: {labels[state]}" for key, state in results)
+            lines.append("⚠️ المرشّحات والالتباس يُفحصان لكل مفتاح عبر /panel_recover. "
+                         "لا تشمل المعاينة Sticky أو الصلاحيات؛ ليست ضمانًا للتنفيذ أو الحذف.")
+            return await interaction.followup.send(
+                "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        if scope in ("pending", "full_repair"):
+            migrations_done, roles_created, setup_stats, errors = await runtime.run_full_setup_repair(
+                interaction.guild,
+            )
+            status_line = (
+                "⚠️ **اكتمل جزء من الإصلاح فقط؛ راجع الملاحظات ثم أعد `/update`.**"
+                if errors else
+                "✅ **اكتملت مطابقة موارد /setup والتحديثات المعلّقة بنجاح.**"
+            )
+            lines = [
+                status_line,
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+                f"🔄 ترحيلات إصدار جديدة اكتملت: **{len(migrations_done)}**",
+                f"🎭 رتب أُنشئت عند الحاجة: **{roles_created}**",
+                f"📂 الأقسام الموجودة: **{setup_stats.get('categories', 0)}** • "  # noqa: ISC004 — preserved legacy behavior
+                f"💬 القنوات الموجودة: **{setup_stats.get('channels', 0)}**",
+                f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "  # noqa: ISC004 — preserved legacy behavior
+                f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
+                f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
+                "ℹ️ حذف قنوات المنصات القديمة والتنظيف التلقائي للرسائل القديمة معطّل في هذا الإصدار.",
+            ]
+            if migrations_done:
+                lines.append("\n**التحديثات المطبّقة:**")
+                lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
+            if errors:
+                lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
+                lines.extend(f"• {error}" for error in errors[:8])
+                lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
+            else:
+                lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
+            return await interaction.followup.send(
+                C.bidi_fix("\n".join(lines)),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+
+        if scope == "panels_diff":
+            st, errors = await runtime.run_panels_diff_update(interaction.guild)
+            msg = C.bidi_fix(
+                "🖼️ **اكتمل فحص اللوحات التفاضلي (حسب البصمة الحقيقية):**\n"
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{st['changed']}**\n"
+                f"🔒 لوحات ثابتة لم تُلمس (نفس التوقيت والمحتوى): **{st['unchanged']}**\n"
+                f"⏭️ لوحات غير مسجّلة اتخطّت: **{st['untracked_skipped']}**\n"
+                f"⚠️ ملاحظات وفشل فحص: **{len(errors)}** — لم تُحذف نسخ تلقائيًا."
+            )
+            if errors:
+                msg += "\n" + C.bidi_fix("⚠️ ملاحظات (العدد الثابت قد لا يشمل رتبًا مع أخطاء):\n" + "\n".join(f"• {e}" for e in errors[:5]))
+            return await interaction.followup.send(msg, ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "perms":
+            fixed_p, fp_errs = await runtime.run_fixperms(interaction.guild)
+            msg = C.bidi_fix(
+                "🔒 **تم فحص وتحصين صلاحيات السيرفر فقط (بدون لمس أي رسالة أو لوحة)!**\n"
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"🛡️ صلاحيات وقنوات تم ضبطها: **{fixed_p}**"
+            )
+            if fp_errs:
+                msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in fp_errs[:5]))
+            return await interaction.followup.send(msg, ephemeral=True)
+
+
+    @app_commands.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
+    @app_commands.default_permissions(administrator=True)
+    @runtime.need_level(5)
+    async def wipe_cmd(interaction: discord.Interaction):
+        v = runtime.WipeConfirmView(interaction.user.id)
+        v.parent = interaction   # عشان نقدر نعدّل رسالة التأكيد بعدها (صالحة 15 دقيقة)
+        await interaction.response.send_message(
+            "⚠️ **متأكد؟** ده هيمسح كل حاجة ولا يمكن التراجع.",
+            view=v, ephemeral=True)
+
+
+    class WipeConfirmView(_SafeView):
+        def __init__(self, requester_id: int):
+            super().__init__(timeout=120)
+            self.requester_id = requester_id
+            self.parent = None       # interaction بتاعة /wipe — بيتيح تعديل الرسالة 15 دقيقة
+            self._started = False    # ضد الضغط المتكرر أثناء المسح
+            self._cancelled = False
+
+        async def interaction_check(self, interaction: discord.Interaction) -> bool:
+            if interaction.user.id != self.requester_id:
+                await interaction.response.send_message("❌ مش ليك.", ephemeral=True)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def on_timeout(self):
+            """لو مفيش تأكيد في دقيقتين — نقفل الأزرار ونقول يكتب /wipe تاني."""
+            self._cancelled = True
+            for c in self.children:
+                c.disabled = True
+            try:
+                if self.parent is not None:
+                    await self.parent.edit_original_response(
+                        content="⏳ انتهت مدة التأكيد — اكتب `/wipe` تاني لو لسه عايز تمسح.",
+                        view=self)
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass
+
+        @discord.ui.button(label="✅ أيوه امسح كله", style=discord.ButtonStyle.danger)
+        async def yes(self, interaction: discord.Interaction, button):
+            if runtime._stale_click(interaction):
+                return
+            if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
+                    or interaction.user.id != self.requester_id or runtime.staff_level(interaction.user) < 5):
+                return await interaction.response.send_message(
+                    "❌ مش مصرح | Not authorized.", ephemeral=True)
+            if self._started:
+                return await interaction.response.send_message(
+                    "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
+            await interaction.response.send_modal(runtime.WipeNameModal(self, interaction.guild.id))
+
+        async def _execute_wipe(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            deleted, skipped = 0, 0
+            command_id = getattr(self.parent, "id", None)
+            confirmation_id = getattr(interaction, "id", None)
+            if (type(command_id) is not int or type(confirmation_id) is not int
+                    or not (1 << 22) <= command_id < (1 << 63)
+                    or not (1 << 22) <= confirmation_id < (1 << 63)):
+                return await interaction.followup.send(
+                    "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
+            wipe_id = max(command_id, confirmation_id)
+            try:
+                await asyncio.to_thread(runtime.wipe_store.preflight, C.DB_FILE)
+            except (runtime.sqlite3.Error, OSError, ValueError):
+                log.exception("Wipe schema preflight failed")
+                return await interaction.followup.send(
+                    "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
+
+
+            # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
+            kept = (interaction.channel
+                    if isinstance(interaction.channel, discord.TextChannel) else None)
+            if kept is None:
+                kept = discord.utils.get(guild.text_channels, name=C.SETUP_CHANNEL)
+            if kept is None:
+                try:
+                    kept = await guild.create_text_channel(C.SETUP_CHANNEL,
+                                                           reason="wipe: setup channel")
+                except Exception:  # noqa: BLE001 — preserved legacy behavior
+                    kept = None
+            if kept is None:
+                return await interaction.followup.send(
+                    "❌ مقدرتش أسيب روم للإبقاء — اتأكد البوت عنده صلاحية إنشاء رومات "
+                    "وجرّب تاني. **(ممسحتش حاجة)**")
+            try:
+                await kept.edit(
+                    name=C.SETUP_CHANNEL, category=None, slowmode_delay=0,
+                    overwrites={guild.default_role: runtime.ov(view_channel=True,
+                                                       send_messages=True,
+                                                       read_message_history=True)},
+                    reason="wipe: keep one channel")
+            except Exception:
+                log.exception("تعذر تجهيز قناة الإبقاء أثناء wipe في السيرفر %s", guild.id)
+                return await interaction.followup.send(
+                    "❌ مقدرتش أجهّز روم الإبقاء — اتأكد من صلاحيات البوت وجرّب تاني. "
+                    "**(ممسحتش حاجة)**")
+            kept_id = kept.id
+            try:
+                await kept.send(
+                    f"🧨 **السيرفر اتمسح بالكامل.**\n"
+                    f"{interaction.user.mention} اكتب `/setup` هنا وأنا أبنيه من جديد "
+                    f"من الصفر: رتب + رومات + ألواح + حماية.\n"
+                    "───────────────\n"
+                    "Everything is wiped — type **/setup** here to rebuild from scratch.")
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass
+
+            # ── 2) مسح كل الرومات بكل الأنواع ما عدا روم الإبقاء ──
+            for ch in list(guild.channels):
+                if ch.id == kept_id:
+                    continue
+                try:
+                    await ch.delete(reason="wipe")
+                    deleted += 1
+                except Exception:  # noqa: BLE001 — preserved legacy behavior
+                    skipped += 1
+            # الثريدز النشطة كمان (القديمة بتموت مع روماتها — دي اللي فاضلة)
+            for th in list(getattr(guild, "threads", [])):
+                try:
+                    await th.delete(reason="wipe")
+                    deleted += 1
+                except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                    pass
+
+            # ── 3) الفعاليات وقواعد الفلتر التلقائي القديمة ──
+            try:
+                for ev in await guild.fetch_scheduled_events():
+                    try:
+                        await ev.delete(reason="wipe")
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — preserved legacy behavior
+                        skipped += 1
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass
+            try:
+                for rule in await guild.fetch_automod_rules():
+                    try:
+                        await rule.delete(reason="wipe")
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — preserved legacy behavior
+                        skipped += 1
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass
+
+            # ── 4) الرتب: نحافظ على رتبتك ورتبة المالك ورتب البوت فقط ──
+            keep_ids = set()
+            owner_members = [guild.get_member(oid) for oid in C.OWNER_IDS]
+            for member in [interaction.user, guild.get_member(guild.owner_id), guild.me, *owner_members]:
+                try:
+                    if member:
+                        keep_ids |= {r.id for r in member.roles}
+                except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                    pass
+            me_top = guild.me.top_role
+            for role in list(guild.roles):
+                if role.is_default() or role.managed:
+                    continue                      # @everyone ورتب البوت/التكامل — ثابتة
+                if role >= me_top or role.id in keep_ids:
+                    skipped += 1                  # فوق البوت أو رتب الإبقاء
+                    continue
+                try:
+                    await role.delete(reason="wipe")
+                    deleted += 1
+                except Exception:  # noqa: BLE001 — preserved legacy behavior
+                    skipped += 1
+
+            # Database reset and receipt fence commit together, without Discord I/O.
+            try:
+                await asyncio.to_thread(runtime.wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
+            except (runtime.sqlite3.Error, OSError, ValueError):
+                log.exception("Wipe database transaction failed")
+                return await interaction.followup.send(
+                    "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
+
+            # ── 6) الرد ──
+            try:
+                await interaction.followup.send(
+                    f"🧨 اتمسح **{deleted}** عنصر — فاضل روم واحد بس: "
+                    f"{kept.mention}\n"
+                    f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
+                    f"🛡️ اتحافظ على **{skipped}** (رتبتك + رتبة المالك + رتب البوت "
+                    f"+ أي حاجة فوق صلاحيات البوت).")
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
+            try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا
+                if self.parent is not None:
+                    await self.parent.edit_original_response(
+                        content="🧨 تم المسح — التفاصيل في الرد الظاهر.", view=None)
+            except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                pass
+
+        @discord.ui.button(label="❌ لأ استنى", style=discord.ButtonStyle.secondary)
+        async def no(self, interaction: discord.Interaction, button):
+            self._cancelled = True
+            if runtime._stale_click(interaction):
+                try:
+                    if self.parent is not None:
+                        await self.parent.edit_original_response(
+                            content="تم الإلغاء.", view=None)
+                except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
+                    pass
+                return
+            await interaction.response.edit_message(content="تم الإلغاء.", view=None)
+            self.stop()
+
+
+    class WipeNameModal(_SafeModal, title="⚠️ تأكيد المسح | Confirm wipe"):
+        server_name = discord.ui.Label(
+            text="اكتب اسم السيرفر بالضبط | Exact server name",
+            component=discord.ui.TextInput(max_length=100))
+
+        def __init__(self, view: WipeConfirmView, guild_id: int):
+            super().__init__(timeout=120)
+            self.wipe_view = view
+            self.guild_id = guild_id
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            view = self.wipe_view
+            if (guild is None or guild.id != self.guild_id
+                    or not isinstance(interaction.user, discord.Member)
+                    or interaction.user.id != view.requester_id or runtime.staff_level(interaction.user) < 5
+                    or view._cancelled or view.is_finished()):
+                return await interaction.response.send_message(
+                    "❌ التأكيد غير صالح | Confirmation invalid.", ephemeral=True)
+            if self.server_name.component.value != guild.name:
+                view._cancelled = True
+                view.stop()
+                return await interaction.response.send_message(
+                    "❌ الاسم غلط؛ اتلغى | Name mismatch; cancelled.", ephemeral=True)
+            if view._started:
+                return await interaction.response.send_message(
+                    "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
+            view._started = True
+            try:
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                channel = await runtime.log_channel(guild, C.CH_SERVER_LOG)
+                if channel is None:
+                    view._started = False
+                    return await interaction.followup.send(
+                        "❌ سجل السيرفر مش متاح؛ اتلغى | Log unavailable; cancelled.", ephemeral=True)
+                embed = discord.Embed(
+                    title="⚠️ تأكيد مسح السيرفر | Server wipe confirmed",
+                    description=f"<@{interaction.user.id}>", color=0xE74C3C,
+                    timestamp=discord.utils.utcnow())
+                await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            except (discord.HTTPException, OSError):
+                view._started = False
+                log.warning("Wipe cancelled because the confirmation log could not be sent")
+                if interaction.response.is_done():
+                    return await interaction.followup.send(
+                        "❌ تعذر التسجيل؛ اتلغى | Logging failed; cancelled.", ephemeral=True)
+                raise
+            if view._cancelled or view.is_finished() or runtime.staff_level(interaction.user) < 5:
+                view._started = False
+                return await interaction.followup.send(
+                    "❌ التأكيد انتهى؛ اتلغى | Confirmation expired; cancelled.", ephemeral=True)
+            await view._execute_wipe(interaction)
+
+    return SimpleNamespace(
+        preview_server_structure=preview_server_structure,
+        preview_gateway_permissions=preview_gateway_permissions,
+        preview_upgrade_overview=preview_upgrade_overview,
+        update_cmd=update_cmd,
+        wipe_cmd=wipe_cmd,
+        WipeConfirmView=WipeConfirmView,
+        WipeNameModal=WipeNameModal,
+    )
+
+
+class Admin(commands.Cog):
+    """Administrator workflows and read-only upgrade previews."""
+
+    def __init__(self, bindings, safe_view, safe_modal):
+        self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)

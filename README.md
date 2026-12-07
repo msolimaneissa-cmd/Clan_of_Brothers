@@ -31,7 +31,8 @@ Python · discord.py · SQLite
 | [`main.py`](main.py) | نقطة بدء التشغيل والمشرف واستعادة ملفات التحديث. |
 | [`bot.py`](bot.py) | البوت الأساسي، أحداث Discord والأوامر واللوحات والمهام. |
 | [`config.py`](config.py) | الإعدادات وأسماء الرتب والقنوات ومتغيرات البيئة. |
-| [`features.py`](features.py) | ميزات وأوامر إضافية مرتبطة بالبوت. |
+| [`features.py`](features.py) | الميزات الاجتماعية والأوامر الإضافية؛ نقلها إلى Cog مؤجل. |
+| [`cogs/admin.py`](cogs/admin.py) | `/wipe` و`/update` ومعاينات الإدارة؛ المسح والإصلاح غير الافتراضي عمليات مؤثرة. |
 | [`cogs/welcome_preview.py`](cogs/welcome_preview.py) | أمر معاينة الترحيب؛ يستخدم مُنشئ البطاقة والواجهة الموجودين في البوت. |
 | [`cogs/profile_leaderboard.py`](cogs/profile_leaderboard.py) | منطق البروفايل والترتيب الخاص؛ يعتمد على الخدمات المشتركة في البوت. |
 | [`cogs/tickets.py`](cogs/tickets.py) | واجهات التذاكر ومراجعة طلبات صناع المحتوى؛ تعتمد على خدمات البوت المشتركة. |
@@ -44,6 +45,9 @@ Python · discord.py · SQLite
 
 | المسار | دوره |
 | --- | --- |
+| [`db/schema.py`](db/schema.py) | تهيئة مخطط SQLite على اتصال يمرره المستدعي؛ ما زال `bot.py` يفتح القاعدة عند الاستيراد. |
+| [`db/config_store.py`](db/config_store.py), [`db/staff_roles.py`](db/staff_roles.py), [`db/update_store.py`](db/update_store.py) | خدمات قاعدة البيانات للإعدادات، رتب الإدارة الموثوقة وسجل التحديثات. |
+| [`db/backup.py`](db/backup.py) | مساعد النسخ القديم فقط؛ ليس نظام نسخ مشفّر معتمد للإنتاج. |
 | `db/gifts.py` | خدمة معاملات هدايا XP بإيصال لكل تفاعل؛ تتطلب المخطط المقترح. |
 | `db/xp.py` | عمليات XP ذرية مشتركة مع الهدايا؛ المسارات القديمة لم تُنقل كلها بعد. |
 | `runtime_health.py` | قراءة أفضل ما يتاح من حدود واستهلاك ذاكرة cgroup. |

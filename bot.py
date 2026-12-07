@@ -24,7 +24,6 @@ import re
 import sqlite3
 import time
 from datetime import timedelta, datetime, timezone
-from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 
 import aiohttp
@@ -35,14 +34,14 @@ from discord.ext import commands, tasks
 import config as C
 import main as update_recovery
 import panel_publish_store  # noqa: F401 - legacy public integration alias
-import game_room_identity
-import game_room_reservations
+import game_room_identity  # noqa: F401 — injected into admin runtime
+import game_room_reservations  # noqa: F401 — injected into admin runtime
 import guild_content_settings  # noqa: F401 - legacy integration alias
 import streamer_audit
 import safe_source_fetch  # noqa: F401 - legacy integration alias
-import content_outbox
+import content_outbox  # noqa: F401 — injected into admin runtime
 import content_game_preferences  # noqa: F401 - legacy integration alias
-import migration_readiness
+import migration_readiness  # noqa: F401 — injected into admin runtime
 import runtime_health
 from cogs.welcome_preview import WelcomePreview
 from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
@@ -55,10 +54,13 @@ from cogs.streamers import Streamers
 from cogs.content import Content
 from cogs.moderation import Moderation
 from cogs.community import Community
+from cogs.admin import Admin
+from db import backup as db_backup
+from db import config_store, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import xp_actions
-from db import wipe as wipe_store
+from db import wipe as wipe_store  # noqa: F401 — injected into admin runtime
 
 log = logging.getLogger(__name__)
 
@@ -236,310 +238,8 @@ _install_outbound_bidi_formatting()
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
 _db = sqlite3.connect(C.DB_FILE, timeout=15.0, check_same_thread=False)
-_db.execute("PRAGMA journal_mode=WAL")
-_db.execute("PRAGMA synchronous=NORMAL")
-_db.execute("PRAGMA busy_timeout=15000")
-_db.execute("PRAGMA temp_store=MEMORY")
-_db.execute("PRAGMA cache_size=-16000")
-_db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
-    guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}')""")
-
-
-def _migrate_mvp_period_schema(db):
-    columns = {row[1] for row in db.execute("PRAGMA table_info(mvp_period_runs)")}
-    if "announcement_channel_id" not in columns:
-        db.execute(
-            "ALTER TABLE mvp_period_runs ADD COLUMN announcement_channel_id INTEGER NOT NULL DEFAULT 0")
-    if "legacy_reward_unknown" not in columns:
-        db.execute(
-            "ALTER TABLE mvp_period_runs ADD COLUMN legacy_reward_unknown INTEGER NOT NULL DEFAULT 0")
-    if "channel_resolution_required" not in columns:
-        db.execute(
-            "ALTER TABLE mvp_period_runs ADD COLUMN channel_resolution_required INTEGER NOT NULL DEFAULT 0")
-    # Open runs that have no recorded destination must not be allowed to dereference
-    # channel ID 0. Pending/unattempted rows may bind the currently configured channel;
-    # ambiguous in-flight rows require manual reconciliation instead.
-    db.execute(
-        "UPDATE mvp_period_runs SET channel_resolution_required=1 "
-        "WHERE COALESCE(announcement_channel_id, 0)<=0 AND status IN ('pending', 'sending')")
-
-
-_db.execute("""CREATE TABLE IF NOT EXISTS mvp_period_runs (
-    guild_id INTEGER NOT NULL,
-    period_kind TEXT NOT NULL CHECK (period_kind IN ('weekly', 'monthly')),
-    period_key TEXT NOT NULL,
-    winner_id INTEGER NOT NULL,
-    points INTEGER NOT NULL,
-    announcement_channel_id INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'sending', 'sent', 'done')),
-    message_id INTEGER,
-    send_attempted_at REAL,
-    lease_until REAL NOT NULL DEFAULT 0,
-    reward_applied INTEGER NOT NULL DEFAULT 0,
-    legacy_reward_unknown INTEGER NOT NULL DEFAULT 0,
-    channel_resolution_required INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, period_kind, period_key))""")
-_migrate_mvp_period_schema(_db)
-_db.commit()
-_db.execute("""CREATE TABLE IF NOT EXISTS warnings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL, reason TEXT NOT NULL,
-    by_id INTEGER NOT NULL, created_at REAL NOT NULL)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS xp (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, xp INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS services (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
-    seller_id INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
-    price TEXT NOT NULL, contact TEXT NOT NULL,
-    message_id INTEGER, channel_id INTEGER, created_at REAL NOT NULL)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS streamers (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    followers_role_id INTEGER, category_id INTEGER,
-    ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER, ch_ideas INTEGER,
-    live_until REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_st_cols = {r[1] for r in _db.execute("PRAGMA table_info(streamers)")}
-for _c, _ddl in (
-    ("platforms", "ALTER TABLE streamers ADD COLUMN platforms TEXT NOT NULL DEFAULT '{}'"),
-    ("is_live", "ALTER TABLE streamers ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0"),
-    ("auto_live", "ALTER TABLE streamers ADD COLUMN auto_live INTEGER NOT NULL DEFAULT 0"),
-    ("live_platform", "ALTER TABLE streamers ADD COLUMN live_platform TEXT"),
-    ("last_video_id", "ALTER TABLE streamers ADD COLUMN last_video_id TEXT"),
-    ("theme_key", "ALTER TABLE streamers ADD COLUMN theme_key TEXT NOT NULL DEFAULT 'platform'"),
-):
-    if _c not in _st_cols:
-        _db.execute(_ddl)
-_db.commit()
-_db.execute("""CREATE TABLE IF NOT EXISTS streamer_applications (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    ticket_channel_id INTEGER NOT NULL UNIQUE,
-    channel_url TEXT NOT NULL,
-    followers TEXT NOT NULL,
-    platforms_json TEXT NOT NULL DEFAULT '{}',
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'approving', 'approved', 'rejected', 'cancelled')),
-    created_at REAL NOT NULL,
-    reviewed_by INTEGER,
-    reviewed_at REAL
-)""")
-_db.execute(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_streamer_applications_one_pending "
-    "ON streamer_applications(guild_id,user_id) WHERE status IN ('pending','approving')"
-)
-_db.commit()
-_db.execute("""CREATE TABLE IF NOT EXISTS streamer_channels (
-    guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    platform TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    channel_id INTEGER NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1,
-    PRIMARY KEY (guild_id, user_id, platform, kind),
-    UNIQUE (channel_id)
-)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS streamer_platform_state (
-    guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    platform TEXT NOT NULL,
-    is_live INTEGER NOT NULL DEFAULT 0,
-    auto_live INTEGER NOT NULL DEFAULT 0,
-    live_until REAL NOT NULL DEFAULT 0,
-    last_video_id TEXT,
-    PRIMARY KEY (guild_id, user_id, platform)
-)""")
-# Migrate the former single-platform live state into a per-platform model so one
-# creator can be live on Facebook and Kick simultaneously without suppressing either alert.
-for _gid, _uid, _plats_json, _old_live, _old_auto, _old_plat, _old_until, _old_vid in _db.execute(
-        "SELECT guild_id,user_id,platforms,is_live,auto_live,live_platform,live_until,last_video_id "
-        "FROM streamers").fetchall():
-    try:
-        _platform_keys = json.loads(_plats_json or "{}")
-    except Exception:
-        _platform_keys = {}
-    for _platform in _platform_keys:
-        if _platform not in C.PLATFORM_META:
-            continue
-        _db.execute(
-            "INSERT OR IGNORE INTO streamer_platform_state "
-            "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (_gid, _uid, _platform,
-             int(bool(_old_live) and _old_plat == _platform),
-             int(bool(_old_auto) and _old_plat == _platform),
-             float(_old_until or 0) if _old_plat == _platform else 0,
-             _old_vid if _platform == "youtube" else None),
-        )
-_db.commit()
-_db.execute("""CREATE TABLE IF NOT EXISTS suggestions (
-    guild_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
-    author_id INTEGER NOT NULL, thread_id INTEGER,
-    status TEXT NOT NULL DEFAULT 'open',
-    up_votes TEXT NOT NULL DEFAULT '[]', down_votes TEXT NOT NULL DEFAULT '[]',
-    PRIMARY KEY (guild_id, message_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS temp_voices (
-    guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
-    owner_id INTEGER NOT NULL, created_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, channel_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS smart_rooms (
-    guild_id INTEGER NOT NULL, category_id INTEGER NOT NULL,
-    chat_id INTEGER NOT NULL, voice_ids TEXT NOT NULL DEFAULT '[]',
-    owner_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'game',
-    game TEXT NOT NULL DEFAULT '', limit_n INTEGER NOT NULL DEFAULT 0,
-    locked INTEGER NOT NULL DEFAULT 0, peak INTEGER NOT NULL DEFAULT 0,
-    card_id INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, category_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS invite_cache (
-    guild_id INTEGER NOT NULL, code TEXT NOT NULL, uses INTEGER DEFAULT 0,
-    inviter_id INTEGER DEFAULT 0,
-    PRIMARY KEY (guild_id, code))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS invite_stats (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, uses INTEGER DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS personal_invites (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    code TEXT NOT NULL, message_id INTEGER NOT NULL DEFAULT 0,
-    channel_id INTEGER NOT NULL DEFAULT 0, tier TEXT NOT NULL DEFAULT 'member',
-    total_joins INTEGER NOT NULL DEFAULT 0, real_joins INTEGER NOT NULL DEFAULT 0,
-    left_joins INTEGER NOT NULL DEFAULT 0, fake_joins INTEGER NOT NULL DEFAULT 0,
-    milestone_awarded INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS invite_members (
-    guild_id INTEGER NOT NULL, member_id INTEGER NOT NULL,
-    inviter_id INTEGER NOT NULL, code TEXT NOT NULL DEFAULT '',
-    joined_at REAL NOT NULL DEFAULT 0,
-    is_left INTEGER NOT NULL DEFAULT 0, is_fake INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, member_id))""")
-_db.execute("CREATE INDEX IF NOT EXISTS idx_personal_invites_code ON personal_invites(guild_id, code)")
-_db.execute("CREATE INDEX IF NOT EXISTS idx_invite_members_inviter ON invite_members(guild_id, inviter_id)")
-_db.execute("CREATE INDEX IF NOT EXISTS idx_warnings_guild_user ON warnings(guild_id, user_id)")
-_db.execute("""CREATE TABLE IF NOT EXISTS trusted_staff_roles (
-    guild_id INTEGER NOT NULL,
-    role_name TEXT NOT NULL,
-    role_id INTEGER NOT NULL,
-    PRIMARY KEY (guild_id, role_name),
-    UNIQUE (guild_id, role_id)
-)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
-    xp INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id, month))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS xp_week (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, week TEXT NOT NULL,
-    xp INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id, week))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS member_history (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    first_joined_at REAL NOT NULL, join_count INTEGER NOT NULL DEFAULT 1,
-    last_left_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS welcome_greets (
-    guild_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
-    greeter_id INTEGER NOT NULL, day_key TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, msg_id, greeter_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS intro_done (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    created_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS daily_streak (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    last_claim TEXT NOT NULL DEFAULT '', streak INTEGER NOT NULL DEFAULT 0,
-    total INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS vouches (
-    guild_id INTEGER NOT NULL, service_id INTEGER NOT NULL,
-    seller_id INTEGER NOT NULL, buyer_id INTEGER NOT NULL,
-    stars INTEGER NOT NULL, created_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, service_id, buyer_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS profanity_strikes (
-    guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-    strikes INTEGER NOT NULL DEFAULT 0,
-    last_offense REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS shop_deals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
-    channel_id INTEGER NOT NULL, service_id INTEGER NOT NULL DEFAULT 0,
-    buyer_id INTEGER NOT NULL, seller_id INTEGER NOT NULL DEFAULT 0,
-    details TEXT NOT NULL DEFAULT '', price TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'open',
-    buyer_ok INTEGER NOT NULL DEFAULT 0, seller_ok INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS game_rooms (
-    channel_id INTEGER PRIMARY KEY,
-    guild_id INTEGER NOT NULL,
-    owner_id INTEGER NOT NULL,
-    game TEXT NOT NULL DEFAULT 'General',
-    emoji TEXT NOT NULL DEFAULT '🌐',
-    mode TEXT NOT NULL DEFAULT 'general',
-    limit_n INTEGER NOT NULL DEFAULT 0,
-    locked INTEGER NOT NULL DEFAULT 0,
-    name_pinned INTEGER NOT NULL DEFAULT 0,
-    status_text TEXT NOT NULL DEFAULT '',
-    panel_msg_id INTEGER NOT NULL DEFAULT 0,
-    lfg_msg_id INTEGER NOT NULL DEFAULT 0,
-    lfg_channel_id INTEGER NOT NULL DEFAULT 0,
-    permitted_ids TEXT NOT NULL DEFAULT '[]',
-    blocked_ids TEXT NOT NULL DEFAULT '[]',
-    peak INTEGER NOT NULL DEFAULT 0,
-    joined_ever INTEGER NOT NULL DEFAULT 0,
-    empty_since REAL NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS game_room_presets (
-    guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    game TEXT NOT NULL DEFAULT 'General',
-    emoji TEXT NOT NULL DEFAULT '🌐',
-    mode TEXT NOT NULL DEFAULT 'squad',
-    status_text TEXT NOT NULL DEFAULT '',
-    updated_at REAL NOT NULL,
-    PRIMARY KEY (guild_id, user_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS applied_updates (
-    guild_id INTEGER NOT NULL,
-    update_id TEXT NOT NULL,
-    applied_at REAL NOT NULL,
-    summary TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (guild_id, update_id))""")
-_db.execute("""CREATE TABLE IF NOT EXISTS free_game_sync_state (
-    guild_id INTEGER PRIMARY KEY,
-    initial_scan_at REAL NOT NULL
-)""")
-_db.execute("""CREATE TABLE IF NOT EXISTS free_game_posts (
-    guild_id INTEGER NOT NULL,
-    offer_id TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'pending',
-    message_id INTEGER,
-    first_seen_at REAL NOT NULL,
-    posted_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (guild_id, offer_id)
-)""")
-# فهارس ثانوية لتسريع الاستعلامات الساخنة تحت الضغط العالي
-for _idx_ddl in (
-    "CREATE INDEX IF NOT EXISTS idx_services_msg ON services(message_id)",
-    "CREATE INDEX IF NOT EXISTS idx_services_seller ON services(guild_id, seller_id)",
-    "CREATE INDEX IF NOT EXISTS idx_deals_channel ON shop_deals(channel_id)",
-    "CREATE INDEX IF NOT EXISTS idx_deals_buyer ON shop_deals(guild_id, buyer_id, status)",
-    "CREATE INDEX IF NOT EXISTS idx_warnings_user ON warnings(guild_id, user_id)",
-    "CREATE INDEX IF NOT EXISTS idx_xp_rank ON xp(guild_id, xp DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_xp_month_rank ON xp_month(guild_id, month, xp DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_xp_week_rank ON xp_week(guild_id, week, xp DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_welcome_greets_day ON welcome_greets(guild_id, greeter_id, day_key)",
-    "CREATE INDEX IF NOT EXISTS idx_smart_chat ON smart_rooms(chat_id)",
-    "CREATE INDEX IF NOT EXISTS idx_smart_owner ON smart_rooms(guild_id, owner_id)",
-    "CREATE INDEX IF NOT EXISTS idx_temp_voices_ch ON temp_voices(channel_id)",
-    "CREATE INDEX IF NOT EXISTS idx_vouches_seller ON vouches(guild_id, seller_id)",
-    "CREATE INDEX IF NOT EXISTS idx_invite_stats_top ON invite_stats(guild_id, uses DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_game_rooms_guild ON game_rooms(guild_id)",
-    "CREATE INDEX IF NOT EXISTS idx_game_rooms_owner ON game_rooms(guild_id, owner_id)",
-):
-    _db.execute(_idx_ddl)
-_db.commit()
+_migrate_mvp_period_schema = schema._migrate_mvp_period_schema
+schema.initialize_schema(_db, C.PLATFORM_META)
 
 # أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
 _BOT_STARTED_AT: float = time.time()
@@ -553,25 +253,16 @@ _STAFF_AUTH_RECONCILED: set[int] = set()
 
 
 def _sqlite_backup_sync(dest: str):
-    """نسخ احتياطي آمن لـ SQLite (WAL) داخل thread منفصل بدون تعطيل event loop."""
-    with closing(sqlite3.connect(C.DB_FILE, timeout=10)) as src, closing(sqlite3.connect(dest)) as out:
-        src.backup(out)
+    """نسخ احتياطي لـ SQLite في thread منفصل."""
+    db_backup.snapshot(C.DB_FILE, dest)
 
 
 def get_cfg(guild_id: int) -> dict:
-    row = _db.execute("SELECT data FROM guild_cfg WHERE guild_id=?",
-                      (guild_id,)).fetchone()
-    try:
-        return json.loads(row[0]) if row else {}
-    except Exception:
-        return {}
+    return config_store.get(_db, guild_id)
 
 
 def save_cfg(guild_id: int, data: dict):
-    _db.execute("INSERT INTO guild_cfg (guild_id, data) VALUES (?, ?) "
-                "ON CONFLICT(guild_id) DO UPDATE SET data=excluded.data",
-                (guild_id, json.dumps(data, ensure_ascii=False)))
-    _db.commit()
+    config_store.save(_db, guild_id, data)
 
 
 def cfg_update(guild_id: int, fn):
@@ -639,18 +330,7 @@ def find_voice_channel(guild, name, cat=None):
 
 def _staff_role_records(guild_id: int) -> dict[str, int]:
     """يرجع معرّفات رتب الإدارة الموثوقة؛ أسماء الرتب وحدها ليست حدًا أمنيًا."""
-    try:
-        rows = _db.execute(
-            "SELECT role_name,role_id FROM trusted_staff_roles WHERE guild_id=?",
-            (guild_id,),
-        ).fetchall()
-    except sqlite3.Error:
-        return {}
-    return {
-        str(name): int(role_id)
-        for name, role_id in rows
-        if name in C.STAFF_LEVELS and role_id
-    }
+    return staff_roles.records(_db, guild_id, C.STAFF_LEVELS)
 
 
 def _trusted_staff_role(guild, role_name: str):
@@ -682,14 +362,7 @@ def _is_trusted_staff_role(guild, role) -> bool:
 
 
 def _register_trusted_staff_role(guild_id: int, role_name: str, role_id: int) -> None:
-    if role_name not in C.STAFF_LEVELS or int(role_id) <= 0:
-        raise ValueError("رتبة الإدارة أو معرّفها غير صالح")
-    _db.execute(
-        "INSERT INTO trusted_staff_roles(guild_id,role_name,role_id) VALUES(?,?,?) "
-        "ON CONFLICT(guild_id,role_name) DO UPDATE SET role_id=excluded.role_id",
-        (guild_id, role_name, int(role_id)),
-    )
-    _db.commit()
+    staff_roles.register(_db, guild_id, role_name, role_id, C.STAFF_LEVELS)
 
 
 def _bootstrap_trusted_staff_roles(guild) -> int:
@@ -840,9 +513,7 @@ def next_level_xp(lvl: int) -> int:
 
 def member_level(guild_id: int, user_id: int) -> tuple[int, int]:
     """يرجع (المستوى الحالي، إجمالي الخبرة) للعضو في السيرفر."""
-    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
-                      (guild_id, user_id)).fetchone()
-    xp = row[0] if row else 0
+    xp = xp_store.read_balance(_db, guild_id, user_id)
     return level_of(xp), xp
 
 
@@ -1278,6 +949,15 @@ _send_private_invite_card = _community_subsystem.components._send_private_invite
 InviteHubView = _community_subsystem.components.InviteHubView
 _refresh_invites = _community_subsystem.components._refresh_invites
 _track_invite = _community_subsystem.components._track_invite
+
+
+# Administrative callbacks resolve shared bot services lazily.
+_admin_subsystem = Admin(globals(), _SafeView, _SafeModal)
+preview_server_structure = _admin_subsystem.components.preview_server_structure
+preview_gateway_permissions = _admin_subsystem.components.preview_gateway_permissions
+preview_upgrade_overview = _admin_subsystem.components.preview_upgrade_overview
+WipeConfirmView = _admin_subsystem.components.WipeConfirmView
+WipeNameModal = _admin_subsystem.components.WipeNameModal
 
 
 _WELCOME_GREET_XP = 10
@@ -1974,6 +1654,7 @@ class SamBot(commands.Bot):
         await self.add_cog(_content_subsystem)
         await self.add_cog(_moderation_subsystem)
         await self.add_cog(_community_subsystem)
+        await self.add_cog(_admin_subsystem)
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
 
@@ -6432,32 +6113,17 @@ BASELINE_APPLIED_UPDATES: tuple[tuple[str, str], ...] = (
 
 
 def _get_applied_updates(guild_id: int) -> dict[str, tuple[float, str]]:
-    rows = _db.execute(
-        "SELECT update_id, applied_at, summary FROM applied_updates WHERE guild_id=?",
-        (guild_id,)).fetchall()
-    return {uid: (float(ts), sm or "") for uid, ts, sm in rows}
+    return update_store.get_applied(_db, guild_id)
 
 
 def _mark_update_applied(guild_id: int, update_id: str, summary: str = ""):
-    _db.execute(
-        "INSERT OR REPLACE INTO applied_updates (guild_id, update_id, applied_at, summary) VALUES (?,?,?,?)",
-        (guild_id, update_id, time.time(), (summary or "")[:300]))
-    _db.commit()
+    update_store.mark_applied(_db, guild_id, update_id, summary, time.time())
 
 
 def _ensure_baseline_updates(guild_id: int):
-    """للسيرفرات القائمة بالفعل (قبل PR #44): يسجّل التحديثات الأساسية القديمة كمطبّقة حتى لا تتكرر أبدًا."""
-    applied = _get_applied_updates(guild_id)
-    now = time.time()
-    changed = False
-    for uid, desc in BASELINE_APPLIED_UPDATES:
-        if uid not in applied:
-            _db.execute(
-                "INSERT OR IGNORE INTO applied_updates (guild_id, update_id, applied_at, summary) VALUES (?,?,?,?)",
-                (guild_id, uid, now, f"مطبّق مسبقًا — {desc}"))
-            changed = True
-    if changed:
-        _db.commit()
+    """يسجّل التحديثات الأساسية القديمة كمطبّقة حتى لا تتكرر."""
+    update_store.ensure_baseline(_db, guild_id, BASELINE_APPLIED_UPDATES,
+                                 _get_applied_updates(guild_id), time.time())
 
 
 async def _mig_2026_r43_invite_hub(guild: discord.Guild) -> str:
@@ -7257,362 +6923,14 @@ bot.tree.add_command(content_audit_cmd)
 panel_publish_cmd = _panels_subsystem.components.panel_publish_cmd
 bot.tree.add_command(panel_publish_cmd)
 
-def preview_server_structure(guild):
-    """Compare a limited set of setup resources with the guild cache, without I/O.
-
-    This is not an authorization, permission, or repair plan. A missing cache
-    entry is a candidate only and must never be used to auto-create resources.
-    """
-    categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS)
-    specs = [
-        (C.CAT_GATEWAY, "text", name) for name in
-        (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
-    ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
-    specs += [(C.CAT_GENERAL, "text", name) for name in
-              (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
-               C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
-    specs += [(C.CAT_GAMING, "voice", name) for name in (C.CH_VOICE_MAIN, C.CH_AFK)]
-    if not C.GAME_SECTIONS_SEPARATE:
-        specs += [(C.CAT_GAMING, "text", name) for name in
-                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
-        specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
-    specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
-    specs += [(C.CAT_OPS, "text", name) for name in
-              (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
-    specs.append((C.CAT_OPS, "voice", C.CH_ADMIN_VOICE))
-
-    roles = list(guild.roles)
-    cached_categories = list(guild.categories)
-    channels = list(guild.channels)
-    findings = []
-    for name in [*(item[0] for item in C.STAFF_ROLE_DEFS),
-                 *(item[0] for item in C.SPECIAL_ROLE_DEFS), *C.ALL_NATION_NAMES]:
-        count = sum(role.name == name for role in roles)
-        if count != 1:
-            findings.append(("role", name, "missing" if count == 0 else "ambiguous"))
-    for name in categories:
-        count = sum(category.name == name for category in cached_categories)
-        if count != 1:
-            findings.append(("category", name, "missing" if count == 0 else "ambiguous"))
-    for parent, kind, name in specs:
-        parent_matches = [category for category in cached_categories if category.name == parent]
-        # A duplicate name anywhere is ambiguous: do not suggest creation based on
-        # a channel found in a wrong category, or on a partial cached view.
-        matches = [channel for channel in channels if channel.name == name]
-        if len(parent_matches) != 1 or len(matches) > 1:
-            findings.append((kind, name, "ambiguous"))
-        elif not matches:
-            findings.append((kind, name, "missing"))
-        else:
-            channel = matches[0]
-            expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
-            if (not isinstance(channel, expected)
-                    or getattr(channel, "category_id", None) != parent_matches[0].id):
-                findings.append((kind, name, "review"))
-    return findings
 
 
-def preview_gateway_permissions(guild):
-    """Compare a few effective role permissions from cached channels only.
-
-    This is deliberately not a complete security audit. It does not evaluate
-    individual members, arbitrary role combinations, member overwrites, or live
-    Discord state; an ambiguous name must not be selected for repair.
-    """
-    roles = [role for role in guild.roles if role.name == C.VERIFIED_ROLE]
-    verified = roles[0] if len(roles) == 1 else None
-    checks = [
-        (C.CH_RULES, guild.default_role, {"view_channel": True, "send_messages": False}),
-        (C.CH_VERIFY, guild.default_role, {"view_channel": True, "send_messages": False}),
-        (C.CH_TRAP, guild.default_role, {"view_channel": False, "send_messages": False}),
-        (C.CH_VERIFY, verified, {"view_channel": False}),
-        (C.CH_TRAP, verified, {"view_channel": True, "send_messages": True}),
-    ]
-    findings = []
-    for channel_name, role, expected in checks:
-        matches = [channel for channel in guild.text_channels if channel.name == channel_name]
-        role_label = "everyone" if role is guild.default_role else "verified"
-        if role is None:
-            findings.append((channel_name, "verified", "role_unavailable"))
-        elif len(matches) != 1:
-            findings.append((channel_name, role_label, "channel_unavailable"))
-        else:
-            try:
-                permissions = matches[0].permissions_for(role)
-                if any(getattr(permissions, key) != value for key, value in expected.items()):
-                    findings.append((channel_name, role_label, "different"))
-            except (AttributeError, TypeError, ValueError):
-                findings.append((channel_name, role_label, "unavailable"))
-    return findings
 
 
-async def preview_upgrade_overview(guild):
-    """Independent bounded checks; failures are reported, never treated as clean."""
-    lines = ["📋 **ملخص الترقية | Upgrade overview — read only**"]
-    try:
-        findings = preview_server_structure(guild)
-        lines.append(f"🏗️ الهيكل: {len(findings)} يحتاج مراجعة من الكاش | /update preview_structure")
-    except (AttributeError, TypeError, ValueError):
-        lines.append("⚠️ الهيكل: تعذّر الفحص | Unavailable")
-    try:
-        findings = preview_gateway_permissions(guild)
-        lines.append(f"🔐 البوابة: {len(findings)} يحتاج مراجعة جزئية | /update preview_gateway")
-    except (AttributeError, TypeError, ValueError):
-        lines.append("⚠️ البوابة: تعذّر الفحص | Unavailable")
-    try:
-        panels = await preview_tracked_panels(guild)
-        different = sum(state == "different" for _, state in panels)
-        unchanged = sum(state == "unchanged" for _, state in panels)
-        lines.append(f"🖼️ اللوحات المسجّلة: {different} مختلفة، {unchanged} مطابقة، "
-                     f"{len(panels) - different - unchanged} تحتاج مراجعة | /update preview_panels")
-    except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError, AttributeError):
-        lines.append("⚠️ اللوحات: تعذّر الفحص | Unavailable")
-    try:
-        groups, unresolved, truncated, shared = await asyncio.to_thread(
-            game_room_identity.read_report, C.DB_FILE, guild.id, include_shared_channels=True)
-        lines.append(f"🎮 الغرف بالسجل: {len(groups)} مجموعات مكررة، {len(unresolved)} غير مصنفة، "
-                     f"{len(shared)} مراجع مشتركة{'؛ العينة مقطوعة' if truncated else ''} | /game_room_audit")
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        lines.append("⚠️ الغرف: تعذّر الفحص | Unavailable")
-    try:
-        creators, channels, truncated = await asyncio.to_thread(streamer_audit.snapshot, C.DB_FILE, guild.id)
-        summary = streamer_audit.summarize(
-            creators, channels, {c.id for c in guild.categories}, {c.id for c in guild.text_channels},
-            set(C.PLATFORM_META), channel_parents={c.id: c.category_id for c in guild.text_channels})
-        issues = sum(summary[key] for key in (
-            "category_unavailable", "channel_unavailable", "invalid_platforms", "invalid_channels",
-            "duplicate_channels", "orphan_rows", "shared_categories", "wrong_category",
-            "missing_expected", "unexpected_active"))
-        lines.append(f"📺 الصنّاع: {summary['creators']}، مؤشرات مراجعة: {issues}"
-                     f"{'؛ العينة مقطوعة' if truncated else ''} | /streamer_audit")
-    except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
-        lines.append("⚠️ الصنّاع: تعذّر الفحص | Unavailable")
-    try:
-        counts, truncated = await asyncio.to_thread(game_room_reservations.audit_ledger, C.DB_FILE, guild.id)
-        issues = sum(counts[key] for key in (
-            "reserved", "unknown", "invalid_intents", "unresolved_rooms", "duplicate_games",
-            "untracked_rooms", "stale_recorded", "unpaired_pending", "orphan_owner_locks",
-            "invalid_owner_locks"))
-        lines.append(f"📋 حجز الغرف: مؤشرات مراجعة {issues}"
-                     f"{'؛ العينة مقطوعة' if truncated else ''} | /game_room_intents")
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        lines.append("⚠️ حجز الغرف: غير متاح أو غير مجهز | /game_room_intents")
-    try:
-        counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, guild.id)
-        issues = sum(counts[key] for key in ("reserved", "unknown", "invalid", "shared_message"))
-        lines.append(f"📰 سجل المحتوى: مؤشرات مراجعة {issues}"
-                     f"{'؛ العينة مقطوعة' if truncated else ''} | /content_audit")
-    except (sqlite3.Error, OSError, ValueError, TypeError):
-        lines.append("⚠️ سجل المحتوى: غير متاح أو غير مجهز | /content_audit")
-    try:
-        schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
-        missing = sum(state == "missing" for _, state in schema)
-        review = sum(state == "review" for _, state in schema)
-        lines.append(f"🗃️ مخطط الترقية: {missing} غير موجود، {review} مختلف يحتاج مراجعة | /update preview_schema")
-    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
-        lines.append("⚠️ مخطط الترقية: تعذّر الفحص | /update preview_schema")
-    lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
-                 "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
-                 "غير المسجّل يحتاج /panel_audit و/panel_recover. "
-                 "الإصلاح الشامل والصلاحيات خيارات منفصلة وقد تغيّر موارد.")
-    return "\n".join(lines)
 
 
-@bot.tree.command(name="update",
-                  description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@app_commands.describe(scope="الافتراضي معاينة فقط؛ اختر نطاقًا آخر للتنفيذ")
-@app_commands.choices(scope=[
-    app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
-    app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
-    app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
-    app_commands.Choice(name="🔄 حالة التحديث التلقائي", value="updater_status"),
-    app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
-    app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
-    app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
-    app_commands.Choice(name="🗃️ فحص مخطط الترحيلات دون تطبيق", value="preview_schema"),
-    app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
-    app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
-    app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
-])
-@need_level(4)
-async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-
-    if scope == "status":
-        return await interaction.response.send_message(
-            build_update_status_text(interaction.guild), ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-
-    await interaction.response.defer(ephemeral=True, thinking=True)
-
-    if scope == "updater_status":
-        saved_sha = await asyncio.to_thread(_read_saved_sha)
-        saved = saved_sha[:7] if re.fullmatch(r"[0-9a-fA-F]{40}", saved_sha) else None
-        if not _AUTO_UPDATER_ENABLED:
-            state = "متوقف للحماية | Disabled for safety"
-        elif not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
-            state = "الإعداد غير مكتمل | Configuration missing"
-        elif auto_update_task.is_running():
-            state = "مهمة الفحص تعمل | Polling task running"
-        else:
-            state = "مهمة الفحص لا تعمل | Polling task stopped"
-        version = f"`{saved}`" if saved else "غير معروف | Unknown"
-        return await interaction.followup.send(
-            "🔄 **حالة التحديث الذاتي | Self-update status**\n"
-            f"الحالة: {state}.\n"
-            f"آخر معرّف محفوظ: {version} (قد لا يطابق النسخة العاملة).\n"
-            "الدمج على GitHub لا يثبت وصول التحديث للاستضافة؛ عند التوقف لن يظهر إشعار تحديث تلقائي. "
-            "هذه معاينة فقط؛ لم نتصل بـGitHub أو نحدّث الملفات.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "review_all":
-        return await interaction.followup.send(
-            await preview_upgrade_overview(interaction.guild), ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "preview_schema":
-        try:
-            schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
-        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
-            log.warning("Migration schema preview unavailable")
-            return await interaction.followup.send(
-                "⚠️ تعذّر فحص المخطط؛ لم نطبّق ترحيلًا | Schema preview unavailable.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        labels = {"missing": "غير موجود", "matching": "مطابق للنص المقترح", "review": "مختلف؛ يحتاج مراجعة"}
-        lines = ["🗃️ **معاينة المخطط فقط | Read-only schema preview**"]
-        lines.extend(f"• `{name}`: {labels[state]}" for name, state in schema)
-        lines.append("المطابقة النصية لا تفحص البيانات أو التكرار ولا تعني أمان الترحيل. "
-                     "لم نغيّر شيئًا | Not migration approval.")
-        return await interaction.followup.send("\n".join(lines), ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "preview_gateway":
-        try:
-            findings = preview_gateway_permissions(interaction.guild)
-        except (AttributeError, TypeError, ValueError):
-            log.exception("Gateway permission preview failed")
-            return await interaction.followup.send(
-                "❌ تعذّرت معاينة البوابة | Gateway preview failed.", ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
-        labels = {"different": "تحتاج مراجعة", "role_unavailable": "رتبة غير متاحة أو مكررة",
-                  "channel_unavailable": "قناة غير متاحة أو مكررة", "unavailable": "تعذّر الفحص"}
-        lines = ["🔐 **معاينة جزئية من الكاش فقط | Partial gateway preview**",
-                 f"حالات تحتاج مراجعة: {len(findings)}."]
-        for name, role, status in findings:
-            safe_name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
-            lines.append(f"• {safe_name} / {role}: {labels[status]}")
-        lines.append("فقط القوانين والتفعيل والمصيدة لرتبتي الجميع والموثّق؛ لا تشمل الأعضاء أو كل الرتب أو الصلاحيات. لم نعدّل شيئًا.")
-        return await interaction.followup.send("\n".join(lines), ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "preview_structure":
-        try:
-            findings = preview_server_structure(interaction.guild)
-        except (AttributeError, TypeError, ValueError):
-            log.exception("Server structure preview failed")
-            return await interaction.followup.send(
-                "❌ تعذّرت معاينة الهيكل | Structure preview failed.", ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
-        lines = ["🏗️ **معاينة مبدئية من الكاش فقط | Read-only structure preview**",
-                 f"للمراجعة: {len(findings)} عنصر؛ لا يعني الغياب ضرورة الإنشاء."]
-        labels = {"missing": "غير ظاهر", "ambiguous": "ملتبس", "review": "نوع أو قسم مختلف"}
-        for kind, name, status in findings[:12]:
-            safe = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
-            lines.append(f"• {kind}: {safe} — {labels[status]}")
-        if len(findings) > 12:
-            lines.append("⚠️ نتائج إضافية غير معروضة | More results omitted.")
-        lines.append("لا تشمل المعاينة الصلاحيات والترتيب والستريمرز وSticky؛ الكاش قد يكون ناقصًا. لم يُعدّل شيء.")
-        return await interaction.followup.send("\n".join(lines), ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "preview_panels":
-        try:
-            results = await preview_tracked_panels(interaction.guild)
-        except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
-            log.exception("Tracked panel preview failed")
-            return await interaction.followup.send(
-                "❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
-        labels = {"unchanged": "مطابقة | Unchanged", "different": "مختلفة | Different",
-                  "untracked": "غير مسجّلة | Untracked", "channel_missing": "القناة غير موجودة",
-                  "different_channel": "مسجّلة بقناة أخرى", "message_missing": "الرسالة مفقودة",
-                  "not_bot": "ليست رسالة البوت", "unavailable": "تعذّر الفحص"}
-        counts = {state: sum(result_state == state for _key, result_state in results) for state in labels}
-        skipped = sum(counts[state] for state in ("untracked", "channel_missing", "different_channel",
-                                                   "message_missing", "not_bot", "unavailable"))
-        lines = ["🔎 **معاينة اللوحات والرتب — بدون تعديل | Read-only preview**",
-                 (f"✏️ مختلفة قد تحتاج تعديلًا: {counts['different']} | مطابقة: {counts['unchanged']} | "
-                  f"متخطّاة أو تحتاج مراجعة: {skipped}")]
-        lines.extend(f"• `{key}`: {labels[state]}" for key, state in results)
-        lines.append("⚠️ المرشّحات والالتباس يُفحصان لكل مفتاح عبر /panel_recover. "
-                     "لا تشمل المعاينة Sticky أو الصلاحيات؛ ليست ضمانًا للتنفيذ أو الحذف.")
-        return await interaction.followup.send(
-            "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-    if scope in ("pending", "full_repair"):
-        migrations_done, roles_created, setup_stats, errors = await run_full_setup_repair(
-            interaction.guild,
-        )
-        status_line = (
-            "⚠️ **اكتمل جزء من الإصلاح فقط؛ راجع الملاحظات ثم أعد `/update`.**"
-            if errors else
-            "✅ **اكتملت مطابقة موارد /setup والتحديثات المعلّقة بنجاح.**"
-        )
-        lines = [
-            status_line,
-            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
-            f"🔄 ترحيلات إصدار جديدة اكتملت: **{len(migrations_done)}**",
-            f"🎭 رتب أُنشئت عند الحاجة: **{roles_created}**",
-            f"📂 الأقسام الموجودة: **{setup_stats.get('categories', 0)}** • "
-            f"💬 القنوات الموجودة: **{setup_stats.get('channels', 0)}**",
-            f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "
-            f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
-            f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
-            "ℹ️ حذف قنوات المنصات القديمة والتنظيف التلقائي للرسائل القديمة معطّل في هذا الإصدار.",
-        ]
-        if migrations_done:
-            lines.append("\n**التحديثات المطبّقة:**")
-            lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
-        if errors:
-            lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
-            lines.extend(f"• {error}" for error in errors[:8])
-            lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
-        else:
-            lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
-        return await interaction.followup.send(
-            C.bidi_fix("\n".join(lines)),
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-
-    if scope == "panels_diff":
-        st, errors = await run_panels_diff_update(interaction.guild)
-        msg = C.bidi_fix(
-            "🖼️ **اكتمل فحص اللوحات التفاضلي (حسب البصمة الحقيقية):**\n"
-            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-            f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{st['changed']}**\n"
-            f"🔒 لوحات ثابتة لم تُلمس (نفس التوقيت والمحتوى): **{st['unchanged']}**\n"
-            f"⏭️ لوحات غير مسجّلة اتخطّت: **{st['untracked_skipped']}**\n"
-            f"⚠️ ملاحظات وفشل فحص: **{len(errors)}** — لم تُحذف نسخ تلقائيًا."
-        )
-        if errors:
-            msg += "\n" + C.bidi_fix("⚠️ ملاحظات (العدد الثابت قد لا يشمل رتبًا مع أخطاء):\n" + "\n".join(f"• {e}" for e in errors[:5]))
-        return await interaction.followup.send(msg, ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-
-    if scope == "perms":
-        fixed_p, fp_errs = await run_fixperms(interaction.guild)
-        msg = C.bidi_fix(
-            "🔒 **تم فحص وتحصين صلاحيات السيرفر فقط (بدون لمس أي رسالة أو لوحة)!**\n"
-            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-            f"🛡️ صلاحيات وقنوات تم ضبطها: **{fixed_p}**"
-        )
-        if fp_errs:
-            msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in fp_errs[:5]))
-        return await interaction.followup.send(msg, ephemeral=True)
+update_cmd = _admin_subsystem.components.update_cmd
+bot.tree.add_command(update_cmd)
 
 
 
@@ -8218,265 +7536,12 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
         f"✅ اتنشر في {ch.mention}{evt_note}", ephemeral=True)
 
 
-@bot.tree.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
-@app_commands.default_permissions(administrator=True)
-@need_level(5)
-async def wipe_cmd(interaction: discord.Interaction):
-    v = WipeConfirmView(interaction.user.id)
-    v.parent = interaction   # عشان نقدر نعدّل رسالة التأكيد بعدها (صالحة 15 دقيقة)
-    await interaction.response.send_message(
-        "⚠️ **متأكد؟** ده هيمسح كل حاجة ولا يمكن التراجع.",
-        view=v, ephemeral=True)
+wipe_cmd = _admin_subsystem.components.wipe_cmd
+bot.tree.add_command(wipe_cmd)
 
 
-class WipeConfirmView(_SafeView):
-    def __init__(self, requester_id: int):
-        super().__init__(timeout=120)
-        self.requester_id = requester_id
-        self.parent = None       # interaction بتاعة /wipe — بيتيح تعديل الرسالة 15 دقيقة
-        self._started = False    # ضد الضغط المتكرر أثناء المسح
-        self._cancelled = False
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.requester_id:
-            await interaction.response.send_message("❌ مش ليك.", ephemeral=True)
-            return False
-        return await super().interaction_check(interaction)
-
-    async def on_timeout(self):
-        """لو مفيش تأكيد في دقيقتين — نقفل الأزرار ونقول يكتب /wipe تاني."""
-        self._cancelled = True
-        for c in self.children:
-            c.disabled = True
-        try:
-            if self.parent is not None:
-                await self.parent.edit_original_response(
-                    content="⏳ انتهت مدة التأكيد — اكتب `/wipe` تاني لو لسه عايز تمسح.",
-                    view=self)
-        except Exception:
-            pass
-
-    @discord.ui.button(label="✅ أيوه امسح كله", style=discord.ButtonStyle.danger)
-    async def yes(self, interaction: discord.Interaction, button):
-        if _stale_click(interaction):
-            return
-        if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
-                or interaction.user.id != self.requester_id or staff_level(interaction.user) < 5):
-            return await interaction.response.send_message(
-                "❌ مش مصرح | Not authorized.", ephemeral=True)
-        if self._started:
-            return await interaction.response.send_message(
-                "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
-        await interaction.response.send_modal(WipeNameModal(self, interaction.guild.id))
-
-    async def _execute_wipe(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        deleted, skipped = 0, 0
-        command_id = getattr(self.parent, "id", None)
-        confirmation_id = getattr(interaction, "id", None)
-        if (type(command_id) is not int or type(confirmation_id) is not int
-                or not (1 << 22) <= command_id < (1 << 63)
-                or not (1 << 22) <= confirmation_id < (1 << 63)):
-            return await interaction.followup.send(
-                "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
-        wipe_id = max(command_id, confirmation_id)
-        try:
-            await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
-        except (sqlite3.Error, OSError, ValueError):
-            log.exception("Wipe schema preflight failed")
-            return await interaction.followup.send(
-                "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
 
 
-        # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
-        kept = (interaction.channel
-                if isinstance(interaction.channel, discord.TextChannel) else None)
-        if kept is None:
-            kept = discord.utils.get(guild.text_channels, name=C.SETUP_CHANNEL)
-        if kept is None:
-            try:
-                kept = await guild.create_text_channel(C.SETUP_CHANNEL,
-                                                       reason="wipe: setup channel")
-            except Exception:
-                kept = None
-        if kept is None:
-            return await interaction.followup.send(
-                "❌ مقدرتش أسيب روم للإبقاء — اتأكد البوت عنده صلاحية إنشاء رومات "
-                "وجرّب تاني. **(ممسحتش حاجة)**")
-        try:
-            await kept.edit(
-                name=C.SETUP_CHANNEL, category=None, slowmode_delay=0,
-                overwrites={guild.default_role: ov(view_channel=True,
-                                                   send_messages=True,
-                                                   read_message_history=True)},
-                reason="wipe: keep one channel")
-        except Exception:
-            log.exception("تعذر تجهيز قناة الإبقاء أثناء wipe في السيرفر %s", guild.id)
-            return await interaction.followup.send(
-                "❌ مقدرتش أجهّز روم الإبقاء — اتأكد من صلاحيات البوت وجرّب تاني. "
-                "**(ممسحتش حاجة)**")
-        kept_id = kept.id
-        try:
-            await kept.send(
-                f"🧨 **السيرفر اتمسح بالكامل.**\n"
-                f"{interaction.user.mention} اكتب `/setup` هنا وأنا أبنيه من جديد "
-                f"من الصفر: رتب + رومات + ألواح + حماية.\n"
-                "───────────────\n"
-                "Everything is wiped — type **/setup** here to rebuild from scratch.")
-        except Exception:
-            pass
-
-        # ── 2) مسح كل الرومات بكل الأنواع ما عدا روم الإبقاء ──
-        for ch in list(guild.channels):
-            if ch.id == kept_id:
-                continue
-            try:
-                await ch.delete(reason="wipe")
-                deleted += 1
-            except Exception:
-                skipped += 1
-        # الثريدز النشطة كمان (القديمة بتموت مع روماتها — دي اللي فاضلة)
-        for th in list(getattr(guild, "threads", [])):
-            try:
-                await th.delete(reason="wipe")
-                deleted += 1
-            except Exception:
-                pass
-
-        # ── 3) الفعاليات وقواعد الفلتر التلقائي القديمة ──
-        try:
-            for ev in await guild.fetch_scheduled_events():
-                try:
-                    await ev.delete(reason="wipe")
-                    deleted += 1
-                except Exception:
-                    skipped += 1
-        except Exception:
-            pass
-        try:
-            for rule in await guild.fetch_automod_rules():
-                try:
-                    await rule.delete(reason="wipe")
-                    deleted += 1
-                except Exception:
-                    skipped += 1
-        except Exception:
-            pass
-
-        # ── 4) الرتب: نحافظ على رتبتك ورتبة المالك ورتب البوت فقط ──
-        keep_ids = set()
-        owner_members = [guild.get_member(oid) for oid in C.OWNER_IDS]
-        for member in [interaction.user, guild.get_member(guild.owner_id), guild.me, *owner_members]:
-            try:
-                if member:
-                    keep_ids |= {r.id for r in member.roles}
-            except Exception:
-                pass
-        me_top = guild.me.top_role
-        for role in list(guild.roles):
-            if role.is_default() or role.managed:
-                continue                      # @everyone ورتب البوت/التكامل — ثابتة
-            if role >= me_top or role.id in keep_ids:
-                skipped += 1                  # فوق البوت أو رتب الإبقاء
-                continue
-            try:
-                await role.delete(reason="wipe")
-                deleted += 1
-            except Exception:
-                skipped += 1
-
-        # Database reset and receipt fence commit together, without Discord I/O.
-        try:
-            await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
-        except (sqlite3.Error, OSError, ValueError):
-            log.exception("Wipe database transaction failed")
-            return await interaction.followup.send(
-                "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
-
-        # ── 6) الرد ──
-        try:
-            await interaction.followup.send(
-                f"🧨 اتمسح **{deleted}** عنصر — فاضل روم واحد بس: "
-                f"{kept.mention}\n"
-                f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
-                f"🛡️ اتحافظ على **{skipped}** (رتبتك + رتبة المالك + رتب البوت "
-                f"+ أي حاجة فوق صلاحيات البوت).")
-        except Exception:
-            pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
-        try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا
-            if self.parent is not None:
-                await self.parent.edit_original_response(
-                    content="🧨 تم المسح — التفاصيل في الرد الظاهر.", view=None)
-        except Exception:
-            pass
-
-    @discord.ui.button(label="❌ لأ استنى", style=discord.ButtonStyle.secondary)
-    async def no(self, interaction: discord.Interaction, button):
-        self._cancelled = True
-        if _stale_click(interaction):
-            try:
-                if self.parent is not None:
-                    await self.parent.edit_original_response(
-                        content="تم الإلغاء.", view=None)
-            except Exception:
-                pass
-            return
-        await interaction.response.edit_message(content="تم الإلغاء.", view=None)
-        self.stop()
-
-
-class WipeNameModal(_SafeModal, title="⚠️ تأكيد المسح | Confirm wipe"):
-    server_name = discord.ui.Label(
-        text="اكتب اسم السيرفر بالضبط | Exact server name",
-        component=discord.ui.TextInput(max_length=100))
-
-    def __init__(self, view: WipeConfirmView, guild_id: int):
-        super().__init__(timeout=120)
-        self.wipe_view = view
-        self.guild_id = guild_id
-
-    async def on_submit(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        view = self.wipe_view
-        if (guild is None or guild.id != self.guild_id
-                or not isinstance(interaction.user, discord.Member)
-                or interaction.user.id != view.requester_id or staff_level(interaction.user) < 5
-                or view._cancelled or view.is_finished()):
-            return await interaction.response.send_message(
-                "❌ التأكيد غير صالح | Confirmation invalid.", ephemeral=True)
-        if self.server_name.component.value != guild.name:
-            view._cancelled = True
-            view.stop()
-            return await interaction.response.send_message(
-                "❌ الاسم غلط؛ اتلغى | Name mismatch; cancelled.", ephemeral=True)
-        if view._started:
-            return await interaction.response.send_message(
-                "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
-        view._started = True
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            channel = await log_channel(guild, C.CH_SERVER_LOG)
-            if channel is None:
-                view._started = False
-                return await interaction.followup.send(
-                    "❌ سجل السيرفر مش متاح؛ اتلغى | Log unavailable; cancelled.", ephemeral=True)
-            embed = discord.Embed(
-                title="⚠️ تأكيد مسح السيرفر | Server wipe confirmed",
-                description=f"<@{interaction.user.id}>", color=0xE74C3C,
-                timestamp=discord.utils.utcnow())
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.HTTPException, OSError):
-            view._started = False
-            log.warning("Wipe cancelled because the confirmation log could not be sent")
-            if interaction.response.is_done():
-                return await interaction.followup.send(
-                    "❌ تعذر التسجيل؛ اتلغى | Logging failed; cancelled.", ephemeral=True)
-            raise
-        if view._cancelled or view.is_finished() or staff_level(interaction.user) < 5:
-            view._started = False
-            return await interaction.followup.send(
-                "❌ التأكيد انتهى؛ اتلغى | Confirmation expired; cancelled.", ephemeral=True)
-        await view._execute_wipe(interaction)
 
 
 # ── الإشراف ──
@@ -10535,8 +9600,7 @@ async def on_ready():
 
 
 def _get_xp_sync(guild_id: int, user_id: int) -> int:
-    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()
-    return int(row[0]) if row else 0
+    return int(xp_store.read_balance(_db, guild_id, user_id))
 
 
 # تسجيل أوامر وميزات features.py على نفس شجرة الأوامر وقاعدة البيانات
