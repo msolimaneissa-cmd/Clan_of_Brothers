@@ -42,6 +42,32 @@ def get(path, guild_id, source, external_id):
             'WHERE guild_id=? AND source=? AND external_id=?', key).fetchone()
 
 
+def get_unique(path, guild_id, source, external_id):
+    """Read a reference and reject any shared message identity in one snapshot.
+
+    Useful with older schemas that lack the optional unique index. This is a
+    read-only check, not a lock spanning any subsequent external operation.
+    """
+    key = _key(guild_id, source, external_id)
+    with closing(_connection(path)) as conn:
+        conn.execute('BEGIN')
+        try:
+            row = conn.execute(
+                'SELECT channel_id, state, attempt_nonce, message_id FROM content_outbox '
+                'WHERE guild_id=? AND source=? AND external_id=?', key).fetchone()
+            if row is not None and row[3] is not None:
+                count = conn.execute(
+                    'SELECT COUNT(*) FROM content_outbox WHERE guild_id=? AND message_id=?',
+                    (guild_id, row[3])).fetchone()[0]
+                if count != 1:
+                    raise OutboxConflict('Message reference shared by multiple intents')
+            conn.commit()
+            return row
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def reserve(path, guild_id, source, external_id, channel_id):
     """Reserve once, before sending; never automatically replace an intent."""
     key = _key(guild_id, source, external_id)
@@ -95,6 +121,11 @@ def _transition(path, guild_id, source, external_id, nonce, state, message_id, a
             if (row is None or row[1] not in allowed or row[2] != nonce
                     or (channel_id is not None and row[0] != channel_id)):
                 raise OutboxConflict('Intent changed or does not match; review required')
+            if state == 'sent' and conn.execute(
+                    'SELECT 1 FROM content_outbox WHERE guild_id=? AND message_id=? '
+                    'AND (source<>? OR external_id<>?) LIMIT 1',
+                    (guild_id, message_id, source, external_id)).fetchone():
+                raise OutboxConflict('Message reference shared by multiple intents')
             conn.execute(
                 'UPDATE content_outbox SET state=?, message_id=?, updated_at=? '
                 'WHERE guild_id=? AND source=? AND external_id=?',

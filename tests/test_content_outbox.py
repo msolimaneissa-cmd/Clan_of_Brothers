@@ -47,3 +47,55 @@ class ContentOutboxTests(unittest.TestCase):
         with self.assertRaises(outbox.OutboxConflict):
             outbox.mark_sent(self.path, 1, 'games', 'offer', nonce, 4, 3)
         self.assertEqual(outbox.get(self.path, 1, 'games', 'offer'), (2, 'reserved', nonce, None))
+
+    def test_two_offers_cannot_share_message_even_without_index_under_concurrency(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP INDEX content_outbox_message_unique')
+        tokens = [outbox.reserve(self.path, 1, 'games', item, 2) for item in ('a', 'b')]
+        def attempt(pair):
+            identity, nonce = pair
+            try:
+                outbox.mark_sent(self.path, 1, 'games', identity, nonce, 2, 3)
+                return True
+            except outbox.OutboxConflict:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, zip(('a', 'b'), tokens)))
+        self.assertEqual(sorted(results), [False, True])
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM content_outbox WHERE state='sent'").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM content_outbox WHERE state='reserved'").fetchone()[0], 1)
+
+    def test_old_conflicting_message_references_block_read_and_index_creation(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute('DROP INDEX content_outbox_message_unique')
+            conn.executemany("INSERT INTO content_outbox VALUES (1, 'games', ?, ?, 'sent', ?, 3, 1)",
+                             [('a', 2, 'a'*32), ('b', 4, 'b'*32)])
+        with self.assertRaises(outbox.OutboxConflict):
+            outbox.get_unique(self.path, 1, 'games', 'a')
+        with sqlite3.connect(self.path) as conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute('CREATE UNIQUE INDEX content_outbox_message_unique '
+                             'ON content_outbox (guild_id, message_id) WHERE message_id IS NOT NULL')
+            self.assertEqual(conn.execute('SELECT count(*) FROM content_outbox').fetchone()[0], 2)
+
+    def test_index_rejects_direct_duplicate_and_preserves_intents(self):
+        first = outbox.reserve(self.path, 1, 'games', 'a', 2)
+        outbox.mark_sent(self.path, 1, 'games', 'a', first, 2, 3)
+        self.assertEqual(outbox.get_unique(self.path, 1, 'games', 'a'), (2, 'sent', first, 3))
+        with sqlite3.connect(self.path) as conn:
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO content_outbox VALUES (1, 'games', 'b', 4, 'sent', ?, 3, 1)", ('b'*32,))
+            self.assertEqual(conn.execute('SELECT count(*) FROM content_outbox').fetchone()[0], 1)
+        self.assertIsNone(outbox.get_unique(self.path, 1, 'games', 'missing'))
+
+    def test_failed_commit_transition_preserves_reserved_intent(self):
+        nonce = outbox.reserve(self.path, 1, 'games', 'a', 2)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("CREATE TRIGGER fail_sent BEFORE UPDATE ON content_outbox "
+                         "WHEN NEW.state='sent' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            outbox.mark_sent(self.path, 1, 'games', 'a', nonce, 2, 3)
+        self.assertEqual(outbox.get_unique(self.path, 1, 'games', 'a'), (2, 'reserved', nonce, None))
+        with self.assertRaises(outbox.OutboxConflict):
+            outbox.reserve(self.path, 1, 'games', 'a', 2)

@@ -27,7 +27,7 @@ This is a concise handoff, not a complete memory. Verify claims against the curr
 
 ## Local verification of this branch
 
-- Baseline full unittest: 290 passed. Current branch: 360 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
+- Baseline full unittest: 290 passed. Current branch: 365 passed, inside a chroot and isolated network namespace, with synthetic temporary databases. Sample expected failure logs in test output are mocked scenarios, not production errors.
 - Ruff: 816 existing diagnostics before and after, no new diagnostics by relative path/code/message. Further checks and exact commands are in the PR/report. This does not imply complete correctness or live Discord verification.
 - Do not run tests against default or frozen production databases. No actual Discord, Bothosting, or live database changes were made.
 
@@ -42,3 +42,7 @@ The fixed GamerPower endpoint has no arbitrary URL input and rejects non-public 
 ## Shared channel conflict checks
 
 The room audit now reports channel references repeated across records, including unknown game names, within its bounded snapshot. Historical backfill refuses repeated channel IDs; the reservation record transition checks conflicts inside `BEGIN IMMEDIATE`, even without the proposed index. The manual migration now proposes a unique partial `(guild_id, channel_id)` index for defense in depth. Creating it against conflicting existing data fails and requires review; no migration was applied. A cached snapshot is not proof of real Discord state and the ledger remains disconnected from room creation.
+
+## Content outbox shared-message conflict checks
+
+The DB-only outbox refuses to mark two distinct intents as sent with the same message within a guild, checking within `BEGIN IMMEDIATE` even on an older schema without the proposed index. The tracked-message editing primitive uses a snapshot check that refuses already-conflicting references, including before the edit. A proposed partial unique index provides additional DB protection but fails on existing conflicts, which need manual review. Neither mechanism is wired to a live publisher; SQLite and Discord still cannot be made atomic, and concurrent changes after the final check remain possible. No migration or live source/Discord call was performed.

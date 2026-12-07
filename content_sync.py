@@ -44,7 +44,7 @@ async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None
     if offer is None:
         raise ContentSyncError('Offer expired or could not be validated')
     source, external_id = offer['source'], offer['external_id']
-    reference = await asyncio.to_thread(content_outbox.get, path, guild.id, source, external_id)
+    reference = await asyncio.to_thread(content_outbox.get_unique, path, guild.id, source, external_id)
     if reference is None or reference[1] != 'sent' or reference[3] is None:
         raise ContentSyncError('Recorded message is unavailable')
     channel_id, _state, nonce, message_id = reference
@@ -62,7 +62,7 @@ async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None
             or getattr(getattr(message, 'guild', None), 'id', None) != guild.id
             or not _owned_marker(message, expected_marker, bot_user_id)):
         raise ContentSyncError('Message location, ownership or marker does not match')
-    latest = await asyncio.to_thread(content_outbox.get, path, guild.id, source, external_id)
+    latest = await asyncio.to_thread(content_outbox.get_unique, path, guild.id, source, external_id)
     if latest != reference:
         raise ContentSyncError('Recorded reference changed')
     if content_validation.validate_offer(raw_offer, now=now) != offer:

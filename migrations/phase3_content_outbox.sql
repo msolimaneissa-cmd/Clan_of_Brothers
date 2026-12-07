@@ -13,3 +13,8 @@ CREATE TABLE IF NOT EXISTS content_outbox (
     CHECK ((state = 'sent' AND message_id IS NOT NULL) OR
            (state IN ('reserved', 'unknown') AND message_id IS NULL))
 );
+
+-- One message may belong to only one content intent within a guild.
+-- Conflicting existing records must be reviewed, not automatically rewritten.
+CREATE UNIQUE INDEX IF NOT EXISTS content_outbox_message_unique
+    ON content_outbox (guild_id, message_id) WHERE message_id IS NOT NULL;

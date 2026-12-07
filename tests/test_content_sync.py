@@ -37,7 +37,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edits_recorded_matching_message_only(self):
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
-              patch.object(content_sync.content_outbox, 'get', return_value=self.ref)):
+              patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref)):
             self.assertTrue(await content_sync.update_recorded_offer('synthetic', self.guild,
                                                                     self.offer, 7, now=self.now))
         self.message.edit.assert_awaited_once()
@@ -48,16 +48,16 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_author_missing_marker_or_changed_reference_never_send(self):
         with patch.object(content_sync.discord, 'TextChannel', FakeChannel):
             self.message.author.id = 8
-            with (patch.object(content_sync.content_outbox, 'get', return_value=self.ref),
+            with (patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
                   self.assertRaises(content_sync.ContentSyncError)):
                 await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
             self.message.author.id = 7
             self.embed.set_footer(text='different')
-            with (patch.object(content_sync.content_outbox, 'get', return_value=self.ref),
+            with (patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
                   self.assertRaises(content_sync.ContentSyncError)):
                 await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
             self.embed.set_footer(text=content_sync.marker('gamerpower', '123', self.nonce))
-            with (patch.object(content_sync.content_outbox, 'get', side_effect=[self.ref, None]),
+            with (patch.object(content_sync.content_outbox, 'get_unique', side_effect=[self.ref, None]),
                   self.assertRaises(content_sync.ContentSyncError)):
                 await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
         self.channel.send.assert_not_awaited()
@@ -65,10 +65,10 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
         self.message.delete.assert_not_awaited()
 
     async def test_expired_offer_or_missing_reference_never_touches_discord(self):
-        with (patch.object(content_sync.content_outbox, 'get', return_value=None),
+        with (patch.object(content_sync.content_outbox, 'get_unique', return_value=None),
               self.assertRaises(content_sync.ContentSyncError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
-        with (patch.object(content_sync.content_outbox, 'get') as read,
+        with (patch.object(content_sync.content_outbox, 'get_unique') as read,
               self.assertRaises(content_sync.ContentSyncError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7,
                                                      now=datetime(2031, 1, 1, tzinfo=UTC))
@@ -79,7 +79,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_edit_is_propagated_without_sending_replacement(self):
         self.message.edit.side_effect = OSError('simulated failure')
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
-              patch.object(content_sync.content_outbox, 'get', return_value=self.ref),
+              patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
               self.assertRaises(OSError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
         self.channel.send.assert_not_awaited()
@@ -90,7 +90,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
             self.offer['status'] = 'expired'
             return self.ref
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
-              patch.object(content_sync.content_outbox, 'get', side_effect=lookup),
+              patch.object(content_sync.content_outbox, 'get_unique', side_effect=lookup),
               self.assertRaises(content_sync.ContentSyncError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
         self.message.edit.assert_not_awaited()
@@ -99,7 +99,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_wrong_message_location_never_edits(self):
         self.message.channel.id = 99
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
-              patch.object(content_sync.content_outbox, 'get', return_value=self.ref),
+              patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
               self.assertRaises(content_sync.ContentSyncError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
         self.message.edit.assert_not_awaited()
@@ -108,8 +108,18 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_failure_never_posts_replacement(self):
         self.channel.fetch_message.side_effect = OSError('simulated disconnected Discord')
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
-              patch.object(content_sync.content_outbox, 'get', return_value=self.ref),
+              patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
               self.assertRaises(OSError)):
+            await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
+        self.message.edit.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        self.message.delete.assert_not_awaited()
+
+    async def test_duplicate_reference_refuses_edit_even_if_detected_after_fetch(self):
+        with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
+              patch.object(content_sync.content_outbox, 'get_unique',
+                           side_effect=[self.ref, content_sync.content_outbox.OutboxConflict('duplicate')]),
+              self.assertRaises(content_sync.content_outbox.OutboxConflict)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
         self.message.edit.assert_not_awaited()
         self.channel.send.assert_not_awaited()
