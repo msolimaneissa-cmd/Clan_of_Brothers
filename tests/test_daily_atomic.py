@@ -40,7 +40,7 @@ def db_path(tmp_path):
 
 
 def claim(path):
-    return daily.claim(path, 1, 2, date(2030, 1, 3), 50, 10, 100)
+    return daily.claim(path, 1, 2, date(2030, 1, 3), 50, 10, 100, 10)
 
 
 def test_parallel_daily_claim_grants_once_and_shield_once(db_path):
@@ -89,7 +89,7 @@ def test_daily_command_defers_before_atomic_claim_and_role_update(db_path):
         member = MagicMock(spec=discord.Member)
         member.id = 2
         member.display_avatar.url = 'https://example.invalid/avatar'
-        interaction = SimpleNamespace(user=member, guild=SimpleNamespace(id=1),
+        interaction = SimpleNamespace(id=10, user=member, guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         with (patch.object(bot.C, 'DB_FILE', db_path), patch.object(bot, 'grant_level_roles', new=AsyncMock()) as roles):

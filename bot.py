@@ -49,6 +49,7 @@ from cogs.welcome_preview import WelcomePreview
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import xp_actions
+from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
 
@@ -1301,7 +1302,7 @@ class WelcomeGreetView(_SafeView):
             status, daily_cnt, total_greets, old, new = await asyncio.to_thread(
                 xp_actions.welcome, C.DB_FILE, guild.id, msg.id, interaction.user.id,
                 now.strftime("%Y-%m-%d"), time.time(), _WELCOME_GREET_DAILY_CAP, _WELCOME_GREET_XP,
-                now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Welcome reward outcome unknown")
             return await interaction.followup.send(
@@ -11437,7 +11438,7 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
     try:
         claimed, old, new = await asyncio.to_thread(
             xp_actions.intro, C.DB_FILE, message.guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
-            now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+            now.strftime("%Y-%m"), now.strftime("%G-W%V"), message.id)
     except (sqlite3.Error, OSError, ValueError, TypeError):
         log.exception("Intro reward outcome unknown")
         return
@@ -11470,7 +11471,7 @@ async def daily_cmd(interaction: discord.Interaction):
     try:
         status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
             daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
-            C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP)
+            C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
     except (sqlite3.Error, OSError, ValueError, TypeError):
         log.exception("Daily claim failed or outcome unknown")
         return await interaction.followup.send(
@@ -16670,6 +16671,13 @@ class WipeConfirmView(_SafeView):
     async def _execute_wipe(self, interaction: discord.Interaction):
         guild = interaction.guild
         deleted, skipped = 0, 0
+        try:
+            await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
+        except (sqlite3.Error, OSError, ValueError):
+            log.exception("Wipe schema preflight failed")
+            return await interaction.followup.send(
+                "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
+
 
         # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
         kept = (interaction.channel
@@ -16768,46 +16776,13 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (32 جدول: 21 أساسي + 11 ميزات V2 — استعلامات ثابتة) ──
-        for sql in (
-            "DELETE FROM guild_cfg WHERE guild_id=?",
-            "DELETE FROM warnings WHERE guild_id=?",
-            "DELETE FROM xp WHERE guild_id=?",
-            "DELETE FROM xp_month WHERE guild_id=?",
-            "DELETE FROM xp_week WHERE guild_id=?",
-            "DELETE FROM member_history WHERE guild_id=?",
-            "DELETE FROM welcome_greets WHERE guild_id=?",
-            "DELETE FROM services WHERE guild_id=?",
-            "DELETE FROM streamers WHERE guild_id=?",
-            "DELETE FROM suggestions WHERE guild_id=?",
-            "DELETE FROM temp_voices WHERE guild_id=?",
-            "DELETE FROM smart_rooms WHERE guild_id=?",
-            "DELETE FROM game_rooms WHERE guild_id=?",
-            "DELETE FROM game_room_presets WHERE guild_id=?",
-            "DELETE FROM invite_cache WHERE guild_id=?",
-            "DELETE FROM invite_stats WHERE guild_id=?",
-            "DELETE FROM intro_done WHERE guild_id=?",
-            "DELETE FROM daily_streak WHERE guild_id=?",
-            "DELETE FROM vouches WHERE guild_id=?",
-            "DELETE FROM profanity_strikes WHERE guild_id=?",
-            "DELETE FROM shop_deals WHERE guild_id=?",
-            "DELETE FROM clip_marks WHERE guild_id=?",
-            "DELETE FROM after_action_reports WHERE guild_id=?",
-            "DELETE FROM after_action_gg_votes WHERE guild_id=?",
-            "DELETE FROM daily_quests WHERE guild_id=?",
-            "DELETE FROM gift_daily WHERE guild_id=?",
-            "DELETE FROM salutes WHERE guild_id=?",
-            "DELETE FROM scheduled_sessions WHERE guild_id=?",
-            "DELETE FROM sticky_state WHERE guild_id=?",
-            "DELETE FROM user_cosmetics WHERE guild_id=?",
-            "DELETE FROM mvp_period_runs WHERE guild_id=?",
-            "DELETE FROM voice_pairs WHERE guild_id=?",
-        ):
-            try:
-                _db.execute(sql, (guild.id,))
-            except Exception:
-                pass
-        _db.commit()
+        # Database reset and receipt fence commit together, without Discord I/O.
+        try:
+            await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id)
+        except (sqlite3.Error, OSError, ValueError):
+            log.exception("Wipe database transaction failed")
+            return await interaction.followup.send(
+                "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
 
         # ── 6) الرد ──
         try:

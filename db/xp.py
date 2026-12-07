@@ -62,3 +62,15 @@ def adjust(path, guild_id, user_id, delta, month, week):
             if conn.in_transaction:
                 conn.rollback()
             raise
+
+
+class StaleInteraction(ValueError):
+    """Interaction predates or coincides with a committed wipe fence."""
+
+
+def check_epoch_locked(conn, guild_id, interaction_id):
+    if not conn.in_transaction or type(interaction_id) is not int or interaction_id <= 0:
+        raise ValueError('Invalid interaction or transaction')
+    row = conn.execute('SELECT cutoff_snowflake FROM xp_wipe_epochs WHERE guild_id=?', (guild_id,)).fetchone()
+    if row and interaction_id <= row[0]:
+        raise StaleInteraction('Interaction predates wipe')

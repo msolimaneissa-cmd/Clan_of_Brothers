@@ -2,6 +2,7 @@
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +18,7 @@ from db import xp_actions
 def db_path(tmp_path):
     path = str(tmp_path / 'intro.sqlite')
     with sqlite3.connect(path) as c:
+        c.executescript((Path(__file__).resolve().parents[1] / 'migrations/phase7_xp_receipts_and_epoch.sql').read_text())
         c.executescript('''
           CREATE TABLE xp(guild_id INTEGER,user_id INTEGER,xp INTEGER,PRIMARY KEY(guild_id,user_id));
           CREATE TABLE xp_month(guild_id INTEGER,user_id INTEGER,month TEXT,xp INTEGER,PRIMARY KEY(guild_id,user_id,month));
@@ -29,7 +31,7 @@ def db_path(tmp_path):
 
 def test_parallel_claim_and_rollback(db_path):
     def claim():
-        return xp_actions.intro(db_path, 1, 2, 1.0, 20, '2030-01', '2030-W01')
+        return xp_actions.intro(db_path, 1, 2, 1.0, 20, '2030-01', '2030-W01', 10)
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(claim), pool.submit(claim)]
         assert sorted(f.result()[0] for f in futures) == [False, True]
@@ -46,7 +48,7 @@ def test_parallel_claim_and_rollback(db_path):
 
 def test_message_intro_callback_credits_once(db_path):
     async def run():
-        message = SimpleNamespace(channel=SimpleNamespace(name=bot.C.CH_INTRO), content='hello everyone here',
+        message = SimpleNamespace(id=10, channel=SimpleNamespace(name=bot.C.CH_INTRO), content='hello everyone here',
                                   guild=SimpleNamespace(id=1), reply=AsyncMock())
         member = SimpleNamespace(id=2)
         with (patch.object(bot.C, 'DB_FILE', db_path), patch.object(bot, 'level_of', return_value=0)):
@@ -65,7 +67,7 @@ def test_intro_modal_callback(db_path):
         channel = MagicMock(spec=discord.TextChannel)
         sent = SimpleNamespace(add_reaction=AsyncMock())
         channel.send = AsyncMock(return_value=sent)
-        interaction = SimpleNamespace(guild=SimpleNamespace(id=1), user=member, channel=channel,
+        interaction = SimpleNamespace(id=10, guild=SimpleNamespace(id=1), user=member, channel=channel,
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         modal = features.IntroModal()
@@ -135,19 +137,18 @@ def test_track_invite_flow(db_path):
 
 @pytest.mark.parametrize('operation', ['intro', 'invite'])
 def test_intro_or_invite_serializes_with_gift(db_path, operation):
-    from pathlib import Path
-
     from db import gifts
 
     with sqlite3.connect(db_path) as c:
         c.executescript((Path(__file__).resolve().parents[1] / 'migrations/phase6_gift_transfers.sql').read_text())
+        c.executescript((Path(__file__).resolve().parents[1] / 'migrations/phase7_xp_receipts_and_epoch.sql').read_text())
         c.execute('CREATE TABLE gift_daily(guild_id INTEGER,user_id INTEGER,day_key TEXT,amount INTEGER,PRIMARY KEY(guild_id,user_id,day_key))')
         c.execute('UPDATE xp SET xp=100')
     if operation == 'invite':
         setup_invites(db_path)
     def award():
         if operation == 'intro':
-            return xp_actions.intro(db_path, 1, 2, 1.0, 50, '2030-01', '2030-W01')
+            return xp_actions.intro(db_path, 1, 2, 1.0, 50, '2030-01', '2030-W01', 10)
         return xp_actions.invite(db_path, 1, 3, 2, 'code', 1.0, False, 50, [],
                                  '2030-01', '2030-W01', [('code', 4, 2)], [('code', 5, 2)])
     with ThreadPoolExecutor(max_workers=2) as pool:

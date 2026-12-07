@@ -24,6 +24,7 @@ def transfer(path, guild_id, interaction_id, sender_id, recipient_id, amount, ne
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
             receipt = conn.execute(
                 'SELECT sender_id,recipient_id,amount,net FROM gift_transfers '
                 'WHERE guild_id=? AND interaction_id=?', (guild_id, interaction_id)).fetchone()

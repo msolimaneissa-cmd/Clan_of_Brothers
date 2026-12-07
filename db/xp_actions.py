@@ -5,10 +5,11 @@ from contextlib import closing
 from db import xp
 
 
-def quest(path, guild_id, user_id, day, month, week):
+def quest(path, guild_id, user_id, day, month, week, interaction_id):
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
             row = conn.execute('SELECT q1_done,q2_done,q3_done,bonus_claimed FROM daily_quests '
                                'WHERE guild_id=? AND user_id=? AND day_key=?',
                                (guild_id, user_id, day)).fetchone()
@@ -29,7 +30,7 @@ def quest(path, guild_id, user_id, day, month, week):
             raise
 
 
-def purchase(path, guild_id, user_id, kind, value, price, month, week):
+def purchase(path, guild_id, user_id, kind, value, price, month, week, interaction_id):
     if kind not in ('title', 'shield', 'frame') or type(price) is not int or price < 0:
         raise ValueError('Invalid purchase')
     if not isinstance(value, str):
@@ -37,6 +38,14 @@ def purchase(path, guild_id, user_id, kind, value, price, month, week):
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
+            receipt = conn.execute('SELECT user_id,kind,value,price,result FROM cosmetic_purchase_receipts '
+                                   'WHERE guild_id=? AND interaction_id=?', (guild_id, interaction_id)).fetchone()
+            if receipt is not None:
+                if receipt[:4] != (user_id, kind, value, price):
+                    raise ValueError('Purchase receipt conflict')
+                conn.commit()
+                return receipt[4]
             conn.execute('INSERT OR IGNORE INTO user_cosmetics (guild_id,user_id) VALUES (?,?)',
                          (guild_id, user_id))
             row = conn.execute('SELECT streak_shield,owned_frames FROM user_cosmetics '
@@ -58,18 +67,22 @@ def purchase(path, guild_id, user_id, kind, value, price, month, week):
                     owned.append(value)
                 conn.execute('UPDATE user_cosmetics SET frame_style=?,owned_frames=? WHERE guild_id=? AND user_id=?',
                              (value, json.dumps(owned), guild_id, user_id))
+            result = row[0] + 1 if kind == 'shield' else None
+            conn.execute('INSERT INTO cosmetic_purchase_receipts VALUES (?,?,?,?,?,?,?)',
+                         (guild_id, interaction_id, user_id, kind, value, price, result))
             conn.commit()
-            return row[0] + 1 if kind == 'shield' else None
+            return result
         except BaseException:
             if conn.in_transaction:
                 conn.rollback()
             raise
 
 
-def welcome(path, guild_id, message_id, user_id, day, timestamp, cap, amount, month, week):
+def welcome(path, guild_id, message_id, user_id, day, timestamp, cap, amount, month, week, interaction_id):
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
             exists = conn.execute('SELECT 1 FROM welcome_greets WHERE guild_id=? AND msg_id=? AND greeter_id=?',
                                   (guild_id, message_id, user_id)).fetchone()
             if exists:
@@ -91,11 +104,12 @@ def welcome(path, guild_id, message_id, user_id, day, timestamp, cap, amount, mo
             raise
 
 
-def intro(path, guild_id, user_id, timestamp, amount, month, week):
+def intro(path, guild_id, user_id, timestamp, amount, month, week, event_id):
     """Record and award a first introduction exactly once in one transaction."""
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, event_id)
             inserted = conn.execute(
                 'INSERT OR IGNORE INTO intro_done (guild_id,user_id,created_at) VALUES (?,?,?)',
                 (guild_id, user_id, timestamp)).rowcount
@@ -182,6 +196,23 @@ def invite(path, guild_id, member_id, owner_id, code, timestamp, is_fake, base_x
                 levels = xp.adjust_locked(conn, guild_id, owner_id, sum(amounts), month, week)
             conn.commit()
             return rewards, levels
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+def wildcard(path, guild_id, user_ids, interaction_id, month, week):
+    """Award a completed wildcard in one epoch-guarded transaction."""
+    if not user_ids or len(set(user_ids)) != len(user_ids):
+        raise ValueError('Invalid wildcard participants')
+    with closing(xp.connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
+            result = [(uid, *xp.adjust_locked(conn, guild_id, uid, 25, month, week)) for uid in user_ids]
+            conn.commit()
+            return result
         except BaseException:
             if conn.in_transaction:
                 conn.rollback()

@@ -556,7 +556,7 @@ class IntroModal(discord.ui.Modal, title="✨ عرّف نفسك للإخوة | I
         try:
             claimed, old, new = await asyncio.to_thread(
                 xp_actions.intro, C.DB_FILE, guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
-                now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Intro reward outcome unknown")
             return await interaction.followup.send(
@@ -1350,16 +1350,26 @@ class WildcardDoneView(discord.ui.View):
             need = max(1, (len(humans) + 1) // 2)
         if len(st["voters"]) >= need:
             st["done"] = True
-            award = _hooks.get("award_xp_async")
-            add_xp = _hooks.get("db_add_xp")
+            await interaction.response.defer()
+            now = C.now_cairo()
+            try:
+                rewards = await asyncio.to_thread(
+                    xp_actions.wildcard, C.DB_FILE, st["guild_id"], sorted(st["voters"]), interaction.id,
+                    now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+            except xp.StaleInteraction:
+                return await interaction.followup.send("❌ التفاعل قبل المسح | Interaction predates wipe.", ephemeral=True)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Wildcard reward outcome unknown")
+                return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
             guild = interaction.guild
-            for uid in st["voters"]:
-                m_obj = guild.get_member(uid) if guild else None
-                if award and guild and m_obj:
-                    await award(guild, m_obj, 25)
-                elif add_xp:
-                    await asyncio.to_thread(add_xp, st["guild_id"], uid, 25)
-            await interaction.response.edit_message(
+            for uid, old, new in rewards:
+                member = guild.get_member(uid) if guild else None
+                try:
+                    if member and _hooks["level_of"](new) > _hooks["level_of"](old):
+                        await _hooks["grant_level_roles"](member, _hooks["level_of"](new))
+                except Exception:
+                    log.exception("Wildcard role update failed after commit")
+            await interaction.edit_original_response(
                 content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
                 view=None)
         else:
@@ -1646,7 +1656,7 @@ class QuestsClaimView(discord.ui.View):
         try:
             status, old, new = await asyncio.to_thread(
                 xp_actions.quest, C.DB_FILE, interaction.guild_id, interaction.user.id,
-                now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+                now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Quest claim outcome unknown")
             return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
@@ -1703,7 +1713,10 @@ async def _purchase_cosmetic(interaction, kind, value, price):
     try:
         result = await asyncio.to_thread(xp_actions.purchase, C.DB_FILE, interaction.guild_id,
                                          interaction.user.id, kind, value, price,
-                                         now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+                                         now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
+    except xp.StaleInteraction:
+        await interaction.followup.send("❌ العملية قبل المسح | Interaction predates wipe.", ephemeral=True)
+        return False, None
     except xp.InsufficientXP:
         await interaction.followup.send("❌ رصيد XP غير كافٍ | Insufficient XP.", ephemeral=True)
         return False, None
@@ -1853,6 +1866,10 @@ def register_features(bot, db, hooks: dict):
                 gifts.transfer, C.DB_FILE, interaction.guild_id, interaction.id,
                 interaction.user.id, member.id, amount, net, C.GIFT_DAILY_LIMIT,
                 now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except xp.StaleInteraction:
+            return await interaction.followup.send(
+                "❌ الهدية قبل المسح | Interaction predates wipe.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
         except (sqlite3.Error, OSError, ValueError, gifts.GiftConflict):
             log.exception("Gift transaction failed or outcome unknown")
             return await interaction.followup.send(

@@ -15,6 +15,7 @@ _MIGRATIONS = (
     'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
     'phase3_content_outbox.sql', 'phase4_content_settings.sql',
     'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
+    'phase7_xp_receipts_and_epoch.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -26,6 +27,8 @@ _OBJECTS = {
     'guild_content_settings': 'table',
     'guild_content_game_preferences': 'table',
     'gift_transfers': 'table',
+    'xp_wipe_epochs': 'table',
+    'cosmetic_purchase_receipts': 'table',
 }
 
 

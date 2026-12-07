@@ -50,7 +50,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         fake_db = MagicMock()
 
-        with patch.object(bot, "_db", fake_db):
+        with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
+              patch.object(bot.wipe_store, "clear")):
             await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
 
         other.delete.assert_not_awaited()
@@ -93,7 +94,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         fake_db = MagicMock()
 
-        with patch.object(bot, "_db", fake_db):
+        with (patch.object(bot, "_db", fake_db), patch.object(bot.wipe_store, "preflight"),
+              patch.object(bot.wipe_store, "clear")):
             await bot.WipeConfirmView(admin.id)._execute_wipe(interaction)
 
         other.delete.assert_awaited_once_with(reason="wipe")

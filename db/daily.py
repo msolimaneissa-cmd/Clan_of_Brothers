@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from db import xp
 
 
-def claim(path, guild_id, user_id, today, base, step, maximum):
+def claim(path, guild_id, user_id, today, base, step, maximum, interaction_id):
     """Claim once per date; XP, streak and optional shield commit together.
 
     Return (status, streak, reward, shield_used, old_xp, new_xp). Discord
@@ -22,6 +22,7 @@ def claim(path, guild_id, user_id, today, base, step, maximum):
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, interaction_id)
             row = conn.execute('SELECT last_claim,streak,total FROM daily_streak '
                                'WHERE guild_id=? AND user_id=?', (guild_id, user_id)).fetchone()
             if row is not None:
