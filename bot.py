@@ -2,11 +2,8 @@
 # ════════════════════════════════════════════════════════════════
 #   bot.py — محرك بوت Clan of Brothers (النسخة الاحترافية)
 #   البنية: config.py (الإعدادات) + SQLite (clan_brothers.db — WAL)
-#   18 جدول: guild_cfg / warnings / xp / services / streamers /
-#            suggestions / temp_voices / smart_rooms / invite_cache /
-#            invite_stats / xp_month / intro_done / daily_streak /
-#            vouches / tournaments / tournament_entries /
-#            profanity_strikes / shop_deals
+#   تخزن جداول SQLite الدائمة بيانات السيرفرات والأعضاء وXP والميزات،
+#   بما فيها سجل إصدار MVP الدوري القابل للاستئناف.
 # ════════════════════════════════════════════════════════════════
 
 import asyncio
@@ -206,6 +203,47 @@ _db.execute("PRAGMA temp_store=MEMORY")
 _db.execute("PRAGMA cache_size=-16000")
 _db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
     guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}')""")
+
+
+def _migrate_mvp_period_schema(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(mvp_period_runs)")}
+    if "announcement_channel_id" not in columns:
+        db.execute(
+            "ALTER TABLE mvp_period_runs ADD COLUMN announcement_channel_id INTEGER NOT NULL DEFAULT 0")
+    if "legacy_reward_unknown" not in columns:
+        db.execute(
+            "ALTER TABLE mvp_period_runs ADD COLUMN legacy_reward_unknown INTEGER NOT NULL DEFAULT 0")
+    if "channel_resolution_required" not in columns:
+        db.execute(
+            "ALTER TABLE mvp_period_runs ADD COLUMN channel_resolution_required INTEGER NOT NULL DEFAULT 0")
+    # Open runs that have no recorded destination must not be allowed to dereference
+    # channel ID 0. Pending/unattempted rows may bind the currently configured channel;
+    # ambiguous in-flight rows require manual reconciliation instead.
+    db.execute(
+        "UPDATE mvp_period_runs SET channel_resolution_required=1 "
+        "WHERE COALESCE(announcement_channel_id, 0)<=0 AND status IN ('pending', 'sending')")
+
+
+_db.execute("""CREATE TABLE IF NOT EXISTS mvp_period_runs (
+    guild_id INTEGER NOT NULL,
+    period_kind TEXT NOT NULL CHECK (period_kind IN ('weekly', 'monthly')),
+    period_key TEXT NOT NULL,
+    winner_id INTEGER NOT NULL,
+    points INTEGER NOT NULL,
+    announcement_channel_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sending', 'sent', 'done')),
+    message_id INTEGER,
+    send_attempted_at REAL,
+    lease_until REAL NOT NULL DEFAULT 0,
+    reward_applied INTEGER NOT NULL DEFAULT 0,
+    legacy_reward_unknown INTEGER NOT NULL DEFAULT 0,
+    channel_resolution_required INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, period_kind, period_key))""")
+_migrate_mvp_period_schema(_db)
+_db.commit()
 _db.execute("""CREATE TABLE IF NOT EXISTS warnings (
     id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL, reason TEXT NOT NULL,
@@ -14947,7 +14985,7 @@ class WipeConfirmView(_SafeView):
             except Exception:
                 skipped += 1
 
-        # ── 5) تفريغ كل جداول السيرفر (31 جدول: 21 أساسي + 10 ميزات V2 — استعلامات ثابتة) ──
+        # ── 5) تفريغ كل جداول السيرفر (32 جدول: 21 أساسي + 11 ميزات V2 — استعلامات ثابتة) ──
         for sql in (
             "DELETE FROM guild_cfg WHERE guild_id=?",
             "DELETE FROM warnings WHERE guild_id=?",
@@ -14979,6 +15017,7 @@ class WipeConfirmView(_SafeView):
             "DELETE FROM scheduled_sessions WHERE guild_id=?",
             "DELETE FROM sticky_state WHERE guild_id=?",
             "DELETE FROM user_cosmetics WHERE guild_id=?",
+            "DELETE FROM mvp_period_runs WHERE guild_id=?",
             "DELETE FROM voice_pairs WHERE guild_id=?",
         ):
             try:
@@ -17886,10 +17925,357 @@ def _resolve_mvp_winner(guild: discord.Guild, period_kind: str, period_key: str)
     return None, 0
 
 
+_MVP_SEND_LEASE_SECONDS = 5 * 60
+_MVP_HISTORY_SCAN_LIMIT = 1000
+
+
+def _mvp_cfg_field(period_kind: str) -> str:
+    return "last_monthly_mvp" if period_kind == "monthly" else "last_weekly_mvp"
+
+
+def _mvp_period_label(period_kind: str, period_key: str) -> str:
+    if period_kind == "weekly":
+        week_start = datetime.strptime(f"{period_key}-1", "%G-W%V-%u")
+        iso_year, iso_week, _ = week_start.isocalendar()
+        return f"Week {iso_week} • {iso_year}"
+    return datetime.strptime(period_key, "%Y-%m").strftime("%B %Y")
+
+
+def _load_mvp_period_run(guild_id: int, period_kind: str, period_key: str):
+    return _db.execute(
+        "SELECT winner_id, points, status, announcement_channel_id, message_id, send_attempted_at, "
+        "lease_until, reward_applied, legacy_reward_unknown, channel_resolution_required "
+        "FROM mvp_period_runs "
+        "WHERE guild_id=? AND period_kind=? AND period_key=?",
+        (guild_id, period_kind, period_key),
+    ).fetchone()
+
+
+def _create_mvp_period_run(guild, channel, period_kind: str, period_key: str):
+    row = _load_mvp_period_run(guild.id, period_kind, period_key)
+    if row is not None:
+        return row
+    cfg_field = _mvp_cfg_field(period_kind)
+    if get_cfg(guild.id).get(cfg_field) == period_key:
+        return None
+    winner, points = _resolve_mvp_winner(guild, period_kind, period_key)
+    if winner is None:
+        return None
+    now_ts = time.time()
+    _db.execute(
+        "INSERT OR IGNORE INTO mvp_period_runs "
+        "(guild_id, period_kind, period_key, winner_id, points, announcement_channel_id, "
+        "status, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        (guild.id, period_kind, period_key, winner.id, int(points), int(channel.id), now_ts, now_ts),
+    )
+    _db.commit()
+    return _load_mvp_period_run(guild.id, period_kind, period_key)
+
+
+async def _find_mvp_period_message(
+    guild, channel, marker: str, send_attempted_at,
+    period_kind: str, period_key: str, period_label: str, *, allow_legacy: bool = False,
+):
+    history = getattr(channel, "history", None)
+    if not callable(history):
+        raise RuntimeError("announcement channel does not support history reconciliation")
+    if send_attempted_at:
+        after_ts = float(send_attempted_at) - 60
+    elif period_kind == "weekly":
+        period_start = datetime.strptime(f"{period_key}-1", "%G-W%V-%u").replace(tzinfo=C.BOT_TZ)
+        after_ts = period_start.timestamp() - 60
+    else:
+        period_start = datetime.strptime(period_key, "%Y-%m").replace(tzinfo=C.BOT_TZ)
+        after_ts = period_start.timestamp() - 60
+    after = datetime.fromtimestamp(max(0, after_ts), tz=timezone.utc)
+    expected_bot_id = getattr(getattr(guild, "me", None), "id", None)
+    if expected_bot_id is None:
+        expected_bot_id = getattr(getattr(bot, "user", None), "id", None)
+    legacy_title = ("♛ نجم الشهر في كلان الأخوة ｜ Monthly MVP" if period_kind == "monthly"
+                    else "⭐ نجم الأسبوع في كلان الأخوة ｜ Weekly MVP")
+    scanned = 0
+    async for message in history(limit=_MVP_HISTORY_SCAN_LIMIT, after=after):
+        scanned += 1
+        author_id = getattr(getattr(message, "author", None), "id", None)
+        if expected_bot_id is not None and author_id != expected_bot_id:
+            continue
+        for embed in getattr(message, "embeds", ()) or ():
+            footer = getattr(getattr(embed, "footer", None), "text", "") or ""
+            if marker in footer:
+                return message
+            description = getattr(embed, "description", "") or ""
+            title = getattr(embed, "title", "") or ""
+            if (allow_legacy and "MVP Spotlight" in footer
+                    and title == legacy_title and period_label in description
+                    and "MVPREF:" not in footer):
+                return message
+    if scanned >= _MVP_HISTORY_SCAN_LIMIT:
+        raise RuntimeError(
+            "MVP history scan safety limit reached; refusing to assume no prior announcement")
+    return None
+
+
+async def _process_mvp_period(guild, channel, period_kind: str, period_key: str, period_label: str):
+    row = _create_mvp_period_run(guild, channel, period_kind, period_key)
+    if row is None:
+        return
+    (winner_id, points, status, announcement_channel_id, message_id,
+     send_attempted_at, lease_until, reward_applied, legacy_reward_unknown,
+     channel_resolution_required) = row
+    cfg_field = _mvp_cfg_field(period_kind)
+    if status == "done":
+        if get_cfg(guild.id).get(cfg_field) != period_key:
+            cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+        return
+
+    if status in ("pending", "sending"):
+        stored_channel_id = int(announcement_channel_id or 0)
+        if stored_channel_id <= 0:
+            if status == "pending" and send_attempted_at is None:
+                current_channel_id = getattr(channel, "id", None)
+                if not current_channel_id:
+                    log.error(
+                        "MVP cannot bind an unattempted legacy run without a current channel "
+                        "guild=%s kind=%s key=%s; refusing send",
+                        guild.id, period_kind, period_key)
+                    return
+                now_ts = time.time()
+                bound = _db.execute(
+                    "UPDATE mvp_period_runs SET announcement_channel_id=?, "
+                    "channel_resolution_required=0, updated_at=? "
+                    "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending' "
+                    "AND send_attempted_at IS NULL AND COALESCE(announcement_channel_id, 0)<=0",
+                    (int(current_channel_id), now_ts, guild.id, period_kind, period_key),
+                )
+                _db.commit()
+                if bound.rowcount != 1:
+                    return
+                stored_channel_id = int(current_channel_id)
+                announcement_channel_id = stored_channel_id
+                channel_resolution_required = 0
+            else:
+                log.error(
+                    "MVP manual reconciliation required: legacy run has no known announcement "
+                    "channel and may already have been sent guild=%s kind=%s key=%s status=%s "
+                    "send_attempted_at=%s; refusing fetch or resend",
+                    guild.id, period_kind, period_key, status, send_attempted_at)
+                return
+        if getattr(channel, "id", None) != stored_channel_id:
+            original_channel = guild.get_channel(stored_channel_id)
+            if original_channel is None:
+                original_channel = bot.get_channel(stored_channel_id)
+            if original_channel is None:
+                try:
+                    original_channel = await bot.fetch_channel(stored_channel_id)
+                except Exception:
+                    log.exception(
+                        "MVP original announcement channel unavailable guild=%s channel=%s; refusing reroute",
+                        guild.id, stored_channel_id)
+                    return
+            channel = original_channel
+        if channel_resolution_required:
+            _db.execute(
+                "UPDATE mvp_period_runs SET channel_resolution_required=0, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? "
+                "AND status IN ('pending', 'sending') AND channel_resolution_required=1 "
+                "AND announcement_channel_id=?",
+                (time.time(), guild.id, period_kind, period_key, stored_channel_id),
+            )
+            _db.commit()
+        try:
+            permissions = channel.permissions_for(guild.me)
+        except Exception:
+            log.exception("MVP channel permissions unavailable guild=%s channel=%s",
+                          guild.id, stored_channel_id)
+            return
+        history_permissions = ("view_channel", "read_message_history")
+        if not all(getattr(permissions, name, False) for name in history_permissions):
+            log.error("MVP channel lacks history permissions guild=%s channel=%s; refusing blind send",
+                      guild.id, stored_channel_id)
+            return
+
+    winner = None
+    marker = f"MVPREF:{guild.id}:{period_kind}:{period_key}"
+
+    if status == "sending":
+        if float(lease_until or 0) > time.time():
+            return
+        try:
+            existing = await _find_mvp_period_message(
+                guild, channel, marker, send_attempted_at,
+                period_kind, period_key, period_label)
+        except Exception:
+            # Never blindly resend when Discord history cannot be checked.
+            log.exception("MVP history reconciliation failed; refusing resend guild=%s marker=%s",
+                          guild.id, marker)
+            return
+        if existing is not None:
+            message_id = getattr(existing, "id", None)
+            reconciled = _db.execute(
+                "UPDATE mvp_period_runs SET status='sent', message_id=?, lease_until=0, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
+                "AND send_attempted_at=? AND lease_until=?",
+                (message_id, time.time(), guild.id, period_kind, period_key,
+                 send_attempted_at, lease_until),
+            )
+            _db.commit()
+            if reconciled.rowcount != 1:
+                return
+            status = "sent"
+        else:
+            now_ts = time.time()
+            reopened = _db.execute(
+                "UPDATE mvp_period_runs SET status='pending', lease_until=0, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
+                "AND send_attempted_at=? AND lease_until=? AND lease_until<=?",
+                (now_ts, guild.id, period_kind, period_key,
+                 send_attempted_at, lease_until, now_ts),
+            )
+            _db.commit()
+            if reopened.rowcount != 1:
+                return
+            status = "pending"
+
+    if status == "pending":
+        if not send_attempted_at:
+            try:
+                legacy = await _find_mvp_period_message(
+                    guild, channel, marker, None, period_kind, period_key,
+                    period_label, allow_legacy=True)
+            except Exception:
+                log.exception("MVP pre-send history check failed; refusing blind send guild=%s marker=%s",
+                              guild.id, marker)
+                return
+            if legacy is not None:
+                message_id = getattr(legacy, "id", None)
+                _db.execute(
+                    "UPDATE mvp_period_runs SET status='done', message_id=?, lease_until=0, "
+                    "reward_applied=0, legacy_reward_unknown=1, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending'",
+                (message_id, time.time(), guild.id, period_kind, period_key),
+            )
+                _db.commit()
+                if get_cfg(guild.id).get(cfg_field) != period_key:
+                    cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+                log.warning("MVP legacy announcement recovered; historical reward is ambiguous and will not be repeated guild=%s marker=%s",
+                            guild.id, marker)
+                return
+
+        winner = guild.get_member(int(winner_id))
+        if winner is None:
+            try:
+                winner = await guild.fetch_member(int(winner_id))
+            except Exception:
+                log.warning("MVP winner lookup failed before pending announcement guild=%s user=%s",
+                            guild.id, winner_id, exc_info=True)
+                return
+        try:
+            send_permissions = channel.permissions_for(guild.me)
+        except Exception:
+            log.exception("MVP send permissions unavailable guild=%s channel=%s",
+                          guild.id, announcement_channel_id)
+            return
+        if not all(getattr(send_permissions, name, False)
+                   for name in ("send_messages", "attach_files")):
+            log.error("MVP channel lacks send/attach permissions guild=%s channel=%s; refusing send",
+                      guild.id, announcement_channel_id)
+            return
+
+        try:
+            payload = await _build_mvp_payload(
+                guild, period_kind, period_key, period_label,
+                winner_override=winner, points_override=int(points), issue_marker=marker)
+            if payload is None:
+                raise RuntimeError("stored MVP winner could not be rendered")
+        except Exception:
+            log.exception("MVP card build failed guild=%s marker=%s", guild.id, marker)
+            return
+        embed, card, _ = payload
+
+        # Claim only immediately before the remote side effect: rendering cannot expire a lease.
+        now_ts = time.time()
+        claimed = _db.execute(
+            "UPDATE mvp_period_runs SET status='sending', send_attempted_at=?, lease_until=?, updated_at=? "
+            "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending'",
+            (now_ts, now_ts + _MVP_SEND_LEASE_SECONDS, now_ts,
+             guild.id, period_kind, period_key),
+        )
+        _db.commit()
+        if claimed.rowcount != 1:
+            return
+        send_attempted_at = now_ts
+        try:
+            sent_message = await channel.send(
+                embed=embed, file=discord.File(card, "mvp_card.png"),
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            # The remote send may have succeeded; leave the lease for history reconciliation.
+            log.exception("MVP announcement send outcome is uncertain guild=%s marker=%s",
+                          guild.id, marker)
+            return
+        message_id = getattr(sent_message, "id", None)
+        finalized_send = _db.execute(
+            "UPDATE mvp_period_runs SET status='sent', message_id=?, lease_until=0, updated_at=? "
+            "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
+            "AND send_attempted_at=?",
+            (message_id, time.time(), guild.id, period_kind, period_key, send_attempted_at),
+        )
+        _db.commit()
+        if finalized_send.rowcount != 1:
+            log.warning("MVP send completed after its lease was superseded guild=%s marker=%s",
+                        guild.id, marker)
+            return
+        status = "sent"
+
+    if status != "sent":
+        return
+    if not reward_applied:
+        try:
+            F.grant_mvp_reward(guild.id, int(winner_id), period_kind, period_key=period_key)
+        except Exception:
+            log.exception("MVP reward failed and remains retryable guild=%s marker=%s",
+                          guild.id, marker)
+            return
+    run = _load_mvp_period_run(guild.id, period_kind, period_key)
+    if run is None or not run[7]:
+        log.error("MVP period reward was not committed guild=%s marker=%s", guild.id, marker)
+        return
+
+    # Persist completion before the best-effort transient alert and config mirror.
+    _db.execute(
+        "UPDATE mvp_period_runs SET status='done', updated_at=? "
+        "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=1",
+        (time.time(), guild.id, period_kind, period_key),
+    )
+    _db.commit()
+    award_title = "♛ نجم الشهر" if period_kind == "monthly" else "⭐ نجم الأسبوع"
+    if winner is None:
+        winner = guild.get_member(int(winner_id))
+        if winner is None:
+            try:
+                winner = await guild.fetch_member(int(winner_id))
+            except Exception:
+                winner = None
+    if winner is not None:
+        try:
+            push_presence_alert(
+                "mvp", f"{award_title}: {winner.display_name[:24]}", ttl_seconds=3 * 3600)
+        except Exception:
+            log.warning("MVP presence alert failed guild=%s marker=%s", guild.id, marker, exc_info=True)
+    if get_cfg(guild.id).get(cfg_field) != period_key:
+        cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+
+
 async def _build_mvp_payload(
-    guild: discord.Guild, period_kind: str, period_key: str, period_label: str
+    guild: discord.Guild, period_kind: str, period_key: str, period_label: str,
+    *, winner_override: discord.Member | None = None, points_override: int | None = None,
+    issue_marker: str | None = None,
 ) -> tuple[discord.Embed, io.BytesIO, discord.Member] | None:
-    winner, pts = _resolve_mvp_winner(guild, period_kind, period_key)
+    if winner_override is None:
+        winner, pts = _resolve_mvp_winner(guild, period_kind, period_key)
+    else:
+        winner, pts = winner_override, int(points_override or 0)
     if winner is None:
         return None
     card = await make_mvp_card(winner, period_kind, period_label, pts)
@@ -17909,7 +18295,10 @@ async def _build_mvp_payload(
         color=0xFFC82D if is_m else 0xFF8228,
         timestamp=discord.utils.utcnow())
     e.set_image(url="attachment://mvp_card.png")
-    e.set_footer(text=f"{C.SERVER_NAME} • MVP Spotlight")
+    footer = f"{C.SERVER_NAME} • MVP Spotlight"
+    if issue_marker:
+        footer += f" • {issue_marker}"
+    e.set_footer(text=footer)
     return e, card, winner
 
 
@@ -17919,49 +18308,68 @@ async def mvp_spotlight_task():
     now = C.now_cairo()
     in_weekly_window = (now.weekday() == 4 and now.hour >= 21) or (now.weekday() == 5)
     in_monthly_window = (now.day == 1 and now.hour >= 21) or (now.day == 2)
-    if not in_weekly_window and not in_monthly_window:
-        return
     for guild in bot.guilds:
+        periods = {
+            (kind, key): _mvp_period_label(kind, key)
+            for kind, key in _db.execute(
+                "SELECT period_kind, period_key FROM mvp_period_runs "
+                "WHERE guild_id=? AND status IN ('pending', 'sending', 'sent') "
+                "ORDER BY created_at",
+                (guild.id,),
+            ).fetchall()
+        }
+        if in_weekly_window:
+            wkey = now.strftime("%G-W%V")
+            periods.setdefault(("weekly", wkey), _mvp_period_label("weekly", wkey))
+        if in_monthly_window:
+            prev_dt = now.replace(day=1) - timedelta(days=1)
+            mkey = prev_dt.strftime("%Y-%m")
+            periods.setdefault(("monthly", mkey), _mvp_period_label("monthly", mkey))
+        if not periods:
+            continue
+
+        target_ch = None
         try:
             target_ch = find_text_channel(guild, C.CH_ANNOUNCE) or find_text_channel(guild, C.CH_LEVELUP)
-            if target_ch is None:
-                continue
-            cfg = get_cfg(guild.id)
-            if in_weekly_window:
-                wkey = now.strftime("%G-W%V")
-                if cfg.get("last_weekly_mvp") != wkey:
-                    wlabel = f"Week {now.isocalendar().week} • {now.year}"
-                    res = await _build_mvp_payload(guild, "weekly", wkey, wlabel)
-                    if res is not None:
-                        emb, card, winner = res
-                        await target_ch.send(
-                            embed=emb, file=discord.File(card, "mvp_card.png"),
-                            allowed_mentions=discord.AllowedMentions.none())
-                        try:
-                            F.grant_mvp_reward(guild.id, winner.id, "weekly")
-                        except Exception:
-                            pass
-                        push_presence_alert("mvp", f"⭐ نجم الأسبوع: {winner.display_name[:24]}", ttl_seconds=3 * 3600)
-                        cfg_update(guild.id, lambda d, _k=wkey: d.__setitem__("last_weekly_mvp", _k))
-            if in_monthly_window:
-                prev_dt = (now.replace(day=1) - timedelta(days=1))
-                mkey = prev_dt.strftime("%Y-%m")
-                if cfg.get("last_monthly_mvp") != mkey:
-                    mlabel = prev_dt.strftime("%B %Y")
-                    res = await _build_mvp_payload(guild, "monthly", mkey, mlabel)
-                    if res is not None:
-                        emb, card, winner = res
-                        await target_ch.send(
-                            embed=emb, file=discord.File(card, "mvp_card.png"),
-                            allowed_mentions=discord.AllowedMentions.none())
-                        try:
-                            F.grant_mvp_reward(guild.id, winner.id, "monthly")
-                        except Exception:
-                            pass
-                        push_presence_alert("mvp", f"♛ نجم الشهر: {winner.display_name[:24]}", ttl_seconds=3 * 3600)
-                        cfg_update(guild.id, lambda d, _k=mkey: d.__setitem__("last_monthly_mvp", _k))
         except Exception:
-            pass
+            log.exception("MVP announcement channel lookup failed guild=%s", guild.id)
+
+        for (period_kind, period_key), period_label in periods.items():
+            try:
+                channel = target_ch
+                if channel is None:
+                    row = _load_mvp_period_run(guild.id, period_kind, period_key)
+                    if row is None:
+                        continue
+                    if row[2] == "sent":
+                        await _process_mvp_period(
+                            guild, None, period_kind, period_key, period_label)
+                        continue
+                    channel_id = int(row[3] or 0)
+                    if channel_id <= 0:
+                        if row[2] == "pending" and row[5] is None:
+                            log.error(
+                                "MVP pending legacy run has no current or stored announcement "
+                                "channel guild=%s kind=%s key=%s; refusing send",
+                                guild.id, period_kind, period_key)
+                        else:
+                            log.error(
+                                "MVP manual reconciliation required: no announcement channel "
+                                "recorded guild=%s kind=%s key=%s status=%s",
+                                guild.id, period_kind, period_key, row[2])
+                        continue
+                    channel = guild.get_channel(channel_id) or bot.get_channel(channel_id)
+                    if channel is None:
+                        channel = await bot.fetch_channel(channel_id)
+                if channel is None:
+                    log.error("MVP has no recoverable announcement channel guild=%s kind=%s key=%s",
+                              guild.id, period_kind, period_key)
+                    continue
+                await _process_mvp_period(
+                    guild, channel, period_kind, period_key, period_label)
+            except Exception:
+                log.exception("MVP period processing failed guild=%s kind=%s key=%s",
+                              guild.id, period_kind, period_key)
 
 
 @mvp_spotlight_task.before_loop

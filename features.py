@@ -273,8 +273,79 @@ def get_top_wingman(guild_id: int, user_id: int) -> tuple[int, int] | None:
     return None
 
 
-def grant_mvp_reward(guild_id: int, user_id: int, period_kind: str) -> str:
+def grant_mvp_reward(
+    guild_id: int, user_id: int, period_kind: str, *, period_key: str | None = None
+) -> str:
     """مكافأة تلقائية لنجم الأسبوع / الشهر: درع ستريك + نقاط GG (وإطار إضافي للشهري)."""
+    if period_key is not None:
+        if period_kind not in ("weekly", "monthly"):
+            raise ValueError("period_kind must be weekly or monthly")
+        _db.execute("BEGIN IMMEDIATE")
+        try:
+            run = _db.execute(
+                "SELECT winner_id, status, reward_applied, legacy_reward_unknown "
+                "FROM mvp_period_runs "
+                "WHERE guild_id=? AND period_kind=? AND period_key=?",
+                (guild_id, period_kind, period_key),
+            ).fetchone()
+            if run is None or int(run[0]) != int(user_id):
+                raise RuntimeError("MVP period state is missing or belongs to another winner")
+            if run[1] not in ("sent", "done"):
+                raise RuntimeError("MVP announcement must be sent before granting its reward")
+            if run[3]:
+                raise RuntimeError("legacy reward is ambiguous and cannot be reissued automatically")
+            if run[2]:
+                _db.commit()
+                return "تم منح المكافأة لهذه الفترة مسبقًا"
+
+            _db.execute(
+                "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) VALUES (?,?)",
+                (guild_id, user_id),
+            )
+            extra_frame = ""
+            if period_kind == "monthly":
+                row = _db.execute(
+                    "SELECT owned_frames FROM user_cosmetics WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                ).fetchone()
+                try:
+                    owned = json.loads(row[0] or '["gold"]') if row else ["gold"]
+                except Exception:
+                    owned = ["gold"]
+                if not isinstance(owned, list):
+                    owned = ["gold"]
+                for cand in ("fire", "crimson", "rgb"):
+                    if cand in C.PROFILE_FRAMES and cand not in owned:
+                        owned.append(cand)
+                        extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
+                        break
+                _db.execute(
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+2, "
+                    "gg_points=gg_points+100, owned_frames=? WHERE guild_id=? AND user_id=?",
+                    (json.dumps(owned), guild_id, user_id),
+                )
+                reward_text = f"🛡️ **+2 درع ستريك** + ❤️ **+100 GG**{extra_frame}"
+            else:
+                _db.execute(
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+1, "
+                    "gg_points=gg_points+35 WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                )
+                reward_text = "🛡️ **+1 درع ستريك** + ❤️ **+35 GG**"
+
+            updated = _db.execute(
+                "UPDATE mvp_period_runs SET reward_applied=1, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=0",
+                (time.time(), guild_id, period_kind, period_key),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("MVP reward state changed during its transaction")
+            _db.commit()
+            return reward_text
+        except Exception:
+            _db.rollback()
+            raise
+
     c = _ensure_cosmetics_row(guild_id, user_id)
     if period_kind == "monthly":
         shields, gg_add = 2, 100
