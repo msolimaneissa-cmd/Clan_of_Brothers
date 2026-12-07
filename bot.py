@@ -48,6 +48,7 @@ import runtime_health
 from cogs.welcome_preview import WelcomePreview
 from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
 from cogs.tickets import Tickets, ticket_panel_embed
+from cogs.shop import Shop, shop_panel_embed
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import xp_actions
@@ -935,17 +936,6 @@ def roles_panel_embeds():
     return [e1, e2, e3]
 
 
-def shop_panel_embed():
-    return discord.Embed(
-        title="🛒 سوق الخدمات",
-        description=C.bilingual_text(
-            "**البيع والشراء بأمان**\n"
-            f"• للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
-            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم بإشراف الإدارة ويُحفظ سجلها.\n"
-            "• الاحتيال يؤدي إلى حظر دائم.",
-            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban.",
-        ),
-        color=0x2ECC71)
 
 
 def suggest_card_embed(message: discord.Message):
@@ -1020,7 +1010,6 @@ _save_streamer_application = _tickets_subsystem.components._save_streamer_applic
 _cancel_pending_streamer_application = _tickets_subsystem.components._cancel_pending_streamer_application
 TicketStreamerModal = _tickets_subsystem.components.TicketStreamerModal
 TicketAppealModal = _tickets_subsystem.components.TicketAppealModal
-TicketDealModal = _tickets_subsystem.components.TicketDealModal
 TicketPanelView = _tickets_subsystem.components.TicketPanelView
 _do_streamer_accept = _tickets_subsystem.components._do_streamer_accept
 _do_streamer_reject = _tickets_subsystem.components._do_streamer_reject
@@ -1029,10 +1018,22 @@ _AcceptButton = _tickets_subsystem.components._AcceptButton
 _RejectButton = _tickets_subsystem.components._RejectButton
 TicketCloseView = _tickets_subsystem.components.TicketCloseView
 StreamerTicketCloseView = _tickets_subsystem.components.StreamerTicketCloseView
-_create_deal_ticket = _tickets_subsystem.components._create_deal_ticket
-ServiceDealModal = _tickets_subsystem.components.ServiceDealModal
-DealTicketView = _tickets_subsystem.components.DealTicketView
 _create_ticket = _tickets_subsystem.components._create_ticket
+
+
+# Shop shares services and locks with Tickets and the rest of the bot.
+_shop_subsystem = Shop(globals(), _SafeView, _SafeModal)
+_shop_level_ok = _shop_subsystem.components._shop_level_ok
+_shop_level_denied_embed = _shop_subsystem.components._shop_level_denied_embed
+ShopCreateModal = _shop_subsystem.components.ShopCreateModal
+ServiceActionsView = _shop_subsystem.components.ServiceActionsView
+ShopPanelView = _shop_subsystem.components.ShopPanelView
+VouchStarsView = _shop_subsystem.components.VouchStarsView
+_update_vouch_footer = _shop_subsystem.components._update_vouch_footer
+TicketDealModal = _shop_subsystem.components.TicketDealModal
+_create_deal_ticket = _shop_subsystem.components._create_deal_ticket
+ServiceDealModal = _shop_subsystem.components.ServiceDealModal
+DealTicketView = _shop_subsystem.components.DealTicketView
 
 
 # CAPTCHA state is process-local; restarting the bot invalidates active challenges.
@@ -2565,191 +2566,6 @@ class StreamerLiveButtonView(_SafeView):
 
 
 # ── المتجر (حماية مزدوجة: لفل 5+ + تذكرة صفقة) ──
-def _shop_level_ok(guild_id: int, member: discord.Member) -> tuple[bool, int, int]:
-    """فحص الطبقة الأولى من حماية المتجر: مستوى 5 فأعلى (أو مشرف فما فوق)."""
-    lvl, xp = member_level(guild_id, member.id)
-    if lvl >= C.SHOP_MIN_LEVEL or staff_level(member) >= 3:
-        return True, lvl, xp
-    return False, lvl, xp
-
-
-def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
-    need_xp = 50 * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
-    remain = max(need_xp - xp, 0)
-    return discord.Embed(
-        title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",
-        description=(
-            f"🛡️ **حماية المتجر المزدوجة:** عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى فقط "
-            "عشان نحمي الأعضاء من الحسابات الوهمية والنصب.\n\n"
-            f"📊 **مستواك الحالي:** `{lvl}` (`{xp:,}` XP)\n"
-            f"🎯 **المطلوب للفل {C.SHOP_MIN_LEVEL}:** `{need_xp:,}` XP (فاضل `{remain:,}` XP)\n\n"
-            "💡 ازاي ترفع لفلك بسرعة؟\n"
-            "• استخدم `/daily` يوميًا • عرّف نفسك في روم التعارف • شارك في الشات والفويس.\n"
-            "───────────────\n"
-            f"Dual Shop Protection: you need **Level {C.SHOP_MIN_LEVEL}** (`{need_xp:,}` XP) "
-            f"to list services. You are Level **{lvl}** (`{remain:,}` XP left)."),
-        color=0xE67E22)
-
-
-
-
-class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service"):
-    title_f = discord.ui.Label(text="اسم الخدمة | Title", component=discord.ui.TextInput(max_length=80))
-    desc_f = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
-                                  style=discord.TextStyle.paragraph, max_length=500))
-    price_f = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(max_length=40))
-    contact_f = discord.ui.Label(text="طريقة التواصل | Contact", component=discord.ui.TextInput(max_length=80))
-
-    async def on_submit(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        member = interaction.user
-        if guild is None or not isinstance(member, discord.Member):
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        ok, lvl, xp = _shop_level_ok(guild.id, member)
-        if not ok:
-            return await interaction.response.send_message(
-                embed=_shop_level_denied_embed(lvl, xp), ephemeral=True)
-        combined = f"{self.title_f.component.value} {self.desc_f.component.value} {self.price_f.component.value} {self.contact_f.component.value}"
-        if staff_level(member) < 3:
-            if profanity_hit(combined) is not None:
-                return await interaction.response.send_message(
-                    "❌ ممنوع استخدام ألفاظ بذيئة داخل إعلان الخدمة.", ephemeral=True)
-            if _has_blocked_link(combined):
-                return await interaction.response.send_message(
-                    "❌ ممنوع وضع روابط دعوات أو روابط احتيالية في المتجر.", ephemeral=True)
-        count = _db.execute("SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
-                            (guild.id, member.id)).fetchone()[0]
-        if count >= C.MAX_SERVICES_PER_SELLER:
-            return await interaction.response.send_message(
-                f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
-                ephemeral=True)
-        await interaction.response.defer(ephemeral=True)
-        ch = discord.utils.get(guild.text_channels, name=C.CH_SHOP) or interaction.channel
-        now = time.time()
-        e = discord.Embed(title=f"🛒 {self.title_f.component.value}",
-                          description=str(self.desc_f.component.value), color=0x2ECC71,
-                          timestamp=discord.utils.utcnow())
-        e.add_field(name="💰 السعر", value=str(self.price_f.component.value), inline=True)
-        e.add_field(name="📞 التواصل", value=str(self.contact_f.component.value), inline=True)
-        e.add_field(name="👤 البائع", value=f"{member.mention} (⭐ لفل {lvl})", inline=True)
-        e.add_field(name="🛡️ أمان الصفقة",
-                    value="اضغط **🤝 تذكرة صفقة** لفتح روم محمية بإشراف الإدارة", inline=False)
-        e.set_footer(text=f"حماية مزدوجة: بائع لفل {C.SHOP_MIN_LEVEL}+ • افتح تذكرة صفقة قبل الدفع")
-        try:
-            m = await ch.send(embed=e, view=ServiceActionsView())
-        except Exception as err:
-            return await interaction.followup.send(
-                f"❌ مقدرتش أنشر: {err}", ephemeral=True)
-        _db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
-                    "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (guild.id, member.id, str(self.title_f.component.value),
-                     str(self.desc_f.component.value), str(self.price_f.component.value),
-                     str(self.contact_f.component.value), m.id, ch.id, now))
-        _db.commit()
-        push_presence_alert(
-            "shop",
-            f"🛒 عرض جديد في المتجر: {str(self.title_f.component.value)[:40]}",
-            ttl_seconds=2 * 3600,
-        )
-        await interaction.followup.send(
-            f"✅ خدمتك اتنشرت في {ch.mention}", ephemeral=True)
-
-
-class ServiceActionsView(_SafeView):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket",
-                       style=discord.ButtonStyle.success, custom_id="svc_deal")
-    async def deal_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
-        row = _db.execute("SELECT id, seller_id, title, price FROM services WHERE message_id=?",
-                          (interaction.message.id,)).fetchone()
-        if not row:
-            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
-                                                           ephemeral=True)
-        service_id, seller_id, title, price = row
-        if interaction.user.id == seller_id:
-            return await interaction.response.send_message(
-                "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
-        await interaction.response.send_modal(
-            ServiceDealModal(service_id, seller_id, title, price))
-
-    @discord.ui.button(label="📩 تواصل مع البائع | Contact",
-                       style=discord.ButtonStyle.primary, custom_id="svc_contact")
-    async def contact(self, interaction: discord.Interaction, button: discord.ui.Button):
-        row = _db.execute("SELECT seller_id, title FROM services WHERE message_id=?",
-                          (interaction.message.id,)).fetchone()
-        if not row:
-            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
-                                                           ephemeral=True)
-        seller_id, title = row
-        try:
-            await interaction.user.send(
-                f"🤝 **{title}** — البائع: <@{seller_id}>\n"
-                "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!\n"
-                "For your safety, open a **Deal Ticket** from the listing before paying.")
-            await interaction.response.send_message("📩 بعتتلك بيانات البائع في الخاص!",
-                                                    ephemeral=True)
-        except Exception:
-            await interaction.response.send_message(
-                f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
-                ephemeral=True)
-
-    @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
-                       custom_id="svc_vouch")
-    async def vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
-        row = _db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
-                          (interaction.message.id,)).fetchone()
-        if not row:
-            return await interaction.response.send_message("❌ الخدمة مش موجودة.",
-                                                           ephemeral=True)
-        service_id, seller_id = row
-        if interaction.user.id == seller_id:
-            return await interaction.response.send_message(
-                "😂 مينفعش تقييم خدمتك بنفسك!", ephemeral=True)
-        await interaction.response.send_message(
-            "⭐ تقييمك بيتحفظ باسم تقييم بس — اختار عدد النجوم:",
-            ephemeral=True, view=VouchStarsView(service_id, seller_id))
-
-    @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
-                       custom_id="svc_delete")
-    async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
-        row = _db.execute("SELECT seller_id FROM services WHERE message_id=?",
-                          (interaction.message.id,)).fetchone()
-        if not row:
-            return await interaction.response.send_message("❌ غير موجودة.", ephemeral=True)
-        is_seller = row[0] == interaction.user.id
-        if not is_seller and staff_level(interaction.user) < 2:
-            return await interaction.response.send_message("❌ دي مش خدمتك.",
-                                                           ephemeral=True)
-        _db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
-        _db.commit()
-        await interaction.response.send_message("🗑️ اتحذفت.", ephemeral=True)
-        try:
-            await interaction.message.delete()
-        except Exception:
-            pass
-
-
-class ShopPanelView(_SafeView):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="➕ اعرض خدمتك (لفل 5+) | Add service",
-                       style=discord.ButtonStyle.success, custom_id="shop_create")
-    async def add(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        ok, lvl, xp = _shop_level_ok(interaction.guild.id, interaction.user)
-        if not ok:
-            return await interaction.response.send_message(
-                embed=_shop_level_denied_embed(lvl, xp), ephemeral=True)
-        await interaction.response.send_modal(ShopCreateModal())
-
-    @discord.ui.button(label="🤝 فتح تذكرة صفقة | Deal Ticket",
-                       style=discord.ButtonStyle.primary, custom_id="shop_deal")
-    async def open_deal(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(TicketDealModal())
 
 
 # ── الاقتراحات: كارت تصويت + أزرار الإدارة ──
@@ -2873,6 +2689,7 @@ class SamBot(commands.Bot):
                                           view_factory=WelcomeGreetView, server_name=C.SERVER_NAME))
         await self.add_cog(_profile_subsystem)
         await self.add_cog(_tickets_subsystem)
+        await self.add_cog(_shop_subsystem)
         # 🔒 حارس التحقق العام على جميع أوامر السلاش:
         # يمنع أي غريب (غير موثّق) من استخدام أوامر السيرفر (/gameroom /daily /invites /gift...) قبل التفعيل!
         async def _verified_slash_guard(interaction: discord.Interaction) -> bool:
@@ -2911,8 +2728,7 @@ class SamBot(commands.Bot):
         self.add_view(GamesPanelView())
         self.add_view(StreamerPanelView())
         _tickets_subsystem.register_persistent_views(self)
-        self.add_view(ShopPanelView())
-        self.add_view(ServiceActionsView())
+        _shop_subsystem.register_persistent_views(self)
         self.add_view(SuggestionView())
         self.add_view(LockdownEndView())
         self.add_view(TrapAlertView())
@@ -11253,59 +11069,6 @@ async def manage_rooms_cmd(interaction: discord.Interaction):
 
 
 # ── 5) تقييم البائعين بالنجوم (Vouch) ──
-class VouchStarsView(_SafeView):
-    """اختيار عدد النجوم لتقييم البائع — ephemeral قصير."""
-    def __init__(self, service_id: int, seller_id: int):
-        super().__init__(timeout=120)
-        self.service_id = service_id
-        self.seller_id = seller_id
-
-    @discord.ui.select(placeholder="⭐ اختار تقييمك للبائع", custom_id="vouch_stars",
-                       options=[discord.SelectOption(label=f"{n} نجوم", value=str(n),
-                                                     emoji="⭐", description="★" * n)
-                                for n in range(1, 6)])
-    async def pick(self, interaction: discord.Interaction,
-                   select: discord.ui.Select):
-        await interaction.response.defer(ephemeral=True)
-        stars = int(select.values[0])
-        _db.execute(
-            "INSERT INTO vouches (guild_id, service_id, seller_id, buyer_id, stars, "
-            "created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(guild_id, service_id, "
-            "buyer_id) DO UPDATE SET stars=excluded.stars, "
-            "created_at=excluded.created_at",
-            (interaction.guild_id, self.service_id, self.seller_id,
-             interaction.user.id, stars, time.time()))
-        _db.commit()
-        await _update_vouch_footer(interaction.guild, self.service_id)
-        await interaction.followup.send(
-            f"⭐ سجلت تقييمك {stars}/5 — شكراً لحفظ أمان السوق!",
-            ephemeral=True)
-        self.stop()
-
-
-async def _update_vouch_footer(guild: discord.Guild, service_id: int):
-    """يحدّث كارت الخدمة بمتوسط التقييم — بدون فشل صامت في الظهور."""
-    r = _db.execute("SELECT channel_id, message_id FROM services WHERE id=?",
-                    (service_id,)).fetchone()
-    if not r:
-        return
-    avg_row = _db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
-                          "WHERE guild_id=? AND service_id=?",
-                          (guild.id, service_id)).fetchone()
-    avg = avg_row[0] if avg_row and avg_row[0] else 0.0
-    n = avg_row[1] if avg_row else 0
-    ch = guild.get_channel(r[0])
-    if ch is None:
-        return
-    try:
-        m = await ch.fetch_message(r[1])
-        e = m.embeds[0] if m.embeds else None
-        if e:
-            stars_txt = f"⭐ {avg:.1f}/5 من {n} تقييم • " if n else "لسه مفيش تقييمات • "
-            e.set_footer(text=stars_txt + "الدفع خارج ديسكورد — خد بالك من النصب")
-            await m.edit(embed=e)
-    except Exception:
-        pass
 
 
 # ── 6) قائمة الإبلاغ السري (Context Menu) ──

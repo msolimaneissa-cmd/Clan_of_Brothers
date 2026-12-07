@@ -1,0 +1,635 @@
+"""Shop, deal tickets and ratings with injected application services.
+
+This module never imports the bot or initializes a database; shared services,
+locks and the Safe UI bases are bound when the bot constructs the Cog.
+"""
+import asyncio
+import io
+import logging
+import re
+import time
+from types import SimpleNamespace
+
+import discord
+from discord.ext import commands
+
+import config as C
+
+log = logging.getLogger(__name__)
+
+
+def shop_panel_embed():
+    return discord.Embed(
+        title="🛒 سوق الخدمات",
+        description=C.bilingual_text(
+            "**البيع والشراء بأمان**\n"
+            f"• للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
+            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم بإشراف الإدارة ويُحفظ سجلها.\n"
+            "• الاحتيال يؤدي إلى حظر دائم.",
+            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban.",
+        ),
+        color=0x2ECC71)
+
+
+class _Runtime:
+    def __init__(self, bindings):
+        self._bindings = bindings
+
+    def __getattr__(self, name):
+        try:
+            return self._bindings[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
+def _make_components(runtime, _SafeView, _SafeModal):
+    """Build UI types bound to existing Safe bases and shared services."""
+    def _shop_level_ok(guild_id: int, member: discord.Member) -> tuple[bool, int, int]:
+        """فحص الطبقة الأولى من حماية المتجر: مستوى 5 فأعلى (أو مشرف فما فوق)."""
+        lvl, xp = runtime.member_level(guild_id, member.id)
+        if lvl >= C.SHOP_MIN_LEVEL or runtime.staff_level(member) >= 3:
+            return True, lvl, xp
+        return False, lvl, xp
+
+
+    def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
+        need_xp = 50 * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
+        remain = max(need_xp - xp, 0)
+        return discord.Embed(
+            title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",
+            description=(
+                f"🛡️ **حماية المتجر المزدوجة:** عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى فقط "
+                "عشان نحمي الأعضاء من الحسابات الوهمية والنصب.\n\n"
+                f"📊 **مستواك الحالي:** `{lvl}` (`{xp:,}` XP)\n"
+                f"🎯 **المطلوب للفل {C.SHOP_MIN_LEVEL}:** `{need_xp:,}` XP (فاضل `{remain:,}` XP)\n\n"
+                "💡 ازاي ترفع لفلك بسرعة؟\n"
+                "• استخدم `/daily` يوميًا • عرّف نفسك في روم التعارف • شارك في الشات والفويس.\n"
+                "───────────────\n"
+                f"Dual Shop Protection: you need **Level {C.SHOP_MIN_LEVEL}** (`{need_xp:,}` XP) "
+                f"to list services. You are Level **{lvl}** (`{remain:,}` XP left)."),
+            color=0xE67E22)
+
+
+
+
+    class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service"):
+        title_f = discord.ui.Label(text="اسم الخدمة | Title", component=discord.ui.TextInput(max_length=80))
+        desc_f = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
+                                      style=discord.TextStyle.paragraph, max_length=500))
+        price_f = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(max_length=40))
+        contact_f = discord.ui.Label(text="طريقة التواصل | Contact", component=discord.ui.TextInput(max_length=80))
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            member = interaction.user
+            if guild is None or not isinstance(member, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            ok, lvl, xp = runtime._shop_level_ok(guild.id, member)
+            if not ok:
+                return await interaction.response.send_message(
+                    embed=runtime._shop_level_denied_embed(lvl, xp), ephemeral=True)
+            combined = f"{self.title_f.component.value} {self.desc_f.component.value} {self.price_f.component.value} {self.contact_f.component.value}"
+            if runtime.staff_level(member) < 3:
+                if runtime.profanity_hit(combined) is not None:
+                    return await interaction.response.send_message(
+                        "❌ ممنوع استخدام ألفاظ بذيئة داخل إعلان الخدمة.", ephemeral=True)
+                if runtime._has_blocked_link(combined):
+                    return await interaction.response.send_message(
+                        "❌ ممنوع وضع روابط دعوات أو روابط احتيالية في المتجر.", ephemeral=True)
+            count = runtime._db.execute("SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
+                                (guild.id, member.id)).fetchone()[0]
+            if count >= C.MAX_SERVICES_PER_SELLER:
+                return await interaction.response.send_message(
+                    f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
+                    ephemeral=True)
+            await interaction.response.defer(ephemeral=True)
+            ch = discord.utils.get(guild.text_channels, name=C.CH_SHOP) or interaction.channel
+            now = time.time()
+            e = discord.Embed(title=f"🛒 {self.title_f.component.value}",
+                              description=str(self.desc_f.component.value), color=0x2ECC71,
+                              timestamp=discord.utils.utcnow())
+            e.add_field(name="💰 السعر", value=str(self.price_f.component.value), inline=True)
+            e.add_field(name="📞 التواصل", value=str(self.contact_f.component.value), inline=True)
+            e.add_field(name="👤 البائع", value=f"{member.mention} (⭐ لفل {lvl})", inline=True)
+            e.add_field(name="🛡️ أمان الصفقة",
+                        value="اضغط **🤝 تذكرة صفقة** لفتح روم محمية بإشراف الإدارة", inline=False)
+            e.set_footer(text=f"حماية مزدوجة: بائع لفل {C.SHOP_MIN_LEVEL}+ • افتح تذكرة صفقة قبل الدفع")
+            try:
+                m = await ch.send(embed=e, view=ServiceActionsView())
+            except Exception as err:
+                log.exception("Service publication failed or outcome uncertain")
+                return await interaction.followup.send(
+                    f"❌ مقدرتش أنشر: {err}", ephemeral=True)
+            runtime._db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
+                        "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (guild.id, member.id, str(self.title_f.component.value),
+                         str(self.desc_f.component.value), str(self.price_f.component.value),
+                         str(self.contact_f.component.value), m.id, ch.id, now))
+            runtime._db.commit()
+            runtime.push_presence_alert(
+                "shop",
+                f"🛒 عرض جديد في المتجر: {str(self.title_f.component.value)[:40]}",
+                ttl_seconds=2 * 3600,
+            )
+            await interaction.followup.send(
+                f"✅ خدمتك اتنشرت في {ch.mention}", ephemeral=True)
+
+
+    class ServiceActionsView(_SafeView):
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket",
+                           style=discord.ButtonStyle.success, custom_id="svc_deal")
+        async def deal_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = runtime._db.execute("SELECT id, seller_id, title, price FROM services WHERE message_id=?",
+                              (interaction.message.id,)).fetchone()
+            if not row:
+                return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                               ephemeral=True)
+            service_id, seller_id, title, price = row
+            if interaction.user.id == seller_id:
+                return await interaction.response.send_message(
+                    "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
+            await interaction.response.send_modal(
+                ServiceDealModal(service_id, seller_id, title, price))
+
+        @discord.ui.button(label="📩 تواصل مع البائع | Contact",
+                           style=discord.ButtonStyle.primary, custom_id="svc_contact")
+        async def contact(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = runtime._db.execute("SELECT seller_id, title FROM services WHERE message_id=?",
+                              (interaction.message.id,)).fetchone()
+            if not row:
+                return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                               ephemeral=True)
+            seller_id, title = row
+            try:
+                await interaction.user.send(
+                    f"🤝 **{title}** — البائع: <@{seller_id}>\n"
+                    "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!\n"
+                    "For your safety, open a **Deal Ticket** from the listing before paying.")
+                await interaction.response.send_message("📩 بعتتلك بيانات البائع في الخاص!",
+                                                        ephemeral=True)
+            except Exception:
+                log.exception("Unable to send seller contact information")
+                await interaction.response.send_message(
+                    f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
+                    ephemeral=True)
+
+        @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
+                           custom_id="svc_vouch")
+        async def vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = runtime._db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
+                              (interaction.message.id,)).fetchone()
+            if not row:
+                return await interaction.response.send_message("❌ الخدمة مش موجودة.",
+                                                               ephemeral=True)
+            service_id, seller_id = row
+            if interaction.user.id == seller_id:
+                return await interaction.response.send_message(
+                    "😂 مينفعش تقييم خدمتك بنفسك!", ephemeral=True)
+            await interaction.response.send_message(
+                "⭐ تقييمك بيتحفظ باسم تقييم بس — اختار عدد النجوم:",
+                ephemeral=True, view=VouchStarsView(service_id, seller_id))
+
+        @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
+                           custom_id="svc_delete")
+        async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = runtime._db.execute("SELECT seller_id FROM services WHERE message_id=?",
+                              (interaction.message.id,)).fetchone()
+            if not row:
+                return await interaction.response.send_message("❌ غير موجودة.", ephemeral=True)
+            is_seller = row[0] == interaction.user.id
+            if not is_seller and runtime.staff_level(interaction.user) < 2:
+                return await interaction.response.send_message("❌ دي مش خدمتك.",
+                                                               ephemeral=True)
+            runtime._db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
+            runtime._db.commit()
+            await interaction.response.send_message("🗑️ اتحذفت.", ephemeral=True)
+            try:
+                await interaction.message.delete()
+            except Exception:
+                log.exception("Unable to delete service listing message")
+
+
+    class ShopPanelView(_SafeView):
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="➕ اعرض خدمتك (لفل 5+) | Add service",
+                           style=discord.ButtonStyle.success, custom_id="shop_create")
+        async def add(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            ok, lvl, xp = runtime._shop_level_ok(interaction.guild.id, interaction.user)
+            if not ok:
+                return await interaction.response.send_message(
+                    embed=runtime._shop_level_denied_embed(lvl, xp), ephemeral=True)
+            await interaction.response.send_modal(ShopCreateModal())
+
+        @discord.ui.button(label="🤝 فتح تذكرة صفقة | Deal Ticket",
+                           style=discord.ButtonStyle.primary, custom_id="shop_deal")
+        async def open_deal(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await interaction.response.send_modal(TicketDealModal())
+
+
+    class VouchStarsView(_SafeView):
+        """اختيار عدد النجوم لتقييم البائع — ephemeral قصير."""
+        def __init__(self, service_id: int, seller_id: int):
+            super().__init__(timeout=120)
+            self.service_id = service_id
+            self.seller_id = seller_id
+
+        @discord.ui.select(placeholder="⭐ اختار تقييمك للبائع", custom_id="vouch_stars",
+                           options=[discord.SelectOption(label=f"{n} نجوم", value=str(n),
+                                                         emoji="⭐", description="★" * n)
+                                    for n in range(1, 6)])
+        async def pick(self, interaction: discord.Interaction,
+                       select: discord.ui.Select):
+            await interaction.response.defer(ephemeral=True)
+            stars = int(select.values[0])
+            runtime._db.execute(
+                "INSERT INTO vouches (guild_id, service_id, seller_id, buyer_id, stars, "
+                "created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(guild_id, service_id, "
+                "buyer_id) DO UPDATE SET stars=excluded.stars, "
+                "created_at=excluded.created_at",
+                (interaction.guild_id, self.service_id, self.seller_id,
+                 interaction.user.id, stars, time.time()))
+            runtime._db.commit()
+            await runtime._update_vouch_footer(interaction.guild, self.service_id)
+            await interaction.followup.send(
+                f"⭐ سجلت تقييمك {stars}/5 — شكراً لحفظ أمان السوق!",
+                ephemeral=True)
+            self.stop()
+
+
+    async def _update_vouch_footer(guild: discord.Guild, service_id: int):
+        """يحدّث كارت الخدمة بمتوسط التقييم — بدون فشل صامت في الظهور."""
+        r = runtime._db.execute("SELECT channel_id, message_id FROM services WHERE id=?",
+                        (service_id,)).fetchone()
+        if not r:
+            return
+        avg_row = runtime._db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                              "WHERE guild_id=? AND service_id=?",
+                              (guild.id, service_id)).fetchone()
+        avg = avg_row[0] if avg_row and avg_row[0] else 0.0
+        n = avg_row[1] if avg_row else 0
+        ch = guild.get_channel(r[0])
+        if ch is None:
+            return
+        try:
+            m = await ch.fetch_message(r[1])
+            e = m.embeds[0] if m.embeds else None
+            if e:
+                stars_txt = f"⭐ {avg:.1f}/5 من {n} تقييم • " if n else "لسه مفيش تقييمات • "
+                e.set_footer(text=stars_txt + "الدفع خارج ديسكورد — خد بالك من النصب")
+                await m.edit(embed=e)
+        except Exception:
+            log.exception("Unable to update service rating footer")
+
+
+    class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر | Deal Ticket"):
+        seller_ref = discord.ui.Label(text="اسم أو ID البائع | Seller username / ID", component=discord.ui.TextInput(
+            placeholder="مثال: username أو 123456789", max_length=80))
+        details = discord.ui.Label(text="تفاصيل الخدمة والاتفاق | Deal details", component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, max_length=500))
+        price_pay = discord.ui.Label(text="السعر وطريقة الدفع | Price & payment method", component=discord.ui.TextInput(
+            placeholder="مثال: 200 جنيه — فودافون كاش / انستاباي", max_length=120))
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            if guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            # محاولة العثور على البائع بالـ ID أو الاسم
+            ref = str(self.seller_ref.component.value).strip()
+            seller = None
+            m_id = re.search(r"(\d{15,22})", ref)
+            if m_id:
+                seller = guild.get_member(int(m_id.group(1)))
+            if seller is None:
+                low = ref.lower().lstrip("@")
+                seller = next((m for m in guild.members
+                               if not m.bot and (m.name.lower() == low
+                                                 or m.display_name.lower() == low)), None)
+            if seller and seller.id == interaction.user.id:
+                return await interaction.response.send_message(
+                    "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
+            await runtime._create_deal_ticket(
+                interaction,
+                seller=seller,
+                seller_label=seller.mention if seller else f"`{ref}` (غير محدد بالـ ID)",
+                service_id=0,
+                service_title="صفقة مخصصة | Custom Deal",
+                details=str(self.details.component.value),
+                price=str(self.price_pay.component.value),
+            )
+
+
+    async def _create_deal_ticket(interaction: discord.Interaction, *,
+                                  seller: discord.Member | None,
+                                  seller_label: str,
+                                  service_id: int,
+                                  service_title: str,
+                                  details: str,
+                                  price: str):
+        """الطبقة الثانية من حماية المتجر: إنشاء تذكرة صفقة خاصة بين المشتري والبائع بإشراف الإدارة."""
+        guild = interaction.guild
+        buyer = interaction.user
+        if guild is None or not isinstance(buyer, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
+        if cat is None:
+            return await interaction.response.send_message(
+                "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
+        inflight_key = ("deal", guild.id, buyer.id)
+        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+            return await interaction.response.send_message(
+                "⏳ جاري فتح تذكرة الصفقة بالفعل — انتظر ثانية.", ephemeral=True)
+        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
+        try:
+            await interaction.response.defer(ephemeral=True)
+            # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد
+            if service_id:
+                dup = runtime._db.execute(
+                    "SELECT channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                    "AND service_id=? AND status IN ('open', 'disputed')",
+                    (guild.id, buyer.id, service_id)).fetchone()
+                if dup and guild.get_channel(dup[0]):
+                    return await interaction.followup.send(
+                        f"📍 عندك تذكرة صفقة مفتوحة بالفعل للخدمة دي: <#{dup[0]}>",
+                        ephemeral=True)
+            open_rows = runtime._db.execute(
+                "SELECT id, channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                "AND status IN ('open', 'disputed')",
+                (guild.id, buyer.id)).fetchall()
+            alive_open = []
+            for did, cid in open_rows:
+                if guild.get_channel(cid):
+                    alive_open.append(cid)
+                else:
+                    runtime._db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+            runtime._db.commit()
+            if len(alive_open) >= C.SHOP_MAX_OPEN_DEALS:
+                return await interaction.followup.send(
+                    f"⚠️ عندك {len(alive_open)} تذاكر صفقات مفتوحة بالفعل — اقفل واحدة الأول.",
+                    ephemeral=True)
+
+            seller_id = seller.id if seller else 0
+            overwrites = {
+                guild.default_role: runtime.ov(view_channel=False, **runtime._ZERO_NOISE_MEMBER_LOCK),
+                guild.me: runtime.ov(view_channel=True, send_messages=True, manage_channels=True),
+                buyer: runtime.ov(view_channel=True, send_messages=True,
+                          read_message_history=True, attach_files=True,
+                          embed_links=True, **runtime._ZERO_NOISE_MEMBER_LOCK),
+                **runtime.staff_ows(guild, manage=True, support_manage=True),
+            }
+            if seller is not None:
+                overwrites[seller] = runtime.ov(view_channel=True, send_messages=True,
+                                        read_message_history=True, attach_files=True,
+                                        embed_links=True, **runtime._ZERO_NOISE_MEMBER_LOCK)
+            ch_name = f"صفقة-{buyer.display_name}"[:100]
+            try:
+                ch = await cat.create_text_channel(
+                    ch_name, overwrites=overwrites,
+                    topic=f"deal|{buyer.id}|{seller_id}|{service_id}",
+                    reason=f"تذكرة صفقة — {buyer}")
+            except Exception as err:
+                log.exception("Deal ticket creation failed or outcome uncertain")
+                return await interaction.followup.send(
+                    f"❌ مقدرتش أفتح تذكرة الصفقة: {err}", ephemeral=True)
+
+            now = time.time()
+            cur = runtime._db.execute(
+                "INSERT INTO shop_deals (guild_id, channel_id, service_id, buyer_id, "
+                "seller_id, details, price, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (guild.id, ch.id, service_id, buyer.id, seller_id, details, price, "open", now))
+            deal_id = cur.lastrowid
+            runtime._db.commit()
+
+            # بيانات أمان البائع (مستواه + متوسط تقييماته)
+            seller_trust = ""
+            if seller_id:
+                s_lvl, _ = runtime.member_level(guild.id, seller_id)
+                v_row = runtime._db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                                    "WHERE guild_id=? AND seller_id=?",
+                                    (guild.id, seller_id)).fetchone()
+                avg = v_row[0] if v_row and v_row[0] else 0.0
+                cnt = v_row[1] if v_row else 0
+                rating_txt = f"⭐ {avg:.1f}/5 ({cnt} تقييم)" if cnt else "لسه بدون تقييمات"
+                seller_trust = f" (لفل **{s_lvl}** • {rating_txt})"
+
+            e = discord.Embed(
+                title=f"🤝 تذكرة صفقة #{deal_id} — {service_title}",
+                description=(
+                    "🛡️ **صفقة محمية بإشراف الإدارة | Staff-Monitored Deal Ticket**\n"
+                    "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                    f"👤 **المشتري | Buyer:** {buyer.mention}\n"
+                    f"🏪 **البائع | Seller:** {seller_label}{seller_trust}\n"
+                    f"💰 **السعر / الدفع:** {price}\n"
+                    f"📋 **التفاصيل:**\n{details}\n"
+                    f"🕒 **وقت فتح الصفقة:** {C.discord_ts_full(now)}\n\n"
+                    "📌 **قواعد أمان الصفقة:**\n"
+                    "• اكتبوا كل شروط الاتفاق وارفعوا إثباتات الدفع والتسليم هنا داخل التذكرة.\n"
+                    "• بعد التسليم الناجح يضغط الطرفان **✅ تأكيد الإتمام**.\n"
+                    "• في حالة أي خلاف أو شك في نصب اضغط **🚨 نزاع** لاستدعاء الإدارة فورًا."),
+                color=0x2ECC71, timestamp=discord.utils.utcnow())
+            e.set_footer(text=f"deal:{deal_id} • يتم حفظ السجل كاملًا عند الإغلاق")
+            mentions = buyer.mention + (f" {seller.mention}" if seller else "")
+            await ch.send(content=mentions, embed=e, view=DealTicketView())
+            await runtime.log_action(
+                guild, f"🤝 فتح تذكرة صفقة #{deal_id}",
+                f"الروم: {ch.mention}\nالمشتري: {buyer.mention} • البائع: {seller_label}\n"
+                f"الخدمة: **{service_title}** • السعر: `{price}`\n🕒 {C.discord_ts_full(now)}",
+                0x2ECC71, C.CH_SERVER_LOG)
+            await interaction.followup.send(
+                f"✅ اتفتحت تذكرة الصفقة المحمية: {ch.mention}", ephemeral=True)
+        finally:
+            runtime._USER_CREATE_INFLIGHT.discard(inflight_key)
+
+
+    class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة | Open Deal Ticket"):
+        details_f = discord.ui.Label(text="تفاصيل طلبك للخدمة | Order details", component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, max_length=400))
+        pay_f = discord.ui.Label(text="طريقة الدفع المفضلة | Payment method", component=discord.ui.TextInput(
+            placeholder="مثال: فودافون كاش / انستاباي / PayPal", max_length=100))
+
+        def __init__(self, service_id: int, seller_id: int, title: str, price: str):
+            super().__init__()
+            self.service_id = service_id
+            self.seller_id = seller_id
+            self.service_title = title
+            self.service_price = price
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            seller = guild.get_member(self.seller_id) if guild else None
+            await runtime._create_deal_ticket(
+                interaction,
+                seller=seller,
+                seller_label=seller.mention if seller else f"<@{self.seller_id}>",
+                service_id=self.service_id,
+                service_title=self.service_title,
+                details=str(self.details_f.component.value),
+                price=f"{self.service_price} — {self.pay_f.component.value}",
+            )
+
+
+    class DealTicketView(_SafeView):
+        """أزرار تذكرة الصفقة — stateless من جدول shop_deals وتشتغل بعد أي restart."""
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        def _deal(self, channel_id: int):
+            return runtime._db.execute(
+                "SELECT id, service_id, buyer_id, seller_id, status, buyer_ok, seller_ok "
+                "FROM shop_deals WHERE channel_id=? ORDER BY id DESC LIMIT 1",
+                (channel_id,)).fetchone()
+
+        @discord.ui.button(label="✅ تأكيد الإتمام | Confirm Deal",
+                           style=discord.ButtonStyle.success, custom_id="deal_confirm")
+        async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = self._deal(interaction.channel_id)
+            if not row:
+                return await interaction.response.send_message(
+                    "❌ الصفقة غير مسجلة.", ephemeral=True)
+            did, _svc_id, buyer_id, seller_id, status, b_ok, s_ok = row
+            if status == "completed":
+                return await interaction.response.send_message(
+                    "✅ الصفقة مؤكدة ومكتملة بالفعل.", ephemeral=True)
+            uid = interaction.user.id
+            is_staff = isinstance(interaction.user, discord.Member) and runtime.staff_level(interaction.user) >= 2
+            if uid not in (buyer_id, seller_id) and not is_staff:
+                return await interaction.response.send_message(
+                    "❌ التأكيد للمشتري أو البائع أو الإدارة فقط.", ephemeral=True)
+            if uid == buyer_id:
+                b_ok = 1
+            elif uid == seller_id:
+                s_ok = 1
+            elif is_staff:
+                b_ok, s_ok = 1, 1
+            done = bool(b_ok and (s_ok or not seller_id))
+            new_status = "completed" if done else status
+            runtime._db.execute(
+                "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
+                (b_ok, s_ok, new_status, did))
+            runtime._db.commit()
+            if done:
+                await interaction.response.send_message(
+                    f"🎉 **تم تأكيد إتمام الصفقة #{did} بنجاح!**\n"
+                    f"🕒 {C.discord_ts_full(time.time())}\n"
+                    "⭐ المشتري يقدر يقيّم البائع من كارت الخدمة في المتجر، وتقدروا تقفلوا التذكرة دلوقتي.")
+                await runtime.log_action(
+                    interaction.guild, f"✅ اكتمال صفقة #{did}",
+                    f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                    f"بواسطة: {interaction.user.mention} • {C.discord_ts_full(time.time())}",
+                    0x2ECC71, C.CH_SERVER_LOG)
+            else:
+                who = "المشتري" if uid == buyer_id else "البائع"
+                waiting = f"<@{seller_id}>" if uid == buyer_id else f"<@{buyer_id}>"
+                await interaction.response.send_message(
+                    f"✅ أكد **{who}** الإتمام — في انتظار تأكيد {waiting}.")
+
+        @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة | Dispute",
+                           style=discord.ButtonStyle.danger, custom_id="deal_dispute")
+        async def dispute(self, interaction: discord.Interaction, button: discord.ui.Button):
+            row = self._deal(interaction.channel_id)
+            if not row:
+                return await interaction.response.send_message(
+                    "❌ الصفقة غير مسجلة.", ephemeral=True)
+            did, _svc_id, buyer_id, seller_id, _status, _b, _s = row
+            uid = interaction.user.id
+            is_staff = isinstance(interaction.user, discord.Member) and runtime.staff_level(interaction.user) >= 2
+            if uid not in (buyer_id, seller_id) and not is_staff:
+                return await interaction.response.send_message(
+                    "❌ لأطراف الصفقة فقط.", ephemeral=True)
+            runtime._db.execute("UPDATE shop_deals SET status='disputed' WHERE id=?", (did,))
+            runtime._db.commit()
+            ch = interaction.channel
+            await interaction.response.send_message(
+                f"🚨 **تم رفع حالة نزاع للصفقة #{did}** بواسطة {interaction.user.mention}!\n"
+                "🔒 تم قفل الإغلاق على الإدارة فقط — يرجى ترك جميع الأدلة والصور هنا دون حذف.")
+            await runtime.log_action(
+                interaction.guild, f"🚨 نزاع صفقة متجر #{did}",
+                f"التذكرة: {ch.mention}\nالمشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                f"رفع النزاع: {interaction.user.mention}\n🕒 {C.discord_ts_full(time.time())}",
+                0xE74C3C, C.CH_PUNISH_LOG)
+
+        @discord.ui.button(label="🔒 إغلاق + حفظ السجل | Close",
+                           style=discord.ButtonStyle.secondary, custom_id="deal_close")
+        async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+            ch = interaction.channel
+            member = interaction.user
+            row = self._deal(interaction.channel_id)
+            did = row[0] if row else 0
+            buyer_id = row[2] if row else 0
+            seller_id = row[3] if row else 0
+            status = row[4] if row else "open"
+            is_staff = isinstance(member, discord.Member) and runtime.staff_level(member) >= 2
+            if status == "disputed" and not is_staff:
+                return await interaction.response.send_message(
+                    "🚨 الصفقة في حالة نزاع — الإدارة فقط تقدر تقفلها بعد المراجعة.",
+                    ephemeral=True)
+            if not is_staff and member.id not in (buyer_id, seller_id):
+                return await interaction.response.send_message(
+                    "❌ دي مش صفقة ليك.", ephemeral=True)
+            if ch.id in runtime._CLOSING_CHANNELS:
+                return await interaction.response.send_message(
+                    "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)
+            runtime._CLOSING_CHANNELS.add(ch.id)
+            try:
+                if did:
+                    runtime._db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+                    runtime._db.commit()
+                await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
+                try:
+                    lines = []
+                    async for m in ch.history(limit=500, oldest_first=True):
+                        ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
+                        att = " " + " ".join(a.url for a in m.attachments) if m.attachments else ""
+                        lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+                    transcript = "\n".join(lines) or "(فارغة)"
+                    log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
+                    if log_ch:
+                        buf = io.BytesIO(transcript.encode("utf-8"))
+                        f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                        e = discord.Embed(
+                            title=f"📄 سجل صفقة #{did} — {ch.name}",
+                            description=(f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                                         f"اتقفلت بواسطة {member.mention}\n"
+                                         f"🕒 {C.discord_ts_full(time.time())}"),
+                            color=0x95A5A6, timestamp=discord.utils.utcnow())
+                        await log_ch.send(embed=e, file=f)
+                except Exception:
+                    log.exception("Unable to save deal transcript")
+                await asyncio.sleep(3)
+                try:
+                    await ch.delete(reason=f"إغلاق تذكرة صفقة #{did} بواسطة {member}")
+                except Exception:
+                    log.exception("Unable to delete closed deal ticket")
+            finally:
+                runtime._CLOSING_CHANNELS.discard(ch.id)
+    return SimpleNamespace(
+        _shop_level_ok=_shop_level_ok,
+        _shop_level_denied_embed=_shop_level_denied_embed,
+        ShopCreateModal=ShopCreateModal,
+        ServiceActionsView=ServiceActionsView,
+        ShopPanelView=ShopPanelView,
+        VouchStarsView=VouchStarsView,
+        _update_vouch_footer=_update_vouch_footer,
+        TicketDealModal=TicketDealModal,
+        _create_deal_ticket=_create_deal_ticket,
+        ServiceDealModal=ServiceDealModal,
+        DealTicketView=DealTicketView,
+    )
+
+
+class Shop(commands.Cog):
+    """Shop listings, vouches and supervised deal-ticket interactions."""
+
+    def __init__(self, bindings, safe_view, safe_modal):
+        self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)
+
+    def register_persistent_views(self, bot):
+        ui = self.components
+        for view_type in (ui.ShopPanelView, ui.ServiceActionsView, ui.DealTicketView):
+            bot.add_view(view_type())

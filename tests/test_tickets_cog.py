@@ -47,22 +47,20 @@ def test_cog_registration_persistent_views_and_safe_bases():
             with patch.object(discord_bot, 'add_view', wraps=discord_bot.add_view) as register:
                 cog.register_persistent_views(discord_bot)
             views = [call.args[0] for call in register.call_args_list]
-            assert len(views) == 5
+            assert len(views) == 4
             # discord.py replaces handlers for duplicate IDs; the final streamer
             # view deliberately handles both the old accept and close IDs.
-            assert len(discord_bot.persistent_views) == 3
+            assert len(discord_bot.persistent_views) == 2
             ids = [{item.custom_id for item in view.children} for view in views]
             assert ids == [
                 {'ticket_support', 'ticket_streamer', 'ticket_princess', 'ticket_deal', 'ticket_appeal'},
-                {'ticket_close'}, {'ticket_st_accept'}, {'deal_confirm', 'deal_dispute', 'deal_close'},
+                {'ticket_close'}, {'ticket_st_accept'},
                 {'ticket_close', 'ticket_st_accept', 'ticket_st_reject'},
             ]
             assert all(isinstance(view, bot._SafeView) and view.is_persistent() for view in views)
             assert isinstance(cog.components.TicketStreamerModal(), bot._SafeModal)
             assert isinstance(cog.components.TicketPrincessModal(), bot._SafeModal)
             assert isinstance(cog.components.TicketAppealModal(), bot._SafeModal)
-            assert isinstance(cog.components.TicketDealModal(), bot._SafeModal)
-            assert isinstance(cog.components.ServiceDealModal(1, 2, 'title', 'price'), bot._SafeModal)
             assert bot.TicketPanelView.__module__ == 'cogs.tickets'
         finally:
             await discord_bot.close()
@@ -155,6 +153,7 @@ def test_bot_startup_registers_cog_and_old_component_handlers():
             try:
                 await instance.setup_hook()
                 assert instance.get_cog('Tickets') is bot._tickets_subsystem
+                assert instance.get_cog('Shop') is bot._shop_subsystem
                 ids = {item.custom_id for view in instance.persistent_views for item in view.children}
                 assert {'ticket_support', 'ticket_st_accept', 'ticket_st_reject',
                         'ticket_close', 'deal_confirm', 'deal_close'} <= ids
