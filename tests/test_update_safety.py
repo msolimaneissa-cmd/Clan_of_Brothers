@@ -306,13 +306,14 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             "img_sha": "",
         }}})
 
-        asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(bot.upsert_panel(guild, channel, "sample", sender))
 
         self.assertFalse(member_message.edits)
         self.assertFalse(member_message.deleted)
-        self.assertEqual(len(channel.sends), 1)
+        self.assertEqual(len(channel.sends), 0)
         saved = bot.get_cfg(self.guild_id)["panels"]["sample"]
-        self.assertNotEqual(saved["msg"], member_message.id)
+        self.assertEqual(saved["msg"], member_message.id)
 
     def test_fetch_error_does_not_blindly_send_a_duplicate_panel(self):
         class FetchFailChannel(_FakePanelChannel):
@@ -454,9 +455,9 @@ class UpsertPanelCleanupTests(unittest.TestCase):
                 return await original_send(**kwargs)
 
             channel.send = delayed_send
-            one = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", first))
+            one = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", first, allow_create=True))
             await entered.wait()
-            two = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", second))
+            two = asyncio.create_task(bot.upsert_panel(guild, channel, "sample", second, allow_create=True))
             await asyncio.sleep(0)
             self.assertFalse(two.done())
             release.set()

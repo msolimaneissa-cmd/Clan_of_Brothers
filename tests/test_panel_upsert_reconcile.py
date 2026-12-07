@@ -80,22 +80,21 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patcher)
         return stack
 
-    async def test_untracked_exact_bot_panel_is_adopted_instead_of_duplicated(self):
+    async def test_untracked_exact_bot_panel_requires_approval(self):
         existing = _message(31, 77)
         channel = FakeChannel(21, [existing])
         cfg = {"panels": {}}
         sender = _sender()
 
-        with self._patches(cfg):
-            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender)
+        with self._patches(cfg), self.assertRaisesRegex(RuntimeError, "اعتماد"):
+            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender, allow_create=True)
 
         self.assertEqual(sender.calls, [])
-        self.assertEqual(cfg["panels"]["gate"]["msg"], 31)
-        self.assertEqual(cfg["panels"]["gate"]["ch"], 21)
+        self.assertEqual(cfg["panels"], {})
         existing.delete.assert_not_awaited()
-        self.assertEqual(channel.history_limits, [100])
+        self.assertEqual(channel.history_limits, [101])
 
-    async def test_stale_bot_panel_with_stable_identity_is_edited_in_place(self):
+    async def test_stale_bot_panel_requires_approval(self):
         existing = _message(31, 77, matches=False,
                             custom_ids=("gate:verify",), title="Verification")
         channel = FakeChannel(21, [existing])
@@ -103,15 +102,14 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
         sender = _sender(titles=("Verification",), component_ids=("gate:verify",))
         signatures = {"gate": ({"gate:verify"}, "verification")}
 
-        with self._patches(cfg, signatures):
-            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender)
+        with self._patches(cfg, signatures), self.assertRaisesRegex(RuntimeError, "اعتماد"):
+            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender, allow_create=True)
 
-        self.assertEqual(sender.calls, [existing])
-        self.assertTrue(existing.edited)
-        self.assertEqual(cfg["panels"]["gate"]["msg"], 31)
+        self.assertEqual(sender.calls, [])
+        self.assertEqual(cfg["panels"], {})
         existing.delete.assert_not_awaited()
 
-    async def test_duplicate_exact_bot_panels_remove_only_extra_bot_copy(self):
+    async def test_duplicate_exact_bot_panels_are_not_deleted(self):
         primary = _message(31, 77)
         duplicate = _message(30, 77)
         member_message = _message(29, 88)
@@ -119,14 +117,13 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
         cfg = {"panels": {}}
         sender = _sender()
 
-        with self._patches(cfg):
-            removed = await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender)
+        with self._patches(cfg), self.assertRaisesRegex(RuntimeError, "اعتماد"):
+            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender, allow_create=True)
 
-        self.assertEqual(removed, 1)
         self.assertEqual(sender.calls, [])
-        self.assertEqual(cfg["panels"]["gate"]["msg"], 31)
+        self.assertEqual(cfg["panels"], {})
         primary.delete.assert_not_awaited()
-        duplicate.delete.assert_awaited_once_with()
+        duplicate.delete.assert_not_awaited()
         member_message.delete.assert_not_awaited()
 
     async def test_member_message_with_matching_content_is_never_adopted_or_changed(self):
@@ -136,7 +133,7 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
         sender = _sender()
 
         with self._patches(cfg):
-            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender)
+            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender, allow_create=True)
 
         self.assertEqual(sender.calls, [None])
         self.assertEqual(cfg["panels"]["gate"]["msg"], 900)
@@ -160,7 +157,7 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
         sender = _sender()
 
         with self._patches(cfg), self.assertRaises(RuntimeError):
-            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender)
+            await bot.upsert_panel(SimpleNamespace(id=12), channel, "gate", sender, allow_create=True)
 
         self.assertEqual(sender.calls, [])
         self.assertEqual(cfg["panels"], {})

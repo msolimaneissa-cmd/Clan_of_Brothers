@@ -5716,7 +5716,11 @@ async def _find_panel_history_matches(guild, channel, key, meta) -> tuple[list, 
         exact, identified = [], []
         img_sha = meta.get("img_sha", "")
         image_name = meta.get("image_name") if img_sha else None
-        async for message in channel.history(limit=_PANEL_RECONCILE_HISTORY_LIMIT):
+        inspected = 0
+        async for message in channel.history(limit=_PANEL_RECONCILE_HISTORY_LIMIT + 1):
+            inspected += 1
+            if inspected > _PANEL_RECONCILE_HISTORY_LIMIT:
+                raise RuntimeError("السجل أطول من حد الفحص؛ لا يمكن الجزم بغياب نسخة قديمة")
             if getattr(getattr(message, "author", None), "id", None) != own_id:
                 continue
             if _message_matches_panel(
@@ -5730,15 +5734,11 @@ async def _find_panel_history_matches(guild, channel, key, meta) -> tuple[list, 
             f"تعذّر فحص آخر {_PANEL_RECONCILE_HISTORY_LIMIT} رسالة في القناة؛ "
             f"لم تُنشر نسخة لتجنّب التكرار: {ex}"
         ) from ex
-    if exact:
-        return exact, []
-    if len(identified) > 1:
-        raise RuntimeError(f"وجدت أكثر من لوحة بوت محتملة للمفتاح {key}؛ أُوقف التحديث لتجنّب الالتباس")
-    return [], identified
+    return exact, identified
 
 
 async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
-                       *, skip_if_unchanged: bool = True, allow_create: bool = True) -> int:
+                       *, skip_if_unchanged: bool = True, allow_create: bool = False) -> int:
     # أقفال العملية الواحدة فقط؛ لا تُغني عن منع تشغيل أكثر من نسخة من البوت.
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
@@ -5747,8 +5747,13 @@ async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_fil
             skip_if_unchanged=skip_if_unchanged, allow_create=allow_create)
 
 
+async def _publish_panel(guild, channel, key, sender):
+    """إصلاح setup يحدّث المسجل فقط؛ النشر الجديد يحتاج مسارًا منفصلًا."""
+    return await upsert_panel(guild, channel, key, sender, allow_create=False)
+
+
 async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, extra_files=None,
-                               *, skip_if_unchanged: bool = True, allow_create: bool = True) -> int:
+                               *, skip_if_unchanged: bool = True, allow_create: bool = False) -> int:
     """
     يحتفظ باللوحة المطابقة، ويعدّل المتغيّرة في مكانها دون حذف النسخ المكتشفة.
     أخطاء الجلب لا تؤدي إلى نشر نسخة عمياء، ورسائل الأعضاء لا تُعدّل أو تُحذف.
@@ -5787,28 +5792,18 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
             if candidate_author_id == own_id:
                 tracked_msg = candidate
             else:
-                # قد يكون معرّف الإعداد تالفًا؛ اترك رسالة العضو كما هي وأنشئ لوحة بوت مستقلة.
+                # قد يكون معرّف الإعداد تالفًا؛ اترك رسالة العضو كما هي واطلب مراجعة.
                 log.warning("معرّف اللوحة %s يشير إلى رسالة ليست للبوت؛ تُركت دون تعديل", key)
 
     if tracked_msg is None:
-        exact_matches, identity_matches = await _find_panel_history_matches(
-            guild, channel, key, meta)
-        if exact_matches:
-            tracked_msg = exact_matches[0]
-            for duplicate in exact_matches[1:]:
-                try:
-                    await duplicate.delete()
-                    duplicates_cleaned += 1
-                except Exception as ex:
-                    sender._cleanup_errors.append(f"تعذّر حذف نسخة لوحة مطابقة {key} #{duplicate.id}: {ex}")
-        elif identity_matches:
-            tracked_msg = identity_matches[0]
-        if tracked_msg is not None:
-            # البصمة القديمة لا تثبت حالة الرسالة التي عُثر عليها؛ افحص المحتوى/الصورة من جديد.
-            entry = {"ch": channel.id, "msg": tracked_msg.id, "hash": "", "img_sha": ""}
-
-    if tracked_msg is None and not allow_create:
-        raise RuntimeError(f"لم توجد لوحة بوت موثوقة للمفتاح {key}؛ لم تُنشأ نسخة جديدة في وضع المزامنة الآمنة")
+        # سجل تالف أو مفقود لا يُستبدل ولا يُعتمد بالتخمين، حتى أثناء /setup.
+        if entry and isinstance(entry, dict) and entry.get("msg"):
+            raise RuntimeError(f"مرجع اللوحة {key} غير متاح أو ليس للبوت؛ يحتاج مراجعة إدارية")
+        if not allow_create:
+            raise RuntimeError(f"اللوحة {key} غير مسجّلة؛ لم تُنشر أو تُعتمد نسخة")
+        exact_matches, identity_matches = await _find_panel_history_matches(guild, channel, key, meta)
+        if exact_matches or identity_matches:
+            raise RuntimeError(f"وجدت لوحة محتملة للمفتاح {key}؛ يلزم اعتماد إداري قبل النشر")
 
     if tracked_msg is not None:
         expected_image = meta.get("image_name") if img_sha else None
@@ -6185,7 +6180,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             pass
         # كارت التحذير الثابت جوه المصيدة (بصورة warning.gif)
         try:
-            await upsert_panel(guild, trap, "trap_warn",
+            await _publish_panel(guild, trap, "trap_warn",
                                await _panel_sender(trap, C.trap_warning_embed(),
                                                    None, image_name="warning"))
         except Exception as e:
@@ -6279,7 +6274,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     await _order_channels([op_chat, admin_rooms_ch, op_plog, op_slog, op_voice])
     if admin_rooms_ch is not None:
         try:
-            await upsert_panel(
+            await _publish_panel(
                 guild, admin_rooms_ch, "admin_rooms",
                 await _panel_sender(admin_rooms_ch, admin_rooms_panel_embed(),
                                     AdminRoomManagerView()))
@@ -6377,49 +6372,42 @@ async def run_setup(guild: discord.Guild, progress=None):
         await _order_channels([game_play_ch, g_chat, g_news, g_free_games, g_clips, g_join, v_main, afk_v, stats_v])
     if game_play_ch is not None:
         try:
-            await upsert_panel(
+            await _publish_panel(
                 guild, game_play_ch, "game_hub",
                 await _panel_sender(game_play_ch, game_hub_panel_embed(),
                                     GameHubPanelView(), image_name="gaming"))
         except Exception as e:
             errors.append(f"لوحة روومات الألعاب: {e}")
 
-    # ── 12) نشر/تحديث الألواح بدون تكرار ──
-    # لوحة الرتب أكتر من embed
+    # ── 12) تحديث اللوحات المسجّلة فقط، كل لوحة مستقلة عن إخفاق الأخرى ──
+    for panel_ch, key, factory, view_factory, image_name in (
+        (verify_ch, "gate", C.gate_embed, GateView, "verify"),
+        (rules_ch, "rules", C.rules_embed, None, "rules"),
+        (tickets_ch, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
+        (shop_ch, "shop", shop_panel_embed, ShopPanelView, "shop"),
+        (ch_inv, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites"),
+    ):
+        if panel_ch is None:
+            continue
+        try:
+            sender = await _panel_sender(panel_ch, factory(), view_factory() if view_factory else None,
+                                         image_name=image_name)
+            await _publish_panel(guild, panel_ch, key, sender)
+            if key == "rules":
+                await _pin_panel(panel_ch, key, errors=errors)
+        except Exception as ex:
+            errors.append(f"لوحة {key}: {ex}")
     try:
-        await upsert_panel(guild, verify_ch, "gate",
-                           await _panel_sender(verify_ch, C.gate_embed(),
-                                               GateView(), image_name="verify"))
-        await upsert_panel(guild, rules_ch, "rules",
-                           await _panel_sender(rules_ch, C.rules_embed(),
-                                               None, image_name="rules"))
-        # القوانين مثبتة فوق — أول حاجة العضو الجديد يشوفها
-        await _pin_panel(rules_ch, "rules", errors=errors)
-        # مزامنة آمنة: استبدال المتغيّر بعد نشر بديله، والإبقاء على القديم إذا فشل النشر.
-        _, _, roles_errors = await _sync_roles_panels(guild)
-        if roles_errors:
-            errors.extend(f"لوحات الرتب: {item}" for item in roles_errors)
-        await upsert_panel(guild, tickets_ch, "tickets",
-                           await _panel_sender(tickets_ch, ticket_panel_embed(),
-                                               TicketPanelView(),
-                                               image_name="tickets"))
-        await upsert_panel(guild, shop_ch, "shop",
-                           await _panel_sender(shop_ch, shop_panel_embed(),
-                                               ShopPanelView(),
-                                               image_name="shop"))
-        if ch_inv:
-            await upsert_panel(guild, ch_inv, "invites_hub",
-                               await _panel_sender(ch_inv, invite_hub_panel_embed(),
-                                                   InviteHubView(),
-                                                   image_name="invites"))
-    except Exception as e:
-        errors.append(f"الألواح: {e}")
+        _, _, roles_errors = await _sync_roles_panels(guild, tracked_only=True)
+        errors.extend(f"لوحات الرتب: {item}" for item in roles_errors)
+    except Exception as ex:
+        errors.append(f"لوحات الرتب: {ex}")
 
     # ── 13) بطاقة الترحيب — يحتفظ بالمطابقة ويستبدل النسخة المتغيرة دون تكرار ──
     try:
         if welcome_ch:
             w_embed = _welcome_static_panel_embed()
-            await upsert_panel(guild, welcome_ch, "welcome_card",
+            await _publish_panel(guild, welcome_ch, "welcome_card",
                                await _panel_sender(welcome_ch, w_embed, None,
                                                    image_name="welcome"))
     except Exception as ex:
@@ -6433,7 +6421,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
             try:
-                await upsert_panel(guild, g_ch, g_key,
+                await _publish_panel(guild, g_ch, g_key,
                                    await _panel_sender(g_ch, g_emb_fn(), g_vw_fn()))
                 await _pin_panel(g_ch, g_key, errors=errors)
             except Exception as ex:
@@ -12607,6 +12595,7 @@ async def setup_cmd(interaction: discord.Interaction):
         "⚠️ **اكتمل البناء جزئيًا؛ راجع الأخطاء أدناه | Setup partially completed**\n"
     )
     msg = (heading +
+           "ℹ️ اللوحات الجديدة تحتاج /panel_publish بعد معاينة مستقلة | New panels need separate publication.\n"
            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
            f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
            f"| 💬 رومات: **{info['channels']}**\n"
@@ -13069,7 +13058,7 @@ def _get_guide_panel_specs():
 
 
 async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
-                             tracked_only: bool = False) -> tuple[int, int, list[str]]:
+                             tracked_only: bool = True) -> tuple[int, int, list[str]]:
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
         return await _sync_roles_panels_locked(
@@ -13078,7 +13067,7 @@ async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: b
 
 
 async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
-                                   tracked_only: bool = False) -> tuple[int, int, list[str]]:
+                                   tracked_only: bool = True) -> tuple[int, int, list[str]]:
     """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف."""
     changed, cleaned, errs = 0, 0, []
     roles_ch = find_text_channel(guild, C.CH_ROLES)
@@ -13129,7 +13118,7 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
     for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
         has_slot = idx < len(kept_ids)
         message_id = kept_ids[idx] if has_slot else 0
-        if tracked_only and has_slot and not message_id:
+        if tracked_only and not message_id:
             errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ تم تجاوزها دون نشر نسخة")
             continue
         if not tracked_only and not message_id and idx > len(kept_ids):
@@ -13160,35 +13149,27 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
                 message = None
 
         if message is None:
+            if message_id:
+                errs.append(f"مرجع لوحة الرتب #{idx + 1} غير متاح أو ليس للبوت؛ يحتاج مراجعة")
+                continue
+            if tracked_only:
+                errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ لم تُنشأ نسخة")
+                continue
             panel_key = ("roles_countries", "roles_ranks", "roles_alerts")[idx]
-            panel_meta = {
-                "content": None,
-                "embed": emb,
-                "view": view,
-                "image_name": "roles" if idx == 0 and roles_path else None,
-                "img_sha": img_sha if idx == 0 and roles_path else "",
-            }
+            panel_meta = {"content": None, "embed": emb, "view": view,
+                          "image_name": "roles" if idx == 0 and roles_path else None,
+                          "img_sha": img_sha if idx == 0 and roles_path else ""}
             try:
                 exact_matches, identity_matches = await _find_panel_history_matches(
                     guild, roles_ch, panel_key, panel_meta)
             except Exception as ex:
-                errs.append(f"تعذر فحص لوحة الرتب #{idx + 1} دون سجل: {ex}")
+                errs.append(f"تعذر فحص لوحة الرتب #{idx + 1}: {ex}")
                 may_create_later_slots = False
                 continue
-            if exact_matches:
-                message = exact_matches[0]
-                for duplicate in exact_matches[1:]:
-                    try:
-                        await duplicate.delete()
-                        cleaned += 1
-                    except Exception as ex:
-                        errs.append(f"تعذر حذف نسخة لوحة الرتب المطابقة #{idx + 1} ({duplicate.id}): {ex}")
-            elif identity_matches:
-                message = identity_matches[0]
-
-        if message is None and tracked_only:
-            errs.append(f"لوحة الرتب #{idx + 1} غير متاحة أو ليست للبوت؛ لم تُنشأ نسخة بديلة")
-            continue
+            if exact_matches or identity_matches:
+                errs.append(f"لوحة رتب محتملة #{idx + 1} تحتاج اعتمادًا إداريًا قبل النشر")
+                may_create_later_slots = False
+                continue
 
         if message is not None and not has_slot:
             while len(kept_ids) <= idx:
@@ -13230,7 +13211,8 @@ async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_
         # الرسالة مفقودة/غير مملوكة للبوت، أو اللوحة جديدة: انشر بديلًا دون لمس رسالة العضو.
         try:
             file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-            replacement = await roles_ch.send(embed=emb, view=view, file=file_arg)
+            replacement = await roles_ch.send(embed=emb, view=view, file=file_arg,
+                                              allowed_mentions=discord.AllowedMentions.none())
         except Exception as ex:
             errs.append(f"تعذر نشر لوحة الرتب #{idx + 1}: {ex}")
             may_create_later_slots = False
@@ -13756,7 +13738,7 @@ async def run_delta_update(guild: discord.Guild) -> tuple[list[tuple[str, str, s
     return done, errors
 
 
-async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = False) -> tuple[dict, list[str]]:
+async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = True) -> tuple[dict, list[str]]:
     """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-1)، ويتخطى كل الثابت بصفر تعديلات."""
     st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0, "untracked_skipped": 0}
     errors: list[str] = []
@@ -13770,17 +13752,16 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = F
         if ch is None:
             errors.append(f"لوحة {key}: القناة غير موجودة ({ch_name})")
             continue
-        if only_tracked:
-            panels = get_cfg(guild.id).get("panels", {})
-            entry = panels.get(key) if isinstance(panels, dict) else None
-            if not isinstance(entry, dict) or not entry.get("msg"):
-                st["untracked_skipped"] += 1
-                continue
+        panels = get_cfg(guild.id).get("panels", {})
+        entry = panels.get(key) if isinstance(panels, dict) else None
+        if not isinstance(entry, dict) or not entry.get("msg"):
+            st["untracked_skipped"] += 1
+            continue
         try:
             snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm)
             st["duplicates_cleaned"] += await upsert_panel(
                 guild, ch, key, snd, skip_if_unchanged=True,
-                allow_create=not only_tracked)
+                allow_create=False)
             errors.extend(getattr(snd, "_cleanup_errors", ()))
             if snd._last_changed:
                 if should_pin:
@@ -13791,7 +13772,12 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = F
         except Exception as ex:
             errors.append(f"لوحة {key}: {ex}")
 
-    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=only_tracked)
+    role_cfg = get_cfg(guild.id).get("panels", {})
+    role_ids = role_cfg.get("roles_multi", []) if isinstance(role_cfg, dict) else []
+    if not isinstance(role_ids, (list, tuple)):
+        role_ids = []
+    st["untracked_skipped"] += sum(not (index < len(role_ids) and role_ids[index]) for index in range(3))
+    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild, tracked_only=True)
     st["changed"] += r_changed
     if find_text_channel(guild, C.CH_ROLES) is not None and not r_errs:
         st["unchanged"] += max(0, 3 - r_changed)
@@ -13846,6 +13832,34 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
             same = same_image and _message_matches_panel(
                 message, meta.get("content"), meta.get("embed"), expected_image, meta.get("view"))
             results.append((key, "unchanged" if same else "different"))
+        except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
+            results.append((key, "unavailable"))
+    roles = panels.get("roles_multi") or []
+    role_channel = find_text_channel(guild, C.CH_ROLES)
+    role_embeds = roles_panel_embeds()
+    role_views = [NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild)]
+    for index, key in enumerate(("roles_countries", "roles_ranks", "roles_alerts")):
+        if role_channel is None:
+            results.append((key, "channel_missing"))
+            continue
+        if not isinstance(roles, (list, tuple)) or index >= len(roles) or not roles[index]:
+            results.append((key, "untracked"))
+            continue
+        try:
+            message = await role_channel.fetch_message(int(roles[index]))
+            if getattr(getattr(message, "author", None), "id", None) != own_id:
+                results.append((key, "not_bot"))
+                continue
+            sender = await _panel_sender(role_channel, role_embeds[index], role_views[index],
+                                         image_name="roles" if index == 0 else None)
+            meta = sender._meta
+            image_name = meta.get("image_name") if meta.get("img_sha") else None
+            same_image = not image_name or panels.get("roles_img_sha", "") == meta.get("img_sha")
+            same = same_image and _message_matches_panel(message, meta.get("content"),
+                                                         meta.get("embed"), image_name, meta.get("view"))
+            results.append((key, "unchanged" if same else "different"))
+        except discord.NotFound:
+            results.append((key, "message_missing"))
         except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
             results.append((key, "unavailable"))
     return results
@@ -14047,6 +14061,327 @@ async def panel_audit_cmd(interaction: discord.Interaction):
                                         allowed_mentions=discord.AllowedMentions.none())
 
 
+# Candidate identities are inferred from existing component IDs, not a new durable marker.
+_PANEL_ROLE_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
+
+
+def _panel_recovery_target(guild, key):
+    specs = [(C.CH_TRAP, "trap_warn"),
+             *((ch, name) for ch, name, *_ in _get_static_panel_specs()),
+             *((ch, name) for ch, name, *_ in _get_guide_panel_specs())]
+    if key in _PANEL_ROLE_KEYS:
+        return find_text_channel(guild, C.CH_ROLES)
+    return next((find_text_channel(guild, ch) for ch, name in specs if name == key), None)
+
+
+def _panel_recovery_reference(panels, key):
+    if key in _PANEL_ROLE_KEYS:
+        values = panels.get("roles_multi") or []
+        if not isinstance(values, (list, tuple)):
+            raise TypeError("سجل الرتب غير صالح | Invalid role panel record")
+        index = _PANEL_ROLE_KEYS.index(key)
+        return values[index] if index < len(values) else None
+    entry = panels.get(key)
+    if entry is not None and not isinstance(entry, dict):
+        raise RuntimeError("سجل اللوحة غير صالح | Invalid panel record")
+    return (entry.get("ch"), entry.get("msg")) if entry else None
+
+
+async def _scan_panel_candidates(guild, key):
+    """Read-only bounded scan; incomplete or inaccessible history is explicitly reported."""
+    signatures = _panel_audit_signatures(guild)
+    if key not in signatures or key.startswith("sticky_"):
+        raise ValueError("مفتاح لوحة غير مدعوم | Unsupported panel key")
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    if own_id is None:
+        raise RuntimeError("هوية البوت غير متاحة | Bot identity unavailable")
+    ids, title = signatures[key]
+    results, failures, truncated, visited = [], 0, 0, set()
+    for channel in (*getattr(guild, "text_channels", ()), *getattr(guild, "threads", ())):
+        if channel.id in visited:
+            continue
+        visited.add(channel.id)
+        try:
+            seen = 0
+            async for message in channel.history(limit=_PANEL_AUDIT_LIMIT + 1):
+                seen += 1
+                if seen > _PANEL_AUDIT_LIMIT:
+                    truncated += 1
+                    break
+                if getattr(getattr(message, "author", None), "id", None) != own_id:
+                    continue
+                actual_ids = {str(child.custom_id)
+                              for row in (getattr(message, "components", ()) or ())
+                              for child in (getattr(row, "children", ()) or ())
+                              if getattr(child, "custom_id", None)}
+                titles = {C._BIDI_CLEAN_RX.sub("", str(getattr(em, "title", "") or "")).strip().casefold()
+                          for em in (getattr(message, "embeds", ()) or ())}
+                if not (actual_ids & set(ids) or (title and title in titles)):
+                    continue
+                strong = bool(ids) and _panel_history_identity_match(message, key, signatures)
+                results.append((channel.id, message.id, strong))
+        except (discord.HTTPException, OSError, AttributeError):
+            failures += 1
+    return results, failures, truncated
+
+
+async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference):
+    """Revalidate everything after confirmation; only the stored reference is changed."""
+    lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        target = _panel_recovery_target(guild, key)
+        if target is None or target.id != channel_id:
+            raise RuntimeError("المرشح خارج القناة المخصصة | Candidate is outside the configured channel")
+        panels = get_cfg(guild.id).get("panels", {})
+        if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != expected_reference:
+            raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد | Record changed; preview again")
+        old_id = expected_reference if key in _PANEL_ROLE_KEYS else (expected_reference or (None, None))[1]
+        old_channel_id = target.id if key in _PANEL_ROLE_KEYS else (expected_reference or (None, None))[0]
+        if old_id:
+            old_channel = guild.get_channel_or_thread(old_channel_id or target.id)
+            if old_channel is None:
+                raise RuntimeError("القناة القديمة غير متاحة | Old channel unavailable")
+            try:
+                old_message = await old_channel.fetch_message(int(old_id))
+            except discord.NotFound:
+                old_message = None
+            if old_message is not None:
+                raise RuntimeError("المرجع القديم موجود؛ لم نستبدله | Existing reference retained")
+        candidates, failed, truncated = await _scan_panel_candidates(guild, key)
+        if failed or truncated or candidates != [(channel_id, message_id, True)]:
+            raise RuntimeError("الفحص غير مكتمل أو ملتبس؛ لم يُعتمد شيء | Incomplete or ambiguous scan")
+        message = await target.fetch_message(message_id)
+        signatures = _panel_audit_signatures(guild)
+        if (getattr(getattr(message, "author", None), "id", None) != getattr(getattr(bot, "user", None), "id", None)
+                or not signatures[key][0] or not _panel_history_identity_match(message, key, signatures)):
+            raise RuntimeError("المرشح تغيّر | Candidate changed")
+        cfg = get_cfg(guild.id)
+        panels = cfg.get("panels", {})
+        if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != expected_reference:
+            raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد | Record changed; preview again")
+        # Avoid two keys pointing to the same message, including role panel slots.
+        used = [item.get("msg") for name, item in panels.items()
+                if name != key and isinstance(item, dict)]
+        roles = panels.get("roles_multi") or []
+        if not isinstance(roles, (list, tuple)):
+            raise TypeError("سجل الرتب غير صالح | Invalid role panel record")
+        used.extend(value for i, value in enumerate(roles)
+                    if key not in _PANEL_ROLE_KEYS or i != _PANEL_ROLE_KEYS.index(key))
+        if message_id in used:
+            raise RuntimeError("الرسالة مسجّلة للوحة أخرى | Message already tracked")
+        if key in _PANEL_ROLE_KEYS:
+            index = _PANEL_ROLE_KEYS.index(key)
+            roles = list(roles)
+            while len(roles) <= index:
+                roles.append(0)
+            roles[index] = message_id
+            panels["roles_multi"] = roles
+            hashes = list(panels.get("roles_multi_hashes") or [])
+            while len(hashes) <= index:
+                hashes.append("")
+            hashes[index] = ""
+            panels["roles_multi_hashes"] = hashes
+        else:
+            panels[key] = {"ch": channel_id, "msg": message_id, "hash": "", "img_sha": ""}
+        cfg["panels"] = panels
+        pending = cfg.get("panel_publish_pending", {})
+        if isinstance(pending, dict):
+            pending.pop(key, None)
+        save_cfg(guild.id, cfg)
+
+
+class PanelRecoveryConfirmView(_SafeView):
+    def __init__(self, guild_id, user_id, key, channel_id, message_id, reference):
+        super().__init__(timeout=120)
+        self.guild_id, self.user_id, self.key = guild_id, user_id, key
+        self.channel_id, self.message_id, self.reference = channel_id, message_id, reference
+        self.used = False
+
+    @discord.ui.button(label="اعتماد المرجع | Approve", style=discord.ButtonStyle.danger)
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if (not interaction.guild or interaction.guild.id != self.guild_id
+                or interaction.user.id != self.user_id or not isinstance(interaction.user, discord.Member)
+                or staff_level(interaction.user) < 4):
+            return await interaction.response.send_message("❌ صلاحيتك مش كفاية | Not authorized.",
+                                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if self.used:
+            return await interaction.response.send_message("⚠️ التأكيد استُخدم | Confirmation already used.",
+                                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await _approve_panel_candidate(interaction.guild, self.key, self.channel_id,
+                                           self.message_id, self.reference)
+        except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
+            log.exception("Panel recovery failed")
+            return await interaction.followup.send("❌ لم يُعتمد المرجع؛ أعد الفحص وراجع الالتباس | Not approved.",
+                                                   ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+        return await interaction.followup.send("✅ تم تسجيل المرجع فقط؛ لم تُعدّل أو تُحذف رسالة | Reference saved only.",
+                                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="panel_recover", description="🔎 معاينة مرشّح لوحة مفقودة واعتماده يدويًا")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(key="مفتاح اللوحة مثل gate | Panel key")
+@need_level(4)
+async def panel_recover_cmd(interaction: discord.Interaction, key: str):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    guild = interaction.guild
+    try:
+        target = _panel_recovery_target(guild, key)
+        if target is None:
+            raise ValueError("Unknown key or missing channel")
+        panels = get_cfg(guild.id).get("panels", {})
+        reference = _panel_recovery_reference(panels, key)
+        candidates, failed, truncated = await _scan_panel_candidates(guild, key)
+    except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
+        return await interaction.followup.send("❌ تعذّر الفحص أو المفتاح غير صالح | Preview failed.",
+                                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    lines = [f"🔎 `{key}`: مرشّحات فقط، بدون تعديل | Read-only candidates",
+             "الأزرار والعنوان استدلال وليسا علامة دائمة؛ الثريدات المؤرشفة غير مشمولة."]
+    for ch_id, msg_id, strong in candidates[:15]:
+        lines.append(f"• {'مطابقة هوية' if strong else 'ملتبس'}: https://discord.com/channels/{guild.id}/{ch_id}/{msg_id} — `{msg_id}`")
+    if len(candidates) > 15:
+        lines.append("⚠️ نتائج إضافية غير معروضة | More candidates omitted")
+    lines.append(f"⚠️ قنوات تعذّر فحصها: {failed}، سجلات مقطوعة: {truncated}.")
+    view = None
+    if len(candidates) == 1 and not failed and not truncated:
+        ch_id, msg_id, strong = candidates[0]
+        if strong and ch_id == target.id:
+            view = PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference)
+            lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق ولن نعدّل الرسالة. | Review before approval.")
+    if view is None:
+        lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو خارج القناة المخصصة | Approval unavailable.")
+    await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
+                                    allowed_mentions=discord.AllowedMentions.none())
+
+async def _prepare_new_panel(guild, key, channel):
+    if key in _PANEL_ROLE_KEYS:
+        index = _PANEL_ROLE_KEYS.index(key)
+        embed = roles_panel_embeds()[index]
+        view = (NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild))[index]
+        return await _panel_sender(channel, embed, view, image_name="roles" if index == 0 else None)
+    specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
+             *_get_static_panel_specs(),
+             *((ch, name, factory, view, None) for ch, name, factory, view in _get_guide_panel_specs())]
+    for _ch, name, factory, view, image in specs:
+        if name == key:
+            return await _panel_sender(channel, factory(), view() if view else None, image_name=image)
+    raise ValueError("مفتاح غير مدعوم | Unsupported key")
+
+
+async def _publish_new_panel(guild, key):
+    """Persist an unresolved intent before Discord; never retry an uncertain send automatically."""
+    lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        channel = _panel_recovery_target(guild, key)
+        if channel is None:
+            raise RuntimeError("القناة غير موجودة | Channel unavailable")
+        cfg = get_cfg(guild.id)
+        panels = cfg.get("panels", {})
+        if not isinstance(panels, dict):
+            raise TypeError("سجل اللوحات غير صالح | Invalid panel record")
+        ref = _panel_recovery_reference(panels, key)
+        if ref and (key in _PANEL_ROLE_KEYS or ref[1]):
+            raise RuntimeError("اللوحة مسجّلة؛ لا تنشر نسخة | Panel already tracked")
+        pending = cfg.get("panel_publish_pending", {})
+        if not isinstance(pending, dict) or key in pending:
+            raise RuntimeError("محاولة نشر سابقة غير محسومة؛ راجعها يدويًا | Unresolved previous send")
+        candidates, failed, truncated = await _scan_panel_candidates(guild, key)
+        if candidates or failed or truncated:
+            raise RuntimeError("الفحص غير مكتمل أو وجد مرشحًا؛ النشر متوقف | Candidate or incomplete scan")
+        sender = await _prepare_new_panel(guild, key, channel)
+        # Refresh configuration after network reads; no network while writing SQLite.
+        cfg = get_cfg(guild.id)
+        panels = cfg.get("panels", {})
+        if not isinstance(panels, dict) or _panel_recovery_reference(panels, key) != ref:
+            raise RuntimeError("السجل تغيّر | Record changed")
+        pending = cfg.setdefault("panel_publish_pending", {})
+        if not isinstance(pending, dict) or key in pending:
+            raise RuntimeError("محاولة نشر غير محسومة | Unresolved previous send")
+        pending[key] = {"ch": channel.id}
+        save_cfg(guild.id, cfg)
+        sent = await sender(None)
+        if sent is None:
+            raise RuntimeError("نتيجة الإرسال غير معروفة؛ راجعها قبل إعادة المحاولة | Send outcome unknown")
+        cfg = get_cfg(guild.id)
+        panels = cfg.setdefault("panels", {})
+        if _panel_recovery_reference(panels, key) != ref:
+            raise RuntimeError("السجل تغيّر بعد الإرسال؛ راجع المحاولة | Review send outcome")
+        if key in _PANEL_ROLE_KEYS:
+            index = _PANEL_ROLE_KEYS.index(key)
+            roles = list(panels.get("roles_multi") or [])
+            while len(roles) <= index:
+                roles.append(0)
+            roles[index] = sent.id
+            panels["roles_multi"] = roles
+        else:
+            panels[key] = {"ch": channel.id, "msg": sent.id, "hash": "", "img_sha": ""}
+        del cfg["panel_publish_pending"][key]
+        save_cfg(guild.id, cfg)
+
+
+class PanelPublishConfirmView(_SafeView):
+    def __init__(self, guild_id, user_id, key):
+        super().__init__(timeout=120)
+        self.guild_id, self.user_id, self.key = guild_id, user_id, key
+        self.used = False
+
+    @discord.ui.button(label="نشر لوحة جديدة | Publish", style=discord.ButtonStyle.danger)
+    async def publish(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if (not interaction.guild or interaction.guild.id != self.guild_id
+                or interaction.user.id != self.user_id or not isinstance(interaction.user, discord.Member)
+                or staff_level(interaction.user) < 4):
+            return await interaction.response.send_message("❌ صلاحيتك مش كفاية | Not authorized.",
+                                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if self.used:
+            return await interaction.response.send_message("⚠️ التأكيد استُخدم | Confirmation already used.",
+                                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await _publish_new_panel(interaction.guild, self.key)
+        except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
+            log.exception("Panel publish failed or outcome uncertain")
+            return await interaction.followup.send(
+                "❌ لم يكتمل النشر أو نتيجته مجهولة؛ راجع السجل قبل أي إعادة | Review before retry.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+        return await interaction.followup.send("✅ نُشرت اللوحة وسُجّل مرجعها | Panel published and tracked.",
+                                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="panel_publish", description="➕ نشر لوحة جديدة بعد معاينة وتأكيد منفصل")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.describe(key="مفتاح اللوحة مثل gate | Panel key")
+@need_level(4)
+async def panel_publish_cmd(interaction: discord.Interaction, key: str):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    guild = interaction.guild
+    try:
+        channel = _panel_recovery_target(guild, key)
+        cfg = get_cfg(guild.id)
+        panels = cfg.get("panels", {})
+        ref = _panel_recovery_reference(panels, key)
+        pending = cfg.get("panel_publish_pending", {})
+        candidates, failed, truncated = await _scan_panel_candidates(guild, key)
+        eligible = (channel is not None and not (ref and (key in _PANEL_ROLE_KEYS or ref[1]))
+                    and isinstance(pending, dict) and key not in pending
+                    and not candidates and not failed and not truncated)
+    except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
+        return await interaction.followup.send("❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
+    view = PanelPublishConfirmView(guild.id, interaction.user.id, key) if eligible else None
+    text = (f"🔎 `{key}`: {len(candidates)} مرشح، {failed} قناة غير متاحة، {truncated} سجل مقطوع.\n"
+            "الفحص محدود ولا يشمل الثريدات المؤرشفة؛ الإرسال وSQLite ليسا معاملة واحدة.\n"
+            + ("تأكيد منفصل ينشر لوحة جديدة؛ افحص القناة أولًا | Confirm new publication."
+               if eligible else "النشر متوقف؛ راجع المرجع أو المرشحين والمحاولات السابقة | Publication blocked."))
+    await interaction.followup.send(text, ephemeral=True, view=view,
+                                    allowed_mentions=discord.AllowedMentions.none())
+
 @bot.tree.command(name="update",
                   description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
 @app_commands.guild_only()
@@ -14084,9 +14419,9 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
                   "untracked": "غير مسجّلة | Untracked", "channel_missing": "القناة غير موجودة",
                   "different_channel": "مسجّلة بقناة أخرى", "message_missing": "الرسالة مفقودة",
                   "not_bot": "ليست رسالة البوت", "unavailable": "تعذّر الفحص"}
-        lines = ["🔎 **معاينة اللوحات المسجّلة فقط — بدون تعديل | Read-only preview**"]
+        lines = ["🔎 **معاينة اللوحات والرتب — بدون تعديل | Read-only preview**"]
         lines.extend(f"• `{key}`: {labels[state]}" for key, state in results)
-        lines.append("⚠️ لا تشمل لوحات الرتب أو Sticky أو النسخ القديمة أو الصلاحيات؛ "
+        lines.append("⚠️ لا تشمل Sticky أو النسخ القديمة أو الصلاحيات؛ "
                      "لا تثبت إمكانية التنفيذ أو سلامة حذف أي رسالة.")
         return await interaction.followup.send(
             "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -14134,11 +14469,13 @@ async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
             "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
             f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{st['changed']}**\n"
             f"🔒 لوحات ثابتة لم تُلمس (نفس التوقيت والمحتوى): **{st['unchanged']}**\n"
-            f"🧹 نسخ مكررة اتحذفت: **{st['duplicates_cleaned']}**"
+            f"⏭️ لوحات غير مسجّلة اتخطّت: **{st['untracked_skipped']}**\n"
+            f"⚠️ ملاحظات وفشل فحص: **{len(errors)}** — لم تُحذف نسخ تلقائيًا."
         )
         if errors:
-            msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in errors[:5]))
-        return await interaction.followup.send(msg, ephemeral=True)
+            msg += "\n" + C.bidi_fix("⚠️ ملاحظات (العدد الثابت قد لا يشمل رتبًا مع أخطاء):\n" + "\n".join(f"• {e}" for e in errors[:5]))
+        return await interaction.followup.send(msg, ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
 
     if scope == "perms":
         fixed_p, fp_errs = await run_fixperms(interaction.guild)
