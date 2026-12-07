@@ -11,6 +11,7 @@ atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
 import bot
+import game_room_reservations
 
 
 class FakeVoice:
@@ -38,8 +39,8 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_preview_is_read_only_and_has_no_confirmation(self):
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', False),
-              patch.object(bot.game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest)),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed') as write):
+              patch.object(game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest)),
+              patch.object(game_room_reservations, 'backfill_reviewed') as write):
             await bot.game_room_prepare_cmd.callback(self.interaction)
         self.assertIsNone(self.interaction.followup.send.await_args.kwargs['view'])
         write.assert_not_called()
@@ -50,7 +51,7 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
         self.channel.guild.id = 3
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', True),
               patch.object(bot.discord, 'VoiceChannel', FakeVoice),
-              patch.object(bot.game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest))):
+              patch.object(game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest))):
             await bot.game_room_prepare_cmd.callback(self.interaction)
         self.assertIsNone(self.interaction.followup.send.await_args.kwargs['view'])
 
@@ -67,8 +68,8 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', True),
               patch.object(bot.discord, 'Member', FakeMember), patch.object(bot.discord, 'VoiceChannel', FakeVoice),
               patch.object(bot, 'staff_level', return_value=4),
-              patch.object(bot.game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest)),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed', return_value=1) as write):
+              patch.object(game_room_reservations, 'preview_backfill', return_value=(self.identities, self.digest)),
+              patch.object(game_room_reservations, 'backfill_reviewed', return_value=1) as write):
             await view.approve.callback(self.interaction)
         write.assert_called_once()
         self.channel.edit.assert_not_awaited()
@@ -77,8 +78,8 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_changed_snapshot_prevents_any_write(self):
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', True),
-              patch.object(bot.game_room_reservations, 'preview_backfill', return_value=(self.identities, 'b' * 64)),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed') as write,
+              patch.object(game_room_reservations, 'preview_backfill', return_value=(self.identities, 'b' * 64)),
+              patch.object(game_room_reservations, 'backfill_reviewed') as write,
               self.assertRaises(RuntimeError)):
             await bot._apply_room_backfill(self.guild, self.identities, self.digest)
         write.assert_not_called()
@@ -87,7 +88,7 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
         view = bot.RoomBackfillConfirmView(1, 9, self.identities, self.digest)
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', False),
               patch.object(bot.discord, 'Member', FakeMember), patch.object(bot, 'staff_level', return_value=4),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed') as write):
+              patch.object(game_room_reservations, 'backfill_reviewed') as write):
             await view.approve.callback(self.interaction)
         write.assert_not_called()
         self.assertIn('لم يكتمل', self.interaction.followup.send.await_args.args[0])
@@ -95,7 +96,7 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_expanded_list_cannot_be_approved(self):
         long_list = [('valorant', item) for item in range(1, 14)]
         with (patch.object(bot, '_GAME_ROOM_BACKFILL_ENABLED', True),
-              patch.object(bot.game_room_reservations, 'preview_backfill', return_value=(long_list, self.digest))):
+              patch.object(game_room_reservations, 'preview_backfill', return_value=(long_list, self.digest))):
             await bot.game_room_prepare_cmd.callback(self.interaction)
         self.assertIsNone(self.interaction.followup.send.await_args.kwargs['view'])
         self.assertIn('غير معروضة', self.interaction.followup.send.await_args.args[0])
@@ -104,9 +105,9 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
         counts = {'rooms': 3, 'reserved': 1, 'unknown': 2, 'recorded': 1, 'invalid_intents': 0,
                   'unresolved_rooms': 1, 'duplicate_games': 1, 'untracked_rooms': 1, 'stale_recorded': 0,
                   'owner_locks': 1, 'unpaired_pending': 1, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0}
-        with (patch.object(bot.game_room_reservations, 'audit_ledger', return_value=(counts, True)),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed') as backfill,
-              patch.object(bot.game_room_reservations, 'reserve_reviewed') as reserve):
+        with (patch.object(game_room_reservations, 'audit_ledger', return_value=(counts, True)),
+              patch.object(game_room_reservations, 'backfill_reviewed') as backfill,
+              patch.object(game_room_reservations, 'reserve_reviewed') as reserve):
             await bot.game_room_intents_cmd.callback(self.interaction)
         backfill.assert_not_called()
         reserve.assert_not_called()
@@ -118,8 +119,8 @@ class RoomBackfillCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_intent_audit_missing_schema_never_attempts_repair(self):
         import sqlite3
-        with (patch.object(bot.game_room_reservations, 'audit_ledger', side_effect=sqlite3.OperationalError('missing')),
-              patch.object(bot.game_room_reservations, 'backfill_reviewed') as backfill):
+        with (patch.object(game_room_reservations, 'audit_ledger', side_effect=sqlite3.OperationalError('missing')),
+              patch.object(game_room_reservations, 'backfill_reviewed') as backfill):
             await bot.game_room_intents_cmd.callback(self.interaction)
         backfill.assert_not_called()
         self.assertIn('غير متاح', self.interaction.followup.send.await_args.args[0])

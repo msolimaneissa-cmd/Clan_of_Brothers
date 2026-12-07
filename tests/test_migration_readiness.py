@@ -60,7 +60,7 @@ class SchemaCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_schema_preview_is_private_and_read_only(self):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=3), response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.migration_readiness, 'inspect', return_value=[('content_outbox', 'review')]),
+        with (patch.object(readiness, 'inspect', return_value=[('content_outbox', 'review')]),
               patch.object(bot, 'run_full_setup_repair', new=AsyncMock()) as repair):
             await bot.update_cmd.callback(interaction, scope='preview_schema')
         repair.assert_not_awaited()
@@ -73,6 +73,6 @@ class SchemaCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_schema_error_does_not_claim_success(self):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=3), response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with patch.object(bot.migration_readiness, 'inspect', side_effect=sqlite3.OperationalError()):
+        with patch.object(readiness, 'inspect', side_effect=sqlite3.OperationalError()):
             await bot.update_cmd.callback(interaction, scope='preview_schema')
         self.assertIn('تعذّر', interaction.followup.send.await_args.args[0])

@@ -24,7 +24,9 @@ class UpdateRecoveryTests(unittest.TestCase):
         os.chdir(self.base)
         self.addCleanup(os.chdir, self.cwd)
         for name in main._CORE:
-            (self.base / name).write_text("previous " + name, encoding="utf-8")
+            target = self.base / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("previous " + name, encoding="utf-8")
         (self.base / "requirements.txt").write_text("old dependencies", encoding="utf-8")
         (self.base / ".last_commit_sha").write_text("oldsha\n", encoding="utf-8")
 

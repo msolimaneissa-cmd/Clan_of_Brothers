@@ -13,6 +13,7 @@ os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 import discord
 
 import bot
+import panel_publish_store
 
 
 def message(mid=1):
@@ -232,7 +233,7 @@ class ArchivedPanelScanTests(unittest.IsolatedAsyncioTestCase):
             await bot._approve_panel_candidate(self.guild, "gate", 10, 1, None)
         self.parent.messages = []
         with (patch.object(bot, "_PANEL_NEW_PUBLICATION_ENABLED", True),
-              patch.object(bot.panel_publish_store, "reserve") as reserve,
+              patch.object(panel_publish_store, "reserve") as reserve,
               self.assertRaises(RuntimeError)):
             await bot._publish_new_panel(self.guild, "gate")
         reserve.assert_not_called()

@@ -7,21 +7,17 @@
 # ════════════════════════════════════════════════════════════════
 
 import asyncio
-import gzip
 import functools
 import hashlib
 import io
 import json
 import logging
-import ssl
 import sys
 import urllib.parse
-import urllib.request
 import math
 import os
 import random
 import re
-import sqlite3
 import time
 from datetime import timedelta, datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
@@ -33,15 +29,7 @@ from discord.ext import commands, tasks
 
 import config as C
 import main as update_recovery
-import panel_publish_store  # noqa: F401 - legacy public integration alias
-import game_room_identity  # noqa: F401 — injected into admin runtime
-import game_room_reservations  # noqa: F401 — injected into admin runtime
-import guild_content_settings  # noqa: F401 - legacy integration alias
 import streamer_audit
-import safe_source_fetch  # noqa: F401 - legacy integration alias
-import content_outbox  # noqa: F401 — injected into admin runtime
-import content_game_preferences  # noqa: F401 - legacy integration alias
-import migration_readiness  # noqa: F401 — injected into admin runtime
 import runtime_health
 from cogs.welcome_preview import WelcomePreview
 from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
@@ -57,11 +45,11 @@ from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
 from db import backup as db_backup
-from db import config_store, schema, staff_roles, update_store
+from db import config_store, connection, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
+from db import streamers as streamer_store
 from db import xp_actions
-from db import wipe as wipe_store  # noqa: F401 — injected into admin runtime
 
 log = logging.getLogger(__name__)
 
@@ -79,15 +67,6 @@ _GAME_ROOM_RESERVATIONS_ENABLED = False
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
 _LEGACY_FREE_GAME_PUBLISH_ENABLED = False
 
-
-def _bootstrap_features_module():
-    """توقف بأمان إن نقص ملف الميزات؛ لا تنزّل أو تستبدل كودًا عند الاستيراد."""
-    fpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "features.py")
-    if not os.path.isfile(fpath):
-        raise FileNotFoundError("features.py missing; restore a verified project copy")
-
-
-_bootstrap_features_module()
 
 
 def _format_outgoing_text(text: str) -> str:
@@ -237,7 +216,7 @@ def _install_outbound_bidi_formatting() -> None:
 _install_outbound_bidi_formatting()
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
-_db = sqlite3.connect(C.DB_FILE, timeout=15.0, check_same_thread=False)
+_db = connection.open_shared(C.DB_FILE)
 _migrate_mvp_period_schema = schema._migrate_mvp_period_schema
 schema.initialize_schema(_db, C.PLATFORM_META)
 
@@ -387,7 +366,7 @@ def _bootstrap_trusted_staff_roles(guild) -> int:
                 _register_trusted_staff_role(guild.id, role_name, matches[0].id)
                 records[role_name] = matches[0].id
                 registered += 1
-            except (sqlite3.Error, ValueError) as ex:
+            except (connection.DatabaseError, ValueError) as ex:
                 log.warning("لم تُسجّل رتبة الإدارة %s في السيرفر %s: %s", role_name, guild.id, ex)
         elif len(matches) > 1:
             log.warning(
@@ -1041,36 +1020,18 @@ def _safe_live_url(platform: str, value: str) -> str | None:
 
 
 def _is_registered_streamer(guild_id: int, user_id: int) -> bool:
-    return _db.execute(
-        "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild_id, user_id),
-    ).fetchone() is not None
+    return streamer_store.is_registered(_db, guild_id, user_id)
 
 
 def _resolve_channel_streamer_owner(guild_id: int, channel_id: int) -> int | None:
     """يرجع صاحب قناة المنصة النشطة، مع دعم مراجع القنوات القديمة أثناء الترحيل."""
-    row = _db.execute(
-        "SELECT user_id FROM streamer_channels "
-        "WHERE guild_id=? AND channel_id=? AND active=1 LIMIT 1",
-        (guild_id, channel_id),
-    ).fetchone()
-    if row:
-        return int(row[0])
-    row = _db.execute(
-        "SELECT user_id FROM streamers WHERE guild_id=? AND (ch_live=? OR ch_yt=? OR ch_fans=?)",
-        (guild_id, channel_id, channel_id, channel_id),
-    ).fetchone()
-    return int(row[0]) if row else None
+    return streamer_store.channel_owner(_db, guild_id, channel_id)
 
 
 def _build_streamer_status_embed(guild: discord.Guild, target_uid: int,
                                  fallback_user: discord.abc.User | None = None) -> discord.Embed | None:
     """يبني لوحة خاصة تعرض حسابات الصانع وقنوات كل منصة وحالة البث المستقلة."""
-    row = _db.execute(
-        "SELECT platforms, category_id, followers_role_id, theme_key "
-        "FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, target_uid),
-    ).fetchone()
+    row = streamer_store.dashboard_record(_db, guild.id, target_uid)
     if not row:
         return None
     plats_s, category_id, followers_role_id, theme_key = row
@@ -1976,7 +1937,7 @@ async def _ensure_staff_role(guild, name, color, hoist, perms, errors):
         return None
     try:
         _register_trusted_staff_role(guild.id, name, role.id)
-    except (sqlite3.Error, ValueError) as ex:
+    except (connection.DatabaseError, ValueError) as ex:
         errors.append(f"رتبة {name}: تعذّر تسجيل المعرّف الموثوق: {ex}")
         return None
     return role
@@ -3836,7 +3797,7 @@ async def _sync_streamer_platform_channels(
                 "channel_id=excluded.channel_id,active=1",
                 (guild.id, user_id, platform, kind, channel.id),
             )
-        except sqlite3.IntegrityError as ex:
+        except connection.IntegrityError as ex:
             errors.append(f"{target_name}: القناة مسجلة بالفعل لصانع/منصة أخرى: {ex}")
             continue
         active_ids.append(channel.id)
@@ -4742,7 +4703,7 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
         claimed, old, new = await asyncio.to_thread(
             xp_actions.intro, C.DB_FILE, message.guild.id, member.id, time.time(), C.INTRO_XP_BONUS,
             now.strftime("%Y-%m"), now.strftime("%G-W%V"), message.id)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
+    except (connection.DatabaseError, OSError, ValueError, TypeError):
         log.exception("Intro reward outcome unknown")
         return
     if not claimed:
@@ -4775,7 +4736,7 @@ async def daily_cmd(interaction: discord.Interaction):
         status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
             daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
             C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
-    except (sqlite3.Error, OSError, ValueError, TypeError):
+    except (connection.DatabaseError, OSError, ValueError, TypeError):
         log.exception("Daily claim failed or outcome unknown")
         return await interaction.followup.send(
             "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة | Outcome unknown.",
@@ -6943,7 +6904,7 @@ _UPDATER_LOCK = asyncio.Lock()
 _LAST_UPDATE_ETAG = None
 _UPDATER_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    ".last_commit_sha")
-_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "features.py", "requirements.txt"}
+_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "requirements.txt"}
 
 
 def _git_blob_sha1(data: bytes) -> str:
@@ -7816,7 +7777,6 @@ async def leaderboard_cmd(interaction: discord.Interaction,
 _HTTP_UA = {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                            "AppleWebKit/537.36 (KHTML, like Gecko) "
                            "Chrome/124.0 Safari/537.36")}
-_TLS = ssl.create_default_context()
 STREAM_DUE = {}        # (gid, uid, platform) -> موعد الفحص الجاي
 STREAM_FAILS = {}      # (gid, uid, platform) -> عدد الفشل المتتالي
 _LIVE_IN_FLIGHT = set()  # منع الإعلان المزدوج لنفس الستريمر
@@ -8317,23 +8277,9 @@ def _run_backup_and_compress_sync(dest: str, compress_gz: bool) -> bytes | None:
     """المسار القديم غير مشفّر؛ يبقى معطّلًا حتى تتوافر استعادة مشفّرة متحقق منها."""
     if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
         raise RuntimeError("Plaintext backup and retention cleanup are disabled")
-    os.makedirs(C.BACKUP_DIR, exist_ok=True)
-    _sqlite_backup_sync(dest)
-    files = sorted(f for f in os.listdir(C.BACKUP_DIR) if f.endswith(".db"))
-    for f in files[:-C.BACKUP_KEEP]:
-        try:
-            os.remove(os.path.join(C.BACKUP_DIR, f))
-        except Exception:
-            pass
-    if not compress_gz:
-        return None
-    try:
-        with open(dest, "rb") as fh:
-            raw = fh.read()
-        gz = gzip.compress(raw, compresslevel=6)
-        return gz if len(gz) <= 7_500_000 else None
-    except Exception:
-        return None
+    return db_backup.legacy_snapshot_and_compress(
+        dest, compress_gz, C.BACKUP_DIR, C.BACKUP_KEEP, _sqlite_backup_sync,
+        enabled=_LEGACY_PLAINTEXT_BACKUP_ENABLED)
 
 
 @tasks.loop(hours=24)
@@ -8976,7 +8922,7 @@ def prune_memory_caches(now: float = None) -> int:
         if not lst or cid not in active_gr:
             _GR_RENAME_TS.pop(cid, None)
             removed += 1
-    # B4: تنظيف كاشات features.py المؤقتة أيضًا
+    # B4: تنظيف كاشات Social المؤقتة أيضًا
     try:
         removed += F.prune_feature_caches(now)
     except Exception:
@@ -9607,7 +9553,7 @@ def _get_xp_sync(guild_id: int, user_id: int) -> int:
     return int(xp_store.read_balance(_db, guild_id, user_id))
 
 
-# تسجيل أوامر وميزات features.py على نفس شجرة الأوامر وقاعدة البيانات
+# تسجيل أوامر وميزات Social على نفس شجرة الأوامر وقاعدة البيانات
 F = Social(bot, _db, {
     "db_add_xp": db_add_xp,
     "award_xp_async": award_xp_async,
@@ -9630,6 +9576,7 @@ def start_bot():
         print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)", flush=True)
         print("   discord.com/developers/applications → Bot → Reset Token", flush=True)
         return
+    C.validate_startup()
     bot.run(C.TOKEN)
     if _RESTART_AFTER_CLOSE:
         print("🔄 إعادة تشغيل العملية بالنسخة الجديدة الآن...", flush=True)

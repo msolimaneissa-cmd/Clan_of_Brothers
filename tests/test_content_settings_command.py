@@ -11,6 +11,10 @@ atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
 import bot
+import content_game_preferences
+import content_outbox
+import guild_content_settings
+import safe_source_fetch
 
 
 class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
@@ -18,8 +22,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.guild_content_settings, 'read', return_value=(None, 0)) as read,
-              patch.object(bot.guild_content_settings, 'configure_disabled') as write):
+        with (patch.object(guild_content_settings, 'read', return_value=(None, 0)) as read,
+              patch.object(guild_content_settings, 'configure_disabled') as write):
             await bot.content_settings_cmd.callback(interaction)
         read.assert_called_once()
         write.assert_not_called()
@@ -31,7 +35,7 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         channel = SimpleNamespace(id=2, guild=SimpleNamespace(id=99))
         interaction = SimpleNamespace(guild=guild,
                                       response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()))
-        with patch.object(bot.guild_content_settings, 'configure_disabled') as write:
+        with patch.object(guild_content_settings, 'configure_disabled') as write:
             await bot.content_settings_cmd.callback(interaction, 'set_channel', channel)
         write.assert_not_called()
         interaction.response.defer.assert_not_awaited()
@@ -39,7 +43,7 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_content_preview_only_reports_counts_and_does_not_publish(self):
         interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.safe_source_fetch, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
+        with (patch.object(safe_source_fetch, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.content_preview_cmd.callback(interaction)
         publish.assert_not_awaited()
@@ -53,9 +57,9 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         counts = {'reserved': 1, 'unknown': 2, 'sent': 3, 'invalid': 1, 'shared_message': 1}
-        with (patch.object(bot.content_outbox, 'audit', return_value=(counts, True)),
-              patch.object(bot.content_outbox, 'reserve') as reserve,
-              patch.object(bot.content_outbox, 'mark_sent') as record,
+        with (patch.object(content_outbox, 'audit', return_value=(counts, True)),
+              patch.object(content_outbox, 'reserve') as reserve,
+              patch.object(content_outbox, 'mark_sent') as record,
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.content_audit_cmd.callback(interaction)
         reserve.assert_not_called()
@@ -72,8 +76,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.content_outbox, 'audit', side_effect=sqlite3.OperationalError('missing')),
-              patch.object(bot.content_outbox, 'reserve') as reserve):
+        with (patch.object(content_outbox, 'audit', side_effect=sqlite3.OperationalError('missing')),
+              patch.object(content_outbox, 'reserve') as reserve):
             await bot.content_audit_cmd.callback(interaction)
         reserve.assert_not_called()
         self.assertIn('غير متاح', interaction.followup.send.await_args.args[0])
@@ -82,7 +86,7 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         payload = {'appnews': {'appid': 730, 'newsitems': []}}
-        with (patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)),
+        with (patch.object(safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.news_preview_cmd.callback(interaction)
         publish.assert_not_awaited()
@@ -95,8 +99,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.guild_content_settings, 'read', return_value=(None, 0)),
-              patch.object(bot.guild_content_settings, 'configure_disabled') as write):
+        with (patch.object(guild_content_settings, 'read', return_value=(None, 0)),
+              patch.object(guild_content_settings, 'configure_disabled') as write):
             await bot.content_settings_cmd.callback(interaction, 'clear_channel', source='steamnews-cs2')
         self.assertEqual(write.call_args.args[-2:], ('steamnews-cs2', None))
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
@@ -104,8 +108,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_news_preview_source_failure_does_not_publish(self):
         interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.safe_source_fetch, 'fetch_steam_news',
-                           new=AsyncMock(side_effect=bot.safe_source_fetch.SourceFetchError('synthetic'))),
+        with (patch.object(safe_source_fetch, 'fetch_steam_news',
+                           new=AsyncMock(side_effect=safe_source_fetch.SourceFetchError('synthetic'))),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.news_preview_cmd.callback(interaction)
         publish.assert_not_awaited()
@@ -115,7 +119,7 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with patch.object(bot.content_game_preferences, 'configure') as write:
+        with patch.object(content_game_preferences, 'configure') as write:
             await bot.content_game_cmd.callback(interaction, 'unknown', 'select')
         write.assert_not_called()
         interaction.response.send_message.assert_awaited_once()
@@ -125,8 +129,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
                                       response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.content_game_preferences, 'configure') as write,
-              patch.object(bot.content_game_preferences, 'read', return_value=True),
+        with (patch.object(content_game_preferences, 'configure') as write,
+              patch.object(content_game_preferences, 'read', return_value=True),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.content_game_cmd.callback(interaction, 'valorant', 'select')
         self.assertEqual(write.call_args.args[-2:], ('valorant', True))
@@ -140,10 +144,10 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
                                       followup=SimpleNamespace(send=AsyncMock()))
         for outcome in (False, sqlite3.OperationalError('missing table')):
             with self.subTest(outcome=type(outcome).__name__):
-                with (patch.object(bot.content_game_preferences, 'read',
+                with (patch.object(content_game_preferences, 'read',
                                    side_effect=outcome if isinstance(outcome, Exception) else None,
                                    return_value=outcome),
-                      patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock()) as fetch):
+                      patch.object(safe_source_fetch, 'fetch_steam_news', new=AsyncMock()) as fetch):
                     await bot.news_preview_cmd.callback(interaction, selected_only=True)
                 fetch.assert_not_awaited()
                 self.assertIn('لم نتصل بالمصدر', interaction.followup.send.await_args.args[0])
@@ -152,8 +156,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         payload = {'appnews': {'appid': 730, 'newsitems': []}}
-        with (patch.object(bot.content_game_preferences, 'read', return_value=True) as read,
-              patch.object(bot.safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)) as fetch,
+        with (patch.object(content_game_preferences, 'read', return_value=True) as read,
+              patch.object(safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)) as fetch,
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.news_preview_cmd.callback(interaction, selected_only=True)
         self.assertEqual(read.call_args.args[-2:], (1, 'cs2'))
@@ -164,8 +168,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_selected_games_command_is_ephemeral_and_read_only(self):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(bot.content_game_preferences, 'list_selected', return_value=['cs2', 'valorant']),
-              patch.object(bot.content_game_preferences, 'configure') as write):
+        with (patch.object(content_game_preferences, 'list_selected', return_value=['cs2', 'valorant']),
+              patch.object(content_game_preferences, 'configure') as write):
             await bot.content_games_cmd.callback(interaction)
         write.assert_not_called()
         sent = interaction.followup.send.await_args

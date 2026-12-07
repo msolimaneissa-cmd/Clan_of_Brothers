@@ -14,6 +14,7 @@ import discord
 from discord.ext import commands
 
 import config as C
+from db import ticket_summary
 
 log = logging.getLogger(__name__)
 
@@ -386,6 +387,42 @@ def _make_components(runtime, _SafeView, _SafeModal):
             super().__init__(timeout=None)
             if with_accept:
                 self.add_item(_AcceptButton())
+
+        @discord.ui.button(label="ملخص العضو / Staff Summary",
+                           style=discord.ButtonStyle.secondary, custom_id="ticket_staff_summary")
+        async def staff_summary(self, interaction: discord.Interaction, button: discord.ui.Button):
+            guild = interaction.guild
+            actor = interaction.user
+            # Level 1 is the ordinary-member baseline, not a staff role.
+            if guild is None or not isinstance(actor, discord.Member) or runtime.staff_level(actor) < 2:
+                return await interaction.response.send_message(
+                    "❌ للطاقم فقط | Staff only.", ephemeral=True)
+            channel = interaction.channel
+            parts = (getattr(channel, "topic", None) or "").split("|")
+            if (getattr(channel, "guild", None) != guild or len(parts) != 3
+                    or parts[0] != "ticket" or parts[2] not in {"support", "streamer", "princess", "appeal"}
+                    or not parts[1].isascii() or not parts[1].isdigit() or int(parts[1]) <= 0):
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر تحديد صاحب التذكرة | Ticket owner unavailable.", ephemeral=True)
+            opener_id = int(parts[1])
+            await interaction.response.defer(ephemeral=True)
+            try:
+                xp, warnings, streamer = await asyncio.to_thread(ticket_summary.read, C.DB_FILE, guild.id, opener_id)
+                member = guild.get_member(opener_id)
+                role = runtime.get_role(guild, C.VERIFIED_ROLE)
+                if member is None or role is None:
+                    verified = "غير معروف | Unknown"
+                else:
+                    verified = "نعم | Yes" if role in member.roles else "لا | No"
+                embed = discord.Embed(title="ملخص العضو | Staff Summary", color=0x5865F2)
+                embed.add_field(name="المستوى | XP level", value=str(runtime.level_of(xp)), inline=True)
+                embed.add_field(name="التفعيل | Verified", value=verified, inline=True)
+                embed.add_field(name="التحذيرات | Warnings", value=str(warnings), inline=True)
+                embed.add_field(name="ستريمر | Streamer", value="نعم | Yes" if streamer else "لا | No", inline=True)
+                await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Unable to retrieve ticket member summary")
+                await interaction.followup.send("⚠️ الملخص غير متاح | Summary unavailable.", ephemeral=True)
 
         @discord.ui.button(label="🔒 إغلاق + حفظ Transcript | Close",
                            style=discord.ButtonStyle.danger, custom_id="ticket_close")

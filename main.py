@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Startup supervisor and file-only update recovery; no database access."""
 import hashlib
 import json
@@ -17,7 +16,7 @@ _PENDING = ".cb_update_pending.json"
 _HEARTBEAT = ".cb_update_heartbeat.json"
 _BLOCKED = ".cb_update_blocked.json"
 _ALERT = ".cb_update_alert.json"
-_CORE = ("config.py", "features.py", "bot.py", "main.py")
+_CORE = ("config.py", "settings.py", "bidi_utils.py", "cogs/social.py", "bot.py", "main.py")
 
 
 class RecoveryRequired(RuntimeError):

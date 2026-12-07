@@ -12,26 +12,27 @@ atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
 import bot
+import game_room_reservations
 
 
 class RoomIdentityGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_enabled_guard_checks_identity_and_ledger(self):
         room = {'guild_id': 1, 'channel_id': 2, 'game': 'Valorant'}
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-              patch.object(bot.game_room_reservations, 'lookup', return_value=('recorded', 'x', 2)) as lookup):
+              patch.object(game_room_reservations, 'lookup', return_value=('recorded', 'x', 2)) as lookup):
             self.assertTrue(await bot._gr_identity_change_allowed(room, 'valorant'))
             self.assertFalse(await bot._gr_identity_change_allowed(room, 'Minecraft'))
             self.assertFalse(await bot._gr_identity_change_allowed(room, 'Unknown'))
             lookup.assert_called_once()
         for value in (None, ('reserved', 'x', None), ('recorded', 'x', 3), sqlite3.OperationalError('missing')):
             with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-                  patch.object(bot.game_room_reservations, 'lookup',
+                  patch.object(game_room_reservations, 'lookup',
                                side_effect=value if isinstance(value, Exception) else None, return_value=value)):
                 self.assertFalse(await bot._gr_identity_change_allowed(room, 'valorant'))
 
     async def test_disabled_guard_preserves_legacy_behavior(self):
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', False),
-              patch.object(bot.game_room_reservations, 'lookup') as lookup):
+              patch.object(game_room_reservations, 'lookup') as lookup):
             self.assertTrue(await bot._gr_identity_change_allowed({'game': 'Valorant'}, 'Minecraft'))
         lookup.assert_not_called()
 

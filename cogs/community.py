@@ -5,6 +5,7 @@ contact Discord. XP changes continue through the host's transactional store.
 """
 import asyncio
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import discord
@@ -81,7 +82,7 @@ def _make_components(runtime, _SafeView):
                     runtime.xp_actions.welcome, C.DB_FILE, guild.id, msg.id, interaction.user.id,
                     now.strftime("%Y-%m-%d"), runtime.time.time(), runtime._WELCOME_GREET_DAILY_CAP, runtime._WELCOME_GREET_XP,
                     now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
-            except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+            except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.exception("Welcome reward outcome unknown")
                 return await interaction.followup.send(
                     "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
@@ -1526,7 +1527,7 @@ def _make_components(runtime, _SafeView):
             try:
                 await asyncio.to_thread(runtime.xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
                                         cached_rows, fresh_snapshot)
-            except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                 log.exception("Invite cache refresh failed or became stale")
             return None, None
 
@@ -1541,7 +1542,7 @@ def _make_components(runtime, _SafeView):
             try:
                 await asyncio.to_thread(runtime.xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
                                         cached_rows, fresh_snapshot)
-            except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                 log.exception("Invite cache refresh failed or became stale")
             return None, None
 
@@ -1566,7 +1567,7 @@ def _make_components(runtime, _SafeView):
                 int(meta.get("xp", 50)) if inv_member is not None else None,
                 C.INVITE_MILESTONES, now_c.strftime("%Y-%m"), now_c.strftime("%G-W%V"),
                 cached_rows, fresh_snapshot)
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
             log.exception("Invite tracking outcome unknown")
             return inviter_obj, tier_key
         if inv_member is not None and levels is not None:

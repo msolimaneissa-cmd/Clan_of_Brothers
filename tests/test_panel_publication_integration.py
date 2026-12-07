@@ -17,6 +17,7 @@ os.environ["DB_FILE"] = os.path.join(_dir.name, "import-test.db")
 import discord
 
 import bot
+import panel_publish_store
 
 
 class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -76,7 +77,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_count, 1)
 
     async def test_approval_uses_atomic_store_and_refuses_pending_send(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         marker_embed = discord.Embed(title="Gate")
         bot._mark_panel_embed(marker_embed, "gate")
         self.item.embeds = [marker_embed]
@@ -107,7 +108,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.item.delete.assert_not_awaited()
 
     async def test_recovery_preview_does_not_offer_approval_for_pending_send(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         response = SimpleNamespace(defer=AsyncMock())
         followup = SimpleNamespace(send=AsyncMock())
         interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
@@ -181,7 +182,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.item.delete.assert_not_awaited()
 
     async def test_pending_cannot_be_reconciled_with_wrong_or_missing_marker(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         embed = discord.Embed(title="Gate")
         bot._apply_panel_marker(embed, "gate", "b" * 32)
         self.item.embeds = [embed]
@@ -200,7 +201,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cfg(1), {"panels": {}})
 
     async def test_reconciliation_stops_when_scan_incomplete_or_ambiguous(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         embed = discord.Embed(title="Gate")
         bot._apply_panel_marker(embed, "gate", "a" * 32)
         self.item.embeds = [embed]
@@ -222,7 +223,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cfg(1), {"panels": {}})
 
     async def test_changed_candidate_between_preview_and_confirmation_is_not_adopted(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         embed = discord.Embed(title="Gate")
         bot._apply_panel_marker(embed, "gate", "a" * 32)
         self.item.embeds = [embed]
@@ -243,7 +244,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cfg(1), {"panels": {}})
 
     async def test_pending_candidate_owned_by_member_cannot_be_reconciled(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        await asyncio.to_thread(panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         embed = discord.Embed(title="Gate")
         bot._apply_panel_marker(embed, "gate", "a" * 32)
         self.item.embeds = [embed]

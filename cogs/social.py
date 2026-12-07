@@ -17,7 +17,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
-from db import gifts, xp, xp_actions
+from db import gifts, receipts, xp, xp_actions
 
 log = logging.getLogger(__name__)
 
@@ -2021,6 +2021,32 @@ def _build_components(social, _SafeView, _SafeModal):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
+        @bot.tree.command(name="receipts", description="🧾 إيصالاتك الأخيرة | Your recent receipts")
+        @app_commands.guild_only()
+        async def receipts_cmd(interaction: discord.Interaction):
+            if interaction.guild_id is None:
+                return await interaction.response.send_message(
+                    "❌ للسيرفرات فقط | Server only.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                rows = await asyncio.to_thread(receipts.recent, C.DB_FILE, interaction.guild_id, interaction.user.id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.warning("Personal receipts are unavailable")
+                return await interaction.followup.send(
+                    "⚠️ الإيصالات مش متاحة | Receipts unavailable.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            labels = {"sent": "🎁 هدية أرسلتها", "received": "🎁 هدية استلمتها",
+                      "purchase": "🛍️ زينة — السعر المسجّل"}
+            if not rows:
+                text = "🧾 مفيش إيصالات مسجّلة | No receipts found."
+            else:
+                text = "🧾 **آخر إيصالاتك | Your recent receipts**\n" + "\n".join(
+                    f"• {labels[category]}: `{amount:,} XP`" for _, category, amount in rows)
+                text += ("\nسعر الزينة مسجّل بالسعر الأصلي؛ مش بالضرورة المبلغ المخصوم. "
+                         "السجل محدود وقد يُمسح عند المسح | Listed price may differ from debit.")
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
         @bot.tree.command(name="whenis", description="⏰ حوّل أي وقت بتوقيت مصر لتوقيت ديسكورد يظهر لكل عضو بتوقيت بلده")
         @app_commands.describe(time_cairo="الوقت بتوقيت مصر (مثال: 9pm أو 21:30)")
         async def whenis_cmd(interaction: discord.Interaction, time_cairo: str):
@@ -2083,7 +2109,7 @@ class Social(commands.Cog):
         self._commands = tuple(
             (kind, bot.tree.get_command(name, type=kind)) for name, kind in (
                 *((name, discord.AppCommandType.chat_input) for name in
-                  ("salute", "squad", "when", "quests", "cosmetics", "gift", "whenis")),
+                  ("salute", "squad", "when", "quests", "cosmetics", "gift", "receipts", "whenis")),
                 ("🔖 احفظ في الخاص", discord.AppCommandType.message),
             )
         )

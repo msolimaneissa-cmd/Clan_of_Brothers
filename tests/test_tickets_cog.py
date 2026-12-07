@@ -54,8 +54,8 @@ def test_cog_registration_persistent_views_and_safe_bases():
             ids = [{item.custom_id for item in view.children} for view in views]
             assert ids == [
                 {'ticket_support', 'ticket_streamer', 'ticket_princess', 'ticket_deal', 'ticket_appeal'},
-                {'ticket_close'}, {'ticket_st_accept'},
-                {'ticket_close', 'ticket_st_accept', 'ticket_st_reject'},
+                {'ticket_close', 'ticket_staff_summary'}, {'ticket_st_accept'},
+                {'ticket_close', 'ticket_staff_summary', 'ticket_st_accept', 'ticket_st_reject'},
             ]
             assert all(isinstance(view, bot._SafeView) and view.is_persistent() for view in views)
             assert isinstance(cog.components.TicketStreamerModal(), bot._SafeModal)

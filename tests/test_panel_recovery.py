@@ -11,9 +11,12 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-panel-recovery-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
+import sqlite3
+
 import discord
 
 import bot
+import panel_publish_store
 
 
 def message(mid=50, author=1, component="gate:verify", title="Gate"):
@@ -59,10 +62,10 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(bot, "_panel_recovery_target", return_value=self.channel),
                         patch.object(bot, "get_cfg", side_effect=lambda _id: copy.deepcopy(self.cfg)),
                         patch.object(bot, "save_cfg", side_effect=self.save),
-                        patch.object(bot.panel_publish_store, "reserve", side_effect=self.reserve),
-                        patch.object(bot.panel_publish_store, "record_sent", side_effect=self.record_sent),
-                        patch.object(bot.panel_publish_store, "adopt", side_effect=self.adopt),
-                        patch.object(bot.panel_publish_store, "adopt_without_ledger", side_effect=self.adopt_legacy)]
+                        patch.object(panel_publish_store, "reserve", side_effect=self.reserve),
+                        patch.object(panel_publish_store, "record_sent", side_effect=self.record_sent),
+                        patch.object(panel_publish_store, "adopt", side_effect=self.adopt),
+                        patch.object(panel_publish_store, "adopt_without_ledger", side_effect=self.adopt_legacy)]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
@@ -73,7 +76,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.cfg = copy.deepcopy(cfg)
 
     def adopt(self, _path, guild_id, key, channel_id, message_id, expected_ref):
-        raise bot.sqlite3.OperationalError("no such table: panel_publish_attempts")
+        raise sqlite3.OperationalError("no such table: panel_publish_attempts")
 
     def adopt_legacy(self, _path, guild_id, key, channel_id, message_id, expected_ref):
         cfg = bot.get_cfg(guild_id)
@@ -82,7 +85,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         panels = cfg.setdefault("panels", {})
         if bot._panel_recovery_reference(panels, key) != expected_ref:
             raise RuntimeError("Panel reference changed")
-        bot.panel_publish_store._store_ref(cfg, key, channel_id, message_id)
+        panel_publish_store._store_ref(cfg, key, channel_id, message_id)
         bot.save_cfg(guild_id, cfg)
 
     def reserve(self, _path, guild_id, key, channel_id, expected_ref, attempt_marker):

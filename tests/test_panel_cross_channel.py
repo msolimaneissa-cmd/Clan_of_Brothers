@@ -14,6 +14,7 @@ os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 import discord
 
 import bot
+import panel_publish_store
 
 
 class Channel:
@@ -112,12 +113,12 @@ class CrossChannelPanelTests(unittest.IsolatedAsyncioTestCase):
         def adopt(_path, _guild, key, channel_id, message_id, expected_ref):
             self.assertIsNone(expected_ref)
             new_cfg = copy.deepcopy(self.cfg)
-            bot.panel_publish_store._store_ref(new_cfg, key, channel_id, message_id)
+            panel_publish_store._store_ref(new_cfg, key, channel_id, message_id)
             self.save(_guild, new_cfg)
         with (patch.object(bot, "_panel_recovery_target", return_value=self.default),
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
               patch.object(bot, "_panel_attempt_status", new=AsyncMock(return_value=None)),
-              patch.object(bot.panel_publish_store, "adopt", side_effect=adopt)):
+              patch.object(panel_publish_store, "adopt", side_effect=adopt)):
             response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
             interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=7),
                                           response=response, followup=followup)
@@ -248,12 +249,12 @@ class CrossChannelPanelTests(unittest.IsolatedAsyncioTestCase):
         signatures = {"gate": ({"gate:button"}, "current")}
         def adopt(_path, guild_id, key, channel_id, message_id, expected_ref):
             new_cfg = copy.deepcopy(self.cfg)
-            bot.panel_publish_store._store_ref(new_cfg, key, channel_id, message_id)
+            panel_publish_store._store_ref(new_cfg, key, channel_id, message_id)
             self.save(guild_id, new_cfg)
         with (patch.object(bot, "_panel_recovery_target", return_value=self.default),
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
               patch.object(bot, "_panel_attempt_status", new=AsyncMock(return_value=None)),
-              patch.object(bot.panel_publish_store, "adopt", side_effect=adopt)):
+              patch.object(panel_publish_store, "adopt", side_effect=adopt)):
             response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
             interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=7),
                                           response=response, followup=followup)

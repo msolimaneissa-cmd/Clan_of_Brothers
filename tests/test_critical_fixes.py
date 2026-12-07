@@ -136,7 +136,7 @@ def test_command_rejects_unusable_channel_before_write():
                                                                        send_messages=False, embed_links=True))
     guild.get_channel = lambda _: channel
     interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()))
-    with patch.object(bot.guild_content_settings, 'configure_disabled') as write:
+    with patch.object(settings, 'configure_disabled') as write:
         asyncio.run(bot.content_settings_cmd.callback(interaction, 'set_channel', channel))
     write.assert_not_called()
     interaction.response.send_message.assert_awaited_once()

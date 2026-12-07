@@ -5,6 +5,7 @@ contact Discord. Wipe and non-preview update scopes remain destructive.
 """
 import asyncio
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import discord
@@ -12,6 +13,11 @@ from discord import app_commands
 from discord.ext import commands
 
 import config as C
+import content_outbox
+import game_room_identity
+import game_room_reservations
+import migration_readiness
+from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
 
@@ -137,14 +143,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
             unchanged = sum(state == "unchanged" for _, state in panels)
             lines.append(f"🖼️ اللوحات المسجّلة: {different} مختلفة، {unchanged} مطابقة، "
                          f"{len(panels) - different - unchanged} تحتاج مراجعة | /update preview_panels")
-        except (RuntimeError, ValueError, TypeError, runtime.sqlite3.Error, discord.HTTPException, OSError, AttributeError):
+        except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError, AttributeError):
             lines.append("⚠️ اللوحات: تعذّر الفحص | Unavailable")
         try:
             groups, unresolved, truncated, shared = await asyncio.to_thread(
-                runtime.game_room_identity.read_report, C.DB_FILE, guild.id, include_shared_channels=True)
+                game_room_identity.read_report, C.DB_FILE, guild.id, include_shared_channels=True)
             lines.append(f"🎮 الغرف بالسجل: {len(groups)} مجموعات مكررة، {len(unresolved)} غير مصنفة، "
                          f"{len(shared)} مراجع مشتركة{'؛ العينة مقطوعة' if truncated else ''} | /game_room_audit")
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             lines.append("⚠️ الغرف: تعذّر الفحص | Unavailable")
         try:
             creators, channels, truncated = await asyncio.to_thread(runtime.streamer_audit.snapshot, C.DB_FILE, guild.id)
@@ -157,31 +163,31 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "missing_expected", "unexpected_active"))
             lines.append(f"📺 الصنّاع: {summary['creators']}، مؤشرات مراجعة: {issues}"
                          f"{'؛ العينة مقطوعة' if truncated else ''} | /streamer_audit")
-        except (runtime.sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
+        except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
             lines.append("⚠️ الصنّاع: تعذّر الفحص | Unavailable")
         try:
-            counts, truncated = await asyncio.to_thread(runtime.game_room_reservations.audit_ledger, C.DB_FILE, guild.id)
+            counts, truncated = await asyncio.to_thread(game_room_reservations.audit_ledger, C.DB_FILE, guild.id)
             issues = sum(counts[key] for key in (
                 "reserved", "unknown", "invalid_intents", "unresolved_rooms", "duplicate_games",
                 "untracked_rooms", "stale_recorded", "unpaired_pending", "orphan_owner_locks",
                 "invalid_owner_locks"))
             lines.append(f"📋 حجز الغرف: مؤشرات مراجعة {issues}"
                          f"{'؛ العينة مقطوعة' if truncated else ''} | /game_room_intents")
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             lines.append("⚠️ حجز الغرف: غير متاح أو غير مجهز | /game_room_intents")
         try:
-            counts, truncated = await asyncio.to_thread(runtime.content_outbox.audit, C.DB_FILE, guild.id)
+            counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, guild.id)
             issues = sum(counts[key] for key in ("reserved", "unknown", "invalid", "shared_message"))
             lines.append(f"📰 سجل المحتوى: مؤشرات مراجعة {issues}"
                          f"{'؛ العينة مقطوعة' if truncated else ''} | /content_audit")
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             lines.append("⚠️ سجل المحتوى: غير متاح أو غير مجهز | /content_audit")
         try:
-            schema = await asyncio.to_thread(runtime.migration_readiness.inspect, C.DB_FILE)
+            schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
             missing = sum(state == "missing" for _, state in schema)
             review = sum(state == "review" for _, state in schema)
             lines.append(f"🗃️ مخطط الترقية: {missing} غير موجود، {review} مختلف يحتاج مراجعة | /update preview_schema")
-        except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
             lines.append("⚠️ مخطط الترقية: تعذّر الفحص | /update preview_schema")
         lines.append("لم نعدّل شيئًا. الكاش والفحص المحدود لا يثبتان حالة السيرفر أو شمول النتائج. "
                      "للتعديل المقيد للّوحات المسجّلة اختر /update panels_diff؛ "
@@ -247,8 +253,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         if scope == "preview_schema":
             try:
-                schema = await asyncio.to_thread(runtime.migration_readiness.inspect, C.DB_FILE)
-            except (runtime.sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+                schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
                 log.warning("Migration schema preview unavailable")
                 return await interaction.followup.send(
                     "⚠️ تعذّر فحص المخطط؛ لم نطبّق ترحيلًا | Schema preview unavailable.",
@@ -303,7 +309,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if scope == "preview_panels":
             try:
                 results = await runtime.preview_tracked_panels(interaction.guild)
-            except (RuntimeError, ValueError, TypeError, runtime.sqlite3.Error, discord.HTTPException, OSError):
+            except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
                 log.exception("Tracked panel preview failed")
                 return await interaction.followup.send(
                     "❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
@@ -450,8 +456,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
             wipe_id = max(command_id, confirmation_id)
             try:
-                await asyncio.to_thread(runtime.wipe_store.preflight, C.DB_FILE)
-            except (runtime.sqlite3.Error, OSError, ValueError):
+                await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
+            except (sqlite3.Error, OSError, ValueError):
                 log.exception("Wipe schema preflight failed")
                 return await interaction.followup.send(
                     "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
@@ -556,8 +562,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
             # Database reset and receipt fence commit together, without Discord I/O.
             try:
-                await asyncio.to_thread(runtime.wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
-            except (runtime.sqlite3.Error, OSError, ValueError):
+                await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
+            except (sqlite3.Error, OSError, ValueError):
                 log.exception("Wipe database transaction failed")
                 return await interaction.followup.send(
                     "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
