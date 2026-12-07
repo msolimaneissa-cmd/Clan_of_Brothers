@@ -27,7 +27,7 @@ def test_rooms_cog_registration_and_persistent_ids():
                 'TempVoiceControlView': {'tv_lock', 'tv_rename', 'tv_limit', 'tv_claim', 'tv_move'},
                 'SmartRoomCreateView': {'sr_new'}, 'SmartCardView': {'sr_ctl', 'sr_claim'},
                 'GameHubPanelView': {'ghub_create', 'ghub_autodetect', 'ghub_knock'},
-                'GameRoomPanelView': {'grp_lock', 'grp_mode', 'grp_call', 'grp_delete', 'grp_more'},
+                'GameRoomPanelView': {'grp_lock', 'grp_mode', 'grp_call', 'grp_delete', 'grp_more', 'grp_notify_interested'},
                 'GameKnockApproveView': {'grk_accept', 'grk_deny'},
                 'AdminRoomManagerView': {'arm_create', 'arm_edit', 'arm_delete'},
             }

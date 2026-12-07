@@ -63,7 +63,7 @@ _AUTO_ROOM_CLEANUP_ENABLED = False
 # Administrative room-ledger import requires separately approved staging first.
 _GAME_ROOM_BACKFILL_ENABLED = False
 # The reservation-backed creation path requires reviewed migration and staging.
-_GAME_ROOM_RESERVATIONS_ENABLED = False
+_GAME_ROOM_RESERVATIONS_ENABLED = C.GAME_ROOM_RESERVATIONS_ENABLED
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
 _LEGACY_FREE_GAME_PUBLISH_ENABLED = False
 
@@ -4398,6 +4398,9 @@ _GR_MODE_AR_SHORT = {
 
 
 
+
+lfg_interest_cmd = _rooms_subsystem.components.lfg_interest_cmd
+bot.tree.add_command(lfg_interest_cmd)
 
 game_room_audit_cmd = _rooms_subsystem.components.game_room_audit_cmd
 bot.tree.add_command(game_room_audit_cmd)
@@ -9305,6 +9308,7 @@ async def on_audit_log_entry_create(entry: discord.AuditLogEntry):
 @bot.event
 async def on_voice_state_update(member: discord.Member, before,
                                  after: discord.VoiceState):
+    _rooms_subsystem.components.invalidate_cleanup_voice_observations(before, after)
     # إنشاء الفويس المؤقت السريع (ادخل الروم → اتولد لك فويس)
     if after.channel and before.channel != after.channel:
         if after.channel.name == C.CH_TEMP_VOICE:
