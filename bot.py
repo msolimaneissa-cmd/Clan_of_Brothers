@@ -26,6 +26,7 @@ import sqlite3
 import time
 from datetime import timedelta, datetime, timezone
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 
 import aiohttp
 import discord
@@ -43,6 +44,7 @@ import safe_source_fetch
 import content_outbox
 import content_game_preferences
 import migration_readiness
+import runtime_health
 
 log = logging.getLogger(__name__)
 
@@ -12413,10 +12415,17 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
 
 # S3: كاش خفيف للأصول الأساسية (الخامة البركانية + شعار CB + قالب الترحيب) لتسريع الريندر 4-5× على 0.25 vCPU
 _IMG_ASSET_CACHE: dict[str, object] = {}
+# Card rendering allocates multiple image buffers. Limit simultaneous renders
+# without blocking Discord's event loop; other to_thread work keeps its pool.
+_CARD_RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="card-render")
+
+
+async def _render_card_in_worker(func, *args):
+    return await asyncio.get_running_loop().run_in_executor(_CARD_RENDER_EXECUTOR, func, *args)
 
 
 def _get_cached_image(key: str):
-    """يحمل صورة أصل مرة واحدة ويخزّنها في الذاكرة (حجم إجمالي < 2MB)."""
+    """يحمل صورة أصل مرة ويخزّنها؛ حجم الذاكرة يعتمد على أبعاد الصورة."""
     from PIL import Image, ImageFilter
     if key in _IMG_ASSET_CACHE:
         return _IMG_ASSET_CACHE[key]
@@ -12591,7 +12600,7 @@ async def make_rank_card(member: discord.Member, xp: int, level: int,
                          rank_num: int, need: int, prev: int, extras: dict | None = None):
     """كارت خبرة صورة بهوية CB النارية — مع إطار الزينة وشارات الخدمة والشرف."""
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
-    return await asyncio.to_thread(
+    return await _render_card_in_worker(
         _render_rank_card_sync, member.display_name, av_bytes,
         xp, level, rank_num, need, prev, extras, member.name)
 
@@ -12682,7 +12691,7 @@ async def make_welcome_card(member: discord.Member,
                             theme: str = "normal") -> io.BytesIO | None:
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     mnum = member.guild.member_count or len(member.guild.members)
-    return await asyncio.to_thread(
+    return await _render_card_in_worker(
         _render_welcome_card_sync, member.display_name, av_bytes, mnum,
         inviter_name, returning, theme, member.name)
 
@@ -12806,7 +12815,7 @@ async def make_invite_card(member: discord.Member, tier_key: str, code: str,
                            real_joins: int = 0, total_joins: int = 0,
                            duration_key: str = "permanent") -> io.BytesIO | None:
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
-    return await asyncio.to_thread(
+    return await _render_card_in_worker(
         _render_invite_card_sync, member.display_name, av_bytes,
         tier_key, code, real_joins, total_joins, member.name, duration_key)
 
@@ -12919,7 +12928,7 @@ async def make_live_card(member: discord.Member | None, platform_key: str,
     """توليد بطاقة LIVE NOW بمهلة آمنة وألوان القالب المختار (3.5s max)."""
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     sname = member.display_name if member is not None else fallback_name
-    return await asyncio.to_thread(
+    return await _render_card_in_worker(
         _render_live_card_sync, sname, av_bytes, platform_key, stream_title, theme_color)
 
 
@@ -13007,7 +13016,7 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
                         fallback_name: str = "Clan Legend") -> io.BytesIO:
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     wname = member.display_name if member is not None else fallback_name
-    return await asyncio.to_thread(
+    return await _render_card_in_worker(
         _render_mvp_card_sync, wname, av_bytes, period_kind, period_label, xp_amount)
 
 
@@ -16432,14 +16441,10 @@ def _read_rss_mb() -> float:
                 if ln.startswith("VmRSS:"):
                     kb = int(ln.split()[1])
                     return kb / 1024.0
-    except Exception:
+    except (OSError, ValueError, IndexError):
         pass
-    try:
-        import resource
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return rss / 1024.0
-    except Exception:
-        return 0.0
+    # ru_maxrss is a historical peak, not current RSS; never label it as current.
+    return 0.0
 
 
 @bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (RAM / المهام / DB / التحديث) — للإدارة العليا")
@@ -16455,9 +16460,10 @@ async def health_cmd(interaction: discord.Interaction):
         rss_mb = _read_rss_mb()
         db_bytes = os.path.getsize(C.DB_FILE) if os.path.isfile(C.DB_FILE) else 0
         sha = _read_saved_sha()
-        return rss_mb, db_bytes, sha
+        group_used, group_limit = runtime_health.cgroup_memory()
+        return rss_mb, db_bytes, sha, group_used, group_limit
 
-    rss_mb, db_bytes, sha = await asyncio.to_thread(_collect_fs_stats)
+    rss_mb, db_bytes, sha, group_used, group_limit = await asyncio.to_thread(_collect_fs_stats)
     up_sec = int(max(0, time.time() - _BOT_STARTED_AT))
     d, rem = divmod(up_sec, 86400)
     h, rem = divmod(rem, 3600)
@@ -16484,21 +16490,38 @@ async def health_cmd(interaction: discord.Interaction):
         ("Presence", presence_rotator_task),
         ("Sessions", F.session_scheduler_task),
     ]
-    running_cnt = sum(1 for _, t in all_tasks if t.is_running())
-    task_lines = [
-        f"{'🟢' if t.is_running() else ('🟡' if (nm == 'AutoUpdate' and (not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN)) or (nm == 'Backup' and not _LEGACY_PLAINTEXT_BACKUP_ENABLED) else '🔴')} `{nm}`"
-        for nm, t in all_tasks
-    ]
-    ram_pct = min(999, round((rss_mb / 256.0) * 100)) if rss_mb else 0
-    ram_bar = "🟢" if rss_mb < 160 else ("🟡" if rss_mb < 215 else "🔴")
-    color = 0x2ECC71 if (rss_mb < 200 and running_cnt >= 12) else 0xF1C40F
+    disabled = set()
+    if not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
+        disabled.add("AutoUpdate")
+    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        disabled.add("Backup")
+    if not _AUTO_ROOM_CLEANUP_ENABLED:
+        disabled.update(("TempVoice", "SmartRooms", "GameRooms"))
+    states = [(name, task.is_running()) for name, task in all_tasks]
+    running_cnt = sum(running for _, running in states)
+    task_lines = [f"{'🟢' if running else '🟡' if name in disabled else '🔴'} `{name}`"
+                  for name, running in states]
+    unexpected_stops = any(not running and name not in disabled for name, running in states)
+    rss_text = f"{rss_mb:.1f} MiB" if rss_mb > 0 else "غير متاح | Unavailable"
+    if group_used is None:
+        group_text = "غير متاح | Unavailable"
+    elif group_limit is None:
+        group_text = f"{group_used / 1048576:.1f} MiB؛ الحد غير معروف | Limit unknown"
+    else:
+        percent = min(999, round(100 * group_used / group_limit))
+        group_text = f"{group_used / 1048576:.1f} / {group_limit / 1048576:.1f} MiB ({percent}%)"
+    color = 0xF1C40F if (unexpected_stops or group_used is None or group_limit is None
+                          or group_used >= group_limit * 0.8) else 0x2ECC71
 
     e = discord.Embed(
         title="🩺 لوحة صحة البوت والاستضافة ｜ Bot Health",
         color=color, timestamp=discord.utils.utcnow())
     e.add_field(
-        name="💾 الذاكرة | RAM (256 MB)",
-        value=f"{ram_bar} **`{rss_mb:.1f} MB`** / 256 MB (`{ram_pct}%`)\n🖼️ Assets Cache: `{len(_IMG_ASSET_CACHE)}`",
+        name="💾 الذاكرة | Memory",
+        value=f"عملية البوت | Bot process RSS: **{rss_text}**\n"
+              f"مجموعة النظام | cgroup: **{group_text}**\n"
+              f"🖼️ Assets Cache: `{len(_IMG_ASSET_CACHE)}`\n"
+              "قراءات تقريبية وقد لا تشمل كل الاستضافة | Best effort.",
         inline=True)
     e.add_field(
         name="⏱️ التشغيل | Uptime & Ping",
@@ -20302,7 +20325,7 @@ async def memory_janitor_task():
     try:
         prune_memory_caches()
     except Exception:
-        pass
+        log.exception("Memory cache maintenance failed")
 
 
 @memory_janitor_task.before_loop
