@@ -48,6 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
+from db import streamer_accounts
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -1115,24 +1116,7 @@ async def _save_streamer_platforms(interaction: discord.Interaction, target_uid:
                 "-# لم يتم حفظ يوتيوب حتى تصحّح الرابط — باقي المنصات يمكنك حفظها بأي وقت.",
                 ephemeral=True)
 
-    row = _db.execute("SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                      (gid, target_uid)).fetchone()
-    merged = json.loads(row[0] or "{}") if row else {}
-    yt_changed = ("youtube" in found and merged.get("youtube") != found["youtube"])
-    merged.update(found)
-    _db.execute(
-        "INSERT INTO streamers (guild_id, user_id, platforms) VALUES (?,?,?) "
-        "ON CONFLICT(guild_id, user_id) DO UPDATE SET platforms=excluded.platforms",
-        (gid, target_uid, json.dumps(merged, ensure_ascii=False)))
-    if yt_changed:
-        _db.execute("UPDATE streamers SET last_video_id=NULL WHERE guild_id=? AND user_id=?",
-                    (gid, target_uid))
-        _db.execute(
-            "UPDATE streamer_platform_state SET last_video_id=NULL "
-            "WHERE guild_id=? AND user_id=? AND platform='youtube'",
-            (gid, target_uid),
-        )
-    _db.commit()
+    merged = await asyncio.to_thread(streamer_accounts.merge_platforms, C.DB_FILE, gid, target_uid, found)
     # تصفير عدّادات التأخير/الفشل للمنصات المحدّثة ليبدأ الكشف فورًا في الدورة القادمة
     for plat in found:
         dkey = (gid, target_uid, plat)
@@ -1148,11 +1132,7 @@ async def _save_streamer_platforms(interaction: discord.Interaction, target_uid:
     sync_errors = await _sync_streamer_platform_channels(
         interaction.guild, target_uid, creator,
     )
-    channel_rows = _db.execute(
-        "SELECT platform,kind,channel_id FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
-        (gid, target_uid),
-    ).fetchall()
+    channel_rows = await asyncio.to_thread(streamer_accounts.active_channels, C.DB_FILE, gid, target_uid)
     channel_lines = [
         f"{C.PLATFORM_META.get(platform, ('•', platform))[0]} "
         f"**{C.PLATFORM_META.get(platform, ('•', platform))[1]} / {kind}:** <#{channel_id}>"
@@ -1229,41 +1209,21 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
 
 def _disconnect_streamer_platform(guild_id: int, user_id: int, platform: str) -> str:
     """يفصل حسابًا ويوقف كشفه، مع إبقاء مؤشرات الفيديو لمنع إعادة نشر القديم عند الربط مجددًا."""
-    row = _db.execute(
-        "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild_id, user_id),
-    ).fetchone()
-    if not row:
+    result = streamer_accounts.disconnect(C.DB_FILE, guild_id, user_id, platform, tuple(C.PLATFORM_META))
+    return _finish_disconnect_streamer_platform(guild_id, user_id, platform, result)
+
+
+def _finish_disconnect_streamer_platform(guild_id: int, user_id: int, platform: str, result) -> str:
+    status, old_handle, selected = result
+    if status == "missing":
         return "❌ لا يوجد حساب بث مرتبط بهذا العضو."
-    platforms = json.loads(row[0] or "{}")
-    if not platforms:
+    if status == "empty":
         return "ℹ️ لا توجد منصات مرتبطة حاليًا."
-    old_handle = platforms.get(platform)
-    selected = list(platforms) if platform == "all" else [platform]
-    if platform != "all" and platform not in platforms:
+    if status == "not_linked":
         return "ℹ️ هذه المنصة غير مرتبطة بحسابك."
     for key in selected:
         STREAM_DUE.pop((guild_id, user_id, key), None)
         STREAM_FAILS.pop((guild_id, user_id, key), None)
-        if key != "all":
-            _db.execute(
-                "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
-                "WHERE guild_id=? AND user_id=? AND platform=?",
-                (guild_id, user_id, key),
-            )
-        platforms.pop(key, None)
-    _db.execute(
-        "UPDATE streamers SET platforms=? WHERE guild_id=? AND user_id=?",
-        (json.dumps(platforms, ensure_ascii=False), guild_id, user_id),
-    )
-    if platform == "all":
-        _db.execute(
-            "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
-            "WHERE guild_id=? AND user_id=?",
-            (guild_id, user_id),
-        )
-    _refresh_streamer_live_summary(guild_id, user_id)
-    _db.commit()
     if platform == "all":
         return "🗑️ تم فصل جميع المنصات؛ ستُؤرشف قنواتها مع الاحتفاظ بسجل الرسائل."
     platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
@@ -1295,9 +1255,10 @@ class _StreamerDisconnectSelect(discord.ui.Select):
                 "🔒 هذا الاختيار خاص بصاحب حساب صانع المحتوى.", ephemeral=True
             )
         await interaction.response.defer(ephemeral=True, thinking=True)
-        result = _disconnect_streamer_platform(
-            interaction.guild_id, self.owner_id, self.values[0],
-        )
+        platform = self.values[0]
+        outcome = await asyncio.to_thread(streamer_accounts.disconnect, C.DB_FILE,
+                                          interaction.guild_id, self.owner_id, platform, tuple(C.PLATFORM_META))
+        result = _finish_disconnect_streamer_platform(interaction.guild_id, self.owner_id, platform, outcome)
         sync_errors = await _sync_streamer_platform_channels(
             interaction.guild, self.owner_id,
         )
