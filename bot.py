@@ -46,6 +46,8 @@ import content_game_preferences
 import migration_readiness
 import runtime_health
 from cogs.welcome_preview import WelcomePreview
+from db import daily as daily_claim
+from db import xp as xp_store
 
 log = logging.getLogger(__name__)
 
@@ -11356,6 +11358,13 @@ def _levelup_target(guild, fallback):
     return ch if isinstance(ch, discord.TextChannel) else fallback
 
 
+async def _give_passive_xp(guild_id: int, user_id: int, amount: int):
+    """Serialize an ordinary passive credit on a worker, with no network in SQLite."""
+    now = C.now_cairo()
+    return await asyncio.to_thread(xp_store.adjust, C.DB_FILE, guild_id, user_id, amount,
+                                   now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+
+
 async def give_chat_xp(message: discord.Message, member: discord.Member):
     now = time.time()
     key = (message.guild.id, member.id)
@@ -11364,7 +11373,7 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
         return
     XP_COOLDOWN[key] = now
     amount = random.randint(C.XP_MIN, C.XP_MAX)
-    old, new = db_add_xp(message.guild.id, member.id, amount)
+    old, new = await _give_passive_xp(message.guild.id, member.id, amount)
     old_lvl, new_lvl = level_of(old), level_of(new)
     if new_lvl > old_lvl:
         target = _levelup_target(message.guild, message.channel)
@@ -11413,7 +11422,7 @@ async def voice_xp_task():
                             continue
                         VOICE_XP[key] = now
                         amount = random.randint(C.XP_MIN, C.XP_MAX)
-                        old, new = db_add_xp(guild.id, m.id, amount)
+                        old, new = await _give_passive_xp(guild.id, m.id, amount)
                         if level_of(new) > level_of(old):
                             try:
                                 await grant_level_roles(m, level_of(new))
@@ -11467,40 +11476,27 @@ async def daily_cmd(interaction: discord.Interaction):
     if not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
     now = C.now_cairo()
-    today = now.strftime("%Y-%m-%d")
-    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-    two_days_ago = (now - timedelta(days=2)).strftime("%Y-%m-%d")
     next_mid = datetime.combine(now.date() + timedelta(days=1),
-                                datetime.min.time(),
-                                tzinfo=C.BOT_TZ)
-    row = _db.execute("SELECT last_claim, streak, total FROM daily_streak "
-                      "WHERE guild_id=? AND user_id=?",
-                      (interaction.guild.id, interaction.user.id)).fetchone()
-    if row and row[0] == today:
+                                datetime.min.time(), tzinfo=C.BOT_TZ)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
+            daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
+            C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.exception("Daily claim failed or outcome unknown")
+        return await interaction.followup.send(
+            "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة | Outcome unknown.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    if status == "already":
         e = discord.Embed(
             title="🎁 المكافأة اليومية — استلمتها النهارده!",
-            description=(f"🔥 ستريكك الحالي: **{row[1]} يوم متواصل**\n"
+            description=(f"🔥 ستريكك الحالي: **{streak} يوم متواصل**\n"
                          f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
                          "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
             color=0xF1C40F)
-        return await interaction.response.send_message(embed=e, ephemeral=True)
-    shield_used = False
-    if row and row[0] == yesterday:
-        streak = row[1] + 1
-    elif row and row[0] == two_days_ago and row[1] > 0 and F.consume_streak_shield(interaction.guild.id, interaction.user.id):
-        streak = row[1] + 1
-        shield_used = True
-    else:
-        streak = 1
-    xp = min(C.DAILY_BASE_XP + (streak - 1) * C.DAILY_STEP_XP, C.DAILY_MAX_XP)
-    old, new = await award_xp_async(interaction.guild, interaction.user, xp)
-    _db.execute(
-        "INSERT INTO daily_streak (guild_id, user_id, last_claim, streak, total) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
-        "last_claim=excluded.last_claim, streak=excluded.streak, total=excluded.total",
-        (interaction.guild.id, interaction.user.id, today, streak,
-         (row[2] if row else 0) + xp))
-    _db.commit()
+        return await interaction.followup.send(embed=e, ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
     # فحص ترقية الاستمرارية بعد تحديث الستريك (قد يرقّي العضو فورًا في سلّم Gamer → Legend!)
     promo_line = ""
     try:
@@ -11524,7 +11520,7 @@ async def daily_cmd(interaction: discord.Interaction):
             f"Daily streak: day **{streak}** — come back tomorrow!"),
         color=0x2ECC71)
     e.set_thumbnail(url=interaction.user.display_avatar.url)
-    await interaction.response.send_message(embed=e, ephemeral=True)
+    await interaction.followup.send(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 # ── 3) تم إلغاء أمر البحث عن فريق (/team / /lfg) — اللعب مباشر عبر روومات الألعاب الذكية ──
