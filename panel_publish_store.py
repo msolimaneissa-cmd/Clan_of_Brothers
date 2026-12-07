@@ -6,6 +6,7 @@ Call these blocking functions via asyncio.to_thread from asynchronous code.
 """
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from urllib.parse import quote
@@ -80,8 +81,10 @@ def _save_cfg(conn, guild_id, cfg):
                  (guild_id, json.dumps(cfg, ensure_ascii=False)))
 
 
-def reserve(path, guild_id, key, channel_id, expected_ref):
+def reserve(path, guild_id, key, channel_id, expected_ref, attempt_marker):
     """Atomically reserve one send; fail closed if table, config or reservation is unsafe."""
+    if not re.fullmatch(r"[0-9a-f]{32}", attempt_marker):
+        raise ValueError("Invalid publication marker")
     with closing(_connect(path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -93,25 +96,31 @@ def reserve(path, guild_id, key, channel_id, expected_ref):
             if not isinstance(legacy, dict) or key in legacy:
                 raise RuntimeError("Unresolved legacy publication")
             conn.execute("INSERT INTO panel_publish_attempts "
-                         "(guild_id,panel_key,channel_id,status,message_id) VALUES (?,?,?,'pending',NULL)",
-                         (guild_id, key, channel_id))
+                         "(guild_id,panel_key,channel_id,status,message_id,attempt_marker) "
+                         "VALUES (?,?,?,'pending',NULL,?)",
+                         (guild_id, key, channel_id, attempt_marker))
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
             raise
 
 
-def record_sent(path, guild_id, key, channel_id, message_id, expected_ref):
-    """Atomically save a known result and retain its ledger row; failures leave pending."""
+def record_sent(path, guild_id, key, channel_id, message_id, expected_ref, attempt_marker):
+    """Atomically record a response or explicitly reconciled candidate; keep the ledger row."""
     with closing(_connect(path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            row = conn.execute("SELECT channel_id,status FROM panel_publish_attempts "
+            row = conn.execute("SELECT channel_id,status,message_id,attempt_marker FROM panel_publish_attempts "
                                "WHERE guild_id=? AND panel_key=?", (guild_id, key)).fetchone()
-            if row != (channel_id, "pending"):
-                raise RuntimeError("Publication reservation changed or is missing")
             cfg = _read_cfg(conn, guild_id)
-            if _reference(cfg.get("panels", {}), key) != expected_ref:
+            current_ref = _reference(cfg.get("panels", {}), key)
+            recorded_ref = message_id if key in _ROLE_KEYS else (channel_id, message_id)
+            if row == (channel_id, "recorded", message_id, attempt_marker) and current_ref == recorded_ref:
+                conn.execute("COMMIT")
+                return
+            if row != (channel_id, "pending", None, attempt_marker):
+                raise RuntimeError("Publication reservation changed or is missing")
+            if current_ref != expected_ref or _has_ref(key, current_ref):
                 raise RuntimeError("Panel reference changed after send")
             _store_ref(cfg, key, channel_id, message_id)
             _save_cfg(conn, guild_id, cfg)
@@ -153,7 +162,7 @@ def adopt(path, guild_id, key, channel_id, message_id, expected_ref):
 def get_attempt(path, guild_id, key):
     """Read status only; a missing database or migration remains an error."""
     with closing(_connect(path)) as conn:
-        return conn.execute("SELECT channel_id,status,message_id FROM panel_publish_attempts "
+        return conn.execute("SELECT channel_id,status,message_id,attempt_marker FROM panel_publish_attempts "
                             "WHERE guild_id=? AND panel_key=?", (guild_id, key)).fetchone()
 
 

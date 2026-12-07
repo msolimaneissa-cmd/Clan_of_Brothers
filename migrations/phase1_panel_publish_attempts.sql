@@ -7,5 +7,7 @@ CREATE TABLE panel_publish_attempts (
     channel_id INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('pending', 'recorded', 'adopted')),
     message_id INTEGER,
+    attempt_marker TEXT UNIQUE,
+    CHECK (status = 'adopted' OR (attempt_marker IS NOT NULL AND length(attempt_marker) = 32)),
     PRIMARY KEY (guild_id, panel_key)
 );

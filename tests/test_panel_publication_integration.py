@@ -75,7 +75,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sender.await_count, 1)
 
     async def test_approval_uses_atomic_store_and_refuses_pending_send(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None)
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         marker_embed = discord.Embed(title="Gate")
         bot._mark_panel_embed(marker_embed, "gate")
         self.item.embeds = [marker_embed]
@@ -106,7 +106,7 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.item.delete.assert_not_awaited()
 
     async def test_recovery_preview_does_not_offer_approval_for_pending_send(self):
-        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None)
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
         response = SimpleNamespace(defer=AsyncMock())
         followup = SimpleNamespace(send=AsyncMock())
         interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
@@ -140,4 +140,123 @@ class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):
               self.assertRaises(sqlite3.OperationalError)):
             await bot._publish_new_panel(self.guild, "gate")
         sender.assert_not_awaited()
+        self.assertEqual(self.cfg(1), {"panels": {}})
+
+    async def test_uncertain_send_can_be_reconciled_after_explicit_approval_without_resending(self):
+        async def send(**kwargs):
+            self.item.embeds = [kwargs["embed"].copy()]
+            bot.C.bidi_fix_embed(self.item.embeds[0])
+            raise OSError("response lost after message was accepted")
+        self.channel.send = AsyncMock(side_effect=send)
+        async def prepare(_guild, key, channel, marker):
+            return await bot._panel_sender(channel, discord.Embed(title="Gate"), None,
+                                           panel_key=key, attempt_marker=marker)
+        with (patch.object(bot, "_prepare_new_panel", new=prepare), self.assertRaises(RuntimeError)):
+            await bot._publish_new_panel(self.guild, "gate")
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.channel.send.await_count, 1)
+        self.channel.fetch_message = AsyncMock(return_value=self.item)
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")}),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=([(2, 3, "marker")], 0, 0)))):
+            response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
+            interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                          response=response, followup=followup)
+            await bot.panel_recover_cmd.callback(interaction, "gate")
+            view = followup.send.await_args.kwargs["view"]
+            self.assertIsInstance(view, bot.PanelRecoveryConfirmView)
+            self.assertEqual(self.status(), "pending")
+            confirm = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                      response=SimpleNamespace(defer=AsyncMock()),
+                                      followup=SimpleNamespace(send=AsyncMock()))
+            with (patch.object(bot.discord, "Member", SimpleNamespace),
+                  patch.object(bot, "staff_level", return_value=4)):
+                await view.approve.callback(confirm)
+            self.assertIn("تسجيل المرجع", confirm.followup.send.await_args.args[0])
+        self.assertEqual(self.status(), "recorded")
+        self.assertEqual(self.cfg(1)["panels"]["gate"]["msg"], 3)
+        self.assertEqual(self.channel.send.await_count, 1)
+        self.item.edit.assert_not_awaited()
+        self.item.delete.assert_not_awaited()
+
+    async def test_pending_cannot_be_reconciled_with_wrong_or_missing_marker(self):
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        embed = discord.Embed(title="Gate")
+        bot._apply_panel_marker(embed, "gate", "b" * 32)
+        self.item.embeds = [embed]
+        self.channel.fetch_message = AsyncMock(return_value=self.item)
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")}),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=([(2, 3, "marker")], 0, 0)))):
+            response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
+            interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                          response=response, followup=followup)
+            await bot.panel_recover_cmd.callback(interaction, "gate")
+            self.assertIsNone(followup.send.await_args.kwargs["view"])
+            with self.assertRaises(RuntimeError):
+                await bot._approve_panel_candidate(self.guild, "gate", 2, 3, None, "a" * 32)
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.cfg(1), {"panels": {}})
+
+    async def test_reconciliation_stops_when_scan_incomplete_or_ambiguous(self):
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        embed = discord.Embed(title="Gate")
+        bot._apply_panel_marker(embed, "gate", "a" * 32)
+        self.item.embeds = [embed]
+        self.channel.fetch_message = AsyncMock(return_value=self.item)
+        scans = [([(2, 3, "marker")], 1, 0), ([(2, 3, "marker")], 0, 1),
+                 ([(2, 3, "marker"), (2, 5, "marker")], 0, 0), ([], 0, 0)]
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")})):
+            for scan in scans:
+                response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
+                interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                              response=response, followup=followup)
+                with patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=scan)):
+                    await bot.panel_recover_cmd.callback(interaction, "gate")
+                    self.assertIsNone(followup.send.await_args.kwargs["view"])
+                    with self.assertRaises(RuntimeError):
+                        await bot._approve_panel_candidate(self.guild, "gate", 2, 3, None, "a" * 32)
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.cfg(1), {"panels": {}})
+
+    async def test_changed_candidate_between_preview_and_confirmation_is_not_adopted(self):
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        embed = discord.Embed(title="Gate")
+        bot._apply_panel_marker(embed, "gate", "a" * 32)
+        self.item.embeds = [embed]
+        self.channel.fetch_message = AsyncMock(return_value=self.item)
+        response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                      response=response, followup=followup)
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")}),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=([(2, 3, "marker")], 0, 0)))):
+            await bot.panel_recover_cmd.callback(interaction, "gate")
+            view = followup.send.await_args.kwargs["view"]
+            self.assertIsNotNone(view)
+            bot._apply_panel_marker(self.item.embeds[0], "gate", "b" * 32)
+            with self.assertRaises(RuntimeError):
+                await bot._approve_panel_candidate(self.guild, "gate", 2, 3, None, view.attempt_marker)
+        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.cfg(1), {"panels": {}})
+
+    async def test_pending_candidate_owned_by_member_cannot_be_reconciled(self):
+        await asyncio.to_thread(bot.panel_publish_store.reserve, self.path, 1, "gate", 2, None, "a" * 32)
+        embed = discord.Embed(title="Gate")
+        bot._apply_panel_marker(embed, "gate", "a" * 32)
+        self.item.embeds = [embed]
+        self.item.author.id = 5
+        self.channel.fetch_message = AsyncMock(return_value=self.item)
+        response, followup = SimpleNamespace(defer=AsyncMock()), SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(guild=self.guild, user=SimpleNamespace(id=4),
+                                      response=response, followup=followup)
+        with (patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=4))),
+              patch.object(bot, "_panel_audit_signatures", return_value={"gate": ({"gate:id"}, "gate")}),
+              patch.object(bot, "_scan_panel_candidates", new=AsyncMock(return_value=([(2, 3, "marker")], 0, 0)))):
+            await bot.panel_recover_cmd.callback(interaction, "gate")
+            self.assertIsNone(followup.send.await_args.kwargs["view"])
+            with self.assertRaises(RuntimeError):
+                await bot._approve_panel_candidate(self.guild, "gate", 2, 3, None, "a" * 32)
+        self.assertEqual(self.status(), "pending")
         self.assertEqual(self.cfg(1), {"panels": {}})

@@ -80,7 +80,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         bot.panel_publish_store._store_ref(cfg, key, channel_id, message_id)
         bot.save_cfg(guild_id, cfg)
 
-    def reserve(self, _path, guild_id, key, channel_id, expected_ref):
+    def reserve(self, _path, guild_id, key, channel_id, expected_ref, attempt_marker):
         cfg = bot.get_cfg(guild_id)
         pending = cfg.setdefault("panel_publish_pending", {})
         if key in pending:
@@ -88,7 +88,7 @@ class PanelRecoveryTests(unittest.IsolatedAsyncioTestCase):
         pending[key] = {"ch": channel_id}
         bot.save_cfg(guild_id, cfg)
 
-    def record_sent(self, _path, guild_id, key, channel_id, message_id, expected_ref):
+    def record_sent(self, _path, guild_id, key, channel_id, message_id, expected_ref, attempt_marker):
         cfg = bot.get_cfg(guild_id)
         cfg["panels"][key] = {"ch": channel_id, "msg": message_id, "hash": "", "img_sha": ""}
         del cfg["panel_publish_pending"][key]

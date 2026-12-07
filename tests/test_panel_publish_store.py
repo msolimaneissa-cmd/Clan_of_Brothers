@@ -33,40 +33,40 @@ class PanelPublishStoreTests(unittest.TestCase):
                               "WHERE guild_id=1 AND panel_key=?", (key,)).fetchone()
 
     def test_reservation_commits_before_send_and_record_is_retained(self):
-        store.reserve(self.path, 1, "gate", 2, None)
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         self.assertEqual(self.row(), ("pending", None))
-        store.record_sent(self.path, 1, "gate", 2, 3, None)
+        store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
         self.assertEqual(self.row(), ("recorded", 3))
         self.assertEqual(self.cfg()["panels"]["gate"]["msg"], 3)
         with self.assertRaises((RuntimeError, sqlite3.IntegrityError)):
-            store.reserve(self.path, 1, "gate", 2, None)
+            store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
 
     def test_pending_blocks_retry_and_adoption_after_restart(self):
-        store.reserve(self.path, 1, "gate", 2, None)
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         with self.assertRaises(sqlite3.IntegrityError):
-            store.reserve(self.path, 1, "gate", 2, None)
+            store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         with self.assertRaises(RuntimeError):
             store.adopt(self.path, 1, "gate", 2, 3, None)
         self.assertEqual(self.row(), ("pending", None))
         self.assertEqual(self.cfg(), {"panels": {}})
 
     def test_changed_config_rolls_back_finalization_and_keeps_pending(self):
-        store.reserve(self.path, 1, "gate", 2, None)
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1",
                        (json.dumps({"panels": {"gate": {"ch": 2, "msg": 8}}}),))
         with self.assertRaises(RuntimeError):
-            store.record_sent(self.path, 1, "gate", 2, 3, None)
+            store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
         self.assertEqual(self.row(), ("pending", None))
         self.assertEqual(self.cfg()["panels"]["gate"]["msg"], 8)
 
     def test_trigger_failure_during_save_rolls_back_both_writes(self):
-        store.reserve(self.path, 1, "gate", 2, None)
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         with sqlite3.connect(self.path) as db:
             db.execute("CREATE TRIGGER fail_ledger BEFORE UPDATE ON panel_publish_attempts "
                        "BEGIN SELECT RAISE(ABORT,'simulated failure'); END")
         with self.assertRaises(sqlite3.IntegrityError):
-            store.record_sent(self.path, 1, "gate", 2, 3, None)
+            store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
         self.assertEqual(self.row(), ("pending", None))
         self.assertEqual(self.cfg(), {"panels": {}})
 
@@ -75,7 +75,7 @@ class PanelPublishStoreTests(unittest.TestCase):
         self.assertEqual(self.row(), ("adopted", 3))
         self.assertEqual(self.cfg()["panels"]["gate"]["msg"], 3)
         with self.assertRaises((RuntimeError, sqlite3.IntegrityError)):
-            store.reserve(self.path, 1, "gate", 2, None)
+            store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1", (json.dumps({"panels": {}}),))
         with self.assertRaises(RuntimeError):
@@ -92,12 +92,12 @@ class PanelPublishStoreTests(unittest.TestCase):
     def test_missing_schema_or_missing_database_fails_without_creating_anything(self):
         absent = os.path.join(self.tmp.name, "absent.db")
         with self.assertRaises(sqlite3.OperationalError):
-            store.reserve(absent, 1, "gate", 2, None)
+            store.reserve(absent, 1, "gate", 2, None, "a" * 32)
         self.assertFalse(os.path.exists(absent))
         with sqlite3.connect(self.path) as db:
             db.execute("DROP TABLE panel_publish_attempts")
         with self.assertRaises(sqlite3.OperationalError):
-            store.reserve(self.path, 1, "gate", 2, None)
+            store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
         self.assertEqual(self.cfg(), {"panels": {}})
 
     def test_corrupt_config_and_legacy_pending_fail_closed(self):
@@ -105,13 +105,13 @@ class PanelPublishStoreTests(unittest.TestCase):
             with sqlite3.connect(self.path) as db:
                 db.execute("UPDATE guild_cfg SET data=? WHERE guild_id=1", (value,))
             with self.assertRaises((ValueError, RuntimeError)):
-                store.reserve(self.path, 1, "gate", 2, None)
+                store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
             self.assertIsNone(self.row())
 
     def test_separate_processes_cannot_both_reserve(self):
         script = ("import sys,sqlite3,panel_publish_store as s; "
                   "print('ready',flush=True); sys.stdin.readline(); "
-                  "s.reserve(sys.argv[1],1,'gate',2,None)")
+                  "s.reserve(sys.argv[1],1,'gate',2,None,'a'*32)")
         processes = []
         try:
             for _ in range(2):
@@ -141,7 +141,7 @@ class PanelPublishStoreTests(unittest.TestCase):
     def test_reserve_and_adopt_race_cannot_both_succeed(self):
         script = ("import sys,panel_publish_store as s; "
                   "print('ready',flush=True); sys.stdin.readline(); "
-                  "(s.reserve(sys.argv[1],1,'gate',2,None) if sys.argv[2]=='reserve' "
+                  "(s.reserve(sys.argv[1],1,'gate',2,None,'a'*32) if sys.argv[2]=='reserve' "
                   "else s.adopt(sys.argv[1],1,'gate',2,3,None))")
         processes = []
         try:
@@ -211,17 +211,65 @@ class PanelPublishStoreTests(unittest.TestCase):
 
     def test_crash_after_reservation_does_not_release_it(self):
         script = ("import os,sys,panel_publish_store as s; "
-                  "s.reserve(sys.argv[1],1,'gate',2,None); os._exit(0)")
+                  "s.reserve(sys.argv[1],1,'gate',2,None,'a'*32); os._exit(0)")
         completed = subprocess.run([sys.executable, "-c", script, self.path],
                                    capture_output=True, timeout=10, check=False)
         self.assertEqual(completed.returncode, 0)
         self.assertEqual(self.row(), ("pending", None))
         with self.assertRaises(sqlite3.IntegrityError):
-            store.reserve(self.path, 1, "gate", 2, None)
+            store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
 
     def test_read_status_reports_pending_recorded_and_absence(self):
         self.assertIsNone(store.get_attempt(self.path, 1, "gate"))
-        store.reserve(self.path, 1, "gate", 2, None)
-        self.assertEqual(store.get_attempt(self.path, 1, "gate"), (2, "pending", None))
-        store.record_sent(self.path, 1, "gate", 2, 3, None)
-        self.assertEqual(store.get_attempt(self.path, 1, "gate"), (2, "recorded", 3))
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
+        self.assertEqual(store.get_attempt(self.path, 1, "gate"), (2, "pending", None, "a" * 32))
+        store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
+        self.assertEqual(store.get_attempt(self.path, 1, "gate"), (2, "recorded", 3, "a" * 32))
+
+    def test_finalize_idempotent_only_for_the_same_attempt_and_message(self):
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
+        with self.assertRaises(RuntimeError):
+            store.record_sent(self.path, 1, "gate", 2, 3, None, "b" * 32)
+        self.assertEqual(self.row(), ("pending", None))
+        store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
+        store.record_sent(self.path, 1, "gate", 2, 3, None, "a" * 32)
+        with self.assertRaises(RuntimeError):
+            store.record_sent(self.path, 1, "gate", 2, 4, None, "a" * 32)
+        self.assertEqual(self.row(), ("recorded", 3))
+        self.assertEqual(self.cfg()["panels"]["gate"]["msg"], 3)
+
+    def test_marker_uniqueness_and_format_are_enforced(self):
+        for invalid in ("wrong", "A" * 32, "a" * 33):
+            with self.assertRaises(ValueError):
+                store.reserve(self.path, 1, "gate", 2, None, invalid)
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.reserve(self.path, 1, "rules", 2, None, "a" * 32)
+
+    def test_competing_finalizers_with_same_message_are_idempotent(self):
+        store.reserve(self.path, 1, "gate", 2, None, "a" * 32)
+        script = ("import sys,panel_publish_store as s; print('ready',flush=True); "
+                  "sys.stdin.readline(); s.record_sent(sys.argv[1],1,'gate',2,3,None,'a'*32)")
+        processes = []
+        try:
+            for _ in range(2):
+                process = subprocess.Popen([sys.executable, "-c", script, self.path],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, text=True)
+                processes.append(process)
+                ready, _, _ = select.select([process.stdout], [], [], 10)
+                self.assertTrue(ready, "child failed to start within timeout")
+                self.assertEqual(process.stdout.readline().strip(), "ready")
+            for process in processes:
+                process.stdin.write("go\n")
+                process.stdin.flush()
+            for process in processes:
+                process.communicate(timeout=15)
+                self.assertEqual(process.returncode, 0)
+            self.assertEqual(self.row(), ("recorded", 3))
+            self.assertEqual(self.cfg()["panels"]["gate"]["msg"], 3)
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)

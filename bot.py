@@ -5672,6 +5672,7 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
 
 
 _PANEL_MARKER_PREFIX = "CB-PANEL:v1:"
+_PANEL_ATTEMPT_PREFIX = "CB-PANEL-ATTEMPT:v1:"
 
 
 def _mark_panel_embed(embed, key: str):
@@ -5690,14 +5691,25 @@ def _mark_panel_embed(embed, key: str):
     embed.set_footer(text=value, icon_url=icon_url)
 
 
-def _apply_panel_marker(embed, key: str):
+def _apply_panel_marker(embed, key: str, attempt_marker=None):
     _mark_panel_embed(embed, key)
+    if attempt_marker is not None:
+        if not re.fullmatch(r"[0-9a-f]{32}", attempt_marker):
+            raise ValueError("Invalid publication marker")
+        footer = embed.footer
+        value = str(footer.text or "") + "\n" + _PANEL_ATTEMPT_PREFIX + attempt_marker
+        if len(value) > 2048:
+            raise ValueError("Panel footer has no room for publication marker")
+        embed.set_footer(text=value, icon_url=footer.icon_url)
     C.bidi_fix_embed(embed)
     # bidi formatting can truncate long footers; never emit a broken identity.
     footer = getattr(embed, "footer", None)
     text = C._BIDI_CLEAN_RX.sub("", str(getattr(footer, "text", "") or ""))
-    if not text.splitlines() or text.splitlines()[-1] != _PANEL_MARKER_PREFIX + key:
+    lines = text.splitlines()
+    if _PANEL_MARKER_PREFIX + key not in lines:
         raise ValueError("Panel marker lost during footer formatting")
+    if attempt_marker is not None and _PANEL_ATTEMPT_PREFIX + attempt_marker not in lines:
+        raise ValueError("Publication marker lost during footer formatting")
 
 
 def _panel_message_marker(message):
@@ -5712,6 +5724,17 @@ def _panel_message_marker(message):
     if len(found) != 1 or not re.fullmatch(r"CB-PANEL:v1:[a-z][a-z0-9_]{0,63}", found[0]):
         return ""
     return found[0][len(_PANEL_MARKER_PREFIX):]
+
+
+def _panel_message_attempt_marker(message):
+    found = []
+    for embed in getattr(message, "embeds", ()) or ():
+        footer = getattr(embed, "footer", None)
+        text = C._BIDI_CLEAN_RX.sub("", str(getattr(footer, "text", "") or ""))
+        found.extend(line for line in text.splitlines() if line.startswith(_PANEL_ATTEMPT_PREFIX))
+    if len(found) != 1 or not re.fullmatch(r"CB-PANEL-ATTEMPT:v1:[0-9a-f]{32}", found[0]):
+        return None
+    return found[0][len(_PANEL_ATTEMPT_PREFIX):]
 
 
 _PANEL_UPSERT_LOCKS: dict[int, asyncio.Lock] = {}
@@ -5903,12 +5926,17 @@ async def _upsert_panel_locked(guild, channel, key, sender, extra_titles=None, e
     return duplicates_cleaned
 
 
-async def _panel_sender(channel, embed, view, content=None, image_name=None, *, panel_key=None):
+async def _panel_sender(channel, embed, view, content=None, image_name=None, *, panel_key=None,
+                        attempt_marker=None):
     """يحدّث رسالة البوت في مكانها، أو ينشئ لوحة عندما لا توجد رسالة مسجّلة."""
     if embed is not None:
         C.bidi_fix_embed(embed)
         if panel_key:
-            _apply_panel_marker(embed, panel_key)
+            _apply_panel_marker(embed, panel_key, attempt_marker)
+        elif attempt_marker is not None:
+            raise ValueError("Publication marker requires panel identity")
+    elif attempt_marker is not None:
+        raise ValueError("Publication marker requires an embed")
     if content:
         content = C.bidi_fix(content)
     _format_outgoing_view(view)
@@ -14203,7 +14231,8 @@ async def _panel_attempt_status(guild_id, key):
         raise
 
 
-async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference):
+async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference,
+                                   expected_attempt=None):
     """Revalidate everything after confirmation; only the stored reference is changed."""
     lock = _PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
     async with lock:
@@ -14236,6 +14265,12 @@ async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_
         if (getattr(getattr(message, "author", None), "id", None) != getattr(getattr(bot, "user", None), "id", None)
                 or _panel_candidate_identity(message, key, signatures) != identity):
             raise RuntimeError("المرشح تغيّر | Candidate changed")
+        if expected_attempt is not None:
+            if identity != "marker" or _panel_message_attempt_marker(message) != expected_attempt:
+                raise RuntimeError("علامة المحاولة تغيّرت | Publication marker changed")
+            await asyncio.to_thread(panel_publish_store.record_sent, C.DB_FILE, guild.id, key,
+                                    channel_id, message_id, expected_reference, expected_attempt)
+            return
         # When the optional ledger is provisioned, reference adoption and send reservations
         # share one transaction across processes; never hold it while contacting Discord.
         try:
@@ -14253,10 +14288,11 @@ async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_
 
 
 class PanelRecoveryConfirmView(_SafeView):
-    def __init__(self, guild_id, user_id, key, channel_id, message_id, reference):
+    def __init__(self, guild_id, user_id, key, channel_id, message_id, reference, attempt_marker=None):
         super().__init__(timeout=120)
         self.guild_id, self.user_id, self.key = guild_id, user_id, key
         self.channel_id, self.message_id, self.reference = channel_id, message_id, reference
+        self.attempt_marker = attempt_marker
         self.used = False
 
     @discord.ui.button(label="اعتماد المرجع | Approve", style=discord.ButtonStyle.danger)
@@ -14273,7 +14309,7 @@ class PanelRecoveryConfirmView(_SafeView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await _approve_panel_candidate(interaction.guild, self.key, self.channel_id,
-                                           self.message_id, self.reference)
+                                           self.message_id, self.reference, self.attempt_marker)
         except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
             log.exception("Panel recovery failed")
             return await interaction.followup.send("❌ لم يُعتمد المرجع؛ أعد الفحص وراجع الالتباس | Not approved.",
@@ -14321,23 +14357,41 @@ async def panel_recover_cmd(interaction: discord.Interaction, key: str):
         if identity in ("marker", "legacy") and ch_id == target.id and ledger_allows and legacy_allows:
             view = PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference)
             lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق ولن نعدّل الرسالة. | Review before approval.")
+        elif (identity == "marker" and ch_id == target.id and legacy_allows and attempt
+              and attempt[1] == "pending" and attempt[0] == ch_id and attempt[3]
+              and not (reference and (key in _PANEL_ROLE_KEYS or reference[1]))):
+            try:
+                message = await target.fetch_message(msg_id)
+                own_id = getattr(getattr(bot, "user", None), "id", None)
+                marker_matches = (own_id is not None and getattr(getattr(message, "author", None), "id", None) == own_id
+                                  and _panel_message_marker(message) == key
+                                  and _panel_message_attempt_marker(message) == attempt[3])
+            except (discord.HTTPException, OSError, ValueError, TypeError, AttributeError):
+                marker_matches = False
+            if marker_matches:
+                view = PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id,
+                                                reference, attempt[3])
+                lines.append("⚠️ نتيجة نشر معلّقة: راجع الرابط والنسخ أولًا؛ التأكيد يسجّل المرجع فقط "
+                             "ولا يضمن عدم وجود نسخ أخرى | Review uncertain send before approval.")
     if view is None:
         lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو وجود محاولة معلّقة | Approval unavailable.")
     await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
                                     allowed_mentions=discord.AllowedMentions.none())
 
-async def _prepare_new_panel(guild, key, channel):
+async def _prepare_new_panel(guild, key, channel, attempt_marker):
     if key in _PANEL_ROLE_KEYS:
         index = _PANEL_ROLE_KEYS.index(key)
         embed = roles_panel_embeds()[index]
         view = (NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild))[index]
-        return await _panel_sender(channel, embed, view, image_name="roles" if index == 0 else None, panel_key=key)
+        return await _panel_sender(channel, embed, view, image_name="roles" if index == 0 else None,
+                                   panel_key=key, attempt_marker=attempt_marker)
     specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
              *_get_static_panel_specs(),
              *((ch, name, factory, view, None) for ch, name, factory, view in _get_guide_panel_specs())]
     for _ch, name, factory, view, image in specs:
         if name == key:
-            return await _panel_sender(channel, factory(), view() if view else None, image_name=image, panel_key=key)
+            return await _panel_sender(channel, factory(), view() if view else None, image_name=image,
+                                       panel_key=key, attempt_marker=attempt_marker)
     raise ValueError("مفتاح غير مدعوم | Unsupported key")
 
 
@@ -14363,15 +14417,16 @@ async def _publish_new_panel(guild, key):
         candidates, failed, truncated = await _scan_panel_candidates(guild, key)
         if candidates or failed or truncated:
             raise RuntimeError("الفحص غير مكتمل أو وجد مرشحًا؛ النشر متوقف | Candidate or incomplete scan")
-        sender = await _prepare_new_panel(guild, key, channel)
+        attempt_marker = secrets.token_hex(16)
+        sender = await _prepare_new_panel(guild, key, channel, attempt_marker)
         # Reservation and final reference are transactional across processes; the
         # pending row survives crashes and no database lock is held across Discord.
-        await asyncio.to_thread(panel_publish_store.reserve, C.DB_FILE, guild.id, key, channel.id, ref)
+        await asyncio.to_thread(panel_publish_store.reserve, C.DB_FILE, guild.id, key, channel.id, ref, attempt_marker)
         sent = await sender(None)
         if sent is None:
             raise RuntimeError("نتيجة الإرسال غير معروفة؛ راجعها قبل إعادة المحاولة | Send outcome unknown")
         await asyncio.to_thread(panel_publish_store.record_sent, C.DB_FILE, guild.id, key,
-                                channel.id, sent.id, ref)
+                                channel.id, sent.id, ref, attempt_marker)
 
 
 
