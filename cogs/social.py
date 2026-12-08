@@ -17,6 +17,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import runtime_cache
 from db import gifts, receipts, xp, xp_actions
 
 log = logging.getLogger(__name__)
@@ -750,7 +751,7 @@ def _build_components(social, _SafeView, _SafeModal):
 
     async def _post_or_refresh_sticky(ch: discord.TextChannel, kind: str, force_replace: bool = False) -> bool:
         """يحافظ على الشريط المسجّل ويعدّله في مكانه دون حذف أو إعادة نشر تلقائية."""
-        lock = social._STICKY_REFRESH_LOCKS.setdefault(ch.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(social._STICKY_REFRESH_LOCKS, ch.id, max_entries=512)
         async with lock:
             guild = ch.guild
             old_id = social._STICKY_MSG_IDS.get(ch.id)
@@ -770,8 +771,8 @@ def _build_components(social, _SafeView, _SafeModal):
                     if not social._is_bot_sticky_for_kind(current, kind):
                         log.warning("Sticky المسجّلة في %s غير مؤكّدة؛ تُركت دون تغيير", ch.id)
                         return False
-                    social._STICKY_MSG_IDS[ch.id] = old_id
-                    social._STICKY_COUNTERS[ch.id] = 0
+                    runtime_cache.bounded_store(social._STICKY_MSG_IDS, ch.id, old_id, max_entries=1024)
+                    runtime_cache.bounded_store(social._STICKY_COUNTERS, ch.id, 0, max_entries=1024)
                     if not force_replace:
                         return False
                     try:
@@ -805,8 +806,8 @@ def _build_components(social, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 — legacy behavior
                 log.warning("تعذر نشر/حفظ Sticky في %s: %s", ch.id, ex)
                 return False
-            social._STICKY_MSG_IDS[ch.id] = sent.id
-            social._STICKY_COUNTERS[ch.id] = 0
+            runtime_cache.bounded_store(social._STICKY_MSG_IDS, ch.id, sent.id, max_entries=1024)
+            runtime_cache.bounded_store(social._STICKY_COUNTERS, ch.id, 0, max_entries=1024)
             return True
 
     social._post_or_refresh_sticky = _post_or_refresh_sticky
@@ -818,7 +819,11 @@ def _build_components(social, _SafeView, _SafeModal):
         if kind is None:
             return
         cnt = social._STICKY_COUNTERS.get(ch.id, 0) + 1
-        social._STICKY_COUNTERS[ch.id] = cnt
+        runtime_cache.bounded_store(social._STICKY_COUNTERS, ch.id, cnt, max_entries=1024)
+        if ch.id not in social._STICKY_TASKS and len(social._STICKY_TASKS) >= 512:
+            social.prune_feature_caches()
+            if len(social._STICKY_TASKS) >= 512:
+                return
         if not immediate and cnt < 4:
             # لو أول رسالة بعد فترة، نجدول تحديث هادئ بعد 22 ثانية
             if ch.id not in social._STICKY_TASKS or social._STICKY_TASKS[ch.id].done():
@@ -1043,7 +1048,7 @@ def _build_components(social, _SafeView, _SafeModal):
             kind = social._sticky_kind_for_channel(channel)
             if kind is None:
                 continue
-            lock = social._STICKY_REFRESH_LOCKS.setdefault(channel.id, asyncio.Lock())
+            lock = runtime_cache.get_or_create_lock(social._STICKY_REFRESH_LOCKS, channel.id, max_entries=512)
             async with lock:
                 row = social.db.execute(
                     "SELECT message_id FROM sticky_state WHERE channel_id=? AND guild_id=?",
@@ -1080,11 +1085,11 @@ def _build_components(social, _SafeView, _SafeModal):
                         payload.pop("flags", None)
                     if current_payload == desired_payload and social._sticky_view_matches(message, kind):
                         unchanged += 1
-                        social._STICKY_MSG_IDS[channel.id] = message.id
+                        runtime_cache.bounded_store(social._STICKY_MSG_IDS, channel.id, message.id, max_entries=1024)
                     else:
                         await message.edit(embed=desired, view=social._build_sticky_view(kind),
                                            allowed_mentions=discord.AllowedMentions.none())
-                        social._STICKY_MSG_IDS[channel.id] = message.id
+                        runtime_cache.bounded_store(social._STICKY_MSG_IDS, channel.id, message.id, max_entries=1024)
                         changed += 1
                 except Exception as ex:  # noqa: BLE001 — legacy behavior
                     errors.append(f"{channel.name}: {ex}")
@@ -1463,9 +1468,9 @@ def _build_components(social, _SafeView, _SafeModal):
         await interaction.response.send_message(embed=e, view=social.WildcardDoneView())
         try:
             msg = await interaction.original_response()
-            social._WILDCARD_VOTES[msg.id] = {
+            runtime_cache.bounded_store(social._WILDCARD_VOTES, msg.id, {
                 "voters": set(), "done": False, "title": title, "guild_id": interaction.guild_id
-            }
+            }, max_entries=60)
         except Exception:  # noqa: BLE001 — legacy behavior
             log.warning("Social operation failed; legacy fallback used")
 
@@ -1533,10 +1538,10 @@ def _build_components(social, _SafeView, _SafeModal):
         await interaction.response.send_message(embed=e, view=social.SpyGameView())
         try:
             msg = await interaction.original_response()
-            social._SPY_ROUNDS[msg.id] = {
+            runtime_cache.bounded_store(social._SPY_ROUNDS, msg.id, {
                 "word": word, "cat": cat, "spy_id": spy.id,
                 "players": {m.id for m in humans},
-            }
+            }, max_entries=40)
         except Exception:  # noqa: BLE001 — legacy behavior
             log.warning("Social operation failed; legacy fallback used")
 
@@ -1664,7 +1669,7 @@ def _build_components(social, _SafeView, _SafeModal):
         cd_key = (guild.id, interaction.user.id)
         if now - social._CLIP_CD.get(cd_key, 0) < 30:
             return await interaction.response.send_message("⏳ استنى 30 ثانية قبل تسجيل لحظة جديدة!", ephemeral=True)
-        social._CLIP_CD[cd_key] = now
+        runtime_cache.bounded_store(social._CLIP_CD, cd_key, now, max_entries=2048)
         offset = int(now - last_live_ts) if (last_live_ts and now - last_live_ts < 8 * 3600) else 0
         social.db.execute(
             "INSERT INTO clip_marks (guild_id, streamer_id, channel_id, user_id, offset_sec, created_at) "

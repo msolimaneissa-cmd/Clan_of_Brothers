@@ -15,6 +15,7 @@ import discord
 from discord.ext import commands
 
 import config as C
+import runtime_cache
 import ticket_feedback
 from db import ticket_lifecycle, ticket_ratings, ticket_summary
 
@@ -220,10 +221,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True,
             )
         review_key = (interaction.guild.id, ch.id)
-        if review_key in runtime._STREAMER_REVIEW_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._STREAMER_REVIEW_INFLIGHT, review_key, max_entries=512):
             return await interaction.response.send_message(
                 "⏳ الطلب ده بيتراجع بالفعل.", ephemeral=True)
-        runtime._STREAMER_REVIEW_INFLIGHT.add(review_key)
         try:
             if application[2] == "pending":
                 runtime._db.execute(
@@ -545,7 +546,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (sqlite3.Error, OSError, ValueError, TypeError):
                     log.warning("Ticket lifecycle state unavailable; feedback will not be sent")
-            runtime._CLOSING_CHANNELS.add(ch.id)
+            if not runtime_cache.bounded_add(runtime._CLOSING_CHANNELS, ch.id, max_entries=2048):
+                return await interaction.response.send_message(
+                    "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
                 # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر)
@@ -558,13 +561,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
                     if log_ch:
                         buf = io.BytesIO(transcript.encode("utf-8"))
-                        f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
-                        e = discord.Embed(
-                            title=f"📄 Transcript — {ch.name}",
-                            description=(f"التذكرة اتقفلت من {member.mention}\n"
-                                         f"🕒 {C.discord_ts_full(time.time())}"),
-                            color=0x95A5A6, timestamp=discord.utils.utcnow())
-                        await log_ch.send(embed=e, file=f)
+                        f = None
+                        try:
+                            f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
+                            e = discord.Embed(
+                                title=f"📄 Transcript — {ch.name}",
+                                description=(f"التذكرة اتقفلت من {member.mention}\n"
+                                             f"🕒 {C.discord_ts_full(time.time())}"),
+                                color=0x95A5A6, timestamp=discord.utils.utcnow())
+                            await log_ch.send(embed=e, file=f)
+                        finally:
+                            if f is not None:
+                                f.close()
+                            buf.close()
                 except Exception:
                     log.exception("Unable to save ticket transcript")
                 await asyncio.sleep(3)
@@ -619,10 +628,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "⚠️ متجهزش — شغّل `/setup`", ephemeral=True)
         inflight_key = ("ticket", guild.id, member.id)
-        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._USER_CREATE_INFLIGHT, inflight_key, max_entries=4096):
             return await interaction.response.send_message(
                 "⏳ جاري فتح تذكرتك بالفعل — انتظر ثانية.", ephemeral=True)
-        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
         try:
             # تذكرة مفتوحة بالفعل؟
             for ch in cat.text_channels:

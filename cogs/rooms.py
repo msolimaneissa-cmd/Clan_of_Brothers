@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import runtime_cache
 import content_game_preferences
 import game_room_identity
 import game_room_reservations
@@ -37,6 +38,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
     """Bind existing Safe UI bases and bot services."""
     cleanup_observations = {}
 
+    def _remember_game_room_join(channel_id: int, member_id: int, joined_at: float,
+                                *, preserve_existing: bool = False):
+        current = runtime._GR_JOIN_ORDER.get(channel_id, {})
+        if preserve_existing and member_id in current:
+            return current[member_id]
+        runtime_cache.bounded_nested_store(
+            runtime._GR_JOIN_ORDER, channel_id, member_id, joined_at,
+            max_outer=512, max_entries=4096)
+        runtime_cache.trim_oldest(runtime._GR_JOIN_ORDER[channel_id], 64)
+        return joined_at
+
+
     async def handle_temp_voice_join(member: discord.Member, channel: discord.VoiceChannel):
         guild = member.guild
         key = (guild.id, member.id)
@@ -44,10 +57,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if now - runtime.TEMP_VOICE_COOLDOWN.get(key, 0) < 10:
             return
         inflight_key = ("tv", guild.id, member.id)
-        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._USER_CREATE_INFLIGHT, inflight_key, max_entries=4096):
             return
-        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
-        runtime.TEMP_VOICE_COOLDOWN[key] = now
+        runtime_cache.bounded_store(runtime.TEMP_VOICE_COOLDOWN, key, now, max_entries=2048)
         try:
             # اسم الروم = اللعبة التي يلعبها العضو حاليًا من نشاط ديسكورد (أو اسمه)
             detected = runtime._gr_detect_member_game(member)
@@ -576,9 +589,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                 kind: str, game_tuple=None):
         """إنشاء روم ذكية كاملة — يرجع (room أو None، رسالة خطأ)."""
         inflight_key = ("sr", guild.id, owner.id)
-        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._USER_CREATE_INFLIGHT, inflight_key, max_entries=4096):
             return None, "جاري إنشاء رومك دلوقتي بالفعل — استنى لحظة."
-        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
         try:
             return await runtime._create_smart_room_inner(guild, owner, kind, game_tuple)
         finally:
@@ -681,7 +694,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "⏳ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.")
         except Exception:
             log.exception("Room operation failed")
-        runtime.SR_COOLDOWN[(guild.id, owner.id)] = now
+        runtime_cache.bounded_store(
+            runtime.SR_COOLDOWN, (guild.id, owner.id), now, max_entries=2048)
 
         # تم إلغاء روم البحث عن فريق — اللاعب يفتح رومه وينتظر أصحابه مباشرة دون إعلان إضافي
         return room, ""
@@ -776,19 +790,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
         now = runtime.time.time()
         if not force and now - runtime.SR_CARD_DEBOUNCE.get(key, 0) < 2:
             if not runtime.SR_PENDING.get(key):
-                runtime.SR_PENDING[key] = True
+                runtime_cache.bounded_store(runtime.SR_PENDING, key, now, max_entries=512)
 
                 async def _later():
                     await asyncio.sleep(3)
-                    if runtime.SR_PENDING.get(key):
-                        runtime.SR_PENDING[key] = False
+                    if runtime.SR_PENDING.pop(key, None) is not None:
                         fresh = runtime._sr_row(room["category_id"])
                         if fresh:
                             await runtime.sr_update_card(fresh, force=True)
 
                 asyncio.create_task(_later())
             return
-        runtime.SR_CARD_DEBOUNCE[key] = now
+        runtime_cache.bounded_store(runtime.SR_CARD_DEBOUNCE, key, now, max_entries=512)
         guild = runtime.bot.get_guild(room["guild_id"])
         if guild is None or not room["card_id"]:
             return
@@ -1324,8 +1337,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await runtime.sr_update_card(room, force=True)
             if runtime._sr_in_voice(room):
                 cid = room["category_id"]
-                if cid not in runtime.SR_OWNER_GONE:
-                    runtime.SR_OWNER_GONE.add(cid)
+                if runtime_cache.bounded_add(runtime.SR_OWNER_GONE, cid, max_entries=2048):
                     chat = member.guild.get_channel(room["chat_id"])
                     if chat:
                         try:
@@ -1349,7 +1361,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 left_room["category_id"] == right_room["category_id"])
         # انضمام داخل الروم
         if right_room:
-            runtime.SR_JOINED.add(right_room["category_id"])
+            runtime_cache.bounded_add(
+                runtime.SR_JOINED, right_room["category_id"], max_entries=2048)
             humans = runtime._sr_in_voice(right_room)
             if len(humans) > right_room["peak"]:
                 right_room["peak"] = len(humans)
@@ -1362,8 +1375,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await runtime.sr_update_card(left_room)
             if left_room["owner_id"] == member.id and runtime._sr_in_voice(left_room):
                 cid = left_room["category_id"]
-                if cid not in runtime.SR_OWNER_GONE:
-                    runtime.SR_OWNER_GONE.add(cid)
+                if runtime_cache.bounded_add(runtime.SR_OWNER_GONE, cid, max_entries=2048):
                     chat = guild.get_channel(left_room["chat_id"])
                     if chat:
                         try:
@@ -1553,7 +1565,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def _gr_can_rename(channel_id: int) -> tuple[bool, int]:
         """احترام حد ديسكورد (تعديلين فقط كل 10 دقائق لكل روم)."""
         now = runtime.time.time()
-        lst = runtime._GR_RENAME_TS.setdefault(channel_id, [])
+        lst = runtime_cache.bounded_get_or_create(
+            runtime._GR_RENAME_TS, channel_id, list, max_entries=512)
         lst[:] = [t for t in lst if now - t < C.GAME_ROOM_RENAME_WINDOW]
         if len(lst) < C.GAME_ROOM_RENAME_MAX:
             return True, 0
@@ -1563,9 +1576,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     def _gr_record_rename(channel_id: int):
         now = runtime.time.time()
-        lst = runtime._GR_RENAME_TS.setdefault(channel_id, [])
+        lst = runtime_cache.bounded_append(
+            runtime._GR_RENAME_TS, channel_id, now, max_entries=512,
+            max_values=C.GAME_ROOM_RENAME_MAX)
         lst[:] = [t for t in lst if now - t < C.GAME_ROOM_RENAME_WINDOW]
-        lst.append(now)
 
 
     def _gr_match_game_name(raw_name: str) -> tuple[str, str]:
@@ -2250,10 +2264,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return None, f"⏳ روم لعبة **{game}** قيد الإنشاء بالفعل — استنى لحظات وجرب تاني."
 
         inflight_key = ("gr", guild.id, owner.id)
-        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._GAME_CREATE_INFLIGHT, game_key, max_entries=512):
+            return None, f"⏳ روم لعبة **{game}** قيد الإنشاء بالفعل — استنى لحظات وجرب تاني."
+        if not runtime_cache.bounded_add(
+                runtime._USER_CREATE_INFLIGHT, inflight_key, max_entries=4096):
+            runtime._GAME_CREATE_INFLIGHT.discard(game_key)
             return None, "⏳ جاري إنشاء رومك دلوقتي بالفعل — انتظر ثانية."
-        runtime._GAME_CREATE_INFLIGHT.add(game_key)
-        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
         try:
             now = runtime.time.time()
             last = runtime._GR_COOLDOWN.get((guild.id, owner.id), 0)
@@ -2335,13 +2352,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
             else:
                 runtime._gr_save(room)
             runtime._gr_save_preset(guild.id, owner.id, game, emoji, mode, status_text)
-            runtime._GR_COOLDOWN[(guild.id, owner.id)] = now
+            runtime_cache.bounded_store(
+                runtime._GR_COOLDOWN, (guild.id, owner.id), now, max_entries=2048)
 
             # نقل العضو فورًا لو داخل أي روم صوتي
             if auto_move and owner.voice and owner.voice.channel is not None:
                 try:
                     await owner.move_to(vc, reason="نقل لروم اللعبة الذكية")
-                    runtime._GR_JOIN_ORDER.setdefault(vc.id, {})[owner.id] = now
+                    _remember_game_room_join(vc.id, owner.id, now)
                     room["joined_ever"] = True
                     room["peak"] = 1
                     runtime._gr_save(room)
@@ -2368,9 +2386,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ثوانٍ", *, cleanup_claim=None):
         """حذف روم اللعبة الصوتي (مع شاته المدمج وكل رسايله + حذف كارت LFG تلقائيًا)."""
         cid = room["channel_id"]
-        if cid in runtime._GR_DELETING:
-            return
-        runtime._GR_DELETING.add(cid)
+        if not runtime_cache.bounded_add(runtime._GR_DELETING, cid, max_entries=512):
+            return False
         try:
             guild = runtime.bot.get_guild(room["guild_id"])
             if guild is None:
@@ -2562,7 +2579,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if isinstance(right_ch, discord.VoiceChannel):
             room = runtime._gr_row(right_ch.id)
             if room is not None:
-                runtime._GR_JOIN_ORDER.setdefault(right_ch.id, {})[member.id] = now
+                _remember_game_room_join(right_ch.id, member.id, now)
                 humans = runtime._gr_humans(right_ch)
                 room["joined_ever"] = True
                 room["empty_since"] = 0.0
@@ -2748,7 +2765,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 humans = runtime._gr_humans(vc)
                 if humans:
                     for m in humans:
-                        runtime._GR_JOIN_ORDER.setdefault(cid, {}).setdefault(m.id, now)
+                        _remember_game_room_join(cid, m.id, now, preserve_existing=True)
                     room["empty_since"] = 0.0
                     room["joined_ever"] = True
                     # لو صاحب الروم خرج أثناء الريستارت: نقل الملكية تلقائيًا لأحد الموجودين
@@ -2791,7 +2808,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         last = runtime._GR_BTN_CD.get(key, 0.0)
         if now - last < sec:
             return round(sec - (now - last), 1)
-        runtime._GR_BTN_CD[key] = now
+        runtime_cache.bounded_store(runtime._GR_BTN_CD, key, now, max_entries=2048)
         return 0.0
 
 
@@ -3051,7 +3068,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             vc = interaction.guild.get_channel(cid)
             if not isinstance(vc, discord.VoiceChannel):
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
-            runtime._GR_KNOCK_CD[cd_key] = now
+            runtime_cache.bounded_store(runtime._GR_KNOCK_CD, cd_key, now, max_entries=1024)
             await interaction.response.defer(ephemeral=True)
             e = discord.Embed(
                 title="🔔 طلب استئذان للدخول | Knock Request",
@@ -3304,7 +3321,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             room["lfg_msg_id"] = sent.id
             room["lfg_channel_id"] = target_ch.id
             runtime._gr_save(room)
-            runtime._GR_CALL_CD[cd_key] = now
+            runtime_cache.bounded_store(runtime._GR_CALL_CD, cd_key, now, max_entries=1024)
             await interaction.followup.send(
                 f"📣 تم نشر نداء السكواد في {target_ch.mention}! "
                 f"(سيتحدّث تلقائيًا ويُحذف فور إغلاق الروم — النداء التالي بعد {C.GAME_ROOM_CALL_COOLDOWN // 60} دقائق).",
@@ -4445,7 +4462,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     or not isinstance(getattr(vc, "members", None), list) or vc.members):
                 cleanup_observations.pop(channel_id, None)
                 continue
-            observed = cleanup_observations.setdefault(channel_id, now)
+            observed = cleanup_observations.get(channel_id)
+            if observed is None:
+                observed = runtime_cache.bounded_store(
+                    cleanup_observations, channel_id, now, max_entries=500)
             if now < observed or now - observed < C.GAME_ROOM_CLEANUP_GRACE_SECONDS:
                 continue
             try:

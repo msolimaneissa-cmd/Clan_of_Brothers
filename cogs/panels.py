@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config as C
+import runtime_cache
 import panel_publish_store
 
 log = logging.getLogger(__name__)
@@ -362,7 +363,7 @@ def _make_components(runtime, _SafeView):
     async def upsert_panel(guild, channel, key, sender, extra_titles=None, extra_files=None,
                            *, skip_if_unchanged: bool = True, allow_create: bool = False) -> int:
         # أقفال العملية الواحدة فقط؛ لا تُغني عن منع تشغيل أكثر من نسخة من البوت.
-        lock = runtime._PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             return await runtime._upsert_panel_locked(
                 guild, channel, key, sender, extra_titles, extra_files,
@@ -494,7 +495,7 @@ def _make_components(runtime, _SafeView):
 
     async def _sync_roles_panels(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
                                  tracked_only: bool = True) -> tuple[int, int, list[str]]:
-        lock = runtime._PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             return await runtime._sync_roles_panels_locked(
                 guild, silent_fingerprint_only=silent_fingerprint_only,
@@ -653,14 +654,18 @@ def _make_components(runtime, _SafeView):
                 continue
 
             # الرسالة مفقودة/غير مملوكة للبوت، أو اللوحة جديدة: انشر بديلًا دون لمس رسالة العضو.
+            file_arg = None
             try:
                 file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
                 replacement = await slot_channel.send(embed=emb, view=view, file=file_arg,
-                                                  allowed_mentions=discord.AllowedMentions.none())
+                                                      allowed_mentions=discord.AllowedMentions.none())
             except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
                 errs.append(f"تعذر نشر لوحة الرتب #{idx + 1}: {ex}")
                 may_create_later_slots = False
                 continue
+            finally:
+                if file_arg is not None:
+                    file_arg.close()
             if has_slot:
                 kept_ids[idx] = replacement.id
             else:
@@ -817,7 +822,7 @@ def _make_components(runtime, _SafeView):
         guild = interaction.guild
         if guild is None:
             return await interaction.response.send_message("❌ للسيرفرات فقط | Servers only.", ephemeral=True)
-        lock = runtime._PANEL_AUDIT_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(runtime._PANEL_AUDIT_LOCKS, guild.id, max_entries=128)
         if lock.locked():
             return await interaction.response.send_message(
                 "⏳ الفحص شغّال | Audit already running.", ephemeral=True)
@@ -937,7 +942,7 @@ def _make_components(runtime, _SafeView):
     async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference,
                                        expected_attempt=None):
         """Revalidate everything after confirmation; only the stored reference is changed."""
-        lock = runtime._PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             default_channel = runtime._panel_recovery_target(guild, key)
             target = runtime._recorded_panel_channel(guild, default_channel, channel_id)
@@ -1105,7 +1110,7 @@ def _make_components(runtime, _SafeView):
         """Persist an unresolved intent before Discord; never retry an uncertain send automatically."""
         if not runtime._PANEL_NEW_PUBLICATION_ENABLED:
             raise RuntimeError("النشر الجديد معطّل حتى اختبار التزامن | New panel publication disabled")
-        lock = runtime._PANEL_UPSERT_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             channel = runtime._panel_recovery_target(guild, key)
             if channel is None:

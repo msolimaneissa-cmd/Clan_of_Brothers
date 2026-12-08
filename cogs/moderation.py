@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import runtime_cache
 from db import operations
 
 log = logging.getLogger(__name__)
@@ -407,16 +408,22 @@ def _make_components(runtime, _SafeView):
                 log.exception("Moderation operation failed")
             return True
 
-        buf = runtime.SPAM_BUF.setdefault(gid, {}).setdefault(uid, [])
+        buf = runtime_cache.bounded_nested_value(
+            runtime.SPAM_BUF, gid, uid, list, max_outer=64, max_entries=4096)
         buf[:] = [x for x in buf if now - x[0] < C.SPAM_RATE_WINDOW]
         buf.append((now, raw_content))
+        if len(buf) > 32:
+            del buf[:-32]
 
         # 2) صائد السبام العابر للقنوات (حساب مخترق يبعت نفس الإعلان/الرسالة في 3 رومات مختلفة خلال 20 ثانية!)
         is_cross_ch = False
         if len(norm_txt) >= 12:
-            cbuf = runtime._CROSS_CH_SPAM.setdefault(gid, {}).setdefault(uid, [])
+            cbuf = runtime_cache.bounded_nested_value(
+                runtime._CROSS_CH_SPAM, gid, uid, list, max_outer=64, max_entries=4096)
             cbuf[:] = [x for x in cbuf if now - x[0] < C.CROSS_CH_SPAM_WINDOW]
             cbuf.append((now, message.channel.id, message.id, norm_txt))
+            if len(cbuf) > 32:
+                del cbuf[:-32]
             same_chs = {cid for _, cid, _, txt in cbuf if txt == norm_txt}
             if len(same_chs) >= C.CROSS_CH_SPAM_COUNT:
                 is_cross_ch = True
@@ -458,11 +465,14 @@ def _make_components(runtime, _SafeView):
         runtime.SPAM_BUF.get(gid, {}).pop(uid, None)
 
         # تسجيل المخالفة وسجل الهجوم الجماعي (تحويل الساعات لثواني!)
-        marks = runtime.SPAM_MARKS.setdefault(gid, {})
-        last = marks.get(uid, 0)
+        last = runtime_cache.bounded_nested_value(
+            runtime.SPAM_MARKS, gid, uid, lambda: 0.0,
+            max_outer=64, max_entries=8192)
         repeat = (now - last) < (C.SPAM_REPEAT_HOURS * 3600)
-        marks[uid] = now
-        runtime.LOCKDOWN_ATTACKERS.setdefault(gid, []).append((now, uid))
+        runtime_cache.bounded_nested_store(
+            runtime.SPAM_MARKS, gid, uid, now, max_outer=64, max_entries=8192)
+        runtime_cache.bounded_append(
+            runtime.LOCKDOWN_ATTACKERS, gid, (now, uid), max_entries=64, max_values=128)
         # هجوم مستمر؟ نجدد عدّاد الهدوء عشان الطوارئ ما تتفكش امبرافطة
         runtime._touch_lockdown(gid)
 
@@ -506,7 +516,7 @@ def _make_components(runtime, _SafeView):
         # ── الهجوم الجماعي: 3 مهاجمين مختلفين في 15 ثانية → وضع طوارئ ──
         win = [(t, u) for t, u in runtime.LOCKDOWN_ATTACKERS.get(gid, [])
                if now - t <= C.MASS_SPAM_WINDOW]
-        runtime.LOCKDOWN_ATTACKERS[gid] = win
+        runtime_cache.bounded_store(runtime.LOCKDOWN_ATTACKERS, gid, win, max_entries=64)
         distinct = {u for _, u in win}
         if len(distinct) >= C.MASS_SPAM_ATTACKERS:
             # حظر المهاجمين
@@ -528,8 +538,8 @@ def _make_components(runtime, _SafeView):
         guild = member.guild
         gid = guild.id
         now = runtime.time.time()
-        buf = runtime.RAID_BUF.setdefault(gid, [])
-        buf.append((now, member.id))
+        buf = runtime_cache.bounded_append(
+            runtime.RAID_BUF, gid, (now, member.id), max_entries=64, max_values=128)
         buf[:] = [(t, m) for (t, m) in buf if now - t <= C.JOIN_RAID_WINDOW]
 
         lockdown = runtime.get_cfg(gid).get("lockdown", {})
@@ -693,8 +703,12 @@ def _make_components(runtime, _SafeView):
             kind_label = "طرد/حظر جماعي (Mass Kick/Ban)"
         now = runtime.time.time()
         gid = guild.id
-        lst = runtime.NUKE_AUDIT.setdefault(gid, {}).setdefault((actor.id, bucket), [])
+        lst = runtime_cache.bounded_nested_value(
+            runtime.NUKE_AUDIT, gid, (actor.id, bucket), list,
+            max_outer=64, max_entries=4096)
         lst.append(now)
+        if len(lst) > 16:
+            del lst[:-16]
         lst[:] = [t for t in lst if now - t <= window_sec]
         if len(lst) < max_ops:
             return
@@ -759,7 +773,8 @@ def _make_components(runtime, _SafeView):
 
 
     async def start_lockdown(guild: discord.Guild, kind: str, desc: str):
-        lock = runtime._LOCKDOWN_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(
+            runtime._LOCKDOWN_LOCKS, guild.id, max_entries=128)
         async with lock:
             await runtime._start_lockdown_inner(guild, kind, desc)
 
@@ -873,7 +888,8 @@ def _make_components(runtime, _SafeView):
 
 
     async def end_lockdown(guild: discord.Guild, by: str, manual: bool = True):
-        lock = runtime._LOCKDOWN_LOCKS.setdefault(guild.id, asyncio.Lock())
+        lock = runtime_cache.get_or_create_lock(
+            runtime._LOCKDOWN_LOCKS, guild.id, max_entries=128)
         async with lock:
             return await runtime._end_lockdown_inner(guild, by, manual)
 

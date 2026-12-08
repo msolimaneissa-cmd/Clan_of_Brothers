@@ -51,6 +51,13 @@ class WelcomePreview(commands.Cog):
             color=0xFFD700 if theme == 'founder' else (0xA855F7 if theme == 'streamer' else 0xFF8C2A),
         )
         embed.set_image(url='attachment://welcome_card.png')
-        await interaction.followup.send(embed=embed, file=discord.File(buffer, 'welcome_card.png'),
-                                        view=self._view_factory(guild=interaction.guild, greet_count=0),
-                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        file = None
+        try:
+            file = discord.File(buffer, 'welcome_card.png')
+            await interaction.followup.send(embed=embed, file=file,
+                                            view=self._view_factory(guild=interaction.guild, greet_count=0),
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            if file is not None:
+                file.close()
+            buffer.close()

@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import runtime_cache
 
 log = logging.getLogger(__name__)
 _TLS = ssl.create_default_context()
@@ -118,6 +119,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
 
         live_png = None
+        lbuf = None
         try:
             lbuf = await runtime.make_live_card(
                 member, plat,
@@ -129,18 +131,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
             e.set_image(url="attachment://live_now.png")
         except Exception:  # noqa: BLE001 - preserve existing behavior
             live_png = None
+        finally:
+            if lbuf is not None:
+                lbuf.close()
 
         # وجهة النشر الوحيدة لهذه المنصة هي قناة هذا الصانع المخصصة لها.
+        file_buffer = runtime.io.BytesIO(live_png) if live_png else None
+        file = None
         try:
+            file = discord.File(file_buffer, "live_now.png") if file_buffer else None
             await ch.send(
                 content=fr.mention if fr else None,
                 embed=e,
-                file=discord.File(runtime.io.BytesIO(live_png), "live_now.png") if live_png else None,
+                file=file,
                 view=btns if safe_url else None,
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, users=False, roles=[fr] if fr else False))
         except Exception:  # noqa: BLE001 - preserve existing behavior
             return False, None
+        finally:
+            if file is not None:
+                file.close()
+            if file_buffer is not None:
+                file_buffer.close()
 
         # لا توجد قنوات عامة منفصلة للمنصات؛ غرفة الصانع هي وجهة البث الوحيدة.
         # إشعار ذكي فوري في حالة البوت على اليمين بأن هناك بثًا مباشرًا الآن
@@ -255,12 +268,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ephemeral=True,
                 )
             flight_key = (guild.id, member.id, self.platform_key)
-            if flight_key in runtime._STREAM_PLATFORM_IN_FLIGHT:
+            if not runtime_cache.bounded_add(
+                    runtime._STREAM_PLATFORM_IN_FLIGHT, flight_key, max_entries=4096):
                 return await interaction.response.send_message(
                     "⏳ يجري تجهيز إعلان لهذه المنصة بالفعل؛ انتظر لحظة.", ephemeral=True)
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            runtime._STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
             try:
+                await interaction.response.defer(ephemeral=True, thinking=True)
                 platform_name = C.PLATFORM_META.get(self.platform_key, ("🔴", "YouTube"))[1]
                 followers_role = guild.get_role(followers_role_id) if followers_role_id else None
                 ok, _ = await runtime._publish_live_alert(
@@ -388,9 +401,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 f"https://www.youtube.com/{runtime.urllib.parse.quote(handle, safe='@._-')}")
             m = runtime.re.search(r'"channelId":"(UC[\w\-]+)"', html)
             if m:
-                if len(runtime._YT_ID_CACHE) >= 500:
-                    runtime._YT_ID_CACHE.clear()
-                runtime._YT_ID_CACHE[key] = m.group(1)
+                runtime_cache.bounded_store(
+                    runtime._YT_ID_CACHE, key, m.group(1), max_entries=500)
                 return m.group(1)
         except Exception:
             log.exception("Streamer probe failed")
@@ -679,28 +691,33 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     continue
                 fails = runtime.STREAM_FAILS.get(due_key, 0)
                 if fails >= C.STREAM_FAIL_LIMIT:
-                    runtime.STREAM_DUE[due_key] = now + C.STREAM_FAIL_COOLDOWN
+                    runtime_cache.bounded_store(
+                        runtime.STREAM_DUE, due_key, now + C.STREAM_FAIL_COOLDOWN, max_entries=1024)
                     continue
                 try:
                     probe = await runtime._probe_platform(platform, key)
                     if probe is None:
                         raise ValueError("مش متأكد — الجدار الحماية مانع")
-                    runtime.STREAM_FAILS[due_key] = 0
+                    runtime_cache.bounded_store(
+                        runtime.STREAM_FAILS, due_key, 0, max_entries=1024)
                 except Exception as ex:  # noqa: BLE001 - preserve existing behavior
-                    runtime.STREAM_FAILS[due_key] = fails + 1
-                    runtime.STREAM_DUE[due_key] = now + every * 2
+                    runtime_cache.bounded_store(
+                        runtime.STREAM_FAILS, due_key, fails + 1, max_entries=1024)
+                    runtime_cache.bounded_store(
+                        runtime.STREAM_DUE, due_key, now + every * 2, max_entries=1024)
                     if runtime.STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
                         print(
                             f"⚠️ stream-watch {platform}:{key} — {ex} "
                             f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)"
                         )
                     continue
-                runtime.STREAM_DUE[due_key] = now + every
+                runtime_cache.bounded_store(
+                    runtime.STREAM_DUE, due_key, now + every, max_entries=1024)
                 actions = runtime._stream_decide(bool(is_live), last_video_id, probe, platform)
                 flight_key = (guild_id, user_id, platform)
-                if not actions or flight_key in runtime._STREAM_PLATFORM_IN_FLIGHT:
+                if not actions or not runtime_cache.bounded_add(
+                        runtime._STREAM_PLATFORM_IN_FLIGHT, flight_key, max_entries=4096):
                     continue
-                runtime._STREAM_PLATFORM_IN_FLIGHT.add(flight_key)
                 try:
                     for action in actions:
                         if action == "live_on":

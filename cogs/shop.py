@@ -15,6 +15,7 @@ import discord
 from discord.ext import commands
 
 import config as C
+import runtime_cache
 import ticket_feedback
 from db import shop_control, ticket_lifecycle
 
@@ -409,10 +410,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "⚠️ السيرفر متجهزش — شغّل `/setup` الأول.", ephemeral=True)
         inflight_key = ("deal", guild.id, buyer.id)
-        if inflight_key in runtime._USER_CREATE_INFLIGHT:
+        if not runtime_cache.bounded_add(
+                runtime._USER_CREATE_INFLIGHT, inflight_key, max_entries=4096):
             return await interaction.response.send_message(
                 "⏳ جاري فتح تذكرة الصفقة بالفعل — انتظر ثانية.", ephemeral=True)
-        runtime._USER_CREATE_INFLIGHT.add(inflight_key)
         attempt = None
         safe_to_finish = True
         try:
@@ -696,7 +697,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (sqlite3.Error, OSError, ValueError, TypeError):
                     log.warning("Deal lifecycle state unavailable; feedback will not be sent")
-            runtime._CLOSING_CHANNELS.add(ch.id)
+            if not runtime_cache.bounded_add(runtime._CLOSING_CHANNELS, ch.id, max_entries=2048):
+                return await interaction.response.send_message(
+                    "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 if did:
                     runtime._db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
@@ -712,14 +715,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
                     if log_ch:
                         buf = io.BytesIO(transcript.encode("utf-8"))
-                        f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
-                        e = discord.Embed(
-                            title=f"📄 سجل صفقة #{did} — {ch.name}",
-                            description=(f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
-                                         f"اتقفلت بواسطة {member.mention}\n"
-                                         f"🕒 {C.discord_ts_full(time.time())}"),
-                            color=0x95A5A6, timestamp=discord.utils.utcnow())
-                        await log_ch.send(embed=e, file=f)
+                        f = None
+                        try:
+                            f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                            e = discord.Embed(
+                                title=f"📄 سجل صفقة #{did} — {ch.name}",
+                                description=(f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                                             f"اتقفلت بواسطة {member.mention}\n"
+                                             f"🕒 {C.discord_ts_full(time.time())}"),
+                                color=0x95A5A6, timestamp=discord.utils.utcnow())
+                            await log_ch.send(embed=e, file=f)
+                        finally:
+                            if f is not None:
+                                f.close()
+                            buf.close()
                 except Exception:
                     log.exception("Unable to save deal transcript")
                 await asyncio.sleep(3)
