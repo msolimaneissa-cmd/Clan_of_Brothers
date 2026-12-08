@@ -68,9 +68,15 @@ def get_unique(path, guild_id, source, external_id):
             raise
 
 
-def reserve(path, guild_id, source, external_id, channel_id):
+def reserve(path, guild_id, source, external_id, channel_id, *, alternate_sources=()):
     """Reserve once, before sending; never automatically replace an intent."""
     key = _key(guild_id, source, external_id)
+    if not isinstance(alternate_sources, tuple) or len(alternate_sources) > 10:
+        raise ValueError('Invalid alternate sources')
+    for alternate in alternate_sources:
+        _key(guild_id, alternate, external_id)
+        if alternate == source:
+            raise ValueError('Duplicate alternate source')
     if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:
         raise ValueError('Invalid channel')
     nonce = secrets.token_hex(16)
@@ -82,6 +88,10 @@ def reserve(path, guild_id, source, external_id, channel_id):
             ).fetchone()
             if found:
                 raise OutboxConflict('Existing intent requires review; no resend')
+            for alternate in alternate_sources:
+                if conn.execute('SELECT 1 FROM content_outbox WHERE guild_id=? AND source=? AND external_id=?',
+                                (guild_id, alternate, external_id)).fetchone():
+                    raise OutboxConflict('Alternate intent requires review; no resend')
             conn.execute(
                 'INSERT INTO content_outbox '
                 '(guild_id, source, external_id, channel_id, state, attempt_nonce, updated_at) '

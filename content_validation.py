@@ -93,8 +93,6 @@ def validate_offer(record, *, now=None):
 
 def validate_news(record, *, now=None):
     """Validate a bounded Steam news item; syntax is not publisher verification."""
-    import time
-
     import safe_source_fetch
 
     if not isinstance(record, dict):
@@ -104,6 +102,28 @@ def validate_news(record, *, now=None):
         app_id = safe_source_fetch._news_app(game)
     except ValueError:
         return None
+    return _validate_news_fields(record, app_id, f'steamnews-{game}', game, now=now)
+
+
+def validate_dynamic_news(record, *, now=None):
+    """Validate a response whose app ID and label were supplied by guild settings."""
+    import dynamic_news_games
+
+    if not isinstance(record, dict):
+        return None
+    app_id, name = record.get('dynamic_app_id'), record.get('dynamic_game_name')
+    try:
+        dynamic_news_games._key(1, app_id)
+        if dynamic_news_games._name(name) != name:
+            return None
+    except (ValueError, TypeError):
+        return None
+    return _validate_news_fields(record, app_id, f'steamapp-{app_id}', name, now=now)
+
+
+def _validate_news_fields(record, app_id, source, game, *, now=None):
+    import time
+
     identity, title, date = record.get('gid'), record.get('title'), record.get('date')
     url = steam_news_url(record.get('url'))
     reference = time.time() if now is None else now
@@ -115,5 +135,5 @@ def validate_news(record, *, now=None):
             or type(record.get('appid')) is not int or record['appid'] != app_id
             or record.get('is_external_url') is not False or url is None):
         return None
-    return {'source': f'steamnews-{game}', 'external_id': identity,
+    return {'source': source, 'external_id': identity,
             'title': ' '.join(title.split()), 'url': url, 'date': date, 'game_id': game}

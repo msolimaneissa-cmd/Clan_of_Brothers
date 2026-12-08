@@ -55,7 +55,7 @@ def news_embed(news, marker_text):
     # The feed aggregates third-party stories and does not verify publisher or patch contents.
     # Preserve the exact footer marker for tracked-message reconciliation.
     description = bidi_utils.bidi_fix(
-        f"📰 {news['game_id']} | Steam News\n"
+        f"📰 {discord.utils.escape_markdown(discord.utils.escape_mentions(news['game_id']))} | Steam News\n"
         f"تاريخ النشر | Published: <t:{news['date']}:R>\n"
         "المصدر يجمع أخبارًا خارجية؛ راجع الرابط | Unverified feed item.")
     embed = discord.Embed(title=news['title'], url=news['url'], description=description,
@@ -110,4 +110,9 @@ async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None
 async def update_recorded_news(path, guild, raw_news, bot_user_id, *, now=None, expected_channel=None):
     """Edit only a verified, recorded news item; never create a replacement."""
     return await _update_recorded(path, guild, raw_news, bot_user_id, content_validation.validate_news,
+                                  news_embed, now=now, expected_channel=expected_channel)
+
+
+async def update_recorded_dynamic_news(path, guild, raw_news, bot_user_id, *, now=None, expected_channel=None):
+    return await _update_recorded(path, guild, raw_news, bot_user_id, content_validation.validate_dynamic_news,
                                   news_embed, now=now, expected_channel=expected_channel)

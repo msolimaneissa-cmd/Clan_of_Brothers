@@ -15,6 +15,7 @@ from discord.ext import commands
 import config as C
 import content_game_preferences
 import content_outbox
+import dynamic_news_games
 import guild_content_settings
 import game_room_identity
 import game_room_reservations
@@ -598,6 +599,140 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                     allowed_mentions=discord.AllowedMentions.none())
 
 
+    class ControlNewsGameModal(_SafeModal, title="➕ إضافة أخبار Steam"):
+        game_name = discord.ui.TextInput(label="اسم اللعبة | Game name", min_length=1, max_length=80)
+        app_id = discord.ui.TextInput(label="Steam App ID", min_length=1, max_length=10)
+
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def on_submit(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            text = str(self.app_id.value)
+            if not text.isascii() or not text.isdigit() or text.startswith('0') or not 1 <= int(text) <= 2**32 - 1:
+                return await interaction.response.send_message("❌ App ID غير صالح | Invalid app ID.", ephemeral=True,
+                                                               allowed_mentions=discord.AllowedMentions.none())
+            matches = [ch for ch in interaction.guild.text_channels
+                       if C.normalize_discord_name(ch.name) == C.normalize_discord_name(C.GAM_NEWS)]
+            if (len(matches) != 1 or not isinstance(matches[0], discord.TextChannel)
+                    or not guild_content_settings.can_send_embeds(interaction.guild, matches[0])):
+                return await interaction.response.send_message(
+                    "⚠️ قناة الأخبار غير متاحة أو ملتبسة | News channel unavailable or ambiguous.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            channel = matches[0]
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True,
+                                                       allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await asyncio.to_thread(dynamic_news_games.add, C.DB_FILE, self.guild_id, int(text),
+                                        str(self.game_name.value), channel.id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.warning("Dynamic news addition failed or is uncertain")
+                return await interaction.followup.send(
+                    "⚠️ لم يمكن تأكيد الحفظ؛ راجع التكرار والمخطط | Save outcome uncertain.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(
+                "✅ أضيفت اللعبة متوقفة؛ فعّلها صراحة من الإدارة | Added disabled; enable explicitly.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlDynamicGameActions(_SafeView):
+        def __init__(self, requester_id, guild_id, app_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id, self.app_id = requester_id, guild_id, app_id
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def apply(self, interaction, action):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if action not in ('enable', 'disable', 'delete'):
+                return await interaction.response.send_message("❌ إجراء غير صالح | Invalid action.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                setting = await asyncio.to_thread(dynamic_news_games.read, C.DB_FILE, self.guild_id, self.app_id)
+                if setting is None:
+                    raise ValueError('Missing game')
+                _, channel_id, _ = setting
+                channel = interaction.guild.get_channel(channel_id)
+                if action == 'enable' and (not isinstance(channel, discord.TextChannel)
+                        or not guild_content_settings.can_send_embeds(interaction.guild, channel)):
+                    return await interaction.followup.send(
+                        "⚠️ قناة الأخبار غير متاحة | Destination unavailable.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if not await control_authorized(interaction, self.requester_id):
+                    return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True,
+                                                           allowed_mentions=discord.AllowedMentions.none())
+                if action == 'delete':
+                    await asyncio.to_thread(dynamic_news_games.delete, C.DB_FILE, self.guild_id, self.app_id, channel_id)
+                else:
+                    await asyncio.to_thread(dynamic_news_games.set_enabled, C.DB_FILE, self.guild_id, self.app_id,
+                                            action == 'enable', channel_id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.warning("Dynamic news change failed or is uncertain")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد التغيير؛ راجع الحالة | Outcome uncertain.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            return await interaction.followup.send(
+                f"✅ تم تغيير إعداد `{self.app_id}`؛ لم نرسل شيئًا | Setting saved, no publication. "
+                "قد يكون إرسال سابق جاريًا | An earlier send may be in flight.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="▶️ تفعيل | Enable", style=discord.ButtonStyle.success)
+        async def enable(self, interaction, button):
+            await self.apply(interaction, 'enable')
+
+        @discord.ui.button(label="⏸️ تعطيل | Disable", style=discord.ButtonStyle.secondary)
+        async def disable(self, interaction, button):
+            await self.apply(interaction, 'disable')
+
+        @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger)
+        async def delete(self, interaction, button):
+            await self.apply(interaction, 'delete')
+
+
+    class ControlDynamicGamesView(_SafeView):
+        def __init__(self, requester_id, guild_id, rows):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id = requester_id, guild_id
+            options = [discord.SelectOption(label=f"{name[:70]} ({app_id})", value=str(app_id),
+                                            description="Enabled" if enabled else "Disabled")
+                       for app_id, name, _, enabled in rows]
+            select = discord.ui.Select(placeholder="🎮 اختر لعبة | Choose a game", options=options)
+
+            async def choose(interaction):
+                if (getattr(interaction.guild, "id", None) != self.guild_id
+                        or not await control_authorized(interaction, self.requester_id)):
+                    return await deny_control(interaction)
+                value = select.values[0]
+                if not value.isascii() or not value.isdigit() or int(value) not in {row[0] for row in rows}:
+                    return await interaction.response.send_message("❌ اختيار غير صالح | Invalid selection.", ephemeral=True)
+                await interaction.response.send_message(
+                    f"🎮 اختر إجراء لـ Steam App `{value}`؛ الحذف لا يحذف رسائل Discord أو سجل outbox.",
+                    view=ControlDynamicGameActions(self.requester_id, self.guild_id, int(value)), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+
+            select.callback = choose
+            self.add_item(select)
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+
     class OwnerControlView(_SafeView):
         """Private short-lived control; changes require explicit owner actions."""
         def __init__(self, requester_id):
@@ -699,6 +834,32 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "النتائج لا تؤكد أمان الترحيل أو حالة Discord.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
+
+        @discord.ui.button(label="➕ لعبة أخبار", style=discord.ButtonStyle.success, row=3)
+        async def add_dynamic_game(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.send_modal(ControlNewsGameModal(self.requester_id, interaction.guild.id))
+
+        @discord.ui.button(label="🎮 إدارة الأخبار", style=discord.ButtonStyle.primary, row=3)
+        async def manage_dynamic_games(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                rows = await asyncio.to_thread(dynamic_news_games.list_games, C.DB_FILE, interaction.guild.id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return await interaction.followup.send("⚠️ إعداد الألعاب غير متاح | Settings unavailable.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True,
+                                                       allowed_mentions=discord.AllowedMentions.none())
+            if not rows:
+                return await interaction.followup.send("لا توجد ألعاب ديناميكية | No dynamic games.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send("اختر لعبة لإدارة أخبارها | Choose a game.",
+                                            view=ControlDynamicGamesView(self.requester_id, interaction.guild.id, rows),
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="🔧 إصلاح الصلاحيات", style=discord.ButtonStyle.danger, row=3)
         async def fix_permissions(self, interaction, button):
@@ -1026,6 +1187,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlGameActions=ControlGameActions,
         ControlSourceActions=ControlSourceActions,
         ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
+        ControlNewsGameModal=ControlNewsGameModal,
+        ControlDynamicGameActions=ControlDynamicGameActions,
+        ControlDynamicGamesView=ControlDynamicGamesView,
         control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,
         WipeConfirmView=WipeConfirmView,

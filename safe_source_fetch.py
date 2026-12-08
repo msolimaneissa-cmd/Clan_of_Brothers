@@ -26,6 +26,12 @@ _NEWS_ENDPOINT = 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appi
 _NEWS_APP_ID = _NEWS_APPS['cs2']
 
 
+def news_aliases_for_app(app_id):
+    """Existing legacy source keys for a Steam app ID."""
+    steam_news_app_endpoint(app_id)
+    return tuple(f'steamnews-{game}' for game, app in _NEWS_APPS.items() if app == app_id)
+
+
 def supported_news_games():
     return frozenset(_NEWS_APPS)
 
@@ -209,6 +215,34 @@ def news_candidates(payload, *, game_id="cs2", now=None):
             skipped += 1
             continue
         seen.add(normalized['external_id'])
+        candidates.append(raw)
+    return candidates, skipped
+
+
+def dynamic_news_candidates(payload, *, app_id, name, now=None):
+    """Validate identity and bounded candidate items for a configured Steam app."""
+    import time
+    import content_validation
+    import dynamic_news_games
+
+    dynamic_news_games._key(1, app_id)
+    if dynamic_news_games._name(name) != name:
+        raise ValueError('Invalid game name')
+    if not isinstance(payload, dict) or not isinstance(payload.get('appnews'), dict):
+        raise SourceFetchError('Invalid news response')
+    data = payload['appnews']
+    rows = data.get('newsitems')
+    if type(data.get('appid')) is not int or data['appid'] != app_id or not isinstance(rows, list) or len(rows) > _NEWS_MAX_ITEMS:
+        raise SourceFetchError('Unexpected app ID or news item count')
+    reference = time.time() if now is None else now
+    candidates, seen, skipped = [], set(), 0
+    for row in rows:
+        raw = {**row, 'dynamic_app_id': app_id, 'dynamic_game_name': name} if isinstance(row, dict) else None
+        item = content_validation.validate_dynamic_news(raw, now=reference)
+        if item is None or item['external_id'] in seen:
+            skipped += 1
+            continue
+        seen.add(item['external_id'])
         candidates.append(raw)
     return candidates, skipped
 
