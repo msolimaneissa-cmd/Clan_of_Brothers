@@ -1,4 +1,4 @@
--- MANUAL PROPOSAL ONLY. Back up and test on synthetic data before production.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 -- Network actions are never part of a SQLite transaction.
 CREATE TABLE IF NOT EXISTS content_outbox (
     guild_id INTEGER NOT NULL,

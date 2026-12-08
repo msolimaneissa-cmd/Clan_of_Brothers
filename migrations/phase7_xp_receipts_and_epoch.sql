@@ -1,4 +1,4 @@
--- MANUAL PROPOSAL ONLY. Back up and rehearse on a disposable copy first.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 CREATE TABLE IF NOT EXISTS xp_wipe_epochs (
     guild_id INTEGER PRIMARY KEY,
     cutoff_snowflake INTEGER NOT NULL

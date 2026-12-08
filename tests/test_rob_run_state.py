@@ -58,6 +58,21 @@ def _stage_feed(path, version, now):
     )
 
 
+def _approve_initial_baseline(path, now=1_800_000_000):
+    staged = _stage_feed(path, 1, now)
+    assert staged["baseline"] == ["collections", "database", "maps"]
+    reviews = state.list_reviews(path, _GUILD, limit=10)
+    assert len(reviews) == 3
+    for offset, review in enumerate(reviews, 1):
+        delivery_at = now + offset
+        state.begin_delivery(
+            path, _GUILD, review["review_id"], reviewer_id=42, now=delivery_at,
+            max_source_age=43_500,
+        )
+        state.approve_review(
+            path, _GUILD, review["review_id"], reviewer_id=42, now=delivery_at + 1)
+
+
 def test_manual_migration_probe_is_read_only_and_never_creates_a_file(tmp_path):
     missing = str(tmp_path / "missing.sqlite")
     assert state.schema_status(missing) == (False, "database_unavailable")
@@ -66,32 +81,51 @@ def test_manual_migration_probe_is_read_only_and_never_creates_a_file(tmp_path):
     assert state.schema_status(db) == (True, "ready")
 
 
-def test_first_valid_feed_silently_baselines_all_sections_then_stages_not_commits_changes(tmp_path):
+def test_first_valid_feed_is_an_unpublished_baseline_candidate_until_reviewed(tmp_path):
     db = _database(tmp_path)
-    assert _stage_feed(db, 1, 1_800_000_000) == {
-        "baseline": ["collections", "database", "maps"], "unchanged": [], "staged": [],
-        "pending": [], "source_advanced": [], "rejected": [],
+    result = _stage_feed(db, 1, 1_800_000_000)
+    assert result == {
+        "baseline": ["collections", "database", "maps"], "unchanged": [],
+        "staged": ["collections", "database", "maps"], "pending": [],
+        "source_advanced": [], "rejected": [],
     }
     before = state.snapshot_inventory(db, _GUILD)
     assert {row["section"] for row in before} == set(state.SECTIONS)
-    result = _stage_feed(db, 2, 1_800_043_200)
-    assert result["baseline"] == []
-    assert result["staged"] == ["collections", "database", "maps"]
-    assert result["pending"] == []
     assert state.pending_count(db, _GUILD) == 3
     baseline = state.get_snapshot(db, _GUILD, "collections")
-    assert baseline["content_hash"] == before[0]["content_hash"]
     assert baseline["approved_by"] is None
     review = state.list_reviews(db, _GUILD)[0]
-    assert "Changed lines" in review["diff_summary"]
-    assert "item count: 1" in review["diff_summary"]
-    assert "item count: 2" in review["diff_summary"]
+    assert review["base_hash"] == review["candidate_hash"]
+    assert "Initial baseline" in review["diff_summary"]
     assert review["candidate_text"] is not None
+
+    delivery_at = 1_800_000_001
+    state.begin_delivery(
+        db, _GUILD, review["review_id"], reviewer_id=42, now=delivery_at,
+        max_source_age=43_500,
+    )
+    state.approve_review(
+        db, _GUILD, review["review_id"], reviewer_id=42, now=delivery_at + 1)
+    approved = state.get_snapshot(db, _GUILD, review["section"])
+    assert approved["approved_by"] == 42
+    assert state.recent_history(db, _GUILD) == []  # Initial approval is not a change event.
+
+
+def test_rejecting_initial_baseline_discards_unapproved_source_data(tmp_path):
+    db = _database(tmp_path)
+    _stage_feed(db, 1, 1_800_000_000)
+    review = state.list_reviews(db, _GUILD)[0]
+    assert state.get_snapshot(db, _GUILD, review["section"])["approved_by"] is None
+    state.reject_review(db, _GUILD, review["review_id"], reviewer_id=99, now=1_800_000_001)
+    assert state.get_snapshot(db, _GUILD, review["section"]) is None
+    again = _stage_feed(db, 1, 1_800_003_600)
+    assert review["section"] in again["rejected"]
+    assert state.get_snapshot(db, _GUILD, review["section"]) is None
 
 
 def test_reviewer_approval_commits_snapshot_and_audit_after_external_edits(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     _stage_feed(db, 2, 1_800_043_200)
     review = state.list_reviews(db, _GUILD)[0]
     started = state.begin_delivery(
@@ -116,7 +150,7 @@ def test_reviewer_approval_commits_snapshot_and_audit_after_external_edits(tmp_p
 
 def test_rejected_candidate_keeps_last_good_and_is_not_requeued_every_poll(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     _stage_feed(db, 2, 1_800_043_200)
     review = state.list_reviews(db, _GUILD)[0]
     before = state.get_snapshot(db, _GUILD, review["section"])
@@ -131,7 +165,7 @@ def test_rejected_candidate_keeps_last_good_and_is_not_requeued_every_poll(tmp_p
 
 def test_source_advance_blocks_stale_approval_and_requires_a_fresh_review(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     _stage_feed(db, 2, 1_800_043_200)
     review = state.list_reviews(db, _GUILD)[0]
     state.begin_attempt(db, _GUILD, _SOURCE, now=1_800_086_400)
@@ -162,7 +196,7 @@ def test_endpoint_identity_change_fails_closed_without_replacing_snapshots(tmp_p
 
 def test_network_failure_updates_status_but_retains_snapshots(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     before = state.snapshot_inventory(db, _GUILD)
     state.begin_attempt(db, _GUILD, _SOURCE, now=1_800_043_200)
     state.mark_failure(db, _GUILD, _SOURCE, now=1_800_043_220, error_code="response_too_large")
@@ -175,7 +209,7 @@ def test_network_failure_updates_status_but_retains_snapshots(tmp_path):
 
 def test_unknown_edit_requires_explicit_retry_and_rejection_restores_before_finalizing(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     _stage_feed(db, 2, 1_800_043_200)
     review = state.list_reviews(db, _GUILD)[0]
     state.begin_delivery(
@@ -203,7 +237,7 @@ def test_unknown_edit_requires_explicit_retry_and_rejection_restores_before_fina
 
 def test_expired_decision_metadata_is_pruned_but_pending_candidate_is_retained(tmp_path):
     db = _database(tmp_path)
-    _stage_feed(db, 1, 1_800_000_000)
+    _approve_initial_baseline(db)
     _stage_feed(db, 2, 1_800_043_200)
     reviews = state.list_reviews(db, _GUILD)
     # A pending review remains available beyond its 24-hour reviewer due time.

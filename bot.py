@@ -223,7 +223,13 @@ _install_outbound_bidi_formatting()
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
 _migrate_mvp_period_schema = schema._migrate_mvp_period_schema
-_db = connection.open_runtime(C.DB_FILE, C.PLATFORM_META)
+_db = connection.open_runtime(
+    C.DB_FILE, C.PLATFORM_META, auto_migrate=C.AUTO_MIGRATIONS_ENABLED,
+    backup_dir=C.BACKUP_DIR, backup_keep=C.BACKUP_KEEP,
+    backup_max_bytes=C.BACKUP_MAX_BYTES,
+    backup_total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
+    backup_encryption_key=C.BACKUP_ENCRYPTION_KEY,
+)
 
 # أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
 _BOT_STARTED_AT: float = time.time()

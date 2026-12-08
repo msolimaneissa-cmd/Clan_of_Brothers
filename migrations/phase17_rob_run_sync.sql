@@ -1,5 +1,5 @@
--- MANUAL PROPOSAL ONLY. Never apply during startup or as part of ROB RUN sync.
--- Review source permission and endpoint scope, rehearse on an isolated database,
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- ROB RUN sync never installs this schema; review its source and permission scope separately.
 -- back up first, and obtain separate approval before any production migration.
 -- Source content is bounded; pending reviewer candidates are retained until a
 -- decision, while resolved candidate bodies are cleared and audit summaries age out.

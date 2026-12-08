@@ -19,7 +19,7 @@ import runtime_cache
 import content_game_preferences
 import game_room_identity
 import game_room_reservations
-from db import room_cleanup
+from db import room_cleanup, temp_voice_deletion
 
 log = logging.getLogger(__name__)
 
@@ -4396,27 +4396,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             embed=runtime.admin_rooms_panel_embed(), view=runtime.AdminRoomManagerView(), ephemeral=True)
 
 
-    def _delete_temp_voice_ledger(db, guild_id, channel_id, owner_id, created_at):
-        """Compare and delete one ledger snapshot in its own short transaction."""
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            cursor = db.execute(
-                "DELETE FROM temp_voices WHERE guild_id=? AND channel_id=? "
-                "AND owner_id=? AND created_at=?",
-                (guild_id, channel_id, owner_id, created_at))
-            if cursor.rowcount != 1:
-                db.rollback()
-                return False
-            db.commit()
-            return True
-        except BaseException:
-            db.rollback()
-            raise
-
-
     @tasks.loop(seconds=30)
     async def temp_voice_cleanup():
-        """Delete empty temporary voices only from a ready, trustworthy cache snapshot."""
+        """Delete empty temp voices through a durable, no-blind-retry intent."""
         if not runtime._AUTO_ROOM_CLEANUP_ENABLED:
             return
         try:
@@ -4449,20 +4431,59 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             getattr(member, "bot", None) is not True for member in members):
                         # Missing membership data and humans both block cleanup.
                         continue
+
+                    intent = await runtime.connection.run_serialized_async(
+                        runtime._db, temp_voice_deletion.prepare,
+                        gid, cid, owner_id, created, now=now)
+                    if intent is None:
+                        # A previous dispatch, unknown outcome, or confirmed deletion is a fence.
+                        continue
+                    intent_id = intent["intent_id"]
+                    nonce = intent["attempt_nonce"]
+
+                    # Revalidate cache evidence after reserving and immediately before dispatch.
+                    fresh = guild.get_channel(cid)
+                    fresh_members = getattr(fresh, "members", None)
+                    cache_still_empty = (
+                        runtime.bot.is_ready() and runtime.bot.intents.voice_states
+                        and getattr(guild, "unavailable", True) is False and fresh is ch
+                        and isinstance(fresh_members, list)
+                        and all(getattr(member, "bot", None) is True for member in fresh_members)
+                    )
+                    if not cache_still_empty:
+                        await runtime.connection.run_serialized_async(
+                            runtime._db, temp_voice_deletion.cancel_prepared,
+                            intent_id, nonce, now=runtime.time.time())
+                        continue
+
+                    dispatching = await runtime.connection.run_serialized_async(
+                        runtime._db, temp_voice_deletion.mark_dispatching,
+                        intent_id, nonce, now=runtime.time.time())
+                    if not dispatching:
+                        continue
                     try:
                         await ch.delete(reason="فويس مؤقت فاضي")
                     except Exception:
                         log.exception("Temporary voice cleanup delete outcome is uncertain")
+                        try:
+                            await runtime.connection.run_serialized_async(
+                                runtime._db, temp_voice_deletion.mark_unknown,
+                                intent_id, nonce, now=runtime.time.time())
+                        except Exception:
+                            # The committed dispatching state itself remains a no-retry fence.
+                            log.exception("Temporary voice uncertainty could not be finalized")
                         continue
 
                     try:
                         removed = await runtime.connection.run_serialized_async(
-                            runtime._db, _delete_temp_voice_ledger,
-                            gid, cid, owner_id, created)
-                        if not removed:
-                            log.warning("Temporary voice ledger changed after confirmed Discord deletion")
-                    except (sqlite3.Error, TypeError):
-                        log.exception("Temporary voice ledger deletion requires review")
+                            runtime._db, temp_voice_deletion.finalize_deleted,
+                            intent_id, nonce, now=runtime.time.time())
+                        if removed is not True:
+                            log.warning(
+                                "Discord confirmed temp-voice deletion; ledger finalization needs review")
+                    except (sqlite3.Error, TypeError, ValueError):
+                        # The durable dispatching claim remains and blocks another delete.
+                        log.exception("Confirmed temp-voice deletion needs ledger review")
                 except Exception:
                     log.exception("Temporary voice cleanup skipped an uncertain room")
         except Exception:

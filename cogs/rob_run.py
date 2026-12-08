@@ -574,12 +574,15 @@ class RobRun(commands.Cog):
         section = review["section"]
         if _safe_source_link(review["source_url"], source.link_host) is None:
             raise RobRunDeliveryError("Candidate source link no longer matches the approved host allowlist")
-        section_channel, section_message = await self._tracked_panel(
+        initial_baseline = review["base_hash"] == review["candidate_hash"]
+        _section_channel, section_message = await self._tracked_panel(
             guild, _SECTION_PANELS[section], _SECTION_CHANNELS[section])
-        updates_channel, updates_message = await self._tracked_panel(
-            guild, _UPDATES_PANEL, C.ROB_RUN_UPDATES)
-        if section_message.id == updates_message.id:
-            raise RobRunDeliveryError("Two panel keys point to the same Discord message")
+        updates_message = None
+        if not initial_baseline:
+            _updates_channel, updates_message = await self._tracked_panel(
+                guild, _UPDATES_PANEL, C.ROB_RUN_UPDATES)
+            if section_message.id == updates_message.id:
+                raise RobRunDeliveryError("Two panel keys point to the same Discord message")
 
         now = time.time()
         delivery = await asyncio.to_thread(
@@ -594,12 +597,13 @@ class RobRun(commands.Cog):
                 _source_field_value(delivery["title"], delivery["candidate_text"],
                                     delivery["source_url"], now, allowed_host=source.link_host),
             )
-            updates_embed_copy = _replace_panel_field(
-                updates_message.embeds[0], _UPDATE_FIELD,
-                _change_field_value(delivery, reviewer_id, now, allowed_host=source.link_host),
-            )
             await self._edit_tracked_message(section_message, section_embed)
-            await self._edit_tracked_message(updates_message, updates_embed_copy)
+            if not initial_baseline:
+                updates_embed_copy = _replace_panel_field(
+                    updates_message.embeds[0], _UPDATE_FIELD,
+                    _change_field_value(delivery, reviewer_id, now, allowed_host=source.link_host),
+                )
+                await self._edit_tracked_message(updates_message, updates_embed_copy)
             await asyncio.to_thread(
                 rob_run_state.approve_review, C.DB_FILE, guild.id, review_id,
                 reviewer_id=reviewer_id, now=time.time(),
@@ -629,12 +633,15 @@ class RobRun(commands.Cog):
             rob_run_state.get_snapshot, C.DB_FILE, guild.id, review["section"])
         if snapshot is None or snapshot["content_hash"] != review["base_hash"]:
             raise RobRunDeliveryError("The approved snapshot changed; manual review is required")
-        section_channel, section_message = await self._tracked_panel(
+        initial_baseline = review["base_hash"] == review["candidate_hash"]
+        _section_channel, section_message = await self._tracked_panel(
             guild, _SECTION_PANELS[review["section"]], _SECTION_CHANNELS[review["section"]])
-        updates_channel, updates_message = await self._tracked_panel(
-            guild, _UPDATES_PANEL, C.ROB_RUN_UPDATES)
-        if section_message.id == updates_message.id:
-            raise RobRunDeliveryError("Two panel keys point to the same Discord message")
+        updates_message = None
+        if not initial_baseline:
+            _updates_channel, updates_message = await self._tracked_panel(
+                guild, _UPDATES_PANEL, C.ROB_RUN_UPDATES)
+            if section_message.id == updates_message.id:
+                raise RobRunDeliveryError("Two panel keys point to the same Discord message")
         delivery = await asyncio.to_thread(
             rob_run_state.begin_delivery, C.DB_FILE, guild.id, review_id,
             reviewer_id=reviewer_id, now=time.time(), max_source_age=C.ROB_RUN_MAX_STALE_SECONDS,
@@ -650,18 +657,19 @@ class RobRun(commands.Cog):
                     _source_field_value(snapshot["title"], snapshot["content_text"],
                                         snapshot["source_url"], snapshot["checked_at"]),
                 )
-            history = await asyncio.to_thread(
-                rob_run_state.recent_history, C.DB_FILE, guild.id, limit=1)
-            if history:
-                latest = history[0]
-                updates_embed_copy = _replace_panel_field(
-                    updates_message.embeds[0], _UPDATE_FIELD,
-                    _change_field_value(latest, latest["reviewer_id"], latest["changed_at"]),
-                )
-            else:
-                updates_embed_copy = _remove_panel_field(updates_message.embeds[0], _UPDATE_FIELD)
             await self._edit_tracked_message(section_message, section_embed)
-            await self._edit_tracked_message(updates_message, updates_embed_copy)
+            if not initial_baseline:
+                history = await asyncio.to_thread(
+                    rob_run_state.recent_history, C.DB_FILE, guild.id, limit=1)
+                if history:
+                    latest = history[0]
+                    updates_embed_copy = _replace_panel_field(
+                        updates_message.embeds[0], _UPDATE_FIELD,
+                        _change_field_value(latest, latest["reviewer_id"], latest["changed_at"]),
+                    )
+                else:
+                    updates_embed_copy = _remove_panel_field(updates_message.embeds[0], _UPDATE_FIELD)
+                await self._edit_tracked_message(updates_message, updates_embed_copy)
             await asyncio.to_thread(
                 rob_run_state.reject_review, C.DB_FILE, guild.id, review_id,
                 reviewer_id=reviewer_id, now=time.time(), restored=True,
@@ -730,6 +738,10 @@ class RobRun(commands.Cog):
             f"Staged {_relative_time(review['created_at'])} · reviewer due {_relative_time(review['review_due_at'])}",
             f"Pending reviews: {pending_total}",
         ]
+        if review["base_hash"] == review["candidate_hash"]:
+            body.append(
+                "🆕 Initial baseline: explicit approval is required before any source data appears in the card."
+            )
         if stale_source:
             body.append("⚠️ المصدر تغيّر بعد إعداد المرشّح؛ الموافقة متوقفة حتى يظهر تطابق جديد في الفحص الدوري.")
         if review["delivery_state"] in ("unknown", "in_progress"):

@@ -58,14 +58,14 @@ The permission flag and allowlists are independent safeguards, not proof of perm
 
 ## Baseline, review, edits and retention
 
-1. The first complete, validated feed establishes a private comparison baseline; it does not backfill or publish source text. Baseline rows have no reviewer and are never rendered into cards.
-2. Later differences are summarized as bounded line additions/removals and staged for review. The last approved snapshot is not replaced while a candidate is pending; only snapshots carrying an explicit reviewer approval can appear in cards.
+1. The first complete, validated feed creates three private pending baseline candidates. Each shows its bounded content, canonical link, and an explicit initial-baseline warning in `/rob review`; no source-derived text is rendered in a public card before approval.
+2. A trusted level-4 reviewer may approve the baseline per section. Its source field is added only to the uniquely tracked bot-owned section card; no update-history card is fabricated for a baseline. Rejecting a baseline clears its unapproved snapshot. Later differences are staged separately, and only reviewer-approved snapshots can appear in cards.
 3. A new source version observed while a review is pending marks that candidate stale and blocks approval until a matching scheduled check; no candidate is silently overwritten.
 4. A trusted level-4 reviewer can approve or reject through `/rob review`. Approval requires a fresh successful check and edits only the bot-owned, uniquely marked cards already tracked for Collections/Database/Maps and Updates. It never calls `channel.send`, adopts ambiguous messages, or creates duplicate cards.
 5. If Discord edits may have partially succeeded, the candidate remains unresolved. An explicit reviewer action can retry the same tracked edits or restore the last approved card before rejecting; the database snapshot commits only after successful edits.
 6. Pending reviews are not automatically discarded. Their 24-hour review-due time is an escalation indicator, not an automatic approval/rejection. Resolved candidate bodies are cleared immediately; the current approved section snapshot remains available; audit summaries are retained for at most 90 days and 20 changes per section.
 
-Phase 17 (`migrations/phase17_rob_run_sync.sql`) is a **manual proposal only**. Import, startup, commands and sync never install it. The read-only readiness probe pauses the checker if it is missing. No migration, Discord API call, channel creation, publication or live source request was performed while implementing this workflow.
+Phase 17 (`migrations/phase17_rob_run_sync.sql`) is included in the checksum-ledger startup runner, but `AUTO_MIGRATIONS_ENABLED=0` by default. When deliberately opted in, an existing database is backed up first and every reviewed phase file is applied atomically in numeric order; missing/untracked legacy objects, drift, or checksum mismatch fail closed. The ROB RUN sync itself never installs schema. No migration, Discord API call, channel creation, publication, or live source request was performed while implementing this workflow.
 
 ## Current activation blocker
 

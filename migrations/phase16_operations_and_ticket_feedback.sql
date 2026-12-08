@@ -1,4 +1,4 @@
--- Manual proposal only. Review against an isolated restore and rehearse before use.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 -- This increment is deliberately not added to db/schema.py: applying it is an
 -- explicit schema change, and Discord effects remain outside SQLite transactions.
 CREATE TABLE IF NOT EXISTS verification_events (

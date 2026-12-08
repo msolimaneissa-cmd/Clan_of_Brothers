@@ -40,6 +40,7 @@ GAME_ROOM_CLEANUP_GRACE_SECONDS = settings.env_int("GAME_ROOM_CLEANUP_GRACE_SECO
 STREAMER_AUTO_ARCHIVE_ENABLED = os.environ.get("STREAMER_AUTO_ARCHIVE_ENABLED", "").strip() == "1"
 LEGACY_CHANNEL_CLEANUP_ENABLED = os.environ.get("LEGACY_CHANNEL_CLEANUP_ENABLED", "").strip() == "1"
 BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "").strip() == "1"
+AUTO_MIGRATIONS_ENABLED = os.environ.get("AUTO_MIGRATIONS_ENABLED", "").strip() == "1"
 PURGE_EXPIRED_ENABLED = os.environ.get("PURGE_EXPIRED_ENABLED", "").strip() == "1"
 BACKUP_ENCRYPTION_KEY = settings.env_hex_key("BACKUP_ENCRYPTION_KEY", 32)
 STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")

@@ -1,4 +1,4 @@
--- Proposal only. Do not run until existing duplicates are reviewed and reconciled.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 -- Back up production and verify the migration on synthetic fixtures first.
 CREATE TABLE IF NOT EXISTS game_room_reservations (
     guild_id INTEGER NOT NULL,

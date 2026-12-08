@@ -126,11 +126,23 @@ def _panels(tmp_path, *, fail_updates_once=False):
     return db, guild, cog, section_channel, section_message, updates_channel, updates_message
 
 
-def _prepare_change(db, source):
+def _approve_initial_collection(db, source, guild, cog):
+    review = next(row for row in rob_run_state.list_reviews(db, _GUILD_ID, limit=10)
+                  if row["section"] == "collections")
+    with (patch.object(C, "DB_FILE", db),
+          patch.object(C, "ROB_RUN_SOURCE_HOST", "api.example.org"),
+          patch.object(C, "ROB_RUN_SOURCE_LINK_HOST", "docs.example.org"),
+          patch.object(rob_run_sync, "source_configuration_status", return_value=(source, "ready"))):
+        asyncio.run(cog._approve_review(guild, review["review_id"], _REVIEWER_ID))
+    return review
+
+
+def _prepare_change(db, source, guild, cog):
     now = time.time()
     _apply(db, source, 1, now)
+    _approve_initial_collection(db, source, guild, cog)
     _apply(db, source, 2, now + 1)
-    review = next(row for row in rob_run_state.list_reviews(db, _GUILD_ID)
+    review = next(row for row in rob_run_state.list_reviews(db, _GUILD_ID, limit=10)
                   if row["section"] == "collections")
     return review
 
@@ -141,7 +153,7 @@ def test_approval_edits_only_the_tracked_cards_and_commits_after_both_edits(tmp_
         enabled=True, authorized=True, endpoint="https://api.example.org/v1/feed",
         host="api.example.org", link_host="docs.example.org",
     )
-    review = _prepare_change(db, source)
+    review = _prepare_change(db, source, guild, cog)
     with (patch.object(C, "DB_FILE", db),
           patch.object(C, "ROB_RUN_SOURCE_HOST", "api.example.org"),
           patch.object(C, "ROB_RUN_SOURCE_LINK_HOST", "docs.example.org"),
@@ -150,7 +162,7 @@ def test_approval_edits_only_the_tracked_cards_and_commits_after_both_edits(tmp_
         snapshot = rob_run_state.get_snapshot(db, _GUILD_ID, "collections")
     assert "Entry: 2" in snapshot["content_text"]
     assert snapshot["approved_by"] == _REVIEWER_ID
-    assert section_message.edits == updates_message.edits == 1
+    assert (section_message.edits, updates_message.edits) == (2, 1)
     assert section_channel.send_calls == updates_channel.send_calls == 0
     assert rob_run_state.get_review(db, _GUILD_ID, review["review_id"])["state"] == "approved"
     assert "Entry: 2" in section_message.embeds[0].fields[-1].value
@@ -163,7 +175,7 @@ def test_partial_discord_edit_stays_unknown_then_reject_restores_the_approved_ca
         enabled=True, authorized=True, endpoint="https://api.example.org/v1/feed",
         host="api.example.org", link_host="docs.example.org",
     )
-    review = _prepare_change(db, source)
+    review = _prepare_change(db, source, guild, cog)
     original = rob_run_state.get_snapshot(db, _GUILD_ID, "collections")
     with (patch.object(C, "DB_FILE", db),
           patch.object(C, "ROB_RUN_SOURCE_HOST", "api.example.org"),
@@ -182,8 +194,9 @@ def test_partial_discord_edit_stays_unknown_then_reject_restores_the_approved_ca
         rejected = rob_run_state.get_review(db, _GUILD_ID, review["review_id"])
     assert rejected["state"] == "rejected"
     assert rejected["delivery_state"] == "complete"
-    assert not any(field.name == rob_run._SOURCE_FIELD for field in section_message.embeds[0].fields)
-    assert any("Source" in field.name for field in section_message.embeds[0].fields)
+    restored_source = next(
+        field for field in section_message.embeds[0].fields if field.name == rob_run._SOURCE_FIELD)
+    assert "Entry: 1" in restored_source.value
     assert not any(field.name == rob_run._UPDATE_FIELD for field in updates_message.embeds[0].fields)
     assert section_channel.send_calls == updates_channel.send_calls == 0
 
@@ -196,8 +209,9 @@ def test_partial_edit_after_approval_restores_last_approved_source_and_history(t
     )
     now = time.time()
     _apply(db, source, 1, now)
+    _approve_initial_collection(db, source, guild, cog)
     _apply(db, source, 2, now + 1)
-    first = next(row for row in rob_run_state.list_reviews(db, _GUILD_ID)
+    first = next(row for row in rob_run_state.list_reviews(db, _GUILD_ID, limit=10)
                  if row["section"] == "collections")
     with (patch.object(C, "DB_FILE", db),
           patch.object(C, "ROB_RUN_SOURCE_HOST", "api.example.org"),

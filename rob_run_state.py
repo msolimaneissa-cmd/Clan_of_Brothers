@@ -340,10 +340,11 @@ def apply_feed(path, guild_id, source_fingerprint, sections, *, now, feed_hash,
                generated_at, etag=None, last_modified=None,
                retention_seconds=90 * 86400, history_per_section=20,
                review_due_seconds=24 * 3600):
-    """Atomically baseline unchanged sections or stage verified changes for review.
+    """Stage the first baseline and later changes without publishing source data.
 
-    No changed snapshot becomes current here. A human must approve it before the
-    caller edits existing bot-owned Discord cards and calls ``approve_review``.
+    An initial baseline is stored unapproved only as a private review anchor;
+    changed candidates remain separate. A human must approve before the caller
+    edits an existing bot-owned card and calls ``approve_review``.
     """
     guild_id = _guild(guild_id)
     source_fingerprint = _fingerprint(source_fingerprint)
@@ -386,6 +387,15 @@ def apply_feed(path, guild_id, source_fingerprint, sections, *, now, feed_hash,
                     "WHERE guild_id=? AND section=?", (guild_id, section),
                 ).fetchone()
                 if current is None:
+                    prior = conn.execute(
+                        "SELECT state FROM rob_run_reviews WHERE guild_id=? AND section=? AND candidate_hash=?",
+                        (guild_id, section, candidate["content_hash"]),
+                    ).fetchone()
+                    if prior is not None:
+                        if prior[0] == "rejected":
+                            result["rejected"].append(section)
+                            continue
+                        raise RobRunStateConflict("A prior review exists without its baseline snapshot")
                     conn.execute(
                         "INSERT INTO rob_run_snapshots "
                         "(guild_id, section, content_hash, title, content_text, source_url, checked_at, changed_at) "
@@ -393,7 +403,21 @@ def apply_feed(path, guild_id, source_fingerprint, sections, *, now, feed_hash,
                         (guild_id, section, candidate["content_hash"], candidate["title"],
                          candidate["content_text"], candidate["source_url"], now, now),
                     )
+                    initial_summary = (
+                        "Initial baseline candidate: review the complete source data and canonical link "
+                        "before any source-derived content is shown in Discord."
+                    )
+                    conn.execute(
+                        "INSERT INTO rob_run_reviews "
+                        "(guild_id, section, base_hash, candidate_hash, latest_hash_seen, latest_seen_at, "
+                        "title, candidate_text, source_url, diff_summary, state, delivery_state, created_at, review_due_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'ready', ?, ?)",
+                        (guild_id, section, candidate["content_hash"], candidate["content_hash"],
+                         candidate["content_hash"], now, candidate["title"], candidate["content_text"],
+                         candidate["source_url"], initial_summary, now, now + review_due_seconds),
+                    )
                     result["baseline"].append(section)
+                    result["staged"].append(section)
                     continue
 
                 current_hash, current_title, current_text, current_url = current
@@ -653,19 +677,23 @@ def approve_review(path, guild_id, review_id, *, reviewer_id, now,
                     or review["latest_hash_seen"] != review["candidate_hash"]):
                 raise RobRunStateConflict("Review changed or delivery was not active")
             snapshot = conn.execute(
-                "SELECT content_hash, title FROM rob_run_snapshots WHERE guild_id=? AND section=?",
+                "SELECT content_hash, title, approved_by FROM rob_run_snapshots "
+                "WHERE guild_id=? AND section=?",
                 (guild_id, review["section"]),
             ).fetchone()
             if snapshot is None or snapshot[0] != review["base_hash"]:
                 raise RobRunStateConflict("Snapshot changed before review commit")
             changed_at = _timestamp(review["last_delivery_at"], "delivery timestamp")
-            conn.execute(
-                "INSERT INTO rob_run_snapshot_history "
-                "(guild_id, section, old_hash, new_hash, old_title, new_title, source_url, "
-                "diff_summary, changed_at, reviewer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (guild_id, review["section"], review["base_hash"], review["candidate_hash"],
-                 snapshot[1], review["title"], review["source_url"], review["diff_summary"], changed_at, reviewer_id),
-            )
+            initial_baseline = snapshot[2] is None
+            if not initial_baseline:
+                conn.execute(
+                    "INSERT INTO rob_run_snapshot_history "
+                    "(guild_id, section, old_hash, new_hash, old_title, new_title, source_url, "
+                    "diff_summary, changed_at, reviewer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (guild_id, review["section"], review["base_hash"], review["candidate_hash"],
+                     snapshot[1], review["title"], review["source_url"], review["diff_summary"],
+                     changed_at, reviewer_id),
+                )
             conn.execute(
                 "UPDATE rob_run_snapshots SET content_hash=?, title=?, content_text=?, source_url=?, "
                 "checked_at=?, changed_at=?, approved_by=? "
@@ -707,12 +735,28 @@ def reject_review(path, guild_id, review_id, *, reviewer_id, now, restored=False
                 raise RobRunReviewStale("Restore tracked cards before rejecting this uncertain edit")
             if restored and review["delivery_state"] != "in_progress":
                 raise RobRunStateConflict("Tracked-card restoration was not reserved")
+            snapshot = conn.execute(
+                "SELECT content_hash, approved_by FROM rob_run_snapshots "
+                "WHERE guild_id=? AND section=?",
+                (guild_id, review["section"]),
+            ).fetchone()
+            discard_unapproved = (
+                snapshot is not None and snapshot[0] == review["base_hash"] and snapshot[1] is None
+            )
             conn.execute(
                 "UPDATE rob_run_reviews SET state='rejected', candidate_text=NULL, "
                 "delivery_state=?, decided_by=?, decided_at=?, delivery_error_code=NULL "
                 "WHERE guild_id=? AND review_id=? AND state='pending'",
                 ("complete" if restored else review["delivery_state"], reviewer_id, now, guild_id, review_id),
             )
+            if discard_unapproved:
+                removed = conn.execute(
+                    "DELETE FROM rob_run_snapshots WHERE guild_id=? AND section=? "
+                    "AND content_hash=? AND approved_by IS NULL",
+                    (guild_id, review["section"], review["base_hash"]),
+                ).rowcount
+                if removed != 1:
+                    raise RobRunStateConflict("Unapproved baseline changed while being rejected")
             _prune_history(conn, guild_id, now, retention_seconds=retention_seconds,
                            per_section=history_per_section)
             conn.commit()
