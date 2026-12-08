@@ -46,7 +46,7 @@ def test_staff_summary_is_ephemeral_and_rechecks_authorization(summary_db):
         role = object()
         opener = SimpleNamespace(roles=[role])
         guild = SimpleNamespace(id=1, get_member=lambda uid: opener if uid == 2 else None)
-        channel = SimpleNamespace(guild=guild, topic='ticket|2|support')
+        channel = SimpleNamespace(id=44, guild=guild, topic='ticket|2|support')
         interaction = SimpleNamespace(guild=guild, channel=channel, user=Member(),
                                       response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
@@ -83,7 +83,7 @@ def test_summary_unavailable_and_unknown_verification_are_private(summary_db, tm
 
     async def run():
         guild = SimpleNamespace(id=1, get_member=lambda _: None)
-        channel = SimpleNamespace(guild=guild, topic='ticket|2|support')
+        channel = SimpleNamespace(id=44, guild=guild, topic='ticket|2|support')
         i = SimpleNamespace(guild=guild, channel=channel, user=Member(),
                             response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
                             followup=SimpleNamespace(send=AsyncMock()))
@@ -93,11 +93,11 @@ def test_summary_unavailable_and_unknown_verification_are_private(summary_db, tm
             await button.callback(i)
             assert i.followup.send.await_args.kwargs['embed'].fields[1].value == 'غير معروف | Unknown'
             assert i.followup.send.await_args.kwargs['ephemeral'] is True
+        i.response.send_message.reset_mock()
         with (patch.object(bot.discord, 'Member', Member), patch.object(bot, 'staff_level', return_value=2),
               patch.object(bot.C, 'DB_FILE', str(tmp_path / 'absent.sqlite'))):
             await button.callback(i)
-            assert i.followup.send.await_args.kwargs['ephemeral'] is True
-            assert 'غير متاح' in i.followup.send.await_args.args[0]
+            assert i.response.send_message.await_args.kwargs['ephemeral'] is True
     asyncio.run(run())
 
 
@@ -108,7 +108,7 @@ def test_real_staff_level_denies_regular_member_and_accepts_trusted_support(summ
 
     async def run():
         guild = SimpleNamespace(id=1, owner_id=99, get_member=lambda _: None)
-        channel = SimpleNamespace(guild=guild, topic='ticket|2|support')
+        channel = SimpleNamespace(id=44, guild=guild, topic='ticket|2|support')
         user = Member(guild, 3, [])
         interaction = SimpleNamespace(guild=guild, channel=channel, user=user,
                                       response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),

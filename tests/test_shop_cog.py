@@ -11,6 +11,7 @@ from discord.ext import commands
 
 import bot
 from cogs.shop import Shop
+from db.connection import open_shared
 
 
 class Member:
@@ -38,22 +39,36 @@ class Channel:
 
 @pytest.fixture
 def db(tmp_path):
-    conn = sqlite3.connect(tmp_path / 'synthetic.sqlite')
-    conn.executescript('''
-        CREATE TABLE services (id INTEGER PRIMARY KEY, guild_id INTEGER, seller_id INTEGER,
-          title TEXT, description TEXT, price TEXT, contact TEXT, message_id INTEGER,
-          channel_id INTEGER, created_at REAL);
-        CREATE TABLE vouches (guild_id INTEGER, service_id INTEGER, seller_id INTEGER,
-          buyer_id INTEGER, stars INTEGER, created_at REAL, PRIMARY KEY (guild_id, service_id, buyer_id));
-        CREATE TABLE shop_deals (id INTEGER PRIMARY KEY, guild_id INTEGER, channel_id INTEGER,
-          service_id INTEGER, buyer_id INTEGER, seller_id INTEGER, details TEXT, price TEXT,
-          status TEXT, created_at REAL, buyer_ok INTEGER DEFAULT 0, seller_ok INTEGER DEFAULT 0);
-    ''')
-    conn.executescript(Path('migrations/phase12_shop_control.sql').read_text())
-    conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
-    with patch.object(bot.C, 'DB_FILE', str(tmp_path / 'synthetic.sqlite')):
+    path = tmp_path / 'synthetic.sqlite'
+    with sqlite3.connect(path) as setup_db:
+        setup_db.executescript('''
+            CREATE TABLE services (id INTEGER PRIMARY KEY, guild_id INTEGER, seller_id INTEGER,
+              title TEXT, description TEXT, price TEXT, contact TEXT, message_id INTEGER,
+              channel_id INTEGER, created_at REAL);
+            CREATE TABLE vouches (guild_id INTEGER, service_id INTEGER, seller_id INTEGER,
+              buyer_id INTEGER, stars INTEGER, created_at REAL, PRIMARY KEY (guild_id, service_id, buyer_id));
+            CREATE TABLE shop_deals (id INTEGER PRIMARY KEY, guild_id INTEGER, channel_id INTEGER,
+              service_id INTEGER, buyer_id INTEGER, seller_id INTEGER, details TEXT, price TEXT,
+              status TEXT, created_at REAL, buyer_ok INTEGER DEFAULT 0, seller_ok INTEGER DEFAULT 0);
+        ''')
+        setup_db.executescript(Path('migrations/phase12_shop_control.sql').read_text())
+        setup_db.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+    conn = open_shared(str(path))
+    with patch.object(bot.C, 'DB_FILE', str(path)):
         yield conn
     conn.close()
+
+
+def lock_asserting_runner():
+    real_run_serialized = bot.connection.run_serialized
+
+    def run_serialized(db, operation, *args, **kwargs):
+        def checked(connection, *callback_args, **callback_kwargs):
+            assert connection._operation_lock._is_owned()
+            return operation(connection, *callback_args, **callback_kwargs)
+        return real_run_serialized(db, checked, *args, **kwargs)
+
+    return run_serialized
 
 
 def guild_and_category():
@@ -285,12 +300,14 @@ def test_vouch_insert_update_and_footer(db):
         embed = discord.Embed(title='test')
         message = SimpleNamespace(embeds=[embed], edit=AsyncMock())
         visible[30] = SimpleNamespace(fetch_message=AsyncMock(return_value=message))
-        with patch.object(bot, '_db', db):
+        with (patch.object(bot, '_db', db),
+              patch.object(bot.connection, 'run_serialized', side_effect=lock_asserting_runner()) as serialized):
             for stars in ('5', '3'):
                 i = interaction(guild, Member(2))
                 view = bot.VouchStarsView(7, 3)
                 select = SimpleNamespace(values=[stars])
                 await type(view).pick(view, i, select)
+            assert serialized.call_count == 2
             assert db.execute('SELECT buyer_id,stars FROM vouches').fetchall() == [(2, 3)]
             assert '3.0/5' in embed.footer.text
             assert message.edit.await_count == 2
@@ -316,6 +333,19 @@ def test_listing_vouch_and_deal_buttons_reject_seller(db):
             customer = interaction(guild, Member(2), message=SimpleNamespace(id=20))
             await button(bot.ServiceActionsView(), 'svc_vouch').callback(customer)
             assert isinstance(customer.response.send_message.await_args.kwargs['view'], bot.VouchStarsView)
+    asyncio.run(run())
+
+
+def test_shop_deal_panel_rejects_dm_before_opening_modal():
+    async def run():
+        i = SimpleNamespace(
+            guild=None, user=Member(),
+            response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock()),
+        )
+        await button(bot.ShopPanelView(), 'shop_deal').callback(i)
+        i.response.send_message.assert_awaited_once()
+        assert i.response.send_message.await_args.kwargs['ephemeral'] is True
+        i.response.send_modal.assert_not_awaited()
     asyncio.run(run())
 
 
@@ -349,7 +379,13 @@ def test_listing_publication_and_authorized_delete(db):
     async def run():
         guild, _, _, _ = guild_and_category()
         listing = SimpleNamespace(id=20, delete=AsyncMock())
-        channel = SimpleNamespace(id=30, name=bot.C.CH_SHOP, mention='<#30>', send=AsyncMock(return_value=listing))
+
+        async def publish_listing(**_kwargs):
+            assert not db._operation_lock._is_owned()
+            return listing
+
+        channel = SimpleNamespace(id=30, name=bot.C.CH_SHOP, mention='<#30>',
+                                  send=AsyncMock(side_effect=publish_listing))
         guild.text_channels = [channel]
         modal = bot.ShopCreateModal()
         for label in (modal.title_f, modal.desc_f, modal.price_f, modal.contact_f):
@@ -357,9 +393,11 @@ def test_listing_publication_and_authorized_delete(db):
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot, 'member_level', return_value=(bot.C.SHOP_MIN_LEVEL, 5000)),
               patch.object(bot, 'staff_level', return_value=1), patch.object(bot, 'profanity_hit', return_value=None),
-              patch.object(bot, '_has_blocked_link', return_value=False), patch.object(bot, 'push_presence_alert')):
+              patch.object(bot, '_has_blocked_link', return_value=False), patch.object(bot, 'push_presence_alert'),
+              patch.object(bot.connection, 'run_serialized', side_effect=lock_asserting_runner()) as serialized):
             i = interaction(guild)
             await modal.on_submit(i)
+            assert serialized.call_count == 2
             assert db.execute('SELECT seller_id,message_id,channel_id FROM services').fetchone() == (2, 20, 30)
             assert isinstance(channel.send.await_args.kwargs['view'], bot.ServiceActionsView)
             other = interaction(guild, Member(7), message=listing)
@@ -369,6 +407,7 @@ def test_listing_publication_and_authorized_delete(db):
             seller = interaction(guild, Member(2), message=listing)
             await button(bot.ServiceActionsView(), 'svc_delete').callback(seller)
             listing.delete.assert_awaited_once()
+            assert serialized.call_count == 3
             assert db.execute('SELECT count(*) FROM services').fetchone() == (0,)
     asyncio.run(run())
 

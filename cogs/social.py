@@ -666,7 +666,25 @@ def _build_components(social, _SafeView, _SafeModal):
         def __init__(self, kind: str = "chat"):
             super().__init__(timeout=None)
             self.kind = kind
-            if kind == "intro":
+            if kind == "all":
+                # One global recovery view covers legacy sticky messages without duplicate IDs.
+                for label, style, custom_id in (
+                    ("✨ عرّف نفسك الآن", discord.ButtonStyle.success, "sg_intro_open"),
+                    ("❓ إزاي أعرّف نفسي؟", discord.ButtonStyle.secondary, "sg_help_intro"),
+                    ("💡 قدّم اقتراح جديد", discord.ButtonStyle.success, "sg_sugg_open"),
+                    ("❓ كيف تعمل الاقتراحات؟", discord.ButtonStyle.secondary, "sg_help_suggestions"),
+                    ("📌 شروط الميديا والروابط", discord.ButtonStyle.primary, "sg_help_media"),
+                    ("🧬 الدوو الذهبي", discord.ButtonStyle.primary, "sg_squad"),
+                    ("🕘 اعمل ميعاد سهرة", discord.ButtonStyle.success, "sg_when_open"),
+                    ("❓ دليل الكلان", discord.ButtonStyle.secondary, "sg_help_clan"),
+                    ("❓ دليل الألعاب", discord.ButtonStyle.secondary, "sg_help_gaming"),
+                    ("❓ كيف أتابع وأقدّم كستريمر؟", discord.ButtonStyle.primary, "sg_help_streams"),
+                    ("📋 مهامي اليوم", discord.ButtonStyle.success, "sg_quests"),
+                    ("🛡️ زينة وحرس الستريك", discord.ButtonStyle.secondary, "sg_cosmetics"),
+                    ("❓ دليل الروم", discord.ButtonStyle.secondary, "sg_help_chat"),
+                ):
+                    self._add_btn(label, style, custom_id)
+            elif kind == "intro":
                 self._add_btn("✨ عرّف نفسك الآن", discord.ButtonStyle.success, "sg_intro_open")
                 self._add_btn("❓ إزاي أعرّف نفسي؟", discord.ButtonStyle.secondary, "sg_help_intro")
             elif kind == "suggestions":
@@ -2084,8 +2102,7 @@ def _build_components(social, _SafeView, _SafeModal):
 
     def register_persistent_views(bot):
         """تسجيل كل الـ Persistent Views الخاصة بـ features.py داخل setup_hook."""
-        for kind in social._STICKY_DEFS:
-            bot.add_view(social.StickyGuideView(kind))
+        bot.add_view(social.StickyGuideView("all"))
         bot.add_view(social.SessionRSVPView())
         bot.add_view(social.WildcardDoneView())
         bot.add_view(social.SpyGameView())

@@ -46,7 +46,9 @@ def test_registered_commands_and_persistent_custom_ids():
                 assert bot.tree.get_command('🔖 احفظ في الخاص', type=discord.AppCommandType.message) is not None
                 actual = {view.kind: {item.custom_id for item in view.children}
                           for view in bot.persistent_views if isinstance(view, features.StickyGuideView)}
-                assert actual == EXPECTED_STICKY_IDS
+                expected = set().union(*EXPECTED_STICKY_IDS.values())
+                assert actual == {'all': expected}
+                assert len(expected) == sum(len(ids) for ids in actual.values())
                 other = {type(view).__name__: {item.custom_id for item in view.children}
                          for view in bot.persistent_views if not isinstance(view, features.StickyGuideView)}
                 assert other == {

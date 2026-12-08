@@ -665,7 +665,6 @@ TicketPanelView = _tickets_subsystem.components.TicketPanelView
 TicketRatingView = _tickets_subsystem.components.TicketRatingView
 _do_streamer_accept = _tickets_subsystem.components._do_streamer_accept
 _do_streamer_reject = _tickets_subsystem.components._do_streamer_reject
-StreamerTicketAcceptView = _tickets_subsystem.components.StreamerTicketAcceptView
 _AcceptButton = _tickets_subsystem.components._AcceptButton
 _RejectButton = _tickets_subsystem.components._RejectButton
 TicketCloseView = _tickets_subsystem.components.TicketCloseView
@@ -1591,6 +1590,21 @@ class SamBot(commands.Bot):
             ),
         )
 
+    def _persistent_view_registrars(self):
+        """Single manifest consumed by startup and offline registration-parity tests."""
+        return (
+            _verification_subsystem.register_persistent_views,
+            _community_subsystem.register_welcome_view,
+            _panels_subsystem.register_persistent_views,
+            _tickets_subsystem.register_persistent_views,
+            _shop_subsystem.register_persistent_views,
+            _community_subsystem.register_suggestion_view,
+            _moderation_subsystem.register_persistent_views,
+            _rooms_subsystem.register_persistent_views,
+            _community_subsystem.register_guide_views,
+            F.register_persistent_views,
+        )
+
     async def setup_hook(self):
         if F.bot is not self:
             raise RuntimeError("Social subsystem belongs to a different bot")
@@ -1615,16 +1629,8 @@ class SamBot(commands.Bot):
         self.tree.interaction_check = _verification_subsystem.components._verified_slash_guard
 
         # تسجيل جميع الألواح الثابتة (Persistent Views)
-        _verification_subsystem.register_persistent_views(self)
-        _community_subsystem.register_welcome_view(self)
-        _panels_subsystem.register_persistent_views(self)
-        _tickets_subsystem.register_persistent_views(self)
-        _shop_subsystem.register_persistent_views(self)
-        _community_subsystem.register_suggestion_view(self)
-        _moderation_subsystem.register_persistent_views(self)
-        _rooms_subsystem.register_persistent_views(self)
-        _community_subsystem.register_guide_views(self)
-        F.register_persistent_views(self)
+        for register_view in self._persistent_view_registrars():
+            register_view(self)
         # أوامر سلاش (منع التكرار نهائيًا بين النسخة العالمية ونسخة السيرفر)
         if C.GUILD_ID:
             gobj = discord.Object(id=C.GUILD_ID)

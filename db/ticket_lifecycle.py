@@ -54,6 +54,27 @@ def _values(guild_id, channel_id, opener_id, kind, source_id):
     return guild_id, channel_id, opener_id, kind, source_id
 
 
+def read_ticket(path, guild_id, channel_id):
+    """Read durable channel identity and state without creating a schema or file."""
+    _id(guild_id)
+    _id(channel_id)
+    with closing(_connect(path)) as conn:
+        row = conn.execute(
+            "SELECT opener_id,kind,source_id,opened_at,state "
+            "FROM ticket_lifecycle WHERE guild_id=? AND channel_id=?",
+            (guild_id, channel_id),
+        ).fetchone()
+    if row is None:
+        return None
+    opener_id, kind, source_id, opened_at, state = row
+    _values(guild_id, channel_id, opener_id, kind, source_id)
+    if opened_at is not None:
+        _stamp(opened_at)
+    if state not in {"open", "closing", "unknown", "closed"}:
+        raise TicketLifecycleConflict("Ticket lifecycle state is invalid")
+    return opener_id, kind, source_id, opened_at, state
+
+
 def record_open(path, guild_id, channel_id, opener_id, kind, *, source_id=0, opened_at=None):
     """Register a successfully created channel once; no Discord operation is made."""
     values = _values(guild_id, channel_id, opener_id, kind, source_id)

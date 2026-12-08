@@ -100,8 +100,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if runtime._has_blocked_link(combined):
                     return await interaction.response.send_message(
                         "❌ ممنوع وضع روابط دعوات أو روابط احتيالية في المتجر.", ephemeral=True)
-            count = runtime._db.execute("SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
-                                (guild.id, member.id)).fetchone()[0]
+            count = runtime.connection.run_serialized(
+                runtime._db,
+                lambda db: db.execute(
+                    "SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
+                    (guild.id, member.id),
+                ).fetchone()[0],
+            )
             if count >= C.MAX_SERVICES_PER_SELLER:
                 return await interaction.response.send_message(
                     f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
@@ -120,16 +125,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
             e.set_footer(text=f"حماية مزدوجة: بائع لفل {C.SHOP_MIN_LEVEL}+ • افتح تذكرة صفقة قبل الدفع")
             try:
                 m = await ch.send(embed=e, view=ServiceActionsView())
-            except Exception as err:
+            except Exception:
                 log.exception("Service publication failed or outcome uncertain")
                 return await interaction.followup.send(
-                    f"❌ مقدرتش أنشر: {err}", ephemeral=True)
-            runtime._db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
-                        "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                        (guild.id, member.id, str(self.title_f.component.value),
-                         str(self.desc_f.component.value), str(self.price_f.component.value),
-                         str(self.contact_f.component.value), m.id, ch.id, now))
-            runtime._db.commit()
+                    "❌ تعذّر نشر الخدمة؛ تحقّق من السجل قبل إعادة المحاولة.", ephemeral=True)
+            def insert_service(db):
+                db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
+                           "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                           (guild.id, member.id, str(self.title_f.component.value),
+                            str(self.desc_f.component.value), str(self.price_f.component.value),
+                            str(self.contact_f.component.value), m.id, ch.id, now))
+                db.commit()
+
+            runtime.connection.run_serialized(runtime._db, insert_service)
             runtime.push_presence_alert(
                 "shop",
                 f"🛒 عرض جديد في المتجر: {str(self.title_f.component.value)[:40]}",
@@ -219,8 +227,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not is_seller and runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ دي مش خدمتك.",
                                                                ephemeral=True)
-            runtime._db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
-            runtime._db.commit()
+            def delete_service(db):
+                db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
+                db.commit()
+
+            runtime.connection.run_serialized(runtime._db, delete_service)
             await interaction.response.send_message("🗑️ اتحذفت.", ephemeral=True)
             try:
                 await interaction.message.delete()
@@ -297,6 +308,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🤝 فتح تذكرة صفقة | Deal Ticket",
                            style=discord.ButtonStyle.primary, custom_id="shop_deal")
         async def open_deal(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.send_modal(TicketDealModal())
 
 
@@ -313,16 +326,27 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                     for n in range(1, 6)])
         async def pick(self, interaction: discord.Interaction,
                        select: discord.ui.Select):
+            if interaction.guild is None:
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
-            stars = int(select.values[0])
-            runtime._db.execute(
-                "INSERT INTO vouches (guild_id, service_id, seller_id, buyer_id, stars, "
-                "created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(guild_id, service_id, "
-                "buyer_id) DO UPDATE SET stars=excluded.stars, "
-                "created_at=excluded.created_at",
-                (interaction.guild_id, self.service_id, self.seller_id,
-                 interaction.user.id, stars, time.time()))
-            runtime._db.commit()
+            try:
+                stars = int(select.values[0])
+            except (IndexError, TypeError, ValueError):
+                return await interaction.followup.send("❌ التقييم غير صالح.", ephemeral=True)
+            if stars not in range(1, 6):
+                return await interaction.followup.send("❌ التقييم غير صالح.", ephemeral=True)
+
+            def save_vouch(db):
+                db.execute(
+                    "INSERT INTO vouches (guild_id, service_id, seller_id, buyer_id, stars, "
+                    "created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(guild_id, service_id, "
+                    "buyer_id) DO UPDATE SET stars=excluded.stars, "
+                    "created_at=excluded.created_at",
+                    (interaction.guild_id, self.service_id, self.seller_id,
+                     interaction.user.id, stars, time.time()))
+                db.commit()
+
+            runtime.connection.run_serialized(runtime._db, save_vouch)
             await runtime._update_vouch_footer(interaction.guild, self.service_id)
             await interaction.followup.send(
                 f"⭐ سجلت تقييمك {stars}/5 — شكراً لحفظ أمان السوق!",
@@ -429,30 +453,40 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return await interaction.followup.send(
                         "⚠️ تغيّرت الخدمة؛ افتح نموذجًا جديدًا | Listing changed; reopen.", ephemeral=True,
                         allowed_mentions=discord.AllowedMentions.none())
-            # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد
-            if service_id:
-                dup = runtime._db.execute(
-                    "SELECT channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
-                    "AND service_id=? AND status IN ('open', 'disputed')",
-                    (guild.id, buyer.id, service_id)).fetchone()
-                if dup and guild.get_channel(dup[0]):
-                    return await interaction.followup.send(
-                        f"📍 عندك تذكرة صفقة مفتوحة بالفعل للخدمة دي: <#{dup[0]}>",
-                        ephemeral=True)
-            open_rows = runtime._db.execute(
-                "SELECT id, channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
-                "AND status IN ('open', 'disputed')",
-                (guild.id, buyer.id)).fetchall()
-            alive_open = []
-            for did, cid in open_rows:
-                if guild.get_channel(cid):
-                    alive_open.append(cid)
-                else:
-                    runtime._db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
-            runtime._db.commit()
-            if len(alive_open) >= C.SHOP_MAX_OPEN_DEALS:
+            # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد.
+            def check_open_deals(db):
+                duplicate_channel = None
+                if service_id:
+                    duplicate = db.execute(
+                        "SELECT channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                        "AND service_id=? AND status IN ('open', 'disputed')",
+                        (guild.id, buyer.id, service_id),
+                    ).fetchone()
+                    if duplicate and guild.get_channel(duplicate[0]):
+                        duplicate_channel = duplicate[0]
+                open_rows = db.execute(
+                    "SELECT id, channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                    "AND status IN ('open', 'disputed')",
+                    (guild.id, buyer.id),
+                ).fetchall()
+                alive_open = []
+                for deal_id, channel_id in open_rows:
+                    if guild.get_channel(channel_id):
+                        alive_open.append(channel_id)
+                    else:
+                        db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (deal_id,))
+                db.commit()
+                return duplicate_channel, len(alive_open)
+
+            duplicate_channel, open_count = runtime.connection.run_serialized(
+                runtime._db, check_open_deals)
+            if duplicate_channel is not None:
                 return await interaction.followup.send(
-                    f"⚠️ عندك {len(alive_open)} تذاكر صفقات مفتوحة بالفعل — اقفل واحدة الأول.",
+                    f"📍 عندك تذكرة صفقة مفتوحة بالفعل للخدمة دي: <#{duplicate_channel}>",
+                    ephemeral=True)
+            if open_count >= C.SHOP_MAX_OPEN_DEALS:
+                return await interaction.followup.send(
+                    f"⚠️ عندك {open_count} تذاكر صفقات مفتوحة بالفعل — اقفل واحدة الأول.",
                     ephemeral=True)
 
             seller_id = seller.id if seller else 0
@@ -475,18 +509,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ch_name, overwrites=overwrites,
                     topic=f"deal|{buyer.id}|{seller_id}|{service_id}",
                     reason=f"تذكرة صفقة — {buyer}")
-            except Exception as err:
+            except Exception:
                 log.exception("Deal ticket creation failed or outcome uncertain")
                 return await interaction.followup.send(
-                    f"❌ مقدرتش أفتح تذكرة الصفقة: {err}", ephemeral=True)
+                    "❌ تعذّر فتح تذكرة الصفقة؛ تحقّق من السجل قبل إعادة المحاولة.", ephemeral=True)
 
             now = time.time()
-            cur = runtime._db.execute(
-                "INSERT INTO shop_deals (guild_id, channel_id, service_id, buyer_id, "
-                "seller_id, details, price, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (guild.id, ch.id, service_id, buyer.id, seller_id, details, price, "open", now))
-            deal_id = cur.lastrowid
-            runtime._db.commit()
+            def insert_deal(db):
+                cursor = db.execute(
+                    "INSERT INTO shop_deals (guild_id, channel_id, service_id, buyer_id, "
+                    "seller_id, details, price, status, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (guild.id, ch.id, service_id, buyer.id, seller_id, details, price, "open", now))
+                db.commit()
+                return cursor.lastrowid
+
+            deal_id = runtime.connection.run_serialized(runtime._db, insert_deal)
             safe_to_finish = True
             try:
                 if await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE):
@@ -611,10 +648,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 b_ok, s_ok = 1, 1
             done = bool(b_ok and (s_ok or not seller_id))
             new_status = "completed" if done else status
-            runtime._db.execute(
-                "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
-                (b_ok, s_ok, new_status, did))
-            runtime._db.commit()
+            def record_confirmation(db):
+                db.execute(
+                    "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
+                    (b_ok, s_ok, new_status, did))
+                db.commit()
+
+            runtime.connection.run_serialized(runtime._db, record_confirmation)
             if done:
                 await interaction.response.send_message(
                     f"🎉 **تم تأكيد إتمام الصفقة #{did} بنجاح!**\n"
@@ -644,8 +684,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if uid not in (buyer_id, seller_id) and not is_staff:
                 return await interaction.response.send_message(
                     "❌ لأطراف الصفقة فقط.", ephemeral=True)
-            runtime._db.execute("UPDATE shop_deals SET status='disputed' WHERE id=?", (did,))
-            runtime._db.commit()
+            def mark_disputed(db):
+                db.execute("UPDATE shop_deals SET status='disputed' WHERE id=?", (did,))
+                db.commit()
+
+            runtime.connection.run_serialized(runtime._db, mark_disputed)
             ch = interaction.channel
             await interaction.response.send_message(
                 f"🚨 **تم رفع حالة نزاع للصفقة #{did}** بواسطة {interaction.user.mention}!\n"
@@ -702,8 +745,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 if did:
-                    runtime._db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
-                    runtime._db.commit()
+                    def mark_deal_closed(db):
+                        db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+                        db.commit()
+
+                    runtime.connection.run_serialized(runtime._db, mark_deal_closed)
                 await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
                 try:
                     lines = []
