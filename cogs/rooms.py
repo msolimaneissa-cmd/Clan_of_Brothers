@@ -2077,6 +2077,91 @@ def _make_components(runtime, _SafeView, _SafeModal):
             log.exception("Room operation failed")
 
 
+    async def _notify_lfg_interested(guild, vc, room, *, actor=None):
+        """Send bounded private notices only for an open, cached room with free seats."""
+        if (not C.LFG_NOTIFICATIONS_ENABLED or not runtime.bot.is_ready()
+                or guild is None or getattr(guild, "unavailable", True) is not False
+                or getattr(guild, "get_channel", lambda _cid: None)(getattr(vc, "id", None)) is not vc
+                or getattr(getattr(vc, "guild", None), "id", None) != getattr(guild, "id", None)
+                or not isinstance(getattr(vc, "members", None), list)):
+            return 0
+        game_id = game_room_identity.identify(room.get("game") if isinstance(room, dict) else None)
+        if game_id is None:
+            return 0
+        try:
+            latest = await asyncio.to_thread(room_cleanup.read_room, C.DB_FILE, guild.id, vc.id)
+            if (latest is None or latest["locked"] or latest["mode"] == "solo"
+                    or game_room_identity.identify(latest["game"]) != game_id
+                    or latest["owner_id"] != room.get("owner_id")
+                    or await asyncio.to_thread(room_cleanup.has_pending, C.DB_FILE, guild.id, vc.id)):
+                return 0
+            if actor is not None and actor.id != latest["owner_id"] and runtime.staff_level(actor) < 3:
+                return 0
+            cap = int(latest["limit_n"] or 0)
+            if cap > 0 and len(vc.members) >= cap:
+                return 0
+            interested = await asyncio.to_thread(
+                content_game_preferences.list_lfg_interested, C.DB_FILE, guild.id, game_id, vc.id, 20)
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+            log.warning("LFG subscriptions or room state are unavailable")
+            return 0
+
+        notified = 0
+        for user_id in interested:
+            if (not C.LFG_NOTIFICATIONS_ENABLED or not runtime.bot.is_ready()
+                    or getattr(guild, "unavailable", True) is not False
+                    or guild.get_channel(vc.id) is not vc
+                    or not isinstance(getattr(vc, "members", None), list)):
+                break
+            cap = int(latest["limit_n"] or 0)
+            if cap > 0 and len(vc.members) >= cap:
+                break
+            member = guild.get_member(user_id)
+            if (member is None or getattr(member, "bot", True)
+                    or any(getattr(current, "id", None) == user_id for current in vc.members)):
+                continue
+            try:
+                permissions = vc.permissions_for(member)
+                if not permissions.view_channel or not permissions.connect:
+                    continue
+                if not await asyncio.to_thread(content_game_preferences.claim_lfg_notification,
+                                               C.DB_FILE, guild.id, vc.id, user_id, game_id):
+                    continue
+                if not await asyncio.to_thread(content_game_preferences.read_lfg_interest,
+                                               C.DB_FILE, guild.id, user_id, game_id):
+                    continue
+                latest = await asyncio.to_thread(room_cleanup.read_room, C.DB_FILE, guild.id, vc.id)
+                if (latest is None or latest["locked"] or latest["mode"] == "solo"
+                        or game_room_identity.identify(latest["game"]) != game_id
+                        or latest["owner_id"] != room.get("owner_id")
+                        or await asyncio.to_thread(room_cleanup.has_pending, C.DB_FILE, guild.id, vc.id)):
+                    break
+                cap = int(latest["limit_n"] or 0)
+                permissions = vc.permissions_for(member)
+                if (not C.LFG_NOTIFICATIONS_ENABLED or not runtime.bot.is_ready()
+                        or getattr(guild, "unavailable", True) is not False
+                        or guild.get_channel(vc.id) is not vc
+                        or not isinstance(getattr(vc, "members", None), list)
+                        or (cap > 0 and len(vc.members) >= cap)
+                        or not permissions.view_channel or not permissions.connect):
+                    break
+                await member.send(
+                    f"🎮 لعبة {game_id}: في مكان متاح في {vc.mention} | An open room is available.",
+                    allowed_mentions=discord.AllowedMentions.none())
+                notified += 1
+            except (sqlite3.Error, OSError, ValueError, TypeError, discord.DiscordException,
+                    aiohttp.ClientError, TimeoutError):
+                log.warning("LFG delivery unavailable or uncertain; claim will not be retried")
+        return notified
+
+
+    async def _notify_room_open_lfg(guild, vc, room):
+        try:
+            await _notify_lfg_interested(guild, vc, dict(room))
+        except Exception:
+            log.exception("Automatic LFG notifications failed; unresolved claims are not retried")
+
+
     async def create_game_room(guild: discord.Guild, owner: discord.Member,
                                game: str, emoji: str, mode: str,
                                custom_status: str = "",
@@ -2273,6 +2358,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 runtime._gr_save(room)
             except Exception:
                 log.exception("Room operation failed")
+            await _notify_room_open_lfg(guild, vc, room)
             return room, ""
         finally:
             runtime._USER_CREATE_INFLIGHT.discard(inflight_key)
@@ -4518,6 +4604,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _gr_refresh_panel=_gr_refresh_panel,
         _gr_refresh_lfg=_gr_refresh_lfg,
         create_game_room=create_game_room,
+        _notify_lfg_interested=_notify_lfg_interested,
+        _notify_room_open_lfg=_notify_room_open_lfg,
         delete_game_room=delete_game_room,
         handle_game_join_voice=handle_game_join_voice,
         game_voice_track=game_voice_track,

@@ -47,14 +47,16 @@ def test_cog_registration_persistent_views_and_safe_bases():
             with patch.object(discord_bot, 'add_view', wraps=discord_bot.add_view) as register:
                 cog.register_persistent_views(discord_bot)
             views = [call.args[0] for call in register.call_args_list]
-            assert len(views) == 4
+            assert len(views) == 5
             # discord.py replaces handlers for duplicate IDs; the final streamer
             # view deliberately handles both the old accept and close IDs.
-            assert len(discord_bot.persistent_views) == 2
+            assert len(discord_bot.persistent_views) == 3
             ids = [{item.custom_id for item in view.children} for view in views]
             assert ids == [
                 {'ticket_support', 'ticket_streamer', 'ticket_princess', 'ticket_deal', 'ticket_appeal'},
-                {'ticket_close', 'ticket_staff_summary'}, {'ticket_st_accept'},
+                {'ticket_close', 'ticket_staff_summary'},
+                {f'ticket_rating:{stars}' for stars in range(1, 6)},
+                {'ticket_st_accept'},
                 {'ticket_close', 'ticket_staff_summary', 'ticket_st_accept', 'ticket_st_reject'},
             ]
             assert all(isinstance(view, bot._SafeView) and view.is_persistent() for view in views)
@@ -165,6 +167,77 @@ def test_bot_startup_registers_cog_and_old_component_handlers():
                 # Avoid SamBot.close(), which closes the shared synthetic connection.
                 await commands.Bot.close(instance)
                 social_db.close()
+    asyncio.run(run())
+
+
+def test_confirmed_ticket_close_sends_private_star_prompt_only_after_lifecycle_commit(tmp_path):
+    from db import ticket_lifecycle
+    from pathlib import Path
+
+    async def run():
+        path = str(tmp_path / 'ticket-feedback.sqlite')
+        with sqlite3.connect(path) as conn:
+            conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+        ticket_lifecycle.record_open(path, 1, 44, 2, 'support', opened_at=100)
+
+        class Member:
+            id = 2
+            bot = False
+            mention = '<@2>'
+
+            def __init__(self, message_id):
+                self.send = AsyncMock(return_value=SimpleNamespace(id=message_id))
+
+        class Channel:
+            id = 44
+            name = 'synthetic-ticket'
+            topic = 'ticket|2|support'
+
+            def __init__(self, fail_delete=False):
+                self.delete = AsyncMock(side_effect=RuntimeError('synthetic delete failure') if fail_delete else None)
+
+            async def history(self, **_kwargs):
+                if False:
+                    yield None
+
+        close_button = next(item for item in bot.TicketCloseView().children
+                            if item.custom_id == 'ticket_close')
+
+        async def close_one(db_path, *, fail_delete, message_id):
+            member = Member(message_id)
+            channel = Channel(fail_delete=fail_delete)
+            guild = SimpleNamespace(id=1, name='Synthetic', get_member=lambda uid: member if uid == 2 else None)
+            interaction = SimpleNamespace(
+                guild=guild, user=member, channel=channel,
+                response=SimpleNamespace(send_message=AsyncMock()),
+            )
+            bot._CLOSING_CHANNELS.discard(channel.id)
+            with (patch.object(bot.C, 'DB_FILE', db_path),
+                  patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', True),
+                  patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+                  patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
+                await close_button.callback(interaction)
+            return member, channel
+
+        member, channel = await close_one(path, fail_delete=False, message_id=944)
+        channel.delete.assert_awaited_once()
+        member.send.assert_awaited_once()
+        with sqlite3.connect(path) as conn:
+            assert conn.execute('SELECT state,closed_at FROM ticket_lifecycle WHERE channel_id=44').fetchone()[0] == 'closed'
+            assert conn.execute('SELECT user_id,service_id,seller_id,message_id,state FROM ticket_rating_requests').fetchone() == (
+                2, -44, 0, 944, 'sent')
+
+        failed_path = str(tmp_path / 'ticket-delete-unknown.sqlite')
+        with sqlite3.connect(failed_path) as conn:
+            conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+        ticket_lifecycle.record_open(failed_path, 1, 44, 2, 'support', opened_at=100)
+        member, channel = await close_one(failed_path, fail_delete=True, message_id=945)
+        channel.delete.assert_awaited_once()
+        member.send.assert_not_awaited()
+        with sqlite3.connect(failed_path) as conn:
+            assert conn.execute('SELECT state FROM ticket_lifecycle WHERE channel_id=44').fetchone() == ('unknown',)
+            assert conn.execute('SELECT COUNT(*) FROM ticket_rating_requests').fetchone() == (0,)
+        bot._CLOSING_CHANNELS.discard(44)
     asyncio.run(run())
 
 

@@ -18,7 +18,7 @@ _MIGRATIONS = (
     'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
     'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql', 'phase12_shop_control.sql',
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
-    'phase15_streamer_effect_intents.sql',
+    'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql',
 )
 _MIGRATION_FILENAME = re.compile(r"phase([1-9][0-9]*)_[a-z0-9_]+\.sql")
 _BASE_OBJECTS = {"streamers", "streamer_channels", "streamer_platform_state"}
@@ -59,6 +59,15 @@ _OBJECTS = {
     'streamer_effect_guard_state_insert': 'trigger',
     'streamer_effect_guard_state_update': 'trigger',
     'streamer_effect_guard_state_delete': 'trigger',
+    'verification_events': 'table',
+    'anti_nuke_events': 'table',
+    'admin_daily_summary_receipts': 'table',
+    'ticket_lifecycle': 'table',
+    'ticket_rating_requests': 'table',
+    'idx_verification_events_day': 'index',
+    'idx_anti_nuke_events_day': 'index',
+    'idx_ticket_lifecycle_day': 'index',
+    'idx_ticket_ratings_state': 'index',
 }
 
 

@@ -6,6 +6,7 @@ inaccessible or ambiguous references never cause a replacement send.
 """
 import asyncio
 import re
+from datetime import datetime
 
 import discord
 
@@ -58,6 +59,22 @@ def offer_embed(offer, marker_text):
     embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
     embed.set_thumbnail(url=offer['icon_url'])
     embed.set_image(url=offer['image_url'])
+    embed.set_footer(text=marker_text)
+    return embed
+
+
+def gamerpower_embed(offer, marker_text):
+    """A marked giveaway card; a listing is not independent price verification."""
+    title = discord.utils.escape_markdown(discord.utils.escape_mentions(offer['title']))
+    ends_at = int(datetime.fromisoformat(offer['ends_at']).timestamp())
+    description = bidi_utils.bidi_fix(
+        "🎁 عرض لعبة معلَن من GamerPower؛ تحقّق من المتجر والمنطقة قبل المطالبة.\n"
+        f"⏳ ينتهي | Ends: <t:{ends_at}:F> (<t:{ends_at}:R>)\n"
+        f"[🛒 المتجر الرسمي | Official store]({offer['store_url']}) · "
+        f"[🔎 GamerPower]({offer['source_url']})\n"
+        "البيانات لا تثبت السعر أو الإتاحة الحالية | Availability is not independently verified.")
+    embed = discord.Embed(title=title[:256], url=offer['store_url'], description=description,
+                          color=0x35C98A)
     embed.set_footer(text=marker_text)
     return embed
 
@@ -116,6 +133,12 @@ async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None
     """Edit only a verified, recorded offer; races across SQLite/Discord remain possible."""
     return await _update_recorded(path, guild, raw_offer, bot_user_id, epic_offers.parse_offer,
                                   offer_embed, now=now, expected_channel=expected_channel)
+
+
+async def update_recorded_gamerpower(path, guild, raw_offer, bot_user_id, *, now=None, expected_channel=None):
+    """Edit only a verified GamerPower reference; never publish a replacement."""
+    return await _update_recorded(path, guild, raw_offer, bot_user_id, content_validation.validate_offer,
+                                  gamerpower_embed, now=now, expected_channel=expected_channel)
 
 
 async def update_recorded_news(path, guild, raw_news, bot_user_id, *, now=None, expected_channel=None):

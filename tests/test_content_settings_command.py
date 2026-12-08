@@ -45,6 +45,8 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         with (patch.object(safe_source_fetch, 'fetch_epic_promotions', new=AsyncMock(return_value={'data': {'Catalog': {'searchStore': {'elements': []}}}})),
+              patch.object(safe_source_fetch, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
+              patch.object(safe_source_fetch, 'gamerpower_candidates', new=AsyncMock(return_value=[])),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.content_preview_cmd.callback(interaction)
         publish.assert_not_awaited()

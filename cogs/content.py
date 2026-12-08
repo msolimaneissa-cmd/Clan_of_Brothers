@@ -46,6 +46,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="⏸️ إيقاف المصدر | Disable", value="disable"),
     ])
     @app_commands.choices(source=[
+        app_commands.Choice(name="🎁 عروض الألعاب | GamerPower", value="gamerpower"),
         app_commands.Choice(name="🎁 ألعاب Epic المجانية | Epic", value="epic-free"),
         app_commands.Choice(name="🎁 Steam 100% | Steam", value="steam-free"),
         app_commands.Choice(name="🎁 GOG 100% | GOG", value="gog-free"),
@@ -166,17 +167,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def content_preview_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            payload = await safe_source_fetch.fetch_epic_promotions()
-            items, skipped = epic_offers.candidates(payload)
-            candidates = len(items)
-        except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError):
-            log.warning("Content preview source unavailable or rejected")
+            epic_payload, gamerpower_payload = await asyncio.gather(
+                safe_source_fetch.fetch_epic_promotions(), safe_source_fetch.fetch_gamerpower())
+            epic_items, epic_skipped = epic_offers.candidates(epic_payload)
+            gamerpower_items = await safe_source_fetch.gamerpower_candidates(gamerpower_payload)
+        except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError, ValueError):
+            log.warning("Content preview sources unavailable or rejected")
             return await interaction.followup.send(
-                "❌ تعذّر فحص المصدر بأمان؛ لم ننشر شيئًا | Source unavailable; nothing published.",
+                "❌ تعذّر فحص المصادر بأمان؛ لم ننشر شيئًا | Sources unavailable; nothing published.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
-            f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
-            "المرشحات غير مثبتة للاحتفاظ الدائم؛ لا نشر أو تخزين | Unverified; nothing published.",
+            f"🔎 Epic: {len(epic_items)} مرشحًا ({epic_skipped} مستبعد)؛ "
+            f"GamerPower: {len(gamerpower_items)} مرشحًا صالح الرابط والانتهاء.\n"
+            "هذه مرشحات فقط؛ السعر والإتاحة غير مثبتين مستقلًا، ولا نشر أو تخزين | Preview only.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

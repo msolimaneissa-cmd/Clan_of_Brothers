@@ -642,6 +642,7 @@ _cancel_pending_streamer_application = _tickets_subsystem.components._cancel_pen
 TicketStreamerModal = _tickets_subsystem.components.TicketStreamerModal
 TicketAppealModal = _tickets_subsystem.components.TicketAppealModal
 TicketPanelView = _tickets_subsystem.components.TicketPanelView
+TicketRatingView = _tickets_subsystem.components.TicketRatingView
 _do_streamer_accept = _tickets_subsystem.components._do_streamer_accept
 _do_streamer_reject = _tickets_subsystem.components._do_streamer_reject
 StreamerTicketAcceptView = _tickets_subsystem.components.StreamerTicketAcceptView
@@ -7072,6 +7073,8 @@ bot.tree.add_command(panel_publish_cmd)
 
 update_cmd = _admin_subsystem.components.update_cmd
 bot.tree.add_command(update_cmd)
+operations_summary_cmd = _admin_subsystem.components.operations_summary_cmd
+bot.tree.add_command(operations_summary_cmd)
 control_cmd = _admin_subsystem.components.control_cmd
 bot.tree.add_command(control_cmd)
 

@@ -55,7 +55,7 @@ class MigrationRehearsalTests(unittest.TestCase):
         backup.create_backup(str(self.path), str(before), self.key)
         with sqlite3.connect(self.path) as conn:
             scripts = sorted(path.name for path in MIGRATIONS.glob('phase*.sql'))
-            self.assertEqual(scripts, ['phase11_dynamic_news.sql', 'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql', 'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
+            self.assertEqual(scripts, ['phase11_dynamic_news.sql', 'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql', 'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
                                        'phase3_content_outbox.sql', 'phase4_content_settings.sql',
                                        'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
                                        'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
@@ -70,6 +70,26 @@ class MigrationRehearsalTests(unittest.TestCase):
             conn.execute("INSERT INTO content_outbox VALUES (1,'src','a',9,'sent',?,10,1)", ('a' * 32,))
             with self.assertRaises(sqlite3.IntegrityError):
                 conn.execute("INSERT INTO content_outbox VALUES (1,'src','b',9,'sent',?,10,1)", ('b' * 32,))
+            conn.execute('INSERT INTO verification_events VALUES (1,2,100)')
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute('INSERT INTO verification_events VALUES (1,2,101)')
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO anti_nuke_events (guild_id,bucket,created_at) VALUES (1,'invalid',100)")
+            conn.execute("INSERT INTO admin_daily_summary_receipts VALUES (1,'2030-01-01','reserved',?,NULL,100,100)",
+                         ('c' * 32,))
+            conn.execute("INSERT INTO ticket_lifecycle VALUES (1,11,2,'support',0,100,'open',NULL,NULL)")
+            conn.execute("INSERT INTO ticket_rating_requests VALUES (?,1,11,2,-11,0,100,200,NULL,'reserved',NULL)",
+                         ('d' * 32,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO ticket_rating_requests VALUES (?,1,11,2,-11,0,100,200,NULL,'reserved',NULL)",
+                             ('e' * 32,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO ticket_rating_requests VALUES (?,1,12,3,-12,4,100,200,NULL,'reserved',NULL)",
+                             ('f' * 32,))
+            indexes = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertTrue({'idx_verification_events_day', 'idx_anti_nuke_events_day',
+                             'idx_ticket_lifecycle_day', 'idx_ticket_ratings_state'} <= indexes)
         after = self.root / 'after.enc'
         backup.create_backup(str(self.path), str(after), self.key)
         restored_before, restored_after = self.root / 'before.db', self.root / 'after.db'

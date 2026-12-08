@@ -113,17 +113,22 @@ def test_antinuke_threshold_and_owner_exemption(action, threshold):
         with (patch.object(bot, 'NUKE_AUDIT', {}), patch.object(bot.C, 'OWNER_IDS', set()),
               patch.object(bot, 'log_action', new=AsyncMock()),
               patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
-              patch.object(bot, 'staff_level', return_value=5)):
+              patch.object(bot, 'staff_level', return_value=5),
+              patch('cogs.moderation.operations.record_anti_nuke') as record):
             for _ in range(getattr(bot.C, threshold) - 1):
                 await bot.handle_audit_entry(entry)
             actor.edit.assert_not_awaited()
             await bot.handle_audit_entry(entry)
             assert actor.edit.await_count == 2
+            expected_bucket = 'infra' if threshold == 'ANTINUKE_OPS' else 'mod'
+            assert record.call_args.args[:3] == (bot.C.DB_FILE, 10, expected_bucket)
+            assert isinstance(record.call_args.kwargs['created_at'], float)
             actor.edit.reset_mock()
             entry.user = SimpleNamespace(id=1, bot=False)
             for _ in range(getattr(bot.C, threshold) + 1):
                 await bot.handle_audit_entry(entry)
             actor.edit.assert_not_awaited()
+            record.assert_called_once()
     asyncio.run(run())
 
 

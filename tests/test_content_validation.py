@@ -16,6 +16,18 @@ class ContentValidationTests(unittest.TestCase):
 
     def test_valid_synthetic_record(self):
         self.assertIsNotNone(validation.validate_offer(self.offer, now=self.now))
+        self.assertEqual(validation.gamerpower_source_url(
+            'https://www.gamerpower.com/free-game-example-123'),
+            'https://www.gamerpower.com/free-game-example-123')
+
+    def test_gamerpower_paths_and_store_links_reject_ambiguous_hosts_and_backslashes(self):
+        for source_url in ('https://www.gamerpower.com/api/giveaways',
+                           'https://www.gamerpower.com/giveaway/a\\@evil.example/',
+                           'https://gamerpower.com/free-game-a\\@evil.example/'):
+            self.assertIsNone(validation.gamerpower_source_url(source_url))
+        for store_url in ('https://store.steampowered.com/app/123/a\\@evil.example/',
+                          'https://store.steampowered.com/', 'https://store.steampowered.com/app/not-a-number/'):
+            self.assertIsNone(validation.storefront_url(store_url))
 
     def test_expired_unknown_end_and_wrong_category_are_rejected(self):
         for patch in ({'ends_at': '2030-01-01T00:00:00Z'}, {'ends_at': None},

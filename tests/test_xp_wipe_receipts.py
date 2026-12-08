@@ -24,7 +24,8 @@ def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     migrations = Path(__file__).resolve().parents[1] / 'migrations'
     with sqlite3.connect(path) as conn:
-        for name in ('phase6_gift_transfers.sql', 'phase7_xp_receipts_and_epoch.sql'):
+        for name in ('phase6_gift_transfers.sql', 'phase7_xp_receipts_and_epoch.sql',
+                     'phase16_operations_and_ticket_feedback.sql'):
             conn.executescript((migrations / name).read_text())
         conn.executescript('''
             CREATE TABLE xp (guild_id INTEGER,user_id INTEGER,xp INTEGER,PRIMARY KEY(guild_id,user_id));

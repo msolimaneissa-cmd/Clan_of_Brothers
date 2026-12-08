@@ -98,6 +98,7 @@ def test_preview_uses_safe_fetch_and_validation_without_publication():
         with (patch.object(source, 'PublicAddressResolver', return_value=resolver),
               patch.object(source.aiohttp, 'TCPConnector') as connector,
               patch.object(source.aiohttp, 'ClientSession', return_value=session_context) as factory,
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publisher,
               patch('epic_offers.parse_offer', wraps=__import__('epic_offers').parse_offer) as validate):
             await bot._content_subsystem.components.content_preview_cmd.callback(i)
@@ -106,7 +107,7 @@ def test_preview_uses_safe_fetch_and_validation_without_publication():
         assert not connector.call_args.kwargs['use_dns_cache']
         assert validate.call_count == 2
         publisher.assert_not_awaited()
-        assert 'مرشحات مبدئية: 1' in i.followup.send.await_args.args[0]
+        assert 'مرشحًا صالح الرابط والانتهاء' in i.followup.send.await_args.args[0]
         resolver.close.assert_awaited_once()
     asyncio.run(run())
 
@@ -148,11 +149,12 @@ def test_preview_rejects_redirect_without_fallback():
         with (patch.object(source, 'PublicAddressResolver', return_value=resolver),
               patch.object(source.aiohttp, 'TCPConnector'),
               patch.object(source.aiohttp, 'ClientSession', return_value=session_context),
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[])),
               patch.object(bot, '_fetch_free_game_offers', new=AsyncMock()) as legacy):
             await bot._content_subsystem.components.content_preview_cmd.callback(i)
         session.get.assert_called_once_with(source._EPIC_ENDPOINT, allow_redirects=False)
         legacy.assert_not_awaited()
-        assert 'Source unavailable' in i.followup.send.await_args.args[0]
+        assert 'Sources unavailable' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 

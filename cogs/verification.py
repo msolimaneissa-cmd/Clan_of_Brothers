@@ -8,6 +8,7 @@ import io
 import logging
 import os
 import secrets
+import sqlite3
 import time
 from datetime import timedelta
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import discord
 from discord.ext import commands
 
 import config as C
+from db import operations
 
 log = logging.getLogger(__name__)
 
@@ -216,6 +218,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return await interaction.followup.send(
                         f"⚠️ تعذّر منح رتبة التفعيل — تأكد إن رتبة البوت أعلى من `{C.VERIFIED_ROLE}` ({ex})",
                         ephemeral=True)
+            try:
+                await asyncio.to_thread(
+                    operations.record_verification, C.DB_FILE, guild.id, member.id,
+                    verified_at=time.time())
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.warning("Verification metric unavailable; the successful verification continues")
             # منح رتبة البداية 🎮 Gamer تلقائيًا (أو أعلى رتبة مستحقة في السلّم لو كان عضوًا عائدًا!)
             try:
                 xrow = runtime._db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",

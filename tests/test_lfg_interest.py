@@ -120,6 +120,115 @@ def test_timeout_keeps_receipt_and_does_not_retry(database, failure):
     asyncio.run(run())
 
 
+def test_room_open_notification_helper_claims_once_and_checks_capacity(database):
+    class Member:
+        id = 3
+        bot = False
+
+        def __init__(self):
+            self.send = AsyncMock()
+
+    class VoiceChannel:
+        id = 10
+        mention = '<#10>'
+
+        def __init__(self, guild, members=None):
+            self.guild = guild
+            self.members = list(members or [])
+
+        def permissions_for(self, _member):
+            return SimpleNamespace(view_channel=True, connect=True)
+
+    async def run():
+        member = Member()
+        guild = SimpleNamespace(id=1, unavailable=False)
+        channel = VoiceChannel(guild)
+        guild.get_channel = lambda channel_id: channel if channel_id == 10 else None
+        guild.get_member = lambda user_id: member if user_id == member.id else None
+        room = {'guild_id': 1, 'channel_id': 10, 'owner_id': 2, 'game': 'Valorant',
+                'locked': False, 'mode': 'squad', 'limit_n': 4}
+        prefs.set_lfg_interest(database, 1, 3, 'valorant', True)
+        notify = bot._rooms_subsystem.components._notify_lfg_interested
+        full = VoiceChannel(guild, members=[object()] * 4)
+        guild.get_channel = lambda channel_id: full if channel_id == 10 else None
+        with (patch.object(bot.C, 'DB_FILE', database),
+              patch.object(bot.C, 'LFG_NOTIFICATIONS_ENABLED', True),
+              patch.object(bot.bot, 'is_ready', return_value=True)):
+            assert await notify(guild, full, room) == 0
+        with sqlite3.connect(database) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM lfg_notification_receipts').fetchone() == (0,)
+
+        guild.get_channel = lambda channel_id: channel if channel_id == 10 else None
+        with (patch.object(bot.C, 'DB_FILE', database),
+              patch.object(bot.C, 'LFG_NOTIFICATIONS_ENABLED', True),
+              patch.object(bot.bot, 'is_ready', return_value=True)):
+            assert await notify(guild, channel, room) == 1
+            assert await notify(guild, channel, room) == 0
+        member.send.assert_awaited_once()
+        assert member.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        assert prefs.list_lfg_interested(database, 1, 'valorant', 10) == []
+        with sqlite3.connect(database) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM lfg_notification_receipts').fetchone() == (1,)
+    asyncio.run(run())
+
+
+def test_room_open_rechecks_guild_availability_before_dm(database):
+    class Member:
+        id = 3
+        bot = False
+
+        def __init__(self):
+            self.send = AsyncMock()
+
+    class VoiceChannel:
+        id = 10
+        mention = '<#10>'
+
+        def __init__(self, guild):
+            self.guild = guild
+            self.members = []
+
+        def permissions_for(self, _member):
+            return SimpleNamespace(view_channel=True, connect=True)
+
+    class Guild:
+        id = 1
+
+        def __init__(self, member):
+            self.checks = 0
+            self.member = member
+            self.channel = None
+
+        @property
+        def unavailable(self):
+            self.checks += 1
+            return False if self.checks <= 2 else None
+
+        def get_member(self, user_id):
+            return self.member if user_id == self.member.id else None
+
+        def get_channel(self, channel_id):
+            return self.channel if channel_id == 10 else None
+
+    async def run():
+        member = Member()
+        guild = Guild(member)
+        channel = VoiceChannel(guild)
+        guild.channel = channel
+        room = {'guild_id': 1, 'channel_id': 10, 'owner_id': 2, 'game': 'Valorant',
+                'locked': False, 'mode': 'squad', 'limit_n': 4}
+        prefs.set_lfg_interest(database, 1, 3, 'valorant', True)
+        notify = bot._rooms_subsystem.components._notify_lfg_interested
+        with (patch.object(bot.C, 'DB_FILE', database),
+              patch.object(bot.C, 'LFG_NOTIFICATIONS_ENABLED', True),
+              patch.object(bot.bot, 'is_ready', return_value=True)):
+            assert await notify(guild, channel, room) == 0
+        member.send.assert_not_awaited()
+        with sqlite3.connect(database) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM lfg_notification_receipts').fetchone() == (1,)
+    asyncio.run(run())
+
+
 def test_cleanup_claim_blocks_lfg_claim(database):
     prefs.set_lfg_interest(database, 1, 3, 'valorant', True)
     with sqlite3.connect(database) as conn:

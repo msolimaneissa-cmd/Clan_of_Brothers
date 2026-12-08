@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import logging
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -14,7 +15,8 @@ import discord
 from discord.ext import commands
 
 import config as C
-from db import ticket_summary
+import ticket_feedback
+from db import ticket_lifecycle, ticket_ratings, ticket_summary
 
 log = logging.getLogger(__name__)
 
@@ -382,6 +384,52 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await runtime._do_streamer_reject(interaction)
 
 
+    async def _submit_ticket_rating(interaction, stars):
+        message_id = getattr(getattr(interaction, "message", None), "id", None)
+        user = getattr(interaction, "user", None)
+        if type(message_id) is not int or type(getattr(user, "id", None)) is not int:
+            result = "unavailable"
+        elif getattr(user, "bot", False):
+            result = "forbidden"
+        else:
+            try:
+                result = await asyncio.to_thread(
+                    ticket_ratings.submit, C.DB_FILE, message_id, user.id, stars)
+            except (sqlite3.Error, OSError, ValueError, TypeError, ticket_ratings.TicketRatingConflict):
+                log.warning("Ticket rating submission could not be recorded")
+                result = "unavailable"
+        messages = {
+            "submitted": "⭐ شكرًا لك؛ حُفظ تقييمك الموثّق. | Thank you; your rating was recorded.",
+            "already": "✅ استلمنا تقييمك لهذه الدعوة بالفعل. | This request was already rated.",
+            "forbidden": "🔒 دعوة التقييم تخص عضوًا آخر. | This rating request belongs to someone else.",
+            "expired": "⌛ انتهت صلاحية دعوة التقييم. | This rating request has expired.",
+            "conflict": "⚠️ تعذّر مطابقة بيانات التقييم؛ لم يُحفظ تغيير. | Rating details need review.",
+            "unavailable": "⚠️ دعوة التقييم غير متاحة أو تحتاج مراجعة. | Rating unavailable.",
+        }
+        await interaction.response.send_message(
+            messages.get(result, messages["unavailable"]),
+            ephemeral=getattr(interaction, "guild", None) is not None,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+    class _TicketRatingButton(discord.ui.Button):
+        def __init__(self, stars):
+            super().__init__(label=f"{stars} ⭐", style=discord.ButtonStyle.secondary,
+                             custom_id=f"ticket_rating:{stars}")
+            self.stars = stars
+
+        async def callback(self, interaction: discord.Interaction):
+            await _submit_ticket_rating(interaction, self.stars)
+
+
+    class TicketRatingView(_SafeView):
+        """Persistent star-only ratings; identity is bound to the DM message in SQLite."""
+        def __init__(self):
+            super().__init__(timeout=None)
+            for stars in range(1, 6):
+                self.add_item(_TicketRatingButton(stars))
+
+
     class TicketCloseView(_SafeView):
         def __init__(self, with_accept: bool = False):
             super().__init__(timeout=None)
@@ -430,12 +478,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             ch = interaction.channel
             member = interaction.user
             opener_id = None
-            if isinstance(ch, discord.abc.Messageable) and getattr(ch, "topic", None) \
-                    and ch.topic.startswith("ticket|"):
+            topic_parts = (getattr(ch, "topic", None) or "").split("|")
+            ticket_kind = None
+            if len(topic_parts) == 3 and topic_parts[0] == "ticket":
                 try:
-                    opener_id = int(ch.topic.split("|")[1])
-                except Exception:
-                    log.exception("Unable to parse ticket topic")
+                    opener_id = int(topic_parts[1])
+                    if topic_parts[2] in {"support", "streamer", "princess", "appeal"}:
+                        ticket_kind = topic_parts[2]
+                except (TypeError, ValueError):
+                    log.warning("Ticket topic could not be parsed; rating will be skipped")
             allowed = (isinstance(member, discord.Member) and runtime.staff_level(member) >= 2) \
                 or member.id == opener_id
             if not allowed:
@@ -476,6 +527,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         "⏳ طلب الستريمر بدأ اعتماده للتو؛ استنى ما يخلص قبل إغلاق التذكرة.",
                         ephemeral=True,
                     )
+            tracking_started = False
+            if ticket_kind is not None and opener_id is not None and interaction.guild is not None:
+                try:
+                    installed = await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE)
+                    if installed:
+                        tracking_started = await asyncio.to_thread(
+                            ticket_lifecycle.begin_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            opener_id, ticket_kind)
+                        if not tracking_started:
+                            return await interaction.response.send_message(
+                                "⚠️ التذكرة مسجلة في حالة إغلاق أو مراجعة؛ لم نكرر الحذف. | Ticket state requires review.",
+                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                except ticket_lifecycle.TicketLifecycleConflict:
+                    return await interaction.response.send_message(
+                        "⚠️ سجل التذكرة لا يطابق بياناتها؛ لم نغلقها. | Ticket record mismatch.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    log.warning("Ticket lifecycle state unavailable; feedback will not be sent")
             runtime._CLOSING_CHANNELS.add(ch.id)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
@@ -499,10 +568,27 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Unable to save ticket transcript")
                 await asyncio.sleep(3)
+                deleted = False
                 try:
                     await ch.delete(reason=f"تذكرة مقفولة من {member}")
+                    deleted = True
                 except Exception:
                     log.exception("Unable to delete closed ticket")
+                lifecycle_closed = False
+                if tracking_started:
+                    try:
+                        await asyncio.to_thread(
+                            ticket_lifecycle.finish_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            deleted=deleted, closed_at=time.time() if deleted else None)
+                        lifecycle_closed = deleted
+                    except (sqlite3.Error, OSError, ValueError, TypeError,
+                            ticket_lifecycle.TicketLifecycleConflict):
+                        log.warning("Ticket close outcome could not be committed; keep it for manual review")
+                if (deleted and lifecycle_closed and C.TICKET_FEEDBACK_ENABLED and ticket_kind is not None
+                        and opener_id is not None and interaction.guild is not None):
+                    await ticket_feedback.send_rating_request(
+                        interaction.guild, path=C.DB_FILE, channel_id=ch.id, user_id=opener_id,
+                        service_id=-ch.id, seller_id=0, kind="ticket", view=TicketRatingView())
             finally:
                 runtime._CLOSING_CHANNELS.discard(ch.id)
 
@@ -587,6 +673,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         f"❌ ماقدرتش أحفظ طلبك بأمان؛ حاول تاني أو تواصل مع الإدارة. ({e})",
                         ephemeral=True,
                     )
+            try:
+                if await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE):
+                    await asyncio.to_thread(
+                        ticket_lifecycle.record_open, C.DB_FILE, guild.id, ch.id, member.id,
+                        kind_key, opened_at=time.time())
+            except (sqlite3.Error, OSError, ValueError, TypeError,
+                    ticket_lifecycle.TicketLifecycleConflict):
+                log.warning("Ticket opened but its lifecycle event could not be recorded")
             intro_map = {
                 "support": "اكتب مشكلتك بالتفصيل — فريق الدعم معاك قريبًا.\nDescribe your issue — support will reply soon.",
                 "streamer": "الإدارة هتراجع طلبك من أزرار القبول أو الرفض.\nStaff: review the application, then approve or reject it.",
@@ -617,6 +711,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         StreamerTicketAcceptView=StreamerTicketAcceptView,
         _AcceptButton=_AcceptButton,
         _RejectButton=_RejectButton,
+        TicketRatingView=TicketRatingView,
+        _submit_ticket_rating=_submit_ticket_rating,
         TicketCloseView=TicketCloseView,
         StreamerTicketCloseView=StreamerTicketCloseView,
         _create_ticket=_create_ticket,
@@ -632,6 +728,6 @@ class Tickets(commands.Cog):
     def register_persistent_views(self, bot):
         ui = self.components
         for view_type in (ui.TicketPanelView, ui.TicketCloseView,
-                          ui.StreamerTicketAcceptView,
+                          ui.TicketRatingView, ui.StreamerTicketAcceptView,
                           ui.StreamerTicketCloseView):
             bot.add_view(view_type())
