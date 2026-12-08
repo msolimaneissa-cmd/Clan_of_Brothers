@@ -1,4 +1,5 @@
 """A reviewed, bot-owned reference may be updated in its existing channel."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import copy
 import os
@@ -11,10 +12,10 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-panel-cross-channel-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import panel_publish_store
+bot = importlib.import_module('bot')
+panel_publish_store = importlib.import_module('panel_publish_store')
 
 
 class Channel:

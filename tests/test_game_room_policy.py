@@ -1,5 +1,6 @@
 """Behavioral tests for one shared game room per canonical game."""
 
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import os
@@ -13,11 +14,11 @@ _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="cb-game-room-tests-")
 os.environ["DB_FILE"] = os.path.join(_TEST_DB_DIR.name, "test.db")
 atexit.register(_TEST_DB_DIR.cleanup)
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import game_room_identity
-import game_room_reservations
+bot = importlib.import_module('bot')
+game_room_identity = importlib.import_module('game_room_identity')
+game_room_reservations = importlib.import_module('game_room_reservations')
 
 
 class _FakeGuild:

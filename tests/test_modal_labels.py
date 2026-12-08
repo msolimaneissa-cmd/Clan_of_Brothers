@@ -1,4 +1,5 @@
 """Modal label serialization and synthetic submissions, without Discord access."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -11,10 +12,10 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-modal-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import config as C
+bot = importlib.import_module('bot')
+C = importlib.import_module('config')
 
 features = bot.F
 

@@ -1,4 +1,5 @@
 """Offline tests for explicitly authorized room reference review."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,8 +11,8 @@ _dir = tempfile.TemporaryDirectory(prefix='cb-room-backfill-cmd-')
 atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
-import bot
-import game_room_reservations
+bot = importlib.import_module('bot')
+game_room_reservations = importlib.import_module('game_room_reservations')
 
 
 class FakeVoice:

@@ -1,4 +1,5 @@
 """Interaction-level purchase and wipe tests, with disposable DB and Discord doubles."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +13,10 @@ import pytest
 import bot
 
 features = bot.F
-from db import gifts, wipe, xp, xp_actions
+gifts = importlib.import_module('db.gifts')
+wipe = importlib.import_module('db.wipe')
+xp = importlib.import_module('db.xp')
+xp_actions = importlib.import_module('db.xp_actions')
 
 
 @pytest.fixture

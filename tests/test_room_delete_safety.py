@@ -1,4 +1,5 @@
 """Offline safety tests for manual room deletion with synthetic resources."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import sqlite3
@@ -11,7 +12,7 @@ _dir = tempfile.TemporaryDirectory(prefix='cb-room-delete-')
 atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class Voice:

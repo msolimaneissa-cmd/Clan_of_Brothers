@@ -1,4 +1,5 @@
 """Exercise the real wipe executor with isolated Discord doubles."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,10 +11,10 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-wipe-execution-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-from db import wipe as wipe_store
+bot = importlib.import_module('bot')
+wipe_store = importlib.import_module('db.wipe')
 
 
 class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):

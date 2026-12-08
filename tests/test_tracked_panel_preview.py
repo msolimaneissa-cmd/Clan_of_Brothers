@@ -1,4 +1,5 @@
 """Preview tracked panel differences without any changes to Discord or SQLite."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,9 +11,9 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-tracked-preview-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class TrackedPanelPreviewTests(unittest.IsolatedAsyncioTestCase):

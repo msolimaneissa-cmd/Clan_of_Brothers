@@ -1,4 +1,5 @@
 """Regression tests for acknowledging interactions within Discord's response window."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -11,7 +12,7 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-interaction-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class InteractionStalenessTests(unittest.TestCase):

@@ -1,4 +1,5 @@
 """The update status must not run migrations or mutate stored state."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,12 +11,12 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-preview-tests-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import bot
-import config as C
-import content_outbox
-import game_room_identity
-import game_room_reservations
-import migration_readiness
+bot = importlib.import_module('bot')
+C = importlib.import_module('config')
+content_outbox = importlib.import_module('content_outbox')
+game_room_identity = importlib.import_module('game_room_identity')
+game_room_reservations = importlib.import_module('game_room_reservations')
+migration_readiness = importlib.import_module('migration_readiness')
 
 
 class UpdatePreviewTests(unittest.TestCase):
@@ -88,6 +89,14 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
         findings = bot.preview_server_structure(guild)
         self.assertIn(("category", C.CAT_GATEWAY, "ambiguous"), findings)
         self.assertIn(("text", C.CH_RULES, "ambiguous"), findings)
+
+    def test_separate_gaming_layout_still_previews_free_games(self):
+        parent = SimpleNamespace(name=C.CAT_GAMING, id=10)
+        guild = SimpleNamespace(roles=[], categories=[parent], channels=[])
+        with patch.object(C, "GAME_SECTIONS_SEPARATE", True):
+            findings = bot.preview_server_structure(guild)
+        self.assertIn(("text", C.GAM_FREE_GAMES, "missing"), findings)
+        self.assertNotIn(("text", C.GAM_NEWS, "missing"), findings)
 
     def test_wrong_parent_and_duplicate_channel_are_reported(self):
         class FakeText:
@@ -223,3 +232,24 @@ class UpgradeOverviewTests(unittest.IsolatedAsyncioTestCase):
             msg = await bot.preview_upgrade_overview(guild)
         self.assertIn('حجز الغرف: غير متاح أو غير مجهز', msg)
         self.assertIn('سجل المحتوى: غير متاح أو غير مجهز', msg)
+
+
+class SetupOrderContractTests(unittest.TestCase):
+    def test_setup_channel_order_matches_documented_groups(self):
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(bot.run_setup))
+        groups = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == '_order_channels' and node.args
+                    and isinstance(node.args[0], ast.List)):
+                groups.append([item.id for item in node.args[0].elts if isinstance(item, ast.Name)])
+        self.assertIn(['rules_ch', 'verify_ch', 'welcome_ch', 'roles_ch', 'trap'], groups)
+        self.assertIn(['n_ann', 'n_lvl'], groups)
+        self.assertIn(['ch_chat', 'ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg', 'ch_clan'], groups)
+        self.assertIn(['tickets_ch', 'shop_ch'], groups)
+        self.assertIn(['op_chat', 'admin_rooms_ch', 'op_plog', 'op_slog', 'op_voice'], groups)
+        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips',
+                       'g_join', 'v_main', 'afk_v', 'stats_v'], groups)

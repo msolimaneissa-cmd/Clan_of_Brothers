@@ -1,4 +1,5 @@
 """Exercise the rendering pool without network, real images or real databases."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import os
@@ -11,7 +12,7 @@ _tmp = tempfile.TemporaryDirectory(prefix='cb-card-capacity-')
 atexit.register(_tmp.cleanup)
 os.environ['DB_FILE'] = os.path.join(_tmp.name, 'synthetic.sqlite')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class CardRenderCapacityTests(unittest.IsolatedAsyncioTestCase):

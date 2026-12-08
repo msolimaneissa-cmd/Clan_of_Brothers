@@ -1,4 +1,5 @@
 """Synthetic, offline tests of fail-closed creator channel sync."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,7 +11,7 @@ _dir = tempfile.TemporaryDirectory(prefix='cb-streamer-guard-')
 atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class StreamerSyncGuardTests(unittest.IsolatedAsyncioTestCase):

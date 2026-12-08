@@ -1,4 +1,5 @@
 """Mocked health command: no Discord or real database connections."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,7 +11,7 @@ _tmp = tempfile.TemporaryDirectory(prefix='cb-health-command-')
 atexit.register(_tmp.cleanup)
 os.environ['DB_FILE'] = os.path.join(_tmp.name, 'synthetic.sqlite')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class HealthCommandTests(unittest.IsolatedAsyncioTestCase):

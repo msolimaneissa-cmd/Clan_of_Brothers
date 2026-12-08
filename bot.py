@@ -45,7 +45,7 @@ from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
 from db import backup as db_backup
-from db import config_store, connection, member_history, mvp_transitions, schema, staff_roles, update_store
+from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import streamer_accounts, streamer_presence, streamer_registry
@@ -7852,6 +7852,16 @@ def _detect_member_rank_info(member: discord.abc.User | None) -> tuple[int, bool
 def _allowed_help_sections(member: discord.abc.User | None) -> list[tuple]:
     """يرجع فقط أقسام الأوامر التي تفتحها رتبة هذا العضو (لا يظهر أوامر الإدارة للأعضاء العاديين!)."""
     lvl, is_st, _, _ = _detect_member_rank_info(member)
+    if lvl == 1 and not is_st:
+        verified = (isinstance(member, discord.Member) and member.guild is not None
+                    and (role := get_role(member.guild, C.VERIFIED_ROLE)) is not None
+                    and role in member.roles)
+        if not verified:
+            return [("start", "🌱 ابدأ هنا | Get started", [
+                ("القوانين | Rules", "اقرأ القوانين أولًا | Read the rules first."),
+                ("التفعيل | Verify", "افتح قناة التفعيل واتبع خطوات اللوحة | Follow the verification panel."),
+                ("الدعم | Support", "لو احتجت مساعدة تواصل مع فريق الدعم | Ask staff for help."),
+            ])]
     out = []
     for key, title, items in C.HELP_SECTIONS:
         if key == "streamer":
@@ -7862,11 +7872,12 @@ def _allowed_help_sections(member: discord.abc.User | None) -> list[tuple]:
     return out
 
 
-def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> discord.Embed:
+def _build_quick_level_embed(guild: discord.Guild, member: discord.Member, *, summary=None) -> discord.Embed:
     """يبني بطاقة مستواي السريعة (Ephemeral) لكل شخص لوحده — صفر سبام في الشات."""
     gid, uid = guild.id, member.id
-    row = _db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (gid, uid)).fetchone()
-    xp = int(row[0]) if row else 0
+    if summary is None:
+        summary = profile_summary.quick_level(C.DB_FILE, gid, uid)
+    xp, rank_num, streak = summary
     lvl = level_of(xp)
     prev_xp = 50 * lvl * lvl
     need_xp = next_level_xp(lvl)
@@ -7875,9 +7886,6 @@ def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> di
     pct = min(100, int((cur_in / span) * 100))
     filled = round(pct / 10)
     bar = "🟧" * filled + "⬛" * (10 - filled)
-    rank_num = _db.execute("SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?", (gid, xp)).fetchone()[0] + 1
-    st_row = _db.execute("SELECT streak FROM daily_streak WHERE guild_id=? AND user_id=?", (gid, uid)).fetchone()
-    streak = int(st_row[0]) if st_row else 0
     ex = F.get_user_profile_extras(gid, uid, member)
 
     next_role_txt = "👑 وصلت لأعلى رتبة تفاعل (**أسطورة**)!"
@@ -7912,8 +7920,16 @@ def _build_quick_level_embed(guild: discord.Guild, member: discord.Member) -> di
 async def send_quick_level_ephemeral(interaction: discord.Interaction):
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    emb = _build_quick_level_embed(interaction.guild, interaction.user)
-    await interaction.response.send_message(embed=emb, ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        summary = await asyncio.to_thread(profile_summary.quick_level, C.DB_FILE,
+                                          interaction.guild.id, interaction.user.id)
+        emb = _build_quick_level_embed(interaction.guild, interaction.user, summary=summary)
+    except (connection.DatabaseError, OSError, ValueError, TypeError):
+        log.exception("Quick level snapshot unavailable")
+        return await interaction.followup.send("⚠️ تعذّر عرض المستوى الآن | Level unavailable.", ephemeral=True,
+                                               allowed_mentions=discord.AllowedMentions.none())
+    await interaction.followup.send(embed=emb, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = "all") -> discord.Embed:
@@ -7929,7 +7945,7 @@ def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = 
         f"🏷️ **رتبتك الحالية:** {rank_label}\n"
         f"🔓 **الأقسام المفتوحة لرتبتك:** `{len(sections)}` أقسام (`{total_cmds}` مجموعة أوامر)\n"
         "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        "-# ✦ تظهر لك هنا فقط الأوامر والاختصارات المتاحة لرتبتك — بدّل من القائمة تحت!"
+        "-# ✦ دليل مختصر حسب رتبتك؛ بعض الأوامر لها شروط أو صلاحيات إضافية."
     )
     if selected_key == "all":
         for _k, title, items in sections:
@@ -7941,8 +7957,8 @@ def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = 
                 body = "\n".join(f"◈ `{c}`\n> {d}" for c, d in items)
                 e.add_field(name=title, value=body[:1024], inline=False)
                 break
-    e.set_footer(text="كلما ارتقت رتبتك تُفتح لك أوامر جديدة تلقائيًا • ظاهر لك فقط (Ephemeral)")
-    return e
+    e.set_footer(text="التحقق النهائي من الصلاحيات عند التنفيذ • ظاهر لك فقط (Ephemeral)")
+    return C.bidi_fix_embed(e)
 
 
 class RankHelpView(_SafeView):
@@ -7977,6 +7993,9 @@ class RankHelpView(_SafeView):
 
             sel.callback = _on_sel
             self.add_item(sel)
+
+        if sections and sections[0][0] == "start":
+            return
 
         lvl_btn = discord.ui.Button(label="📈 مستواي الآن", style=discord.ButtonStyle.success)
 

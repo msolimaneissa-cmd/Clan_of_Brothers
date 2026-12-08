@@ -1,4 +1,5 @@
 """Boot panel reconciliation skips untracked messages and never creates missing role panels."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,7 +11,7 @@ _test_dir = tempfile.TemporaryDirectory(prefix="cb-panel-boot-mode-")
 atexit.register(_test_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_test_dir.name, "test.db")
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):

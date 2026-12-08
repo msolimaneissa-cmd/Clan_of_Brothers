@@ -1,4 +1,5 @@
 """Persistence regressions for the After-Action GG button."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import sqlite3
@@ -12,10 +13,10 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-after-action-gg-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-from db import wipe as wipe_store
+bot = importlib.import_module('bot')
+wipe_store = importlib.import_module('db.wipe')
 
 features = bot.F
 

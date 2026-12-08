@@ -1,4 +1,5 @@
 """Legacy cleanup remains disabled without an explicit code change and review."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,8 +11,8 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-cleanup-guard-tests-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import bot
-import config as C
+bot = importlib.import_module('bot')
+C = importlib.import_module('config')
 
 F = bot.F
 

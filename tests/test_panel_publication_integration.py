@@ -1,4 +1,5 @@
 """End-to-end bot and ledger simulations on an isolated synthetic SQLite file."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import json
@@ -14,10 +15,10 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-publish-integration-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "import-test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import panel_publish_store
+bot = importlib.import_module('bot')
+panel_publish_store = importlib.import_module('panel_publish_store')
 
 
 class PanelPublicationIntegrationTests(unittest.IsolatedAsyncioTestCase):

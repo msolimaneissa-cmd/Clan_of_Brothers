@@ -1,4 +1,5 @@
 """Synthetic tests for the SQLite backup connection lifetime and cleanup closure."""
+import importlib  # Deferred until the synthetic DB path is set.
 import ast
 import atexit
 import inspect
@@ -11,8 +12,8 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-task4-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 
-import bot
-from db import backup
+bot = importlib.import_module('bot')
+backup = importlib.import_module('db.backup')
 
 
 class Task4CleanupTests(unittest.TestCase):

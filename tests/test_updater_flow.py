@@ -1,4 +1,5 @@
 """Offline GitHub-update tests with fake HTTP and synthetic files."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -11,9 +12,9 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-updater-flow-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class FakeResponse:

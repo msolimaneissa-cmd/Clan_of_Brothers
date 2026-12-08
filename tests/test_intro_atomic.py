@@ -1,4 +1,5 @@
 """Synthetic SQLite and mocked Discord interaction for the two intro routes."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -12,7 +13,7 @@ import pytest
 import bot
 
 features = bot.F
-from db import xp_actions
+xp_actions = importlib.import_module('db.xp_actions')
 
 
 @pytest.fixture

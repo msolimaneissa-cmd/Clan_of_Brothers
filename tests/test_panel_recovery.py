@@ -1,4 +1,5 @@
 """Recovery requires a complete scan, explicit approval and revalidation."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import copy
 import os
@@ -11,12 +12,12 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-panel-recovery-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import sqlite3
+sqlite3 = importlib.import_module('sqlite3')
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import panel_publish_store
+bot = importlib.import_module('bot')
+panel_publish_store = importlib.import_module('panel_publish_store')
 
 
 def message(mid=50, author=1, component="gate:verify", title="Gate"):
