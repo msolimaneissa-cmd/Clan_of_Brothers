@@ -6832,6 +6832,8 @@ bot.tree.add_command(panel_publish_cmd)
 
 update_cmd = _admin_subsystem.components.update_cmd
 bot.tree.add_command(update_cmd)
+control_cmd = _admin_subsystem.components.control_cmd
+bot.tree.add_command(control_cmd)
 
 
 

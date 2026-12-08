@@ -13,11 +13,12 @@ from discord import app_commands
 from discord.ext import commands
 
 import config as C
+import content_game_preferences
 import content_outbox
 import game_room_identity
 import game_room_reservations
 import migration_readiness
-from db import mvp_audit
+from db import control_access, mvp_audit
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -420,6 +421,111 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.followup.send(msg, ephemeral=True)
 
 
+    async def control_authorized(interaction, requester_id=None):
+        """Recheck owner identity and a trusted, guild-scoped founder role on every action."""
+        guild = interaction.guild
+        member = interaction.user
+        if (guild is None or not isinstance(member, discord.Member)
+                or getattr(member, "bot", True)
+                or getattr(getattr(member, "guild", None), "id", None) != guild.id
+                or (requester_id is not None and member.id != requester_id)):
+            return False
+        if member.id in C.OWNER_IDS or member.id == guild.owner_id:
+            return True
+        try:
+            role_id = await asyncio.to_thread(control_access.founder_role_id, C.DB_FILE, guild.id, C.FOUNDER_ROLE)
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            log.warning("Founder role lookup unavailable; control denied")
+            return False
+        return role_id is not None and any(getattr(role, "id", None) == role_id for role in member.roles)
+
+
+    async def deny_control(interaction):
+        await interaction.response.send_message("🔒 اللوحة للمالك فقط | Owner only.", ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
+    class OwnerControlView(_SafeView):
+        """Private short-lived navigation only; no implicit activation or repair."""
+        def __init__(self, requester_id):
+            super().__init__(timeout=180)
+            self.requester_id = requester_id
+
+        async def interaction_check(self, interaction):
+            if not await control_authorized(interaction, self.requester_id):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="📋 حالة المحتوى", style=discord.ButtonStyle.primary)
+        async def content_status(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            state = "مفعّل" if C.CONTENT_AUTOPUBLISH_ENABLED else "متوقف"
+            await interaction.followup.send(
+                f"📰 النشر المحروس: **{state}** | Global publishing status.\n"
+                "إعداد كل مصدر ولعبته منفصل: `/content_settings` و`/content_game`؛ "
+                "اللوحة لا تفعّل أي مصدر. اعرض `/content_audit` للحالات المعلّقة.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🎮 الألعاب المتابعة", style=discord.ButtonStyle.secondary)
+        async def selected_games(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                games = await asyncio.to_thread(content_game_preferences.list_selected, C.DB_FILE, interaction.guild.id)
+                text = ", ".join(games) if games else "لا توجد ألعاب محددة | None selected"
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ تفضيلات الألعاب غير متاحة | Preferences unavailable"
+            await interaction.followup.send(
+                f"🎮 الألعاب: {text}\nلم نغيّر شيئًا؛ الإدارة من `/content_game`.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🏗️ فحص الهيكل", style=discord.ButtonStyle.secondary)
+        async def structure(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                findings = runtime.preview_server_structure(interaction.guild)
+                result = f"🏗️ عناصر للمراجعة من الكاش: {len(findings)} | Cache-only review."
+            except (AttributeError, TypeError, ValueError):
+                result = "⚠️ تعذّر فحص الهيكل | Preview unavailable."
+            await interaction.followup.send(result + " لم نغيّر شيئًا؛ التفاصيل `/update preview_structure`.",
+                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🗃️ المخطط والحالات", style=discord.ButtonStyle.secondary)
+        async def schema_status(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                states = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
+                missing = sum(state == "missing" for _, state in states)
+                review = sum(state == "review" for _, state in states)
+                text = f"🗃️ مخطط مقترح: {missing} غير موجود و{review} يحتاج مراجعة."
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+                text = "⚠️ المخطط غير متاح | Schema unavailable."
+            await interaction.followup.send(
+                text + " لم نطبّق ترحيلًا. حالات MVP: `/update preview_mvp`؛ "
+                "النتائج لا تؤكد أمان الترحيل أو حالة Discord.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    @app_commands.command(name="control", description="🔒 معاينة تحكم خاصة للمالك")
+    @app_commands.guild_only()
+    async def control_cmd(interaction: discord.Interaction):
+        if not await control_authorized(interaction):
+            return await deny_control(interaction)
+        await interaction.response.send_message(
+            "🔒 **لوحة المالك | Owner control**\nمعاينة فقط؛ لا تشغيل أو صيانة تلقائية. "
+            "إدارة الصنّاع: `/streamer-admin`، الصحة: `/health`.",
+            view=OwnerControlView(interaction.user.id), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
     @app_commands.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
     @app_commands.default_permissions(administrator=True)
     @runtime.need_level(5)
@@ -685,6 +791,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         preview_gateway_permissions=preview_gateway_permissions,
         preview_upgrade_overview=preview_upgrade_overview,
         update_cmd=update_cmd,
+        control_cmd=control_cmd,
+        OwnerControlView=OwnerControlView,
+        control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,
         WipeConfirmView=WipeConfirmView,
         WipeNameModal=WipeNameModal,

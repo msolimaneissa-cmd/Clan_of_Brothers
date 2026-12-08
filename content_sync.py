@@ -43,8 +43,14 @@ def offer_embed(offer, marker_text):
 
 
 def news_embed(news, marker_text):
-    embed = discord.Embed(title=news['title'], url=news['url'],
-                          description=f"📰 {news['game_id']} | خبر قابل للمراجعة / Unverified news")
+    # The feed aggregates third-party stories and does not verify publisher or patch contents.
+    # Preserve the exact footer marker for tracked-message reconciliation.
+    description = bidi_utils.bidi_fix(
+        f"📰 {news['game_id']} | Steam News\n"
+        f"تاريخ النشر | Published: <t:{news['date']}:R>\n"
+        "المصدر يجمع أخبارًا خارجية؛ راجع الرابط | Unverified feed item.")
+    embed = discord.Embed(title=news['title'], url=news['url'], description=description,
+                          color=0x1B2838)
     embed.set_footer(text=marker_text)
     return embed
 
