@@ -75,7 +75,11 @@ _RLI = _bidi._RLI
 _PDI = _bidi._PDI
 _BIDI_CLEAN_RX = _bidi._BIDI_CLEAN_RX
 _english_first_if_bilingual = _bidi._english_first_if_bilingual
+CREATOR_SIGNATURE = _bidi.CREATOR_SIGNATURE
+append_creator_signature = _bidi.append_creator_signature
 bidi_fix = _bidi.bidi_fix
+bidi_fit = _bidi.bidi_fit
+bidi_name = _bidi.bidi_name
 _bidi_fit = _bidi._bidi_fit
 bidi_fix_embed = _bidi.bidi_fix_embed
 bilingual_text = _bidi.bilingual_text
@@ -1276,7 +1280,7 @@ def normalize_discord_name(text: str) -> str:
     """تطبيع أسماء القنوات/الأقسام/الرتب (Bold Unicode ↔ ASCII عادي) للمطابقة الذكية بدون تكرار عند الترقية."""
     import re
     import unicodedata
-    s = unicodedata.normalize("NFKD", text or "")
+    s = _BIDI_CLEAN_RX.sub("", unicodedata.normalize("NFKD", text or ""))
     s = s.replace("\ufe0f", "").replace("｜", "|").replace("┇", "|").replace("・", "-")
     s = re.sub(r"\s+", " ", s).strip().lower()
     return s
@@ -1342,8 +1346,7 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
         description=desc,
         color=color,
         timestamp=discord.utils.utcnow())
-    if footer:
-        e.set_footer(text=proper_english_case(footer)[:2048])
+    e.set_footer(text=append_creator_signature(proper_english_case(footer)))
     return e
 
 
@@ -1360,6 +1363,7 @@ HELP_SECTIONS = [
         ("/cosmetics • /gift", "🛡️ إدارة زينتك الخاصة أو إهداء نقاط برسالة خاصة"),
         ("/gameroom", "🎮 تحكم في رومك الصوتي الذكي"),
         ("/creators", "📺 قائمة قنوات كل صانع حسب المنصات المرتبطة"),
+        ("/about", "ℹ️ معلومات عن Sam Official وميزات البوت"),
         ("/help", "🧭 دليل الأوامر المتاحة لرتبتك الحالية"),
         ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 أرسل بلاغًا سريًا للإدارة"),
     ]),

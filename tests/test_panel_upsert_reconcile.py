@@ -191,7 +191,7 @@ class PanelBootSyncTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "run_panels_diff_update", new=panels),
               patch.object(bot.F, "refresh_sticky_guides_diff", new=sticky),
               patch.object(bot, "run_delta_update", new=delta),
-              patch.object(bot, "_apply_smart_presence", new=AsyncMock()),
+              patch.object(bot, "_schedule_presence_update") as schedule_presence,
               patch.object(bot, "update_recovery", recovery),
               patch.object(bot, "_notify_updater_rollback", new=AsyncMock())):
             await bot.on_ready()
@@ -199,3 +199,4 @@ class PanelBootSyncTests(unittest.IsolatedAsyncioTestCase):
         panels.assert_awaited_once_with(guild, only_tracked=True)
         sticky.assert_awaited_once_with(guild)
         delta.assert_not_awaited()
+        schedule_presence.assert_called_once_with()

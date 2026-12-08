@@ -106,7 +106,7 @@ def test_startup_installs_guard_and_persistent_gate():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('case', ['dm', 'nonmember', 'bot', 'exempt', 'staff', 'help', 'missing-role', 'verified'])
+@pytest.mark.parametrize('case', ['dm', 'nonmember', 'bot', 'exempt', 'staff', 'help', 'about', 'missing-role', 'verified'])
 def test_slash_guard_preserves_existing_bypasses(case):
     async def run():
         role = object()
@@ -122,8 +122,8 @@ def test_slash_guard_preserves_existing_bypasses(case):
             exempt = True
         elif case == 'staff':
             level = 2
-        elif case == 'help':
-            i.command.name = 'help'
+        elif case in ('help', 'about'):
+            i.command.name = case
         elif case == 'missing-role':
             role = None
         elif case == 'verified':
