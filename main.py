@@ -11,6 +11,8 @@ import traceback
 import uuid
 from pathlib import Path
 
+import settings
+
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _PENDING = ".cb_update_pending.json"
 _HEARTBEAT = ".cb_update_heartbeat.json"
@@ -239,6 +241,8 @@ def _run_worker():
 
 
 def _run():
+    # Load project dotenv before selecting single-process vs. supervised startup.
+    settings.load_environment(os.path.join(_BASE_DIR, ".env"))
     if os.environ.get("CB_SINGLE_PROCESS", "").strip() == "1":
         # Small hosts can run one foreground process when the auto-updater is off.
         # The provider must restart it after exit; updater installs stay disabled
