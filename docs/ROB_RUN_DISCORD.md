@@ -17,17 +17,39 @@ Reference channels are read-only for verified members; chat and voice inherit th
 ## Commands and local collection catalog
 
 - `/rob sources`, `/rob database`, `/rob maps` — ephemeral source navigation.
+- `/rob api endpoint:<choice> [search]` — on-demand raw JSON from documented ROB RUN API endpoints, with a private pager and visible source attribution.
 - `/rob collections` — browse the local collection snapshot in a private response; optionally pass `search` to find a collection or required item. Select a result for its complete requirements and listed values, then use Previous/Next to browse pages.
-- `/rob sync` — checker/schema freshness, last result, failures and pending-review count.
+- `/rob sync` — status for the separate, disabled-by-default normalized-feed checker and pending-review queue.
 - `/rob review` — level-4 trusted staff review an individual candidate using ephemeral approve/reject actions.
 
 The offline catalog currently contains **31 of the 34** collections in the text extract. The missing rows are Field Ration, SUGI Earrings and MAFFI Earrings; their exact requirements and values are intentionally not guessed. The extract had no confirmed capture date, and MetaForge notes values can change with game updates, so the bot labels the snapshot as non-live and links to the source. Per-item image/page URLs are not mapped to catalog rows, and image reuse permission was not verified; no images are copied or hotlinked. The other source links include MetaForge's item database, maps, heists, shipments, loot spots, workbenches, cargo, weapons, jail-time calculator and roulette.
 
-## Secure checker and source contract
+## Documented MetaForge API and on-demand access
 
-The checker is **disabled by default**. The prior sitemap is only a page index, not evidence of an API/feed or permission to poll; no endpoint is guessed and no MetaForge request is made by the implementation. The code accepts only an explicitly configured HTTPS JSON endpoint on an exact operator-provided hostname. It does not scrape HTML, follow redirects, use environment proxies, accept private DNS answers, or support secrets in URLs.
+The supplied [API Access page](https://metaforge.app/api-access) documents the Free tier for bots and community projects: no sign-up or API key, a limit of **20 requests per minute per IP**, and required visible attribution linking to MetaForge or the game page wherever data appears. The client identifies itself with `User-Agent: Clan of Brothers Discord Bot`, sends no `X-API-Key`, and includes a visible MetaForge link in every API response.
 
-After a source owner supplies a permitted API/feed and its scope is confirmed, an adapter must expose this strict normalized JSON shape:
+Use `/rob api endpoint:<choice>` for the documented ROB RUN routes. Available choices are `players`, `servers`, `server-history` (requires `region` and `server_id` copied from `/servers`), `items`, `weapons`, `heists`, `shipments` and `realm`. An optional `search` filters matching JSON lines; without it, the raw JSON is split into private, paginated Discord responses. This intentionally does not assume a response envelope, field names or image property because the API page does not define a schema. The base is `https://metaforge.app`; the client maps only these documented paths:
+
+```text
+GET /api/rob-run/players
+GET /api/rob-run/servers
+GET /api/rob-run/servers/{region}/{id}/history
+GET /api/rob-run/items
+GET /api/rob-run/weapons
+GET /api/rob-run/heists
+GET /api/rob-run/shipments
+GET /api/rob-run/realm
+```
+
+Requests happen only when a member invokes the command; there is no API polling task or database write. The client caches player/server status for **5 minutes**, server history for **15 minutes**, and game reference endpoints for **12 hours**. Its in-process limit is **15 requests per rolling minute**, below the documented Free ceiling; this bound is for the single bot process and would need a shared limiter if multiple replicas share one public IP. On HTTP 429 it honors `Retry-After` and does not retry. It may show a clearly marked stale cache for up to **30 minutes** for live status/history or **48 hours** for reference data after a fetch failure.
+
+Requests use HTTPS to the fixed `metaforge.app` host, validate public DNS answers, reject redirects and proxy settings, request identity encoding, require JSON, enforce a **20-second** total timeout and **512 KiB** response cap. No API key or user-controlled URL is accepted. The response is displayed as escaped JSON; URLs inside the payload are not automatically fetched or hotlinked as images.
+
+**The documented ROB RUN API has no collections endpoint and the page provides no item/image schema.** `/rob collections` therefore continues to use the explicitly partial 31/34 offline snapshot; API responses do not silently replace collection values. Structured item cards or image rendering must wait until the actual JSON shape and image URLs can be verified. The API documentation lists map endpoints generally, but does not list a ROB RUN map route, so the existing reviewed map page links remain in use rather than guessing a path.
+
+## Separate normalized review-feed pipeline
+
+`/rob sync` and `/rob review` are a different, background reviewed-feed system. They remain **disabled by default**; the documented raw API endpoints do not promise the repository's normalized three-section feed or include a collections route. No normalized response contract is inferred from the raw API. If a separately authorized feed is later configured, its adapter must expose this strict internal JSON shape (example only; not a MetaForge schema):
 
 ```json
 {
@@ -55,7 +77,7 @@ ROB_RUN_SOURCE_HOST=<exact-authorized-host>
 ROB_RUN_SOURCE_LINK_HOST=<exact-canonical-page-host>  # optional; defaults to source host
 ```
 
-The permission flag and allowlists are independent safeguards, not proof of permission. Confirm that the source owner permits the exact endpoint, 12-hour cadence, fields, retention and Discord display before setting them. If authentication, query tokens, another cadence or additional hosts are required, stop and review the design instead of bypassing the bounds.
+These gates apply only to the separate normalized feed, not the documented on-demand MetaForge API. For that external feed, the permission flag and allowlists are independent safeguards, not proof of permission: confirm its exact endpoint, cadence, fields, retention and Discord display scope before setting them. If authentication, query tokens, another cadence or additional hosts are required, stop and review the design instead of bypassing the bounds.
 
 ## Baseline, review, edits and retention
 
@@ -68,6 +90,6 @@ The permission flag and allowlists are independent safeguards, not proof of perm
 
 Phase 17 (`migrations/phase17_rob_run_sync.sql`) is included in the checksum-ledger startup runner, but `AUTO_MIGRATIONS_ENABLED=0` by default. When deliberately opted in, an existing database is backed up first and every reviewed phase file is applied atomically in numeric order; missing/untracked legacy objects, drift, or checksum mismatch fail closed. The ROB RUN sync itself never installs schema. No migration, Discord API call, channel creation, publication, or live source request was performed while implementing this workflow.
 
-## Current activation blocker
+## Remaining source-specific limits
 
-The implementation has no source URL or API schema yet. Before activation, provide the exact authorized JSON/API link or documentation and confirm the permission scope includes the 12-hour fetch, the requested data fields, 24-hour freshness handling, retention, and displaying reviewed summaries in Discord. Until then, the feature remains off and the existing static MetaForge links continue to work.
+The API routes and Free-use terms are now documented and implemented as on-demand, cached raw-JSON access. Remaining gaps are the response schema (the page says JSON but supplies no examples), a collections endpoint (none is listed for ROB RUN), and verified image fields/reuse mapping. These gaps do not block `/rob api`, but they prevent replacing the partial collections snapshot or safely rendering item images/cards. No live MetaForge request, channel setup, Discord publication, or database migration was performed during implementation; verify the command against a staging guild and a real API response before relying on particular fields.

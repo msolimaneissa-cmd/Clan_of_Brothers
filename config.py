@@ -582,8 +582,9 @@ ROB_RUN_UPDATES = "🔄・𝗨𝗽𝗱𝗮𝘁𝗲𝘀-التحديثات"
 ROB_RUN_CHAT = "💬・𝗦𝗾𝘂𝗮𝗱-الشات"
 ROB_RUN_VOICE = "🔊・𝗦𝗾𝘂𝗮𝗱-سكواد"
 ROB_RUN_SYNC_INTERVAL_SECONDS = 12 * 60 * 60
-# The ROB RUN checker is opt-in and fails closed until the authorized endpoint,
-# exact host allowlist and manual source permission are all supplied.
+# Separate normalized ROB RUN review-feed checker; unrelated to the documented
+# on-demand MetaForge API client, which uses fixed routes and an in-memory cache.
+# This background checker remains opt-in and fails closed until configured.
 ROB_RUN_SYNC_ENABLED = os.environ.get("ROB_RUN_SYNC_ENABLED", "").strip() == "1"
 ROB_RUN_SOURCE_AUTHORIZED = os.environ.get("ROB_RUN_SOURCE_AUTHORIZED", "").strip() == "1"
 ROB_RUN_SOURCE_URL = os.environ.get("ROB_RUN_SOURCE_URL", "").strip()
@@ -715,9 +716,9 @@ CHANNEL_SPECS = {
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
     ROB_RUN_START: ("📌 دليل ROB RUN وروابط المصادر المعتمدة؛ استخدم /rob لفتح الفهارس ｜ ROB RUN guide and source directory; use /rob to browse", 0),
     ROB_RUN_COLLECTIONS: ("📦 فهرس جزئي 31/34؛ استخدم /rob collections search للبحث، والأسعار لقطة غير حيّة ｜ Partial catalog 31/34; use /rob collections search; prices are a non-live snapshot", 0),
-    ROB_RUN_DATABASE: ("🔎 فهرس العناصر والخصائص؛ الصور والبيانات مرتبطة بمصدرها ｜ Item reference; images and data remain attributed to their source", 0),
+    ROB_RUN_DATABASE: ("🔎 استخدم /rob api endpoint:items لعرض JSON عند الطلب؛ رابط MetaForge ظاهر دائمًا ｜ Run /rob api endpoint:items for on-demand JSON; MetaForge attribution is always shown", 0),
     ROB_RUN_MAPS: ("🗺️ روابط خرائط ROB RUN ومواقع العثور والأدلة ｜ ROB RUN maps, loot locations and guides", 0),
-    ROB_RUN_UPDATES: ("🔄 سجل تغييرات ROB RUN؛ المزامنة الآلية معلّقة حتى اعتماد مصدر مصرح به ｜ ROB RUN change log; automatic sync awaits an authorized source", 0),
+    ROB_RUN_UPDATES: ("🔄 `/rob api` يعمل عند الطلب بكاش؛ مزامنة المراجعة الخلفية منفصلة ومتوقفة ｜ `/rob api` is on-demand and cached; background review sync remains disabled", 0),
     ROB_RUN_CHAT: ("💬 نقاش ROB RUN وتنسيق السكواد ｜ ROB RUN discussion and squad coordination", 3),
     GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),

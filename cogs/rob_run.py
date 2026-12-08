@@ -1,9 +1,8 @@
-"""ROB RUN catalog, source directory, opt-in JSON checker, and reviewed updates.
+"""ROB RUN catalog, documented on-demand API access, and reviewed updates.
 
-Collections search uses an offline snapshot supplied by the user. The external
-checker remains inert by default, requires an explicitly authorized JSON URL,
-exact host allowlists and its separate feature gates; it never scrapes HTML or
-creates Discord messages during a sync.
+Collections search uses an offline user-provided snapshot; documented API JSON
+is fetched only on request and cached by rob_run_api. The separate normalized
+feed checker remains inert by default and never scrapes HTML or publishes during sync.
 """
 import asyncio
 import logging
@@ -15,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import rob_run_api
 import rob_run_catalog
 import rob_run_state
 import rob_run_sync
@@ -87,7 +87,8 @@ class RobRunLinksView(discord.ui.View):
                      ("🗺️ الخرائط", METAFORGE_MAPS),
                      ("📰 أدلة اللعبة", METAFORGE_HOME)),
             "collections": (("فتح المجموعات | Open Collections", METAFORGE_COLLECTIONS),),
-            "database": (("فتح قاعدة العناصر | Open Database", METAFORGE_DATABASE),),
+            "database": (("فتح قاعدة العناصر | Open Database", METAFORGE_DATABASE),
+                         ("وثائق API | API Access", rob_run_api.API_DOCS_URL)),
             "maps": (("فتح الخرائط | Open Maps", METAFORGE_MAPS),),
             "updates": (("MetaForge ROB RUN", METAFORGE_HOME),
                         ("شروط الموقع | Site Terms", METAFORGE_TERMS)),
@@ -114,9 +115,10 @@ def start_embed() -> discord.Embed:
     embed.add_field(
         name="طريقة الاستخدام | How to use",
         value=("• المجموعات: المتطلبات، قيمة الصندوق، والمكسب المعروض.\n"
+               "• API: `/rob api` لعرض JSON الموثّق عند الطلب مع رابط المصدر.\n"
                "• قاعدة العناصر: التصنيفات، الأوصاف، وروابط صفحات العناصر.\n"
                "• الخرائط: افتح الخريطة التفاعلية من المصدر.\n"
-               "• التحديثات: راجع حالة المراقبة ومصدر أي تغيير."),
+               "• التحديثات: راجع الكاش وحالة المزامنة المنفصلة."),
         inline=False,
     )
     return C.bidi_fix_embed(embed)
@@ -215,11 +217,120 @@ def collection_detail_embed(collection: rob_run_catalog.Collection) -> discord.E
     return C.bidi_fix_embed(embed)
 
 
+def _rob_run_api_error_text(code: str) -> str:
+    if code == "server_history_requires_region_and_id":
+        return "سجل الخادم يحتاج قيمتي region وserver_id من نتيجة `/rob api endpoint:servers`."
+    if code == "invalid_server_history_identifier":
+        return "منطقة الخادم أو معرّفه غير صالح. استخدم القيم كما يعرضها MetaForge."
+    if code == "server_history_identifiers_not_applicable":
+        return "حقلا region وserver_id مخصصان فقط لمسار سجل الخادم."
+    if code in {"local_api_rate_limit", "api_retry_after_active", "api_rate_limited"}:
+        return "تم بلوغ حد الطلبات أو أرسل MetaForge مهلة انتظار؛ استخدم الكاش أو حاول لاحقًا."
+    if code == "api_response_too_large":
+        return "استجابة API تجاوزت الحد الآمن المحلي؛ افتح صفحة MetaForge مباشرةً."
+    if code in {"api_unexpected_response_type", "api_invalid_json", "api_payload_not_renderable"}:
+        return "تغيّر شكل استجابة API أو لم تعد JSON صالحة؛ لم تُعرض بيانات غير مفهومة."
+    if code in {"unsafe_api_dns", "unexpected_api_destination"}:
+        return "تعذّر التحقق من وجهة MetaForge الآمنة؛ لم تُرسل البيانات إلى وجهة أخرى."
+    if code == "api_http_error":
+        return "أعاد MetaForge حالة HTTP غير ناجحة؛ لم تُعرض استجابة الخطأ."
+    return "تعذّر جلب بيانات MetaForge الآن؛ لا توجد نسخة حديثة صالحة للعرض."
+
+
+def _api_age_label(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3_600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3_600}h {(seconds % 3_600) // 60}m"
+
+
+def rob_run_api_embed(endpoint: str, pages, page: int, result: rob_run_api.ApiResult) -> discord.Embed:
+    """Raw bounded JSON page with visible MetaForge attribution and cache freshness."""
+    page_count = max(1, len(pages))
+    description = (
+        f"JSON كما ورد من المصدر · الصفحة {page + 1}/{page_count}"
+        "\nالشكل الخام مقصود؛ الوثائق لا تحدد أسماء الحقول."
+    )
+    if result.stale:
+        description = "⚠️ تعذر التحديث؛ هذه نسخة مخزنة وقديمة.\n" + description
+    description += f"\n```json\n{pages[page]}\n```"
+    embed = discord.Embed(
+        title=f"MetaForge API · {rob_run_api.endpoint_label(endpoint)}",
+        description=description,
+        color=0x315E83,
+    )
+    embed.add_field(
+        name="Source / Attribution",
+        value=(f"[MetaForge ROB RUN]({rob_run_api.ATTRIBUTION_URL}) · "
+               f"[API docs]({rob_run_api.API_DOCS_URL})"),
+        inline=False,
+    )
+    embed.add_field(
+        name="Fetched",
+        value=f"<t:{int(result.fetched_at)}:R> · cache age {_api_age_label(result.age_seconds)}",
+        inline=False,
+    )
+    embed.set_footer(text="MetaForge community data · on-demand · cached")
+    return embed
+
+
+class RobRunApiView(discord.ui.View):
+    """Private pagination for a bounded raw API response; includes attribution on each page."""
+
+    def __init__(self, owner_id: int, endpoint: str, pages, result: rob_run_api.ApiResult):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.endpoint = endpoint
+        self.pages = tuple(pages)
+        self.result = result
+        self.page = 0
+        self._render()
+
+    def _render(self):
+        self.clear_items()
+        previous = discord.ui.Button(
+            label="السابق | Previous", style=discord.ButtonStyle.secondary,
+            disabled=self.page <= 0,
+        )
+        previous.callback = self._previous_page
+        self.add_item(previous)
+        next_page = discord.ui.Button(
+            label="التالي | Next", style=discord.ButtonStyle.secondary,
+            disabled=self.page + 1 >= len(self.pages),
+        )
+        next_page.callback = self._next_page
+        self.add_item(next_page)
+        self.add_item(discord.ui.Button(
+            label="MetaForge", style=discord.ButtonStyle.link,
+            url=rob_run_api.ATTRIBUTION_URL,
+        ))
+
+    async def _change_page(self, interaction: discord.Interaction, page: int):
+        if interaction.user.id != self.owner_id:
+            return await interaction.response.send_message(
+                "هذه المعاينة خاصة بالشخص الذي طلب البيانات.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        self.page = min(max(0, page), max(0, len(self.pages) - 1))
+        self._render()
+        await interaction.response.edit_message(
+            embed=rob_run_api_embed(self.endpoint, self.pages, self.page, self.result),
+            view=self,
+        )
+
+    async def _previous_page(self, interaction: discord.Interaction):
+        await self._change_page(interaction, self.page - 1)
+
+    async def _next_page(self, interaction: discord.Interaction):
+        await self._change_page(interaction, self.page + 1)
+
+
 def database_embed() -> discord.Embed:
     embed = _embed(
         "🔎 قاعدة عناصر ROB RUN | Item Database",
-        "الفهرس الكامل والبحث حسب التصنيف والندرة والسعر متاحان عبر المصدر. "
-        "هذه القناة لا تعيد استضافة صور العناصر؛ استخدم الروابط المنسوبة للمصدر.",
+        "بيانات العناصر المنشورة متاحة عند الطلب عبر `/rob api endpoint:items`، ويمكن البحث داخل استجابة JSON. "
+        "تظل صفحة المصدر أدناه مرجعًا بصريًا، ولا تُعرض الصور تلقائيًا قبل تثبيت مخطط موثّق لها.",
         0x3B6B82,
     )
     embed.add_field(
@@ -260,18 +371,18 @@ def maps_embed() -> discord.Embed:
 def updates_embed() -> discord.Embed:
     embed = _embed(
         "🔄 تحديثات ROB RUN | Update status",
-        "⏸️ **المراقبة الآلية متوقفة افتراضيًا.** لن يبدأ أي اتصال قبل تهيئة رابط JSON "
-        "مصرّح به، ومطابقة المضيف المسموح به، وتأكيد نطاق الإذن؛ لا نستخدم أدوات آلية دون إذن مكتوب. "
-        "ويتطلب ذلك تثبيت ترحيل قاعدة البيانات يدويًا بموافقة منفصلة. لا يوجد تصفّح HTML أو تخمين لمسارات API.\n\n"
-        f"عند التهيئة، يكون الفحص كل **12 ساعة** ({C.ROB_RUN_SYNC_INTERVAL_SECONDS:,} ثانية)، "
-        f"وبحدّ طلب **{C.ROB_RUN_REQUEST_TIMEOUT_SECONDS} ثانية** وحجم استجابة **{C.ROB_RUN_MAX_RESPONSE_BYTES:,} بايت**. "
-        "تُعدّ البيانات متقادمة بعد **24 ساعة**، وتُحال التغييرات إلى مراجع بشري قبل تعديل أي بطاقة. "
-        "الفشل أو غموض المصدر لا يغيّر آخر نسخة سليمة.",
+        "✅ وثائق MetaForge تسمح باستخدام Free للبوتات والمشاريع المجتمعية، بلا مفتاح API، مع إظهار رابط MetaForge. "
+        "`/rob api` يطلب أحد مسارات ROB RUN الموثّقة فقط عند استخدام العضو، ويخزّن النتائج مؤقتًا "
+        "(5 دقائق للحالة الحية و12 ساعة لبيانات اللعبة). الحد الداخلي **15 طلبًا/دقيقة**، أقل من سقف Free البالغ 20.\n\n"
+        "استجابة JSON تُعرض كما وصلت لأن الوثائق لا تحدد مخطط الحقول؛ البحث نصي ولا يفترض أسماء حقول أو صور. "
+        "المزامنة الخلفية والمراجعات القديمة تظل متوقفة؛ لا يوجد polling دوري أو كتابة إلى قاعدة البيانات. "
+        "فشل الطلب يمكن أن يعرض كاشًا قديمًا بوسم واضح، وإلا يظهر تنبيه دون تخمين.",
         0x7B5A33,
     )
     embed.add_field(
         name="المصدر والسياسة | Source & policy",
-        value=(f"[ROB RUN على MetaForge]({METAFORGE_HOME}) · "
+        value=(f"[ROB RUN | Data source]({rob_run_api.ATTRIBUTION_URL}) · "
+               f"[API Access]({rob_run_api.API_DOCS_URL}) · "
                f"[شروط الاستخدام]({METAFORGE_TERMS})"),
         inline=False,
     )
@@ -615,14 +726,15 @@ class RobRunCollectionDetailView(discord.ui.View):
 
 
 class RobRun(commands.Cog):
-    """Read-only links plus a disabled-by-default, reviewer-gated JSON sync."""
+    """On-demand API browsing plus links and a separate gated normalized-feed sync."""
 
     rob = app_commands.Group(name="rob", description="🚔 مصادر ومراجعات ROB RUN")
 
-    def __init__(self, *, bot_instance=None, get_cfg=None, staff_level=None):
+    def __init__(self, *, bot_instance=None, get_cfg=None, staff_level=None, api_client=None):
         self._client = bot_instance
         self._get_cfg = get_cfg
         self._staff_level = staff_level or (lambda _member: 0)
+        self._api_client = api_client or rob_run_api.MetaForgeRobRunApi()
 
     async def cog_load(self):
         source, status = rob_run_sync.source_configuration_status()
@@ -973,6 +1085,74 @@ class RobRun(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    @rob.command(name="api", description="📡 عرض JSON من واجهات MetaForge ROB RUN")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        endpoint="مسار ROB RUN الموثّق من MetaForge",
+        search="اختياري: ابحث نصيًا داخل الاستجابة (حتى 100 حرف)",
+        region="مطلوب فقط لسجل الخادم؛ استخدم قيمة region من قائمة الخوادم",
+        server_id="مطلوب فقط لسجل الخادم؛ استخدم id كما يظهر في قائمة الخوادم",
+    )
+    @app_commands.choices(endpoint=[
+        app_commands.Choice(name="Players · عدد اللاعبين", value="players"),
+        app_commands.Choice(name="Servers · حالة الخوادم", value="servers"),
+        app_commands.Choice(name="Items · العناصر", value="items"),
+        app_commands.Choice(name="Weapons · الأسلحة", value="weapons"),
+        app_commands.Choice(name="Heists · السرقات", value="heists"),
+        app_commands.Choice(name="Shipments · الشحنات", value="shipments"),
+        app_commands.Choice(name="Realm · قواعد العالم", value="realm"),
+        app_commands.Choice(name="Server history · سجل خادم", value="server-history"),
+    ])
+    async def api_data(
+        self,
+        interaction: discord.Interaction,
+        endpoint: app_commands.Choice[str],
+        search: str | None = None,
+        region: str | None = None,
+        server_id: str | None = None,
+    ):
+        endpoint_value = endpoint.value
+        if search is not None and len(search) > 100:
+            return await interaction.response.send_message(
+                "اجعل عبارة البحث 100 حرف أو أقل.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        try:
+            rob_run_api.endpoint_path(endpoint_value, region=region, server_id=server_id)
+        except rob_run_api.RobRunApiError as exc:
+            return await interaction.response.send_message(
+                _rob_run_api_error_text(exc.code), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        query = search.strip() if search and search.strip() else None
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await self._api_client.fetch(
+                endpoint_value, region=region, server_id=server_id,
+            )
+            pages = rob_run_api.json_pages(result.payload, query=query)
+        except rob_run_api.RobRunApiError as exc:
+            return await interaction.edit_original_response(
+                content=(f"⚠️ {_rob_run_api_error_text(exc.code)} "
+                         f"[توثيق MetaForge API]({rob_run_api.API_DOCS_URL})"),
+                embed=None, view=None,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        if not pages:
+            return await interaction.edit_original_response(
+                content=("لم أجد نصًا مطابقًا في استجابة JSON الحالية. "
+                         f"[مصدر MetaForge]({rob_run_api.ATTRIBUTION_URL})"),
+                embed=None, view=None,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        view = RobRunApiView(interaction.user.id, endpoint_value, pages, result)
+        await interaction.edit_original_response(
+            content=None,
+            embed=rob_run_api_embed(endpoint_value, pages, 0, result),
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     @rob.command(name="collections", description="📦 تصفّح وابحث في مجموعات ROB RUN")
     @app_commands.guild_only()
     @app_commands.describe(search="اختياري: ابحث باسم مجموعة أو عنصر (حتى 100 حرف)")
@@ -1067,7 +1247,8 @@ __all__ = [
     "METAFORGE_PRISON", "METAFORGE_SETTLEMENTS", "METAFORGE_HEISTS", "METAFORGE_SHIPMENTS",
     "METAFORGE_LOOT", "METAFORGE_WORKBENCHES", "METAFORGE_CARGO", "METAFORGE_WEAPONS",
     "METAFORGE_JAIL_TIME", "METAFORGE_ROULETTE", "METAFORGE_TERMS", "RobRunLinksView",
-    "RobRunReviewView", "RobRunCollectionsView", "RobRunCollectionDetailView",
+    "RobRunReviewView", "RobRunCollectionsView", "RobRunCollectionDetailView", "RobRunApiView",
     "RobRunDeliveryError", "start_embed", "collections_embed", "collections_catalog_embed",
-    "collection_detail_embed", "database_embed", "maps_embed", "updates_embed", "panel_specs", "RobRun",
+    "collection_detail_embed", "rob_run_api_embed", "database_embed", "maps_embed", "updates_embed",
+    "panel_specs", "RobRun",
 ]

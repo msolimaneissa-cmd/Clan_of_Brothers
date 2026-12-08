@@ -70,22 +70,33 @@ def test_bot_guide_panel_contract_keeps_rob_run_specs_as_four_tuples():
             "rob_run_updates"} <= keys
 
 
-def test_update_panel_is_transparent_about_permission_and_12_hour_interval():
+def test_update_panel_documents_on_demand_api_cache_and_background_sync_gate():
     embed = rob_run.updates_embed()
     content = f"{embed.title}\n{embed.description}\n" + "\n".join(
         f"{field.name}\n{field.value}" for field in embed.fields
     )
-    assert "12" in content
-    assert "متوقفة" in content
-    assert "دون إذن" in content
+    content = C._BIDI_CLEAN_RX.sub("", content)
+    assert "15" in content and "20" in content
+    assert "12" in content and "5" in content
+    assert "تظل متوقفة" in content
+    assert "لا يوجد polling دوري" in content
     assert rob_run.METAFORGE_TERMS in content
+    assert rob_run.rob_run_api.API_DOCS_URL in content
 
 
 def test_slash_group_exposes_navigation_status_and_reviewer_decisions():
     names = {command.name for command in rob_run.RobRun.rob.commands}
-    assert names == {"sources", "collections", "database", "maps", "sync", "review"}
+    assert names == {"sources", "api", "collections", "database", "maps", "sync", "review"}
     collections = rob_run.RobRun.rob.get_command("collections")
     assert [(parameter.name, parameter.required) for parameter in collections.parameters] == [("search", False)]
+    api = rob_run.RobRun.rob.get_command("api")
+    assert {parameter.name for parameter in api.parameters} == {
+        "endpoint", "search", "region", "server_id",
+    }
+    assert api.parameters[0].required is True
+    assert {choice.value for choice in api.parameters[0].choices} == {
+        "players", "servers", "server-history", "items", "weapons", "heists", "shipments", "realm",
+    }
     review = rob_run.RobRun.rob.get_command("review")
     assert review.default_permissions.ban_members is True
 
@@ -101,6 +112,6 @@ class RobRunCogRegistrationTests(unittest.IsolatedAsyncioTestCase):
             group = client.tree.get_command("rob")
             self.assertIsInstance(group, discord.app_commands.Group)
             self.assertEqual({command.name for command in group.commands},
-                             {"sources", "collections", "database", "maps", "sync", "review"})
+                             {"sources", "api", "collections", "database", "maps", "sync", "review"})
         finally:
             await client.close()

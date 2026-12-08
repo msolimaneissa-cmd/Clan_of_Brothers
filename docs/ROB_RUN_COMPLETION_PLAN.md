@@ -2,20 +2,22 @@
 
 ## Purpose
 
-Close the ROB RUN source-sync workflow from the current tested code to a verified staging release, then a separately approved production rollout. Do not combine testing with an unreviewed production migration or live source polling.
+This plan covers the separate normalized-feed review workflow and its staging rollout. The documented raw API command is independent and on-demand. Do not combine testing with an unreviewed production migration or live source polling.
 
 ## Current facts
 
-- The code and synthetic end-to-end workflow tests are in place. The latest full suite on Python 3.11.2 reported **1,091 passed and 129 subtests passed**, with one existing `audioop` deprecation warning; `ruff check .`, `compileall`, `pip check`, and `git diff --check` passed.
-- Source sync is disabled by default. No live source request, Discord operation, or database migration was performed.
-- The normalized feed contract is an internal adapter contract, not a verified MetaForge API specification. No exact endpoint or source schema has been supplied.
+- The repository includes a local collections snapshot and an on-demand raw-JSON client for the documented MetaForge ROB RUN API. The API documentation was supplied by the user; no live request, Discord operation, or database migration was performed during implementation.
+- Latest local verification: **1,104 tests passed and 129 subtests passed**, with one existing `audioop` deprecation warning; `ruff check .` and `git diff --check` passed.
+- MetaForge's API page documents free bot/community use, no API key requirement, a 20 requests/minute per-IP limit, required attribution, a project-name User-Agent, caching, and the ROB RUN routes. It provides no response examples or field schema; `/rob api` therefore preserves JSON generically rather than assuming fields.
+- The documented API does not list a collections endpoint or image schema. The local catalog remains partial at 31/34; no collection prices or image URLs are inferred from unrelated endpoints.
+- The separate normalized three-section review feed remains disabled by default. Its contract is internal, not a claimed MetaForge API schema; its URL and feed payload shape are unconfigured.
 - The repository now contains **17 SQL migration files**, numbered phases 1–9 and 11–18. There is no phase-10 migration in the inventory. The checksum-ledger startup runner is explicitly opt-in (`AUTO_MIGRATIONS_ENABLED=0` by default), creates a verified backup before startup schema changes to an existing DB, and fails closed on untracked migration objects or checksum/schema drift. No production database was inspected or migrated.
-- The first complete ROB RUN feed is now staged as three private baseline candidates; each requires a level-4 human approval before any source data is rendered. Rejection discards an unapproved baseline. The endpoint, source fields, and permission gates remain blank/closed because no official API/JSON contract or permission evidence is present.
+- The existing review workflow stages three private normalized-feed baseline candidates and requires level-4 human approval before rendering feed text. The on-demand MetaForge API command does not write snapshots or post public messages.
 
 ## Required inputs before implementation can be closed
 
-1. **Source specification:** exact authorized HTTPS endpoint or official documentation; response example/schema; authentication method if any; expected status/validator behavior; rate limits; canonical page-link host. Supply secrets only through the approved secret store, never in chat or this document.
-2. **Permission scope:** no official permission record or exact scope is present in the session/repository. Obtain written confirmation that the source owner permits the endpoint, 12-hour cadence, requested fields, local storage/retention, and publication of reviewer-approved excerpts/links in Discord before configuring or enabling sync.
+1. **Response schema for structured displays:** the documented route list is available and the on-demand client works with generic JSON, but a real response example is needed before selecting item fields, image URLs, or normalizing payloads. The API page does not list a collections route.
+2. **Separate normalized-feed permission:** the API page confirms free bot/community API use with attribution; that does not define permission for a different 12-hour feed, database retention, or reviewer-approved summary pipeline. Keep that separate pipeline disabled unless its exact source and scope are confirmed.
 3. **Staging target:** a disposable database and a non-production Discord guild where channel creation, permissions, tracked cards, and reviewer workflow can be tested. Keep production credentials and databases out of synthetic tests.
 4. **Baseline policy:** implemented. The first feed is a private pending baseline candidate; publication requires explicit reviewer approval, and rejection removes the unapproved snapshot.
 
