@@ -98,6 +98,17 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("text", C.GAM_FREE_GAMES, "missing"), findings)
         self.assertNotIn(("text", C.GAM_NEWS, "missing"), findings)
 
+    def test_rob_run_category_and_channels_are_included_in_read_only_preview(self):
+        category = SimpleNamespace(name=C.CAT_ROB_RUN, id=77)
+        guild = SimpleNamespace(roles=[], categories=[category], channels=[])
+        findings = bot.preview_server_structure(guild)
+        expected_text = (C.ROB_RUN_START, C.ROB_RUN_COLLECTIONS, C.ROB_RUN_DATABASE,
+                         C.ROB_RUN_MAPS, C.ROB_RUN_UPDATES, C.ROB_RUN_CHAT)
+        for name in expected_text:
+            self.assertIn(("text", name, "missing"), findings)
+        self.assertIn(("voice", C.ROB_RUN_VOICE, "missing"), findings)
+        self.assertNotIn(("category", C.CAT_ROB_RUN, "missing"), findings)
+
     def test_wrong_parent_and_duplicate_channel_are_reported(self):
         class FakeText:
             def __init__(self, category_id):

@@ -19,6 +19,7 @@ _MIGRATIONS = (
     'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql', 'phase12_shop_control.sql',
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
     'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql',
+    'phase17_rob_run_sync.sql',
 )
 _MIGRATION_FILENAME = re.compile(r"phase([1-9][0-9]*)_[a-z0-9_]+\.sql")
 _BASE_OBJECTS = {"streamers", "streamer_channels", "streamer_platform_state"}
@@ -68,6 +69,12 @@ _OBJECTS = {
     'idx_anti_nuke_events_day': 'index',
     'idx_ticket_lifecycle_day': 'index',
     'idx_ticket_ratings_state': 'index',
+    'rob_run_sync_state': 'table',
+    'rob_run_snapshots': 'table',
+    'rob_run_reviews': 'table',
+    'rob_run_reviews_pending_section': 'index',
+    'rob_run_snapshot_history': 'table',
+    'rob_run_snapshot_history_recent': 'index',
 }
 
 
