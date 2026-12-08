@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import runtime_cache
 import content_game_preferences
 import content_outbox
 import dynamic_news_games
@@ -969,7 +970,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             key = (self.guild_id, self.channel_id)
-            lock = _room_control_locks.setdefault(key, asyncio.Lock())
+            lock = runtime_cache.get_or_create_lock(
+                _room_control_locks, key, max_entries=128)
             try:
                 async with lock:
                     channel = interaction.guild.get_channel(self.channel_id)

@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import sys
+import threading
 import urllib.parse
 import math
 import os
@@ -31,6 +32,9 @@ import config as C
 import main as update_recovery
 import streamer_audit
 import runtime_health
+import runtime_cache
+import runtime_logging
+import image_resources
 from cogs.welcome_preview import WelcomePreview
 from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
 from cogs.tickets import Tickets, ticket_panel_embed
@@ -217,9 +221,8 @@ def _install_outbound_bidi_formatting() -> None:
 _install_outbound_bidi_formatting()
 
 # ══════════════════════ قاعدة البيانات (SQLite — WAL) ══════════════════════
-_db = connection.open_shared(C.DB_FILE)
 _migrate_mvp_period_schema = schema._migrate_mvp_period_schema
-schema.initialize_schema(_db, C.PLATFORM_META)
+_db = connection.open_runtime(C.DB_FILE, C.PLATFORM_META)
 
 # أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
 _BOT_STARTED_AT: float = time.time()
@@ -233,8 +236,15 @@ _STAFF_AUTH_RECONCILED: set[int] = set()
 
 
 def _sqlite_backup_sync(dest: str):
-    """نسخ احتياطي لـ SQLite في thread منفصل."""
+    """Legacy snapshot adapter retained for compatibility tests."""
     db_backup.snapshot(C.DB_FILE, dest)
+
+
+def _create_configured_backup_sync():
+    """Create a bounded local snapshot using the validated environment settings."""
+    return db_backup.create_rotating_backup(
+        C.DB_FILE, C.BACKUP_DIR, keep=C.BACKUP_KEEP,
+        max_bytes=C.BACKUP_MAX_BYTES, encryption_key=C.BACKUP_ENCRYPTION_KEY)
 
 
 def get_cfg(guild_id: int) -> dict:
@@ -529,6 +539,7 @@ async def send_asset_gif(target, *, embed=None, asset=None, **kw):
     """يرسل embed مع GIF محلي لو موجود (idempotent ومش بيطلع وقت الانتهاء)."""
     path = asset_path(asset) if asset else None
     if path:
+        file = None
         try:
             file = discord.File(path, filename=os.path.basename(path))
             if embed:
@@ -536,6 +547,9 @@ async def send_asset_gif(target, *, embed=None, asset=None, **kw):
             return await target.send(file=file, embed=embed, **kw)
         except Exception:
             pass
+        finally:
+            if file is not None:
+                file.close()
     if embed is not None:
         kw.setdefault("embed", embed)
     return await target.send(**kw)
@@ -585,10 +599,12 @@ async def reply_with_asset(interaction, embed, asset):
     """يرسل embed مع GIF محلي كـ reply إبدالي (assets/verify.gif وغيره) مع دعم defer المسبق."""
     p = asset_path(asset)
     sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    file = None
     try:
         if p:
-            embed.set_image(url=f"attachment://{os.path.basename(p)}")
-            await sender(embed=embed, file=discord.File(p, os.path.basename(p)), ephemeral=True)
+            file = discord.File(p, os.path.basename(p))
+            embed.set_image(url=f"attachment://{file.filename}")
+            await sender(embed=embed, file=file, ephemeral=True)
         else:
             await sender(embed=embed, ephemeral=True)
     except Exception:
@@ -597,6 +613,9 @@ async def reply_with_asset(interaction, embed, asset):
             await sender(embed=embed, ephemeral=True)
         except Exception:
             pass
+    finally:
+        if file is not None:
+            file.close()
 
 
 # ══════════════════════ حماية التفاعلات (قاعدة الثلاث ثواني) ══════════════════════
@@ -1325,6 +1344,8 @@ class _StreamerPreviewSelect(discord.ui.Select):
         theme = C.STREAMER_THEMES[theme_key]
         theme_color = theme["color"] or C.PLATFORM_COLORS.get(platform, 0xFF0000)
         await interaction.response.defer(ephemeral=True, thinking=True)
+        card = None
+        file = None
         try:
             card = await make_live_card(
                 interaction.user, platform,
@@ -1340,8 +1361,9 @@ class _StreamerPreviewSelect(discord.ui.Select):
                 color=theme_color,
             )
             embed.set_image(url="attachment://live_preview.png")
+            file = discord.File(card, filename="live_preview.png")
             await interaction.followup.send(
-                embed=embed, file=discord.File(card, filename="live_preview.png"),
+                embed=embed, file=file,
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
             )
         except Exception as ex:
@@ -1349,6 +1371,11 @@ class _StreamerPreviewSelect(discord.ui.Select):
             await interaction.followup.send(
                 "⚠️ تعذّر تجهيز المعاينة الآن.", ephemeral=True
             )
+        finally:
+            if file is not None:
+                file.close()
+            if card is not None:
+                card.close()
 
 
 class StreamerPreviewView(_SafeView):
@@ -1619,7 +1646,7 @@ class SamBot(commands.Bot):
             smart_room_cleanup.start()
             game_room_cleanup.start()
         voice_xp_task.start()
-        if _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+        if C.BACKUP_ENABLED:
             daily_backup.start()
         stats_task.start()
         auto_slow_task.start()
@@ -2321,7 +2348,7 @@ def _tracked_streamer_channel_ids(guild_id: int) -> set[int]:
 
 
 # مسارات حذف القنوات القديمة لا تعمل افتراضيًا، حتى لو بدأ /setup أو التوفيق التلقائي.
-_LEGACY_CHANNEL_CLEANUP_ENABLED = False
+_LEGACY_CHANNEL_CLEANUP_ENABLED = C.LEGACY_CHANNEL_CLEANUP_ENABLED
 
 
 async def _delete_legacy_stream_platform_channels(
@@ -2658,7 +2685,7 @@ def _asset_file_sha1(path: str | None) -> str:
             return hit[1]
         with open(path, "rb") as fh:
             digest = hashlib.sha1(fh.read()).hexdigest()
-        _ASSET_SHA_CACHE[path] = (mt, digest)
+        runtime_cache.bounded_store(_ASSET_SHA_CACHE, path, (mt, digest), max_entries=128)
         return digest
     except Exception:
         return ""
@@ -2917,8 +2944,13 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, *, 
                 finally:
                     if file is not None:
                         file.close()
-            return await channel.send(content=content, embed=embed, view=view,
-                                      file=_make_file(), allowed_mentions=discord.AllowedMentions.none())
+            file = _make_file()
+            try:
+                return await channel.send(content=content, embed=embed, view=view,
+                                          file=file, allowed_mentions=discord.AllowedMentions.none())
+            finally:
+                if file is not None:
+                    file.close()
         except Exception as ex:
             sender._upsert_errors.append(f"تعذّر تحديث اللوحة: {ex}")
             return None
@@ -3566,9 +3598,8 @@ def _creator_platform_channel_name(platform: str, kind: str) -> str:
     return f"{emoji}・{suffix}"[:100]
 
 
-# Retiring/moving old creator channels or deleting their category is disabled
-# until an explicit reviewed staging workflow exists.
-_STREAMER_AUTO_ARCHIVE_ENABLED = False
+# Moving/archiving old creator channels is an explicit staging-reviewed opt-in.
+_STREAMER_AUTO_ARCHIVE_ENABLED = C.STREAMER_AUTO_ARCHIVE_ENABLED
 
 
 async def _sync_streamer_platform_channels(
@@ -4806,7 +4837,7 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
     last = XP_COOLDOWN.get(key, 0)
     if now - last < CHAT_XP_COOLDOWN:
         return
-    XP_COOLDOWN[key] = now
+    runtime_cache.bounded_store(XP_COOLDOWN, key, now, max_entries=4096)
     amount = random.randint(C.XP_MIN, C.XP_MAX)
     old, new = await _give_passive_xp(message.guild.id, member.id, amount)
     old_lvl, new_lvl = level_of(old), level_of(new)
@@ -4855,7 +4886,7 @@ async def voice_xp_task():
                         key = (guild.id, m.id)
                         if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
                             continue
-                        VOICE_XP[key] = now
+                        runtime_cache.bounded_store(VOICE_XP, key, now, max_entries=2048)
                         amount = random.randint(C.XP_MIN, C.XP_MAX)
                         old, new = await _give_passive_xp(guild.id, m.id, amount)
                         if level_of(new) > level_of(old):
@@ -5163,7 +5194,7 @@ def _read_ttf_cmap(path: str) -> set[int]:
                         cps.update(range(sc, ec + 1))
     except Exception:
         pass
-    _FONT_CMAP_CACHE[path] = cps
+    runtime_cache.bounded_store(_FONT_CMAP_CACHE, path, cps, max_entries=16)
     return cps
 
 
@@ -5390,41 +5421,87 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
 
 # S3: كاش خفيف للأصول الأساسية (الخامة البركانية + شعار CB + قالب الترحيب) لتسريع الريندر 4-5× على 0.25 vCPU
 _IMG_ASSET_CACHE: dict[str, object] = {}
+_IMG_ASSET_LOCK = threading.RLock()
+_CARD_RENDER_CONDITION = threading.Condition()
+_CARD_RENDER_ACTIVE = 0
+_CARD_CACHE_CLEARING = False
 # Card rendering allocates multiple image buffers. Limit simultaneous renders
 # without blocking Discord's event loop; other to_thread work keeps its pool.
 _CARD_RENDER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="card-render")
 
 
+def _run_card_render(func, args):
+    global _CARD_RENDER_ACTIVE
+    with _CARD_RENDER_CONDITION:
+        while _CARD_CACHE_CLEARING:
+            _CARD_RENDER_CONDITION.wait()
+        _CARD_RENDER_ACTIVE += 1
+    try:
+        return func(*args)
+    finally:
+        with _CARD_RENDER_CONDITION:
+            _CARD_RENDER_ACTIVE -= 1
+            _CARD_RENDER_CONDITION.notify_all()
+
+
 async def _render_card_in_worker(func, *args):
-    return await asyncio.get_running_loop().run_in_executor(_CARD_RENDER_EXECUTOR, func, *args)
+    return await asyncio.get_running_loop().run_in_executor(
+        _CARD_RENDER_EXECUTOR, _run_card_render, func, args)
+
+
+def _clear_image_asset_cache():
+    """Wait for active renders, then explicitly close all cached Pillow images."""
+    global _CARD_CACHE_CLEARING
+    with _CARD_RENDER_CONDITION:
+        _CARD_CACHE_CLEARING = True
+        while _CARD_RENDER_ACTIVE:
+            _CARD_RENDER_CONDITION.wait()
+    try:
+        with _IMG_ASSET_LOCK:
+            cached = tuple(_IMG_ASSET_CACHE.values())
+            _IMG_ASSET_CACHE.clear()
+            for image in cached:
+                try:
+                    image.close()
+                except Exception:
+                    log.exception("Could not close a cached image asset")
+    finally:
+        with _CARD_RENDER_CONDITION:
+            _CARD_CACHE_CLEARING = False
+            _CARD_RENDER_CONDITION.notify_all()
 
 
 def _get_cached_image(key: str):
-    """يحمل صورة أصل مرة ويخزّنها؛ حجم الذاكرة يعتمد على أبعاد الصورة."""
-    from PIL import Image, ImageFilter
-    if key in _IMG_ASSET_CACHE:
-        return _IMG_ASSET_CACHE[key]
-    if key == "welcome_bg":
-        p = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
-        if os.path.isfile(p):
-            im = Image.open(p).convert("RGBA")
-            _IMG_ASSET_CACHE[key] = im
-            return im
-    elif key == "fire_strip":
-        bg = _get_cached_image("welcome_bg")
-        if bg is not None:
-            rgb = bg.convert("RGB")
-            sw, sh = rgb.size
-            crop = rgb.crop((int(sw * 0.24), int(sh * 0.52), int(sw * 0.71), int(sh * 0.87)))
-            crop = crop.filter(ImageFilter.GaussianBlur(1.2))
-            _IMG_ASSET_CACHE[key] = crop
-            return crop
-    elif key == "cb_logo":
-        p = os.path.join(C.ASSETS_DIR, "cb_logo.png")
-        if os.path.isfile(p):
-            im = Image.open(p).convert("RGBA")
-            _IMG_ASSET_CACHE[key] = im
-            return im
+    """Load bounded Pillow assets once, closing file-backed sources immediately."""
+    from PIL import ImageFilter
+
+    if key not in {"welcome_bg", "fire_strip", "cb_logo"}:
+        return None
+    with _IMG_ASSET_LOCK:
+        if key in _IMG_ASSET_CACHE:
+            return _IMG_ASSET_CACHE[key]
+        if key == "welcome_bg":
+            path = os.path.join(C.ASSETS_DIR, "welcome_card_bg.png")
+            if os.path.isfile(path):
+                image = image_resources.load_rgba_asset(path)
+                runtime_cache.bounded_store(_IMG_ASSET_CACHE, key, image, max_entries=3)
+                return image
+        elif key == "fire_strip":
+            background = _get_cached_image("welcome_bg")
+            if background is not None:
+                with background.convert("RGB") as rgb:
+                    width, height = rgb.size
+                    with rgb.crop((int(width * 0.24), int(height * 0.52),
+                                   int(width * 0.71), int(height * 0.87))) as crop:
+                        processed = crop.filter(ImageFilter.GaussianBlur(1.2))
+                runtime_cache.bounded_store(_IMG_ASSET_CACHE, key, processed, max_entries=3)
+                return processed
+        elif key == "cb_logo":
+            path = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+            if os.path.isfile(path):
+                image = image_resources.load_rgba_asset(path)
+                runtime_cache.bounded_store(_IMG_ASSET_CACHE, key, image, max_entries=3)
+                return image
     return None
 
 
@@ -5440,35 +5517,43 @@ async def _fetch_avatar_safe(member: discord.abc.User | None, max_sec: float = 3
 
 def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 40),
                         darken: float = 0.50, logo_watermark: bool = True):
-    """يبني خلفية بركانية نارية صافية مشتقة من هوية CB الرسمية مع علامة مائية اختيارية للوجو CB."""
+    """يبني خلفية نارية ويغلق الصور الوسيطة فور انتهاء استخدامها."""
     from PIL import Image, ImageDraw, ImageEnhance
     strip = _get_cached_image("fire_strip")
     if strip is not None:
-        base = strip.resize((W, H), Image.Resampling.LANCZOS)
-        base = ImageEnhance.Brightness(base).enhance(max(0.24, 1.0 - darken))
-        base = ImageEnhance.Contrast(base).enhance(1.18)
-        overlay = Image.new("RGB", (W, H), tint)
-        base = Image.blend(base, overlay, 0.18)
+        with strip.resize((W, H), Image.Resampling.LANCZOS) as resized:
+            with ImageEnhance.Brightness(resized).enhance(max(0.24, 1.0 - darken)) as bright:
+                contrasted = ImageEnhance.Contrast(bright).enhance(1.18)
+        try:
+            with Image.new("RGB", (W, H), tint) as overlay:
+                base = Image.blend(contrasted, overlay, 0.18)
+        finally:
+            contrasted.close()
     else:
         base = Image.new("RGB", (W, H), (16, 12, 20))
+
     canvas = base.convert("RGBA")
-    vig = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    vd = ImageDraw.Draw(vig)
-    for y in range(H):
-        a = int(115 * (0.35 + 0.65 * abs((y / H) - 0.5) * 2))
-        vd.line([(0, y), (W, y)], fill=(8, 6, 12, a))
-    canvas = Image.alpha_composite(canvas, vig)
+    base.close()
+    with Image.new("RGBA", (W, H), (0, 0, 0, 0)) as vignette:
+        vd = ImageDraw.Draw(vignette)
+        for y in range(H):
+            alpha = int(115 * (0.35 + 0.65 * abs((y / H) - 0.5) * 2))
+            vd.line([(0, y), (W, y)], fill=(8, 6, 12, alpha))
+        composited = Image.alpha_composite(canvas, vignette)
+    canvas.close()
+    canvas = composited
+
     if logo_watermark:
         lg_src = _get_cached_image("cb_logo")
         if lg_src is not None:
             try:
                 lh = int(H * 0.90)
                 lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
-                lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
-                r, g, b, a = lg.split()
-                a = a.point(lambda p: int(p * 0.24))
-                lg = Image.merge("RGBA", (r, g, b, a))
-                canvas.alpha_composite(lg, (W - lw - 16, (H - lh) // 2))
+                with lg_src.resize((lw, lh), Image.Resampling.LANCZOS) as logo:
+                    with logo.getchannel("A") as alpha:
+                        with alpha.point(lambda pixel: int(pixel * 0.24)) as faded:
+                            logo.putalpha(faded)
+                    canvas.alpha_composite(logo, (W - lw - 16, (H - lh) // 2))
             except Exception:
                 pass
     return canvas
@@ -5480,7 +5565,7 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
                            fallback_name: str = "Brother"):
     """رسم كارت البروفايل بهوية CB النارية مع الحفاظ الكامل على إطارات وألوان الـ cosmetics والـ RGB."""
     import colorsys
-    from PIL import Image, ImageDraw
+    from PIL import ImageDraw
     ex = extras or {}
     frame_key = ex.get("frame_style", "gold")
     accent = C.PROFILE_FRAMES.get(frame_key, C.PROFILE_FRAMES["gold"])[2]
@@ -5515,10 +5600,8 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     pasted = False
     if av_bytes:
         try:
-            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
-            mask = Image.new("L", (diam, diam), 0)
-            ImageDraw.Draw(mask).ellipse([0, 0, diam - 1, diam - 1], fill=255)
-            img.paste(av, (acx - diam // 2, acy - diam // 2), mask)
+            image_resources.paste_circular_avatar(
+                img, av_bytes, (acx - diam // 2, acy - diam // 2), diam)
             pasted = True
         except Exception:
             pass
@@ -5568,7 +5651,11 @@ def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
     d.text((228, 232), f"XP  {xp:,} / {need:,}", font=f_small, fill=(235, 235, 245, 255))
     d.text((W - 44, 238), f"CB • {C.SERVER_NAME_PLAIN.upper()}",
            font=f_tiny, fill=(255, 190, 100, 215), anchor="rm")
-    return img.convert("RGB")
+    try:
+        rgb = img.convert("RGB")
+    finally:
+        img.close()
+    return rgb
 
 
 async def make_rank_card(member: discord.Member, xp: int, level: int,
@@ -5624,8 +5711,8 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
         try:
             lh = 76
             lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
-            lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
-            img.alpha_composite(lg, (46, 38))
+            with lg_src.resize((lw, lh), Image.Resampling.LANCZOS) as logo:
+                img.alpha_composite(logo, (46, 38))
         except Exception:
             pass
 
@@ -5665,10 +5752,7 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
     pasted = False
     if av_bytes:
         try:
-            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
-            mask = Image.new("L", (diam, diam), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
-            img.paste(av, (acx - r, acy - r), mask)
+            image_resources.paste_circular_avatar(img, av_bytes, (acx - r, acy - r), diam)
             pasted = True
         except Exception:
             pass
@@ -5676,16 +5760,17 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
         d.ellipse([acx - r, acy - r, acx + r, acy + r], fill=(22, 18, 30, 255))
         if lg_src is not None:
             try:
-                lg2 = lg_src.resize((156, 156), Image.Resampling.LANCZOS)
-                img.alpha_composite(lg2, (acx - 78, acy - 78))
+                with lg_src.resize((156, 156), Image.Resampling.LANCZOS) as logo:
+                    img.alpha_composite(logo, (acx - 78, acy - 78))
             except Exception:
                 pass
     d.ellipse([acx - r - 4, acy - r - 4, acx + r + 4, acy + r + 4],
               outline=(*accent, 255), width=6)
 
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="PNG", optimize=True)
-    buf.seek(0)
+    try:
+        buf = image_resources.encode_rgb_png(img)
+    finally:
+        img.close()
     return buf
 
 
@@ -5722,8 +5807,8 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
         try:
             lh = 232
             lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
-            lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
-            img.alpha_composite(lg, (26, (H - lh) // 2))
+            with lg_src.resize((lw, lh), Image.Resampling.LANCZOS) as logo:
+                img.alpha_composite(logo, (26, (H - lh) // 2))
         except Exception:
             pass
 
@@ -5758,10 +5843,7 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
     pasted = False
     if av_bytes:
         try:
-            av = Image.open(io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
-            mask = Image.new("L", (diam, diam), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
-            img.paste(av, (acx - r, acy - r), mask)
+            image_resources.paste_circular_avatar(img, av_bytes, (acx - r, acy - r), diam)
             pasted = True
         except Exception:
             pass
@@ -5773,9 +5855,10 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
     _draw_smart_text(d, "♛", acx, 38, max_w=60, base_size=34, min_size=22,
                      fill=(255, 220, 70, 255), anchor="mm", shadow=True, bold=True)
 
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="PNG", optimize=True)
-    buf.seek(0)
+    try:
+        buf = image_resources.encode_rgb_png(img)
+    finally:
+        img.close()
     return buf
 
 
@@ -7286,7 +7369,7 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                 await asyncio.to_thread(update_recovery.prepare_update, base_dir, staged,
                                         C.DB_FILE, remote_sha)
                 if assets_changed:
-                    _IMG_ASSET_CACHE.clear()
+                    await asyncio.to_thread(_clear_image_asset_cache)
                 if req_changed:
                     await _notify_updater_requirements()
 
@@ -7455,30 +7538,41 @@ async def mvp_cmd(interaction: discord.Interaction,
     if res is None:
         return await interaction.followup.send("ℹ️ لا توجد نقاط XP مسجلة لهذه الفترة بعد.", ephemeral=True)
     emb, card, winner = res
-    if publish:
-        target_ch = find_text_channel(interaction.guild, C.CH_ANNOUNCE) or find_text_channel(interaction.guild, C.CH_LEVELUP)
-        if target_ch is None:
-            return await interaction.followup.send("❌ روم الإعلانات غير موجود.", ephemeral=True)
-        await target_ch.send(
-            embed=emb, file=discord.File(card, "mvp_card.png"),
-            allowed_mentions=discord.AllowedMentions.none())
-        push_presence_alert(
-            "mvp",
-            f"🏆 {'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}: {winner.display_name[:24]}",
-            ttl_seconds=3 * 3600,
-        )
-        # I3: منح مكافأة MVP التلقائية عند النشر الحقيقي (لا عند المعاينة)
-        reward_note = ""
+    try:
+        if publish:
+            target_ch = find_text_channel(interaction.guild, C.CH_ANNOUNCE) or find_text_channel(interaction.guild, C.CH_LEVELUP)
+            if target_ch is None:
+                return await interaction.followup.send("❌ روم الإعلانات غير موجود.", ephemeral=True)
+            file = discord.File(card, "mvp_card.png")
+            try:
+                await target_ch.send(
+                    embed=emb, file=file,
+                    allowed_mentions=discord.AllowedMentions.none())
+            finally:
+                file.close()
+            push_presence_alert(
+                "mvp",
+                f"🏆 {'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}: {winner.display_name[:24]}",
+                ttl_seconds=3 * 3600,
+            )
+            # I3: منح مكافأة MVP التلقائية عند النشر الحقيقي (لا عند المعاينة)
+            reward_note = ""
+            try:
+                rtxt = F.grant_mvp_reward(interaction.guild.id, winner.id, pkind)
+                reward_note = f"\n🎁 تم منح **{winner.display_name}** مكافأة: {rtxt}"
+            except Exception:
+                pass
+            return await interaction.followup.send(
+                f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!{reward_note}",
+                ephemeral=True)
+        file = discord.File(card, "mvp_card.png")
         try:
-            rtxt = F.grant_mvp_reward(interaction.guild.id, winner.id, pkind)
-            reward_note = f"\n🎁 تم منح **{winner.display_name}** مكافأة: {rtxt}"
-        except Exception:
-            pass
-        return await interaction.followup.send(
-            f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!{reward_note}",
-            ephemeral=True)
-    await interaction.followup.send(
-        embed=emb, file=discord.File(card, "mvp_card.png"), ephemeral=True)
+            return await interaction.followup.send(
+                embed=emb, file=file, ephemeral=True)
+        finally:
+            file.close()
+    finally:
+        card.close()
 
 
 def _read_rss_mb() -> float:
@@ -7526,6 +7620,7 @@ async def health_cmd(interaction: discord.Interaction):
         ("TempVoice", temp_voice_cleanup),
         ("SmartRooms", smart_room_cleanup),
         ("GameRooms", game_room_cleanup),
+        ("GuardedCleanup", _rooms_subsystem.components.guarded_room_cleanup),
         ("VoiceXP", voice_xp_task),
         ("AutoUpdate", auto_update_task),
         ("Streams", stream_watch_task),
@@ -7540,10 +7635,12 @@ async def health_cmd(interaction: discord.Interaction):
     disabled = set()
     if not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
         disabled.add("AutoUpdate")
-    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+    if not C.BACKUP_ENABLED:
         disabled.add("Backup")
     if not _AUTO_ROOM_CLEANUP_ENABLED:
         disabled.update(("TempVoice", "SmartRooms", "GameRooms"))
+    if not (C.GAME_ROOM_CLEANUP_ENABLED and _GAME_ROOM_RESERVATIONS_ENABLED):
+        disabled.add("GuardedCleanup")
     states = [(name, task.is_running()) for name, task in all_tasks]
     running_cnt = sum(running for _, running in states)
     task_lines = [f"{'🟢' if running else '🟡' if name in disabled else '🔴'} `{name}`"
@@ -8048,28 +8145,26 @@ _STREAM_PLATFORM_IN_FLIGHT: set[tuple[int, int, str]] = set()
 @app_commands.default_permissions(ban_members=True)
 @need_level(4)
 async def backup_cmd(interaction: discord.Interaction):
-    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+    if not C.BACKUP_ENABLED:
         return await interaction.response.send_message(
-            "⚠️ النسخ غير المشفّر معطّل؛ جهّز نسخة مشفّرة قابلة للاستعادة خارج البوت | "
-            "Plaintext backup disabled; use a verified encrypted backup.",
+            "⚠️ النسخ الاحتياطي متوقف افتراضيًا؛ اضبط BACKUP_ENABLED=1 بعد مراجعة المسار والحصة | "
+            "Backups are opt-in.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     await interaction.response.defer(ephemeral=True)
     try:
-        stamp = C.now_cairo().strftime("%Y%m%d_%H%M%S")
-        dest = os.path.join(C.BACKUP_DIR, f"manual_{stamp}.db")
-
-        def _manual_backup_sync(p: str) -> int:
-            os.makedirs(C.BACKUP_DIR, exist_ok=True)
-            _sqlite_backup_sync(p)
-            return os.path.getsize(p)
-
-        size = await asyncio.to_thread(_manual_backup_sync, dest)
+        dest = await asyncio.to_thread(_create_configured_backup_sync)
+        size = os.path.getsize(dest)
+        encryption = "AES-256-GCM" if C.BACKUP_ENCRYPTION_KEY else "محلي غير مشفر | local plaintext"
         await interaction.followup.send(
-            f"✅ نسخة احتياطية جاهزة: `{dest}`\n💾 الحجم: {size:,} بايت\n"
+            f"✅ أُنشئت نسخة محلية ({encryption}).\n"
+            f"💾 الحجم: {size:,} بايت • الاحتفاظ: {C.BACKUP_KEEP} • الحد: {C.BACKUP_MAX_BYTES:,} بايت\n"
             f"🕒 {C.discord_ts_full(time.time())}",
-            ephemeral=True)
-    except Exception as ex:
-        await interaction.followup.send(f"❌ {ex}", ephemeral=True)
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    except Exception:
+        log.exception("Manual SQLite backup failed")
+        await interaction.followup.send(
+            "❌ تعذّر إنشاء النسخة ضمن حدود الحجم/المساحة؛ لا توجد إعادة محاولة تلقائية. "
+            "راجع سجل الاستضافة ومساحة القرص.", ephemeral=True)
 
 
 # (تم نقل أمر /invites المطوّر إلى نظام الدعوات الشخصية المخصّص بالأسفل لمنع تكرار CommandAlreadyRegistered)
@@ -8407,10 +8502,8 @@ def _track_auto_slow(message: discord.Message):
     if message.channel.name not in C.AUTO_SLOW_NAMES:
         return
     now = time.time()
-    lst = AUTO_SLOW_BUF.setdefault(message.channel.id, [])
-    lst.append(now)
-    if len(lst) > 150:
-        del lst[:-150]
+    runtime_cache.bounded_append(
+        AUTO_SLOW_BUF, message.channel.id, now, max_entries=512, max_values=150)
 
 
 @tasks.loop(seconds=C.AUTO_SLOW_INTERVAL)
@@ -8494,56 +8587,25 @@ bot.event(on_invite_delete)
 
 
 
-# ══════════════════════ النسخ الاحتياطي اليومي + الصيانة الأسبوعية (M7 + S4) ══════════════════════
-def _run_backup_and_compress_sync(dest: str, compress_gz: bool) -> bytes | None:
-    """المسار القديم غير مشفّر؛ يبقى معطّلًا حتى تتوافر استعادة مشفّرة متحقق منها."""
-    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
-        raise RuntimeError("Plaintext backup and retention cleanup are disabled")
-    return db_backup.legacy_snapshot_and_compress(
-        dest, compress_gz, C.BACKUP_DIR, C.BACKUP_KEEP, _sqlite_backup_sync,
-        enabled=_LEGACY_PLAINTEXT_BACKUP_ENABLED)
-
-
+# ══════════════════════ النسخ الاحتياطي المحلي المحدود ══════════════════════
 @tasks.loop(hours=24)
 async def daily_backup():
-    """المسار القديم معطّل إلى حين وجود نسخة مشفّرة قابلة للاستعادة."""
-    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
+    """Create one bounded local snapshot off the event loop when explicitly enabled."""
+    if not C.BACKUP_ENABLED:
         return
+    now = C.now_cairo()
+    cutoff_day = (now - timedelta(days=30)).strftime("%Y-%m-%d")
     try:
-        now = C.now_cairo()
-        stamp = now.strftime("%Y%m%d_%H%M%S")
-        dest = os.path.join(C.BACKUP_DIR, f"clan_brothers_{stamp}.db")
-        # S4: تنظيف السجلات المؤقتة الأقدم من 30 يومًا + تحسين فهارس SQLite بدون حظر
-        cutoff_day = (now - timedelta(days=30)).strftime("%Y-%m-%d")
-        try:
-            maintenance.purge_expired(C.DB_FILE, cutoff_day)
-        except Exception:
-            pass
-
-        # M7: تحديد هل أي سيرفر يحتاج النسخة الأسبوعية المضغوطة (.db.gz) اليوم
-        wkey = now.strftime("%G-W%V")
-        need_weekly = any(get_cfg(g.id).get("last_db_gz_week") != wkey for g in bot.guilds)
-        gz_bytes = await asyncio.to_thread(_run_backup_and_compress_sync, dest, need_weekly)
-
-        if need_weekly and gz_bytes:
-            fname = f"clan_brothers_{stamp}.db.gz"
-            for g in bot.guilds:
-                if get_cfg(g.id).get("last_db_gz_week") == wkey:
-                    continue
-                log_ch = find_text_channel(g, C.CH_SERVER_LOG)
-                if log_ch is None:
-                    continue
-                try:
-                    await log_ch.send(
-                        content=(f"🗄️ **نسخة احتياطية أسبوعية مضغوطة غير مشفّرة لقاعدة البيانات (`{wkey}`)**\n"
-                                 f"-# الحجم المضغوط: `{len(gz_bytes) / 1024:.1f} KB` • احتفظ بها للاستعادة في أي وقت"),
-                        file=discord.File(io.BytesIO(gz_bytes), filename=fname),
-                        allowed_mentions=discord.AllowedMentions.none())
-                    cfg_update(g.id, lambda d, _k=wkey: d.__setitem__("last_db_gz_week", _k))
-                except Exception:
-                    pass
+        await asyncio.to_thread(maintenance.purge_expired, C.DB_FILE, cutoff_day)
     except Exception:
-        pass
+        log.warning("Expired SQLite rows could not be purged before backup")
+    try:
+        target = await asyncio.to_thread(_create_configured_backup_sync)
+        mode = "encrypted" if C.BACKUP_ENCRYPTION_KEY else "plaintext-local"
+        log.info("Daily SQLite backup completed: mode=%s size=%s retained<=%s",
+                 mode, os.path.getsize(target), C.BACKUP_KEEP)
+    except Exception:
+        log.exception("Daily SQLite backup failed within configured resource limits")
 
 
 @daily_backup.before_loop
@@ -8800,33 +8862,38 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
             log.exception("MVP card build failed guild=%s marker=%s", guild.id, marker)
             return
         embed, card, _ = payload
-
-        # Claim only immediately before the remote side effect: rendering cannot expire a lease.
-        now_ts = time.time()
-        claimed = await asyncio.to_thread(
-            mvp_transitions.claim_send, C.DB_FILE, guild.id, period_kind, period_key,
-            now_ts, now_ts + _MVP_SEND_LEASE_SECONDS)
-        if not claimed:
-            return
-        send_attempted_at = now_ts
         try:
-            sent_message = await channel.send(
-                embed=embed, file=discord.File(card, "mvp_card.png"),
-                allowed_mentions=discord.AllowedMentions.none())
-        except Exception:
-            # The remote send may have succeeded; leave the lease for history reconciliation.
-            log.exception("MVP announcement send outcome is uncertain guild=%s marker=%s",
-                          guild.id, marker)
-            return
-        message_id = getattr(sent_message, "id", None)
-        finalized_send = await asyncio.to_thread(
-            mvp_transitions.finalize_send, C.DB_FILE, guild.id, period_kind, period_key,
-            message_id, send_attempted_at, time.time())
-        if not finalized_send:
-            log.warning("MVP send completed after its lease was superseded guild=%s marker=%s",
-                        guild.id, marker)
-            return
-        status = "sent"
+            # Claim only immediately before the remote side effect: rendering cannot expire a lease.
+            now_ts = time.time()
+            claimed = await asyncio.to_thread(
+                mvp_transitions.claim_send, C.DB_FILE, guild.id, period_kind, period_key,
+                now_ts, now_ts + _MVP_SEND_LEASE_SECONDS)
+            if not claimed:
+                return
+            send_attempted_at = now_ts
+            file = discord.File(card, "mvp_card.png")
+            try:
+                sent_message = await channel.send(
+                    embed=embed, file=file,
+                    allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                # The remote send may have succeeded; leave the lease for history reconciliation.
+                log.exception("MVP announcement send outcome is uncertain guild=%s marker=%s",
+                              guild.id, marker)
+                return
+            finally:
+                file.close()
+            message_id = getattr(sent_message, "id", None)
+            finalized_send = await asyncio.to_thread(
+                mvp_transitions.finalize_send, C.DB_FILE, guild.id, period_kind, period_key,
+                message_id, send_attempted_at, time.time())
+            if not finalized_send:
+                log.warning("MVP send completed after its lease was superseded guild=%s marker=%s",
+                            guild.id, marker)
+                return
+            status = "sent"
+        finally:
+            card.close()
 
     if status != "sent":
         return
@@ -8975,26 +9042,31 @@ def prune_memory_caches(now: float = None) -> int:
     """ينظّف القواميس المؤقتة في الذاكرة من السجلات المنتهية للحفاظ على استقرار البوت 24/7."""
     now = time.time() if now is None else now
     removed = 0
-    for cache, ttl in (
-        (XP_COOLDOWN, max(CHAT_XP_COOLDOWN * 4, 300)),
-        (VOICE_XP, 3600),
-        (SR_COOLDOWN, max(C.SMART_COOLDOWN * 4, 600)),
-        (SR_CARD_DEBOUNCE, 600),
-        (TEMP_VOICE_COOLDOWN, 300),
-        (_last_presence_announce, 3600),
-        (_GR_BTN_CD, 120),
-        (_INV_BTN_CD, 120),
+    for cache, ttl, limit in (
+        (XP_COOLDOWN, max(CHAT_XP_COOLDOWN * 4, 300), 4096),
+        (VOICE_XP, 3600, 2048),
+        (SR_COOLDOWN, max(C.SMART_COOLDOWN * 4, 600), 2048),
+        (SR_CARD_DEBOUNCE, 600, 512),
+        (TEMP_VOICE_COOLDOWN, 300, 2048),
+        (_GR_COOLDOWN, max(C.GAME_ROOM_COOLDOWN * 4, 300), 2048),
+        (_last_presence_announce, 3600, 512),
+        (_GR_BTN_CD, 120, 2048),
+        (_INV_BTN_CD, 120, 512),
+        (_GR_KNOCK_CD, max(C.GAME_ROOM_KNOCK_COOLDOWN * 4, 300), 1024),
+        (_GR_CALL_CD, max(C.GAME_ROOM_CALL_COOLDOWN * 2, 600), 1024),
     ):
         stale = [k for k, ts in list(cache.items()) if now - ts > ttl]
         for k in stale:
             cache.pop(k, None)
             removed += 1
+        removed += runtime_cache.trim_oldest(cache, limit)
     # B4: تنظيف طلبات الانضمام المعلقة في Smart-Rooms الأقدم من ساعة
     for k, val in list(SR_PENDING.items()):
-        ts_p = val.get("ts", 0) if isinstance(val, dict) else 0
+        ts_p = float(val) if type(val) in (int, float) else 0.0
         if ts_p and now - ts_p > 3600:
             SR_PENDING.pop(k, None)
             removed += 1
+    removed += runtime_cache.trim_oldest(SR_PENDING, 512)
     # B4: تنظيف كاشات الستريمرز غير النشطين في قاعدة البيانات
     active_st = set(streamer_hubs.all_creators(_db))
     for sd in (STREAM_DUE, STREAM_FAILS):
@@ -9002,6 +9074,7 @@ def prune_memory_caches(now: float = None) -> int:
             if (k[0], k[1]) not in active_st:
                 sd.pop(k, None)
                 removed += 1
+        removed += runtime_cache.trim_oldest(sd, 1024)
     # SPAM_BUF / SPAM_MARKS / NUKE_AUDIT (guild -> user -> ...)
     for gid, users in list(SPAM_BUF.items()):
         for uid, lst in list(users.items()):
@@ -9011,6 +9084,7 @@ def prune_memory_caches(now: float = None) -> int:
                 removed += 1
         if not users:
             SPAM_BUF.pop(gid, None)
+    removed += runtime_cache.trim_nested_oldest(SPAM_BUF, 4096)
     for gid, users in list(_CROSS_CH_SPAM.items()):
         for uid, lst in list(users.items()):
             lst[:] = [x for x in lst if now - x[0] < C.CROSS_CH_SPAM_WINDOW * 2]
@@ -9019,6 +9093,7 @@ def prune_memory_caches(now: float = None) -> int:
                 removed += 1
         if not users:
             _CROSS_CH_SPAM.pop(gid, None)
+    removed += runtime_cache.trim_nested_oldest(_CROSS_CH_SPAM, 4096)
     for gid, marks in list(SPAM_MARKS.items()):
         for uid, ts in list(marks.items()):
             if now - ts > C.SPAM_REPEAT_HOURS * 3600:
@@ -9026,6 +9101,7 @@ def prune_memory_caches(now: float = None) -> int:
                 removed += 1
         if not marks:
             SPAM_MARKS.pop(gid, None)
+    removed += runtime_cache.trim_nested_oldest(SPAM_MARKS, 8192)
     for gid, users in list(NUKE_AUDIT.items()):
         for uid, lst in list(users.items()):
             lst[:] = [t for t in lst if now - t <= C.ANTINUKE_WINDOW * 2]
@@ -9034,24 +9110,26 @@ def prune_memory_caches(now: float = None) -> int:
                 removed += 1
         if not users:
             NUKE_AUDIT.pop(gid, None)
+    removed += runtime_cache.trim_nested_oldest(NUKE_AUDIT, 4096)
     for gid, lst in list(RAID_BUF.items()):
         lst[:] = [(t, m) for t, m in lst if now - t <= C.JOIN_RAID_WINDOW * 2]
         if not lst:
             RAID_BUF.pop(gid, None)
             removed += 1
+    removed += runtime_cache.trim_oldest(RAID_BUF, 64)
     for gid, lst in list(LOCKDOWN_ATTACKERS.items()):
         lst[:] = [(t, u) for t, u in lst if now - t <= C.MASS_SPAM_WINDOW * 2]
         if not lst:
             LOCKDOWN_ATTACKERS.pop(gid, None)
             removed += 1
+    removed += runtime_cache.trim_oldest(LOCKDOWN_ATTACKERS, 64)
     for cid, lst in list(AUTO_SLOW_BUF.items()):
         lst[:] = [t for t in lst if now - t <= 120]
         if not lst:
             AUTO_SLOW_BUF.pop(cid, None)
             removed += 1
-    if len(_YT_ID_CACHE) > 500:
-        _YT_ID_CACHE.clear()
-        removed += 1
+    removed += runtime_cache.trim_oldest(AUTO_SLOW_BUF, 512)
+    removed += runtime_cache.trim_oldest(_YT_ID_CACHE, 500)
     # تصفية SR_JOINED و SR_OWNER_GONE مقابل الغرف النشطة فعليًا
     active_cats = maintenance.smart_room_categories(_db)
     for s in (SR_JOINED, SR_OWNER_GONE):
@@ -9059,25 +9137,21 @@ def prune_memory_caches(now: float = None) -> int:
         if dead:
             s.difference_update(dead)
             removed += len(dead)
-    # تنظيف كاشات روومات الألعاب الذكية
-    for cache, ttl in (
-        (_GR_COOLDOWN, max(C.GAME_ROOM_COOLDOWN * 4, 300)),
-        (_GR_KNOCK_CD, max(C.GAME_ROOM_KNOCK_COOLDOWN * 4, 300)),
-        (_GR_CALL_CD, max(C.GAME_ROOM_CALL_COOLDOWN * 2, 600)),
-    ):
-        stale = [k for k, ts in list(cache.items()) if now - ts > ttl]
-        for k in stale:
-            cache.pop(k, None)
-            removed += 1
+    # تنظيف كاشات روومات الألعاب الذكية الخاصة بالقنوات النشطة فقط.
     active_gr = maintenance.game_room_channels(_db)
     for cid in [c for c in list(_GR_JOIN_ORDER) if c not in active_gr]:
         _GR_JOIN_ORDER.pop(cid, None)
         removed += 1
+    for members in _GR_JOIN_ORDER.values():
+        removed += runtime_cache.trim_oldest(members, 64)
+    removed += runtime_cache.trim_nested_oldest(_GR_JOIN_ORDER, 4096)
+    removed += runtime_cache.trim_oldest(_GR_JOIN_ORDER, 512)
     for cid, lst in list(_GR_RENAME_TS.items()):
         lst[:] = [t for t in lst if now - t < C.GAME_ROOM_RENAME_WINDOW]
         if not lst or cid not in active_gr:
             _GR_RENAME_TS.pop(cid, None)
             removed += 1
+    removed += runtime_cache.trim_oldest(_GR_RENAME_TS, 512)
     # B4: تنظيف كاشات Social المؤقتة أيضًا
     try:
         removed += F.prune_feature_caches(now)
@@ -9228,27 +9302,36 @@ async def on_member_join(member: discord.Member):
             color=embed_col, timestamp=discord.utils.utcnow()))
         e.set_footer(text=f"{C.SERVER_NAME} — البيت بيتك | Member #{member.guild.member_count or ''}")
         w_view = WelcomeGreetView(guild=member.guild, greet_count=0)
+        wbuf = None
+        welcome_file = None
+        welcome_asset = None
         try:
             wbuf = await make_welcome_card(
                 member, inviter_name=None, returning=returning, theme="normal")
             if wbuf is not None:
                 e.set_image(url="attachment://welcome_card.png")
+                welcome_file = discord.File(wbuf, "welcome_card.png")
                 await ch.send(content=member.mention, embed=e,
-                              file=discord.File(wbuf, "welcome_card.png"),
-                              view=w_view,
+                              file=welcome_file, view=w_view,
                               allowed_mentions=discord.AllowedMentions(users=True))
             else:
-                img = _attach_image(e, "welcome")
-                if img:
+                welcome_asset = _attach_image(e, "welcome")
+                if welcome_asset:
                     await ch.send(content=member.mention, embed=e,
-                                  file=discord.File(img, "welcome.gif"),
-                                  view=w_view,
+                                  file=welcome_asset, view=w_view,
                                   allowed_mentions=discord.AllowedMentions(users=True))
                 else:
                     await ch.send(content=member.mention, embed=e, view=w_view,
                                   allowed_mentions=discord.AllowedMentions(users=True))
         except Exception:
             pass
+        finally:
+            if welcome_file is not None:
+                welcome_file.close()
+            if welcome_asset is not None:
+                welcome_asset.close()
+            if wbuf is not None:
+                wbuf.close()
     # S1: تلميح Anti-Alt هادئ للإدارة فقط في سجل السيرفر (بدون طرد تلقائي ولا إزعاج للعضو)
     alt_flags = []
     if age_days < 7:
@@ -9334,8 +9417,9 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
     last = _last_presence_announce.get(key, 0)
     if time.time() - last < 300 or key in _STREAM_PLATFORM_IN_FLIGHT:
         return
-    _last_presence_announce[key] = time.time()
-    _STREAM_PLATFORM_IN_FLIGHT.add(key)
+    runtime_cache.bounded_store(_last_presence_announce, key, time.time(), max_entries=512)
+    if not runtime_cache.bounded_add(_STREAM_PLATFORM_IN_FLIGHT, key, max_entries=4096):
+        return
     try:
         probe = {
             "live": True,
@@ -9519,7 +9603,9 @@ def push_presence_alert(kind: str, text: str, ttl_seconds: int = 7200,
     clean = (text or "").strip()[:110]
     if not clean:
         return
-    _PRESENCE_ALERTS[kind] = (clean, time.time() + max(60, int(ttl_seconds)), status)
+    runtime_cache.bounded_store(
+        _PRESENCE_ALERTS, kind,
+        (clean, time.time() + max(60, int(ttl_seconds)), status), max_entries=64)
     _schedule_presence_update(prefer_kind=kind)
 
 
@@ -9640,8 +9726,12 @@ async def on_ready():
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
           "أوائل الشهر + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
-    if not _LEGACY_PLAINTEXT_BACKUP_ENABLED:
-        print("⚠️ النسخ الاحتياطي القديم غير المشفّر معطّل؛ يلزم نسخ مشفّر متحقق منه خارج البوت.", flush=True)
+    if not C.BACKUP_ENABLED:
+        print("ℹ️ النسخ الاحتياطي المحلي متوقف؛ فعّله صراحةً بـ BACKUP_ENABLED=1 بعد مراجعة مساحة التخزين.", flush=True)
+    elif C.BACKUP_ENCRYPTION_KEY:
+        print(f"🔐 النسخ اليومي المشفّر مفعّل (احتفاظ {C.BACKUP_KEEP}، حد {C.BACKUP_MAX_BYTES:,} بايت).", flush=True)
+    else:
+        print("⚠️ النسخ اليومي المحلي مفعّل بلا تشفير؛ خزّن المفتاح في BACKUP_ENCRYPTION_KEY لتشفيره.", flush=True)
     if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
@@ -9657,13 +9747,13 @@ async def on_ready():
             for error in auth_errors:
                 log.warning("[Staff Auth Migration] guild %s: %s", g.id, error)
             if not auth_errors:
-                _STAFF_AUTH_RECONCILED.add(g.id)
+                runtime_cache.bounded_add(_STAFF_AUTH_RECONCILED, g.id, max_entries=512)
         await _refresh_invites(g)
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
         await refresh_streamer_select(g)
         # الروومات الذكية + روومات الألعاب: تنظيف اليتيمة مرة واحدة عند الإقلاع (ليس عند كل reconnect)
         if g.id not in _BOOT_RECONCILED:
-            _BOOT_RECONCILED.add(g.id)
+            runtime_cache.bounded_add(_BOOT_RECONCILED, g.id, max_entries=512)
             # لو البوت شغّال عالميًا (بدون GUILD_ID): نحذف أي أوامر guild قديمة مكررة في السيرفر
             if not C.GUILD_ID and bot.application_id:
                 try:
@@ -9715,6 +9805,7 @@ F = Social(bot, _db, {
 
 
 def start_bot():
+    runtime_logging.configure_logging(log_file=C.LOG_FILE, max_bytes=C.LOG_MAX_BYTES)
     if not C.TOKEN:
         print("⚠️ حط التوكن في متغير البيئة DISCORD_TOKEN أو BOT_TOKEN (أو ملف .env)", flush=True)
         print("   discord.com/developers/applications → Bot → Reset Token", flush=True)

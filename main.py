@@ -228,6 +228,9 @@ def mark_ready(base):
 def _run_worker():
     os.environ["CB_UPDATER_BOOT_ID"] = uuid.uuid4().hex
     try:
+        from runtime_logging import configure_logging
+
+        configure_logging(base_dir=_BASE_DIR)
         from bot import start_bot
     except Exception:
         traceback.print_exc()

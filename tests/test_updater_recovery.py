@@ -33,6 +33,10 @@ class UpdateRecoveryTests(unittest.TestCase):
     def read_state(self):
         return json.loads((self.base / main._PENDING).read_text(encoding="utf-8"))
 
+    def install_runtime_logging_fixture(self):
+        source = Path(main.__file__).resolve().with_name("runtime_logging.py")
+        (self.base / "runtime_logging.py").write_bytes(source.read_bytes())
+
     def test_successful_update_marks_heartbeat_and_keeps_snapshot(self):
         state = main.prepare_update(str(self.base), {"bot.py": b"new bot"}, str(self.db), "newsha")
         self.assertEqual((self.base / "bot.py").read_bytes(), b"new bot")
@@ -126,6 +130,7 @@ class UpdateRecoveryTests(unittest.TestCase):
         (self.base / "supervisor.py").write_text(original, encoding="utf-8")
         (self.base / "bot.py").write_text(
             "import main\ndef start_bot():\n    main.mark_ready(main._BASE_DIR)\n", encoding="utf-8")
+        self.install_runtime_logging_fixture()
         main.prepare_update(str(self.base), {"main.py": b"raise RuntimeError('broken entry')\n"}, str(self.db), "badmain")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         env.pop("CB_UPDATER_WORKER", None)
@@ -140,6 +145,7 @@ class UpdateRecoveryTests(unittest.TestCase):
         original = Path(main.__file__).read_text()
         (self.base / "main.py").write_text(original, encoding="utf-8")
         (self.base / "bot.py").write_text("old bot", encoding="utf-8")
+        self.install_runtime_logging_fixture()
         new = b"import main\ndef start_bot():\n    main.mark_ready(main._BASE_DIR)\n"
         main.prepare_update(str(self.base), {"bot.py": new}, str(self.db), "newsha")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -154,6 +160,7 @@ class UpdateRecoveryTests(unittest.TestCase):
         (self.base / "main.py").write_text(Path(main.__file__).read_text(), encoding="utf-8")
         (self.base / "bot.py").write_text(
             "import main\ndef start_bot():\n    main.mark_ready(main._BASE_DIR)\n", encoding="utf-8")
+        self.install_runtime_logging_fixture()
         main.prepare_update(str(self.base), {"bot.py": b"def start_bot():\n    raise RuntimeError('synthetic failure')\n"}, str(self.db), "badsha")
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         env.pop("CB_UPDATER_WORKER", None)

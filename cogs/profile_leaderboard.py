@@ -1,12 +1,12 @@
 """Private profile and personal leaderboard subsystem with injected dependencies."""
 import asyncio
-import io
 import logging
 
 import discord
 from discord.ext import commands
 
 import config as C
+import image_resources
 
 log = logging.getLogger(__name__)
 
@@ -82,18 +82,21 @@ class ProfileLeaderboard(commands.Cog):
             card = await self._make_rank_card(target, xp, lvl, rank_num,
                                         need, prev, extras=ex)
 
-            def _encode_png(im):
-                b = io.BytesIO()
-                im.save(b, format="PNG")
-                b.seek(0)
-                return b
-
-            buf = await asyncio.to_thread(_encode_png, card)
-            file = discord.File(buf, filename="rank.png")
-            e.set_image(url="attachment://rank.png")
-            await interaction.followup.send(
-                embed=e, file=file, ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
+            try:
+                buf = await asyncio.to_thread(image_resources.encode_rgb_png, card)
+            finally:
+                card.close()
+            file = None
+            try:
+                file = discord.File(buf, filename="rank.png")
+                e.set_image(url="attachment://rank.png")
+                await interaction.followup.send(
+                    embed=e, file=file, ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            finally:
+                if file is not None:
+                    file.close()
+                buf.close()
         except Exception:
             log.exception("Profile card render or delivery failed")
             await interaction.followup.send(

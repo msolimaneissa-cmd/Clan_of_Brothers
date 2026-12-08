@@ -1,15 +1,242 @@
-"""Legacy SQLite snapshot helper; not a production backup solution."""
+"""SQLite snapshot helpers with bounded, rotated local backups.
+
+The scheduled path uses only caller-supplied database paths, writes a new
+snapshot off the event loop, validates it before publication, and retains only
+managed files. The legacy plaintext helper stays guarded for compatibility.
+"""
 import gzip
 import logging
 import os
+import re
 import sqlite3
+import stat
+import threading
+import time
+import uuid
 from contextlib import closing
+from datetime import UTC, datetime
+from urllib.parse import quote
+
+_DEFAULT_MAX_DB_BYTES = 16 * 1024 * 1024
+_MAX_DB_BYTES = 16 * 1024 * 1024
+_MAX_KEEP = 3
+_MAX_DIRECTORY_BYTES = 64 * 1024 * 1024
+_BACKUP_LOCK = threading.RLock()
+_ENCRYPTED_OVERHEAD = 128
+_BACKUP_NAME = re.compile(
+    r"^clan_brothers_(\d{8}T\d{6}Z)_([0-9a-f]{12})\.sqlite(?:\.enc)?$"
+)
+
+
+class BackupError(RuntimeError):
+    """A bounded backup could not be created, verified, or rotated safely."""
 
 
 def snapshot(source, dest):
     """Copy a SQLite snapshot, closing both connections even on failure."""
     with closing(sqlite3.connect(source, timeout=10)) as src, closing(sqlite3.connect(dest)) as out:
         src.backup(out)
+
+
+def _validate_limits(keep, max_bytes):
+    if type(keep) is not int or not 1 <= keep <= _MAX_KEEP:
+        raise ValueError(f"BACKUP_KEEP must be between 1 and {_MAX_KEEP}")
+    if type(max_bytes) is not int or not 1024 <= max_bytes <= _MAX_DB_BYTES:
+        raise ValueError(f"BACKUP_MAX_BYTES must be between 1024 and {_MAX_DB_BYTES}")
+
+
+def _ensure_backup_dir(directory):
+    if not isinstance(directory, (str, os.PathLike)) or not os.fspath(directory):
+        raise ValueError("Explicit backup directory required")
+    path = os.path.abspath(os.fspath(directory))
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise BackupError("Backup directory must be a real directory owned by this process")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+def _scan_backup_dir(directory):
+    """Return regular directory entries and byte total without following links."""
+    entries = []
+    total = 0
+    with os.scandir(directory) as listing:
+        for entry in listing:
+            info = entry.stat(follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid()):
+                raise BackupError("Backup directory contains an unsafe or non-regular entry")
+            entries.append((entry.path, info.st_size))
+            total += info.st_size
+    return entries, total
+
+
+def _managed_backups(directory, entries):
+    managed = []
+    for path, _size in entries:
+        match = _BACKUP_NAME.fullmatch(os.path.basename(path))
+        if match:
+            managed.append((match.group(1), match.group(2), path))
+    return sorted(managed)
+
+
+def rotate_backups(directory, keep):
+    """Keep the newest managed snapshots; unknown files are never deleted."""
+    if type(keep) is not int or not 1 <= keep <= _MAX_KEEP:
+        raise ValueError(f"BACKUP_KEEP must be between 1 and {_MAX_KEEP}")
+    with _BACKUP_LOCK:
+        directory = _ensure_backup_dir(directory)
+        entries, _total = _scan_backup_dir(directory)
+        backups = _managed_backups(directory, entries)
+        removed = 0
+        for _stamp, _nonce, path in backups[:-keep]:
+            os.unlink(path)
+            removed += 1
+        if removed:
+            _fsync_directory(directory)
+        return removed
+
+
+def _fsync_file(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BackupError("Backup output is not a regular file")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_directory(path):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _create_plain_snapshot(source, dest, max_bytes):
+    if not isinstance(source, (str, os.PathLike)) or not os.fspath(source) or os.fspath(source) == ":memory:":
+        raise ValueError("Explicit SQLite file path required")
+    source_path = os.path.abspath(os.fspath(source))
+    info = os.lstat(source_path)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise BackupError("SQLite source must be a regular, unlinked file")
+    uri = "file:" + quote(source_path, safe="/") + "?mode=ro"
+    deadline = time.monotonic() + 15.0
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as src, closing(
+            sqlite3.connect(dest, timeout=5)) as out:
+        page_count, page_size = src.execute("PRAGMA page_count").fetchone()[0], \
+            src.execute("PRAGMA page_size").fetchone()[0]
+        if not 0 < page_count * page_size <= max_bytes:
+            raise BackupError("Source database exceeds BACKUP_MAX_BYTES")
+
+        def check_progress(_status, _remaining, total_pages):
+            if time.monotonic() >= deadline:
+                raise BackupError("SQLite snapshot exceeded its time limit")
+            if total_pages * page_size > max_bytes:
+                raise BackupError("SQLite source grew beyond BACKUP_MAX_BYTES")
+
+        src.backup(out, pages=128, progress=check_progress, sleep=0.05)
+        out.commit()
+        result = out.execute("PRAGMA integrity_check").fetchall()
+        if result != [("ok",)]:
+            raise BackupError("SQLite snapshot integrity check failed")
+        page_count, page_size = out.execute("PRAGMA page_count").fetchone()[0], \
+            out.execute("PRAGMA page_size").fetchone()[0]
+        if not 0 < page_count * page_size <= max_bytes:
+            raise BackupError("SQLite snapshot exceeds BACKUP_MAX_BYTES")
+    if os.path.getsize(dest) > max_bytes:
+        raise BackupError("SQLite snapshot file exceeds BACKUP_MAX_BYTES")
+    _fsync_file(dest)
+
+
+def create_rotating_backup(source, directory, *, keep=2, max_bytes=_DEFAULT_MAX_DB_BYTES,
+                           encryption_key=None, when=None):
+    """Create a verified SQLite snapshot and rotate it within a 64 MiB budget.
+
+    ``encryption_key`` is an optional 32-byte AES-GCM key. Encrypted snapshots
+    are produced by ``encrypted_backup`` without writing a plaintext staging DB.
+    Plaintext mode is private local storage, not an off-site backup. The quota
+    check accounts for managed backups that will be rotated before rejecting
+    a new snapshot, while preserving unknown files.
+    """
+    with _BACKUP_LOCK:
+        return _create_rotating_backup_locked(
+            source, directory, keep=keep, max_bytes=max_bytes,
+            encryption_key=encryption_key, when=when)
+
+
+def _create_rotating_backup_locked(source, directory, *, keep, max_bytes,
+                                   encryption_key, when):
+    _validate_limits(keep, max_bytes)
+    if encryption_key is not None and (not isinstance(encryption_key, bytes) or len(encryption_key) != 32):
+        raise ValueError("Backup encryption key must be 32 bytes")
+    directory = _ensure_backup_dir(directory)
+    entries, existing_bytes = _scan_backup_dir(directory)
+    incoming_cap = max_bytes + (_ENCRYPTED_OVERHEAD if encryption_key is not None else 0)
+
+    if when is None:
+        timestamp = datetime.now(UTC)
+    elif isinstance(when, datetime):
+        timestamp = when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    else:
+        raise TypeError("when must be a datetime or None")
+    stamp = timestamp.strftime("%Y%m%dT%H%M%SZ")
+    nonce = uuid.uuid4().hex[:12]
+    suffix = ".sqlite.enc" if encryption_key is not None else ".sqlite"
+    target = os.path.join(directory, f"clan_brothers_{stamp}_{nonce}{suffix}")
+    stage = os.path.join(directory, f".cb-backup-{uuid.uuid4().hex}.tmp")
+    if os.path.lexists(target) or os.path.lexists(stage):
+        raise BackupError("Backup target already exists")
+
+    # Calculate the space needed after this new snapshot is included in the
+    # requested retention set. Older managed files are reclaimable; unknown
+    # files are never deleted and remain part of the hard directory budget.
+    managed = _managed_backups(directory, entries)
+    all_candidates = sorted([*managed, (stamp, nonce, target)])
+    retained = all_candidates[-keep:]
+    if not any(path == target for _old_stamp, _old_nonce, path in retained):
+        raise BackupError("Requested backup timestamp would be immediately rotated")
+    retained_old_paths = {path for _old_stamp, _old_nonce, path in retained if path != target}
+    managed_paths = {path for _old_stamp, _old_nonce, path in managed}
+    planned_remove = managed_paths - retained_old_paths
+    sizes = {path: size for path, size in entries}
+    reclaimable = sum(sizes[path] for path in planned_remove)
+    projected_total = existing_bytes - reclaimable + incoming_cap
+    if projected_total > _MAX_DIRECTORY_BYTES:
+        raise BackupError("Backup directory would exceed the 64 MiB storage budget after rotation")
+
+    try:
+        if encryption_key is not None:
+            import encrypted_backup
+
+            encrypted_backup.create_backup(
+                os.fspath(source), stage, encryption_key, max_db_size=max_bytes)
+            if os.path.getsize(stage) > max_bytes + _ENCRYPTED_OVERHEAD:
+                raise BackupError("Encrypted snapshot exceeds its configured size limit")
+            _fsync_file(stage)
+        else:
+            fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            _create_plain_snapshot(source, stage, max_bytes)
+        if os.path.lexists(target):
+            raise BackupError("Backup target already exists")
+        os.replace(stage, target)
+        _fsync_directory(directory)
+    finally:
+        if os.path.lexists(stage):
+            os.unlink(stage)
+
+    try:
+        rotate_backups(directory, keep)
+    except (OSError, BackupError):
+        logging.getLogger(__name__).exception("Backup created but retention rotation failed")
+        raise BackupError("Backup was written, but retention rotation needs manual review")
+    return target
 
 
 def legacy_snapshot_and_compress(dest, compress_gz, directory, keep, snapshot_fn, *, enabled=False):

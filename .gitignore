@@ -6,6 +6,8 @@ clan_brothers.db-wal
 clan_brothers.db-shm
 data/
 backups/
+.runtime/
+.venv/
 
 # ملفات نظام/تشغيل
 __pycache__/

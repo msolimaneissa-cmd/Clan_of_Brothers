@@ -1,0 +1,116 @@
+"""Rotating backup tests use tiny synthetic SQLite files and temporary directories."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+import db.backup as backup
+
+
+_MAX_BYTES = 1024 * 1024
+
+
+def _make_database(path):
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE synthetic (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO synthetic VALUES (?)", ("offline-test-value",))
+
+
+def _create(source, directory, timestamp, *, keep=2):
+    return Path(backup.create_rotating_backup(
+        source, directory, keep=keep, max_bytes=_MAX_BYTES,
+        when=datetime.fromisoformat(timestamp).replace(tzinfo=UTC),
+    ))
+
+
+def _managed_files(directory):
+    return sorted(path for path in directory.iterdir()
+                  if backup._BACKUP_NAME.fullmatch(path.name))
+
+
+def test_create_rotating_backup_writes_verified_snapshot_and_preserves_unknown_files(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    destination.mkdir(mode=0o700)
+    unknown = destination / "operator-note.txt"
+    unknown.write_text("preserve me", encoding="utf-8")
+
+    created = _create(source, destination, "2026-02-03T04:05:06")
+
+    assert created.exists()
+    assert created.parent == destination
+    assert unknown.read_text(encoding="utf-8") == "preserve me"
+    with sqlite3.connect(created) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("SELECT value FROM synthetic").fetchone() == (
+            "offline-test-value",
+        )
+    assert not list(destination.glob(".cb-backup-*.tmp"))
+
+
+def test_new_backup_participates_in_retention_order(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    destination.mkdir(mode=0o700)
+
+    oldest = _create(source, destination, "2024-01-01T00:00:00")
+    newest = _create(source, destination, "2025-01-01T00:00:00")
+    inserted = _create(source, destination, "2024-06-01T00:00:00")
+
+    assert not oldest.exists()
+    assert newest.exists()
+    assert inserted.exists()
+    assert set(_managed_files(destination)) == {newest, inserted}
+
+
+def test_backup_that_would_be_immediately_rotated_is_rejected_without_deletion(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    destination.mkdir(mode=0o700)
+    latest = _create(source, destination, "2030-01-01T00:00:00", keep=1)
+
+    with pytest.raises(backup.BackupError, match="immediately rotated"):
+        _create(source, destination, "2029-01-01T00:00:00", keep=1)
+
+    assert _managed_files(destination) == [latest]
+    assert not list(destination.glob(".cb-backup-*.tmp"))
+
+
+def test_quota_counts_unknown_files_and_never_removes_them(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    destination.mkdir(mode=0o700)
+    unknown = destination / "unmanaged.bin"
+    with unknown.open("wb") as handle:
+        handle.truncate(64 * 1024 * 1024)
+
+    with pytest.raises(backup.BackupError, match="64 MiB"):
+        backup.create_rotating_backup(source, destination, keep=1, max_bytes=1024)
+
+    assert unknown.stat().st_size == 64 * 1024 * 1024
+    assert _managed_files(destination) == []
+
+
+def test_concurrent_backup_calls_serialize_rotation_and_leave_no_staging_files(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    destination.mkdir(mode=0o700)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outputs = list(pool.map(
+            lambda minute: _create(
+                source, destination, f"2027-01-01T00:{minute:02d}:00", keep=3),
+            range(4),
+        ))
+
+    retained = _managed_files(destination)
+    assert len(retained) == 3
+    assert set(retained) == set(outputs[1:])
+    assert not list(destination.glob(".cb-backup-*.tmp"))

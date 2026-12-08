@@ -40,6 +40,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
     _CAPTCHA_LIFETIME = 120.0
     _CAPTCHA_COOLDOWN = 5.0
     _CAPTCHA_LOCKOUT = 600.0
+    _CAPTCHA_MAX_STATES = 2048
 
 
     def _captcha_state(user_id, guild_id, now):
@@ -59,6 +60,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         state = _captcha_state(user_id, guild_id, now)
         if state and now < state["locked_until"]:
             return "locked", None
+        if state is None and len(_CAPTCHA_STATES) >= _CAPTCHA_MAX_STATES:
+            return "capacity", None
         if state and now < state["issued_at"] + _CAPTCHA_COOLDOWN:
             return "cooldown", None
         if state is None:
@@ -101,33 +104,47 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def _render_captcha(code):
         from PIL import Image, ImageDraw, ImageFont
 
-        image = Image.new("RGB", (360, 110), (245, 247, 250))
-        draw = ImageDraw.Draw(image)
-        for _ in range(4):
-            points = [(secrets.randbelow(360), secrets.randbelow(110)) for _ in range(2)]
-            draw.line(points, fill=(170, 180, 190), width=1)
-        for _ in range(90):
-            draw.point((secrets.randbelow(360), secrets.randbelow(110)), fill=(145, 155, 165))
-        font_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                 "assets", "fonts", "DejaVuSans-Bold.ttf")
-        font = ImageFont.truetype(font_path, 58)
-        for index, char in enumerate(code):
-            tile = Image.new("RGBA", (66, 90), (0, 0, 0, 0))
-            ImageDraw.Draw(tile).text((7, 4), char, font=font, fill=(20, 35, 55, 255))
-            tile = tile.rotate(secrets.randbelow(17) - 8, resample=Image.Resampling.BICUBIC)
-            image.paste(tile, (18 + index * 66, 10), tile)
-        out = io.BytesIO()
-        image.save(out, format="PNG")
-        out.seek(0)
-        return out
+        with Image.new("RGB", (360, 110), (245, 247, 250)) as image:
+            draw = ImageDraw.Draw(image)
+            for _ in range(4):
+                points = [(secrets.randbelow(360), secrets.randbelow(110)) for _ in range(2)]
+                draw.line(points, fill=(170, 180, 190), width=1)
+            for _ in range(90):
+                draw.point((secrets.randbelow(360), secrets.randbelow(110)), fill=(145, 155, 165))
+            font_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                     "assets", "fonts", "DejaVuSans-Bold.ttf")
+            font = ImageFont.truetype(font_path, 58)
+            try:
+                for index, char in enumerate(code):
+                    with Image.new("RGBA", (66, 90), (0, 0, 0, 0)) as tile:
+                        ImageDraw.Draw(tile).text((7, 4), char, font=font, fill=(20, 35, 55, 255))
+                        with tile.rotate(secrets.randbelow(17) - 8,
+                                         resample=Image.Resampling.BICUBIC) as rotated:
+                            image.paste(rotated, (18 + index * 66, 10), rotated)
+            finally:
+                close_font = getattr(font, "close", None)
+                if close_font is not None:
+                    close_font()
+            out = io.BytesIO()
+            try:
+                image.save(out, format="PNG")
+                out.seek(0)
+                return out
+            except BaseException:
+                out.close()
+                raise
 
 
     async def _captcha_send(interaction):
         now = time.monotonic()
         status, challenge_id = _captcha_issue(interaction.user.id, interaction.guild.id, now)
         if status != "ok":
-            text = ("⏳ استنى 5 ثواني | Wait 5 seconds." if status == "cooldown"
-                    else "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.")
+            if status == "cooldown":
+                text = "⏳ استنى 5 ثواني | Wait 5 seconds."
+            elif status == "capacity":
+                text = "⚠️ بوابة التحقق مشغولة؛ حاول بعد لحظات | Verification is busy; try shortly."
+            else:
+                text = "🔒 حاول بعد 10 دقايق | Try again after 10 minutes."
             return await interaction.response.send_message(text, ephemeral=True)
         code = _CAPTCHA_STATES[(interaction.guild.id, interaction.user.id)]["code"]
         asyncio.get_running_loop().call_later(
@@ -144,9 +161,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
                           description="اكتب اللي في الصورة | Enter the code in the image.",
                           color=0x3498DB)
         e.set_image(url="attachment://captcha.png")
-        await interaction.followup.send(embed=e, file=discord.File(image, filename="captcha.png"),
-                                        view=AskCodeView(interaction.user.id, challenge_id),
-                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        file = None
+        try:
+            file = discord.File(image, filename="captcha.png")
+            await interaction.followup.send(embed=e, file=file,
+                                            view=AskCodeView(interaction.user.id, challenge_id),
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            if file is not None:
+                file.close()
+            image.close()
 
 
     async def _captcha_timeout(interaction):
@@ -359,6 +383,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _CAPTCHA_LIFETIME=_CAPTCHA_LIFETIME,
         _CAPTCHA_COOLDOWN=_CAPTCHA_COOLDOWN,
         _CAPTCHA_LOCKOUT=_CAPTCHA_LOCKOUT,
+        _CAPTCHA_MAX_STATES=_CAPTCHA_MAX_STATES,
         _captcha_state=_captcha_state,
         _captcha_issue=_captcha_issue,
         _captcha_expire=_captcha_expire,

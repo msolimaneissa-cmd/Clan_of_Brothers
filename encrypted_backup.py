@@ -1,10 +1,12 @@
-"""Offline encrypted SQLite snapshot prototype; never invoked by the bot.
+"""Bounded encrypted SQLite snapshot primitive for offline and opt-in runtime use.
 
-Callers supply a separate 32-byte key, manage it outside the backup, and select
-explicit paths. Restore writes a NEW plaintext SQLite file; do not restore onto
-an active database. This prototype is tested with synthetic data only and is
-not approved for production. Backups are bounded and held in memory; Python
-cannot guarantee key/plaintext erasure from memory, swap or filesystem caches.
+The scheduled bot path reaches this helper only when ``BACKUP_ENABLED=1`` and
+an explicit 32-byte key is configured. Offline CLI callers also supply a
+separate key and explicit paths. Restore writes a NEW plaintext SQLite file; do
+not restore onto an active database. This implementation is tested with
+synthetic data only and is not approved for production. Snapshots are held in
+memory; Python cannot guarantee key/plaintext erasure from memory, swap or
+filesystem caches.
 """
 import os
 import sqlite3
@@ -69,8 +71,16 @@ def create_key_file(path):
         raise BackupError('Written key differs from generated key')
 
 
-def _verify_sqlite(data):
-    if not isinstance(data, bytes) or not 0 < len(data) <= _MAX_DB_SIZE:
+def _validate_max_db_size(max_db_size=None):
+    limit = _MAX_DB_SIZE if max_db_size is None else max_db_size
+    if type(limit) is not int or not 0 < limit <= _MAX_DB_SIZE:
+        raise ValueError('Snapshot size limit is outside the allowed range')
+    return limit
+
+
+def _verify_sqlite(data, max_db_size=None):
+    limit = _validate_max_db_size(max_db_size)
+    if not isinstance(data, bytes) or not 0 < len(data) <= limit:
         raise BackupError('Invalid snapshot size')
     try:
         with closing(sqlite3.connect(':memory:')) as conn:
@@ -132,7 +142,7 @@ def _decrypt(envelope, key):
         raise BackupError('Backup authentication failed') from ex
 
 
-def create_backup(database_path, backup_path, key):
+def create_backup(database_path, backup_path, key, *, max_db_size=None):
     """Create a verified encrypted snapshot without a plaintext backup file.
 
     SQLite or the operating system may still write sensitive temporary data.
@@ -141,20 +151,21 @@ def create_backup(database_path, backup_path, key):
     overwritten. This is not a replacement for operational backup verification.
     """
     _validate_key(key)
+    max_db_size = _validate_max_db_size(max_db_size)
     source_path = _validate_path(database_path)
     _validate_path(backup_path)
     uri = 'file:' + quote(source_path, safe='/') + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
         page_count = source.execute('PRAGMA page_count').fetchone()[0]
         page_size = source.execute('PRAGMA page_size').fetchone()[0]
-        if not 0 < page_count * page_size <= _MAX_DB_SIZE:
+        if not 0 < page_count * page_size <= max_db_size:
             raise BackupError('Source size outside snapshot limit')
         deadline = time.monotonic() + _BACKUP_DEADLINE_SECONDS
 
         def check_progress(_status, _remaining, total):
             if time.monotonic() >= deadline:
                 raise BackupError('Snapshot exceeded time limit')
-            if total * page_size > _MAX_DB_SIZE:
+            if total * page_size > max_db_size:
                 raise BackupError('Source grew beyond snapshot limit')
 
         with closing(sqlite3.connect(':memory:')) as snapshot:
@@ -166,14 +177,14 @@ def create_backup(database_path, backup_path, key):
     # whole image using SQLite before encryption and again after decryption.
     if data.startswith(b'SQLite format 3\x00') and data[18:20] == b'\x02\x02':
         data = data[:18] + b'\x01\x01' + data[20:]
-    _verify_sqlite(data)
+    _verify_sqlite(data, max_db_size)
     nonce = os.urandom(_NONCE_SIZE)
     envelope = _MAGIC + nonce + AESGCM(key).encrypt(nonce, data, _MAGIC)
-    _verify_sqlite(_decrypt(envelope, key))
+    _verify_sqlite(_decrypt(envelope, key), max_db_size)
     _new_file(backup_path, envelope)
     # Verify the actual newly written file, not only the in-memory envelope.
     restored = _decrypt(_read_envelope(backup_path), key)
-    _verify_sqlite(restored)
+    _verify_sqlite(restored, max_db_size)
     if restored != data:
         raise BackupError('Written backup differs from snapshot')
 

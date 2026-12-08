@@ -47,6 +47,23 @@ def env_ids(name):
     return values
 
 
+def env_hex_key(name, byte_length=32):
+    """Read an optional fixed-length hexadecimal secret without echoing its value."""
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return None
+    if (type(byte_length) is not int or byte_length < 1
+            or len(raw) != byte_length * 2):
+        raise ConfigurationError(f'{name} must be exactly {byte_length * 2} hexadecimal characters')
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f'{name} must be hexadecimal') from exc
+    if len(key) != byte_length:
+        raise ConfigurationError(f'{name} must be exactly {byte_length * 2} hexadecimal characters')
+    return key
+
+
 def validate_startup(owner_ids, primary_guild_id, strict_guild_lock):
     if not owner_ids:
         raise ConfigurationError('OWNER_IDS is required before starting the bot')

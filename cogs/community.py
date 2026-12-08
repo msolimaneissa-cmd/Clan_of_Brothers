@@ -13,6 +13,8 @@ from discord import app_commands
 from discord.ext import commands
 
 import config as C
+import image_resources
+import runtime_cache
 
 log = logging.getLogger(__name__)
 
@@ -223,7 +225,7 @@ def _make_components(runtime, _SafeView):
                                   theme: str = "normal",
                                   fallback_name: str = "New Brother"):
         """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد + ثيمات VIP والعائدين."""
-        from PIL import Image, ImageDraw
+        from PIL import ImageDraw
         base = runtime._get_cached_image("welcome_bg")
         if base is None:
             return None
@@ -254,10 +256,8 @@ def _make_components(runtime, _SafeView):
 
         if av_bytes:
             try:
-                av = Image.open(runtime.io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
-                mask = Image.new("L", (diam, diam), 0)
-                ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
-                img.paste(av, (acx - diam // 2, acy - diam // 2), mask)
+                image_resources.paste_circular_avatar(
+                    img, av_bytes, (acx - diam // 2, acy - diam // 2), diam)
             except Exception:
                 log.exception("Community operation failed")
         d = ImageDraw.Draw(img)
@@ -291,10 +291,10 @@ def _make_components(runtime, _SafeView):
                              max_w=390, base_size=15, min_size=12,
                              fill=(225, 230, 245, 235), anchor="mm", shadow=True, bold=False)
 
-        buf = runtime.io.BytesIO()
-        img.convert("RGB").save(buf, format="PNG", optimize=True)
-        buf.seek(0)
-        return buf
+        try:
+            return image_resources.encode_rgb_png(img)
+        finally:
+            img.close()
 
 
     async def make_welcome_card(member: discord.Member,
@@ -340,8 +340,8 @@ def _make_components(runtime, _SafeView):
             try:
                 lh = 76
                 lw = int(lg_src.width * (lh / max(lg_src.height, 1)))
-                lg = lg_src.resize((lw, lh), Image.Resampling.LANCZOS)
-                img.alpha_composite(lg, (44, 38))
+                with lg_src.resize((lw, lh), Image.Resampling.LANCZOS) as logo:
+                    img.alpha_composite(logo, (44, 38))
             except Exception:
                 log.exception("Community operation failed")
 
@@ -396,17 +396,14 @@ def _make_components(runtime, _SafeView):
         pasted = False
         if av_bytes:
             try:
-                av = Image.open(runtime.io.BytesIO(av_bytes)).convert("RGBA").resize((diam, diam), Image.Resampling.LANCZOS)
-                mask = Image.new("L", (diam, diam), 0)
-                ImageDraw.Draw(mask).ellipse((0, 0, diam - 1, diam - 1), fill=255)
-                img.paste(av, (acx - r, acy - r), mask)
+                image_resources.paste_circular_avatar(img, av_bytes, (acx - r, acy - r), diam)
                 pasted = True
             except Exception:
                 log.exception("Community operation failed")
         if not pasted and lg_src is not None:
             try:
-                lg2 = lg_src.resize((diam - 14, diam - 14), Image.Resampling.LANCZOS)
-                img.alpha_composite(lg2, (acx - (diam - 14) // 2, acy - (diam - 14) // 2))
+                with lg_src.resize((diam - 14, diam - 14), Image.Resampling.LANCZOS) as logo:
+                    img.alpha_composite(logo, (acx - (diam - 14) // 2, acy - (diam - 14) // 2))
             except Exception:
                 log.exception("Community operation failed")
 
@@ -417,10 +414,10 @@ def _make_components(runtime, _SafeView):
                          base_size=14, min_size=10, fill=(*accent2, 255),
                          anchor="mm", shadow=False, bold=True)
 
-        buf = runtime.io.BytesIO()
-        img.convert("RGB").save(buf, format="PNG", optimize=True)
-        buf.seek(0)
-        return buf
+        try:
+            return image_resources.encode_rgb_png(img)
+        finally:
+            img.close()
 
 
     async def make_invite_card(member: discord.Member, tier_key: str, code: str,
@@ -682,7 +679,7 @@ def _make_components(runtime, _SafeView):
         last = runtime._INV_BTN_CD.get(key, 0.0)
         if now - last < sec:
             return round(sec - (now - last), 1)
-        runtime._INV_BTN_CD[key] = now
+        runtime_cache.bounded_store(runtime._INV_BTN_CD, key, now, max_entries=512)
         return 0.0
 
 
@@ -1100,6 +1097,7 @@ def _make_components(runtime, _SafeView):
             embed = runtime._invite_card_embed(member, stats, self.tier_key, duration_key=new_dur)
             filename = f"my_invite_{member.id}.png"
             image_bytes = None
+            image = None
             try:
                 image = await runtime.make_invite_card(
                     member, self.tier_key, code,
@@ -1110,23 +1108,43 @@ def _make_components(runtime, _SafeView):
                     image_bytes = image.getvalue()
             except Exception as ex:  # noqa: BLE001 - preserve existing fallback
                 log.warning("تعذّر تحديث صورة الدعوة المؤقتة للعضو %s: %s", member.id, ex)
+            finally:
+                if image is not None:
+                    image.close()
             if image_bytes is not None:
                 embed.set_image(url=f"attachment://{filename}")
-            attachments = [discord.File(runtime.io.BytesIO(image_bytes), filename=filename)] if image_bytes else []
+            attachment_buffer = runtime.io.BytesIO(image_bytes) if image_bytes else None
+            attachments = []
+            fallback_buffer = None
+            fallback_file = None
             try:
-                await interaction.edit_original_response(
-                    content=new_view._build_content(member), embed=embed,
-                    attachments=attachments, view=new_view,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-            except Exception as ex:  # noqa: BLE001 - preserve existing fallback
-                log.warning("تعذّر تحديث رسالة الدعوة الخاصة للعضو %s: %s", member.id, ex)
-                fallback_file = discord.File(runtime.io.BytesIO(image_bytes), filename=filename) if image_bytes else None
-                await interaction.followup.send(
-                    content=new_view._build_content(member), embed=embed,
-                    file=fallback_file, view=new_view, ephemeral=True,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+                if attachment_buffer is not None:
+                    attachments.append(discord.File(attachment_buffer, filename=filename))
+                try:
+                    await interaction.edit_original_response(
+                        content=new_view._build_content(member), embed=embed,
+                        attachments=attachments, view=new_view,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except Exception as ex:  # noqa: BLE001 - preserve existing fallback
+                    log.warning("تعذّر تحديث رسالة الدعوة الخاصة للعضو %s: %s", member.id, ex)
+                    fallback_buffer = runtime.io.BytesIO(image_bytes) if image_bytes else None
+                    fallback_file = (discord.File(fallback_buffer, filename=filename)
+                                     if fallback_buffer is not None else None)
+                    await interaction.followup.send(
+                        content=new_view._build_content(member), embed=embed,
+                        file=fallback_file, view=new_view, ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+            finally:
+                for attachment in attachments:
+                    attachment.close()
+                if attachment_buffer is not None:
+                    attachment_buffer.close()
+                if fallback_file is not None:
+                    fallback_file.close()
+                if fallback_buffer is not None:
+                    fallback_buffer.close()
 
         @discord.ui.button(label="🇸🇦 عربي (RTL)", style=discord.ButtonStyle.success,
                            custom_id="inv_lang_ar", row=0)
@@ -1173,6 +1191,7 @@ def _make_components(runtime, _SafeView):
         embed = runtime._invite_card_embed(member, row, tier_key, duration_key=duration_key)
         filename = f"my_invite_{member.id}.png"
         file = None
+        image = None
         try:
             image = await runtime.make_invite_card(
                 member, tier_key, row["code"],
@@ -1185,21 +1204,28 @@ def _make_components(runtime, _SafeView):
         if image is not None:
             image.seek(0)
             embed.set_image(url=f"attachment://{filename}")
-            file = discord.File(image, filename=filename)
 
         tools = runtime.InviteShareToolsView(
             member.id, row["code"], tier_key,
             lang=lang, duration_key=duration_key, header_note=header_note,
             invite_stats=row,
         )
-        await interaction.followup.send(
-            content=tools._build_content(member),
-            embed=embed,
-            file=file,
-            view=tools,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        try:
+            if image is not None:
+                file = discord.File(image, filename=filename)
+            await interaction.followup.send(
+                content=tools._build_content(member),
+                embed=embed,
+                file=file,
+                view=tools,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        finally:
+            if file is not None:
+                file.close()
+            if image is not None:
+                image.close()
 
 
     class InviteHubView(_SafeView):
@@ -1395,6 +1421,7 @@ def _make_components(runtime, _SafeView):
             timestamp=discord.utils.utcnow(),
         ))
         image_file = None
+        image = None
         try:
             image = await runtime.make_invite_card(
                 target, tier, row["code"],
@@ -1407,16 +1434,23 @@ def _make_components(runtime, _SafeView):
             filename = f"my_invite_{target.id}.png"
             image.seek(0)
             e.set_image(url=f"attachment://{filename}")
-            image_file = discord.File(image, filename=filename)
         tools = runtime.InviteShareToolsView(
             interaction.user.id, row["code"], tier,
             lang="ar", duration_key="permanent",
             header_note="🔒 **هذه بياناتك الخاصة.** الرسالة الكاملة والرابط جاهزان للنسخ من الأزرار.",
             invite_stats=row)
-        return await interaction.followup.send(
-            content=tools._build_content(interaction.user),
-            embed=e, file=image_file, view=tools, ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
+        try:
+            if image is not None:
+                image_file = discord.File(image, filename=filename)
+            return await interaction.followup.send(
+                content=tools._build_content(interaction.user),
+                embed=e, file=image_file, view=tools, ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            if image_file is not None:
+                image_file.close()
+            if image is not None:
+                image.close()
 
 
     async def _refresh_invites(guild: discord.Guild):
