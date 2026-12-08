@@ -23,7 +23,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import control_access, mvp_audit, room_control, shop_control
+from db import admin_reconciliation, control_access, mvp_audit, room_control, shop_control
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -1396,6 +1396,212 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+    class ControlReconcileConfirm(_SafeView):
+        def __init__(self, requester_id, guild_id, kind, key, snapshot, action, message_id, reason, evidence):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id, self.kind, self.key = requester_id, guild_id, kind, key
+            self.snapshot, self.action, self.message_id = snapshot, action, message_id
+            self.reason, self.evidence, self._started = reason, evidence, False
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ أؤكد الدليل وتوقف العمليات", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message("⚠️ التأكيد انتهى | Confirmation used.", ephemeral=True)
+            self._started = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if self.is_finished() or not await control_authorized(interaction, self.requester_id):
+                self.stop()
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            try:
+                await asyncio.to_thread(admin_reconciliation.settle, C.DB_FILE, self.guild_id, self.requester_id,
+                                        self.kind, self.key, self.snapshot, self.action, self.reason, self.evidence,
+                                        message_id=self.message_id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ لم تتأكد التسوية أو تغيّر السجل؛ افحص التدقيق قبل إعادة المحاولة | Uncertain or stale.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.followup.send("✅ سُجل القرار والتدقيق ذريًا في SQLite؛ لم يُرسل Discord شيئًا. "
+                                            "لا يثبت ذلك صحة الدليل أو عدم وجود عملية جارية.", ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self._started:
+                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
+
+
+    class ControlReconcileModal(_SafeModal, title="⚠️ تسوية يدوية | Manual reconciliation"):
+        identity = discord.ui.TextInput(label="نوع السجل ومعرّفه: جزء1|جزء2", min_length=3, max_length=245)
+        action = discord.ui.TextInput(label="confirm ID / fail / release", min_length=4, max_length=30)
+        reason = discord.ui.TextInput(label="سبب القرار | Reason", min_length=3, max_length=500,
+                                      style=discord.TextStyle.paragraph)
+        evidence = discord.ui.TextInput(label="معرّف الدليل | Evidence reference", min_length=3, max_length=300)
+        attestation = discord.ui.TextInput(label="اكتب STOPPED بعد إيقاف وفحص العمال", min_length=7, max_length=7)
+
+        def __init__(self, requester_id, guild_id, kind):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
+
+        async def on_submit(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            parts = str(self.identity.value).split('|', 1)
+            command = str(self.action.value).split()
+            reason, evidence = str(self.reason.value).strip(), str(self.evidence.value).strip()
+            try:
+                if len(parts) != 2 or str(self.attestation.value) != 'STOPPED' or not command or len(command) > 2:
+                    raise ValueError('Invalid input')
+                if self.kind == 'shop':
+                    if not parts[0].isascii() or not parts[0].isdigit():
+                        raise ValueError('Invalid ID')
+                    key = (int(parts[0]), parts[1])
+                else:
+                    key = (parts[0], parts[1])
+                action = command[0]
+                if action == 'confirm':
+                    if len(command) != 2 or not command[1].isascii() or not command[1].isdigit():
+                        raise ValueError('Message ID required')
+                    message_id = int(command[1])
+                elif len(command) == 1 and action in ('fail', 'release'):
+                    message_id = None
+                else:
+                    raise ValueError('Invalid action')
+                if action not in ({'confirm', 'fail'} if self.kind in ('mvp', 'outbox') else {'release'}):
+                    raise ValueError('Action mismatch')
+                admin_reconciliation._key(self.kind, key)
+                admin_reconciliation._text(reason, 500)
+                admin_reconciliation._text(evidence, 300)
+                if message_id is not None:
+                    admin_reconciliation._id(message_id)
+            except (ValueError, TypeError):
+                return await interaction.response.send_message("❌ بيانات غير صالحة | Invalid input.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                snapshot = await asyncio.to_thread(admin_reconciliation.read, C.DB_FILE, self.guild_id, self.kind, key)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                snapshot = None
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            if snapshot is None:
+                return await interaction.followup.send("⚠️ السجل غير موجود أو غير متاح | Record unavailable.", ephemeral=True)
+            safe_key = discord.utils.escape_markdown(discord.utils.escape_mentions(str(key)))[:300]
+            safe_evidence = discord.utils.escape_markdown(discord.utils.escape_mentions(evidence))[:300]
+            safe_reason = discord.utils.escape_markdown(discord.utils.escape_mentions(reason))[:500]
+            safe_snapshot = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot)))[:450]
+            await interaction.followup.send(
+                f"⚠️ `{self.kind}` {safe_key} — `{action}` — رسالة `{message_id}`\n"
+                f"الحالة: {safe_snapshot}\nالسبب: {safe_reason}\nالدليل: {safe_evidence}.\n"
+                "أنت تؤكد توقف كل العمال وعدم وجود طلب شبكة جارٍ وأن الدليل مستقل وكافٍ. "
+                "انتهاء المهلة أو غياب الكاش ليس دليلاً؛ القرار لا يتحقق من Discord. "
+                "MVP يغلق دون مكافأة تلقائية؛ فشل المحتوى يبقى محجوزًا؛ تحرير المتجر يسمح بطلب جديد لاحقًا.",
+                view=ControlReconcileConfirm(self.requester_id, self.guild_id, self.kind, key, snapshot,
+                                             action, message_id, reason, evidence), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlReconcileView(_SafeView):
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def authorized(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return True
+
+        async def interaction_check(self, interaction):
+            return await self.authorized(interaction) and await super().interaction_check(interaction)
+
+        async def open_modal(self, interaction, kind):
+            if await self.authorized(interaction):
+                await interaction.response.send_modal(ControlReconcileModal(self.requester_id, self.guild_id, kind))
+
+        @discord.ui.button(label="⭐ MVP", style=discord.ButtonStyle.danger)
+        async def mvp(self, interaction, button):
+            await self.open_modal(interaction, 'mvp')
+
+        @discord.ui.button(label="📰 المحتوى", style=discord.ButtonStyle.danger)
+        async def outbox(self, interaction, button):
+            await self.open_modal(interaction, 'outbox')
+
+        @discord.ui.button(label="🛒 المتجر", style=discord.ButtonStyle.danger)
+        async def shop(self, interaction, button):
+            await self.open_modal(interaction, 'shop')
+
+        @discord.ui.button(label="📋 قائمة محدودة", style=discord.ButtonStyle.secondary)
+        async def pending(self, interaction, button):
+            if not await self.authorized(interaction):
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                groups = await asyncio.to_thread(admin_reconciliation.pending, C.DB_FILE, self.guild_id, 5)
+                lines = ["📋 عينة محدودة من السجل؛ لا تثبت حالة Discord أو توقف العمليات."]
+                for kind, (rows, truncated) in zip(('mvp', 'outbox', 'shop'), groups, strict=True):
+                    lines.append(f"**{kind}** {'(مقطوعة)' if truncated else ''}")
+                    for row in rows:
+                        first, second = str(row[0]), str(row[1])
+                        safe = discord.utils.escape_markdown(discord.utils.escape_mentions(f'{first}|{second}'))
+                        if len('\n'.join(lines)) + len(safe) > 1600:
+                            lines.append("⚠️ باقي العينة غير معروض.")
+                            break
+                        lines.append(f"• `{safe}`")
+                text = '\n'.join(lines)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ السجل غير متاح | Review unavailable."
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+        @discord.ui.button(label="🧾 سجل التسويات", style=discord.ButtonStyle.secondary)
+        async def history(self, interaction, button):
+            if not await self.authorized(interaction):
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                rows, truncated = await asyncio.to_thread(admin_reconciliation.recent, C.DB_FILE, self.guild_id, 5)
+                lines = ["🧾 قرارات محفوظة فقط، وليست إثباتًا مستقلاً للدليل أو لحالة Discord."]
+                for seq, actor, kind, key, attempt, action, message, reason, evidence, timestamp in rows:
+                    esc = lambda value: discord.utils.escape_markdown(discord.utils.escape_mentions(str(value)))  # noqa: E731
+                    line = (f"• #{seq} `{esc(kind)}` {esc(key)} | `{esc(action)}` | actor `{actor}` | "
+                            f"attempt `{esc(attempt)}` | message `{message}` | time `{timestamp}`\n"
+                            f"  السبب: {esc(reason)} | الدليل: {esc(evidence)}")
+                    if len('\n'.join(lines)) + len(line) > 1750:
+                        truncated = True
+                        break
+                    lines.append(line)
+                if not rows:
+                    lines.append("لا قرارات مسجلة | No recorded decisions.")
+                if truncated:
+                    lines.append("⚠️ النتائج مقطوعة | Truncated.")
+                text = '\n'.join(lines)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ سجل التسويات غير متاح | Audit unavailable."
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     class ControlHealthView(_SafeView):
         """Single navigation surface for runtime, schema and unresolved ledgers."""
         def __init__(self, requester_id, guild_id):
@@ -1415,6 +1621,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await deny_control(interaction)
                 return False
             return True
+
+        @discord.ui.button(label="⚠️ تسوية يدوية", style=discord.ButtonStyle.danger)
+        async def reconcile(self, interaction, button):
+            if await self.allowed(interaction):
+                await interaction.response.send_message(
+                    "⚠️ التسوية لا تفحص Discord. أوقف جميع العمال وتحقق من دليل مستقل قبل المتابعة.",
+                    view=ControlReconcileView(self.requester_id, self.guild_id), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="💚 صحة البوت", style=discord.ButtonStyle.secondary)
         async def health(self, interaction, button):
@@ -1927,6 +2141,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlShopEditModal=ControlShopEditModal,
         ControlShopStatusModal=ControlShopStatusModal,
         ControlHealthView=ControlHealthView,
+        ControlReconcileView=ControlReconcileView,
+        ControlReconcileModal=ControlReconcileModal,
+        ControlReconcileConfirm=ControlReconcileConfirm,
         ControlRoomPinConfirm=ControlRoomPinConfirm,
         ControlRoomSettingsModal=ControlRoomSettingsModal,
         ControlRoomSettingsConfirm=ControlRoomSettingsConfirm,

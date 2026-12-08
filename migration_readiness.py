@@ -17,6 +17,7 @@ _MIGRATIONS = (
     'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
     'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
     'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql', 'phase12_shop_control.sql',
+    'phase13_admin_reconciliation.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -39,6 +40,7 @@ _OBJECTS = {
     'shop_service_controls': 'table',
     'shop_service_attempts': 'table',
     'shop_service_attempts_service': 'index',
+    'admin_reconciliation_audit': 'table',
 }
 
 
