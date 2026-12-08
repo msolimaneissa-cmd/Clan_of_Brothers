@@ -37,6 +37,39 @@ def steam_news_url(value):
     return _https_url(value, {'store.steampowered.com', 'steamcommunity.com'})
 
 
+def gamerpower_source_url(value):
+    """Accept only a canonical GamerPower giveaway page, not an arbitrary endpoint."""
+    url = _https_url(value, _SOURCE_HOSTS['gamerpower'])
+    if url is None:
+        return None
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return None
+    canonical = (re.fullmatch(r'/giveaway/[A-Za-z0-9_-]{1,100}/?', path, flags=re.IGNORECASE)
+                 or re.fullmatch(r'/free-game-[A-Za-z0-9_-]{1,100}/?', path, flags=re.IGNORECASE))
+    return url if canonical else None
+
+
+def storefront_url(value):
+    """Accept only a known store's canonical game/product path, not its homepage."""
+    url = _https_url(value, _STORE_HOSTS)
+    if url is None:
+        return None
+    try:
+        parts = urlsplit(url)
+        host, path = parts.hostname, parts.path
+    except ValueError:
+        return None
+    patterns = {
+        'store.steampowered.com': r'^/(?:agecheck/)?(?:app|sub|bundle)/[0-9]+(?:/|$)',
+        'store.epicgames.com': r'^/(?:store/)?(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:p|b)/[^/?#]+(?:/|$)',
+        'www.gog.com': r'^/(?:[a-z]{2}/)?game/[^/?#]+(?:/|$)',
+    }
+    pattern = patterns.get(host)
+    return url if pattern is not None and re.match(pattern, path, flags=re.IGNORECASE) else None
+
+
 def _utc_datetime(value):
     if not isinstance(value, str) or not value.strip():
         return None
@@ -82,8 +115,8 @@ def validate_offer(record, *, now=None):
         return None
     if end <= reference.astimezone(UTC):
         return None
-    source_url = _https_url(record.get('source_url'), _SOURCE_HOSTS[source])
-    store_url = _https_url(record.get('store_url'), _STORE_HOSTS)
+    source_url = gamerpower_source_url(record.get('source_url'))
+    store_url = storefront_url(record.get('store_url'))
     if source_url is None or store_url is None:
         return None
     return {'source': source, 'external_id': identity, 'title': title,

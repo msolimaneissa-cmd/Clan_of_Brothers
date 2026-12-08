@@ -7,7 +7,11 @@ compressed bodies or unbounded reads are allowed. No secrets are accepted.
 import asyncio
 import ipaddress
 import json
+import re
 import socket
+from datetime import UTC, datetime
+from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import aiohttp
 
@@ -137,10 +141,257 @@ async def fetch_gamerpower():
             connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
             headers={'Accept': 'application/json', 'Accept-Encoding': 'identity'},
         ) as session, session.get(_ENDPOINT, allow_redirects=False) as response):
+            if response.status == 201:
+                return []
             return await _read_response(response)
     finally:
         # A caller-created resolver is not owned by TCPConnector in all versions.
         await resolver.close()
+
+
+_MAX_GAMERPOWER_HTML = 200 * 1024
+_MAX_GAMERPOWER_RESOLVES = 25
+
+
+def _gamerpower_url(value):
+    """Allow only a bounded HTTPS URL on the exact host pinned by the resolver."""
+    if (not isinstance(value, str) or not value or len(value) > 2048
+            or value != value.strip() or any(ord(ch) < 33 or ord(ch) == 127 for ch in value)):
+        return None
+    try:
+        parts = urlsplit(value)
+        if (parts.scheme.lower() != 'https' or parts.hostname != _HOST
+                or parts.username is not None or parts.password is not None
+                or parts.port not in (None, 443) or not parts.path.startswith('/')
+                or parts.fragment or '\\' in value):
+            return None
+    except ValueError:
+        return None
+    return parts.geturl()
+
+
+class _GamerPowerLinks(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'a' or len(self.links) >= 100:
+            return
+        value = dict(attrs).get('href')
+        if isinstance(value, str) and value:
+            self.links.append(value)
+
+
+async def _read_gamerpower_html(response):
+    if (response.status != 200 or response.content_type not in ('text/html', 'application/xhtml+xml')
+            or response.headers.get('Content-Encoding', 'identity').casefold() != 'identity'
+            or (response.content_length is not None and response.content_length > _MAX_GAMERPOWER_HTML)):
+        return None
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(8192):
+        body.extend(chunk)
+        if len(body) > _MAX_GAMERPOWER_HTML:
+            return None
+    return bytes(body).decode('utf-8', errors='replace')
+
+
+async def _resolve_gamerpower_store_url(session, value):
+    """Inspect only GamerPower redirects/pages; never request a third-party URL."""
+    import content_validation
+
+    current = _gamerpower_url(value)
+    if current is None:
+        return content_validation.storefront_url(value)
+    try:
+        for _key, candidate in parse_qsl(urlsplit(current).query, max_num_fields=30):
+            direct = content_validation.storefront_url(candidate)
+            if direct is not None:
+                return direct
+    except ValueError:
+        return None
+    for _ in range(5):
+        async with session.get(current, allow_redirects=False) as response:
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.headers.get('Location')
+                if not isinstance(location, str) or not location or len(location) > 2048:
+                    return None
+                target = urljoin(current, location)
+                store = content_validation.storefront_url(target)
+                if store is not None:
+                    return store
+                next_url = _gamerpower_url(target)
+                if next_url is None or next_url == current:
+                    return None
+                current = next_url
+                continue
+            if response.status != 200:
+                return None
+            html = await _read_gamerpower_html(response)
+            if html is None:
+                return None
+            parser = _GamerPowerLinks()
+            parser.feed(html)
+            candidates = parser.links + re.findall(r'''https?://[^\s<>\"'`]+''', html, flags=re.IGNORECASE)
+            next_url = None
+            for candidate in candidates:
+                target = urljoin(current, candidate.strip().rstrip('.,;:!?)]}'))
+                store = content_validation.storefront_url(target)
+                if store is not None:
+                    return store
+                same_host = _gamerpower_url(target)
+                if same_host is not None and same_host != current:
+                    next_url = same_host
+                    break
+            if next_url is None:
+                return None
+            current = next_url
+    return None
+
+
+async def resolve_gamerpower_store_url(value):
+    """Resolve a direct store link through at most five pinned GamerPower hops."""
+    import content_validation
+
+    direct = content_validation.storefront_url(value)
+    if direct is not None:
+        return direct
+    current = _gamerpower_url(value)
+    if current is None:
+        return None
+    resolver = PublicAddressResolver(host=_HOST)
+    connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
+    timeout = aiohttp.ClientTimeout(total=12, connect=5, sock_read=8)
+    try:
+        async with aiohttp.ClientSession(
+            connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
+            headers={'Accept': 'text/html,application/xhtml+xml', 'Accept-Encoding': 'identity'},
+        ) as session:
+            return await _resolve_gamerpower_store_url(session, current)
+    finally:
+        await resolver.close()
+
+
+def _gamerpower_published_at(raw):
+    value = raw.get('published_date') if isinstance(raw, dict) else None
+    if not isinstance(value, str):
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+        return parsed.timestamp() if parsed.tzinfo is not None else 0.0
+    except (ValueError, OverflowError):
+        return 0.0
+
+
+_NON_CLAIMABLE_GIVEAWAY = re.compile(
+    r"\bfree[- ]to[- ]play\b|\btrial\b|\bdemo\b|\bDLC\b|\bdownloadable content\b|"
+    r"\badd[- ]on\b|\bexpansion(?: pack)?\b|\bin[- ]game\s+(?:loot|items?|currency|content|"
+    r"cosmetics?|skins?)\b|\b(?:loot|cosmetic|skin|currency)\s+(?:drop|pack|bundle|items?)\b|"
+    r"\bfree\s+(?:loot|cosmetics?|skins?|items?|currency)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _gamerpower_is_non_claimable(raw):
+    details = ' '.join(raw.get(key, '') for key in ('title', 'description', 'instructions')
+                       if isinstance(raw.get(key, ''), str))
+    return bool(_NON_CLAIMABLE_GIVEAWAY.search(details)
+                or (re.search(r'\bfree\b', details, flags=re.IGNORECASE)
+                    and re.search(r'\bweekend\b', details, flags=re.IGNORECASE)))
+
+
+async def gamerpower_candidates(payload, *, now=None):
+    """Return strictly classifiable active game giveaways with canonical store URLs.
+
+    At most 25 indirect links are resolved, five concurrently, and requests stay
+    on the pinned GamerPower host. The result is preliminary source validation,
+    not independent proof of current price, entitlement, or regional availability.
+    """
+    import content_validation
+
+    if not isinstance(payload, list) or len(payload) > _MAX_ITEMS:
+        raise SourceFetchError('Invalid GamerPower response')
+    reference = now if now is not None else datetime.now(UTC)
+    if not isinstance(reference, datetime) or reference.tzinfo is None:
+        raise ValueError('Invalid reference time')
+    prepared = []
+    unresolved = []
+    for raw in payload:
+        if not isinstance(raw, dict):
+            continue
+        raw_type, raw_status = raw.get('type'), raw.get('status')
+        if (not isinstance(raw_type, str) or raw_type.strip().casefold() != 'game'
+                or not isinstance(raw_status, str) or raw_status.strip().casefold() != 'active'
+                or _gamerpower_is_non_claimable(raw)):
+            continue
+        raw_id = raw.get('id')
+        identity = str(raw_id) if type(raw_id) is int else raw_id
+        source_url = content_validation.gamerpower_source_url(raw.get('gamerpower_url'))
+        title = raw.get('title')
+        if not isinstance(identity, str) or not source_url or not isinstance(title, str):
+            continue
+        # Validate every non-URL field before performing any bounded resolver I/O.
+        record = {'source': 'gamerpower', 'external_id': identity, 'title': title,
+                  'kind': 'game_giveaway', 'status': 'active', 'ends_at': raw.get('end_date'),
+                  'source_url': source_url, 'store_url': 'https://store.steampowered.com/app/1/'}
+        record = content_validation.validate_offer(record, now=reference)
+        if record is None:
+            continue
+        # The validator returns only publishable fields; retain the already-checked
+        # classification while an indirect store URL is resolved and revalidated.
+        record['kind'] = 'game_giveaway'
+        record['status'] = 'active'
+        record['store_url'] = None
+        direct = content_validation.storefront_url(raw.get('store_url'))
+        if direct is None:
+            for key in ('direct_url', 'game_url', 'url', 'open_giveaway_url', 'open_giveaway'):
+                direct = content_validation.storefront_url(raw.get(key))
+                if direct is not None:
+                    break
+        if direct is not None:
+            record['store_url'] = direct
+            prepared.append(record)
+            continue
+        open_url = raw.get('open_giveaway_url') or raw.get('open_giveaway')
+        if _gamerpower_url(open_url):
+            unresolved.append((raw, record, open_url))
+
+    unresolved.sort(key=lambda item: _gamerpower_published_at(item[0]), reverse=True)
+    unresolved = unresolved[:_MAX_GAMERPOWER_RESOLVES]
+    if unresolved:
+        resolver = PublicAddressResolver(host=_HOST)
+        connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=5)
+        timeout = aiohttp.ClientTimeout(total=12, connect=5, sock_read=8)
+        try:
+            async with aiohttp.ClientSession(
+                connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
+                headers={'Accept': 'text/html,application/xhtml+xml', 'Accept-Encoding': 'identity'},
+            ) as session:
+                semaphore = asyncio.Semaphore(5)
+
+                async def enrich(raw, record, open_url):
+                    try:
+                        async with semaphore:
+                            store = await _resolve_gamerpower_store_url(session, open_url)
+                    except (aiohttp.ClientError, TimeoutError, OSError, SourceFetchError, ValueError):
+                        return None
+                    if store is None:
+                        return None
+                    record['store_url'] = store
+                    return record if content_validation.validate_offer(record, now=reference) is not None else None
+
+                results = await asyncio.gather(*(enrich(*row) for row in unresolved))
+                prepared.extend(record for record in results if record is not None)
+        finally:
+            await resolver.close()
+    seen = set()
+    result = []
+    for record in prepared:
+        if record['external_id'] in seen:
+            continue
+        seen.add(record['external_id'])
+        result.append(record)
+    return result
 
 
 async def fetch_epic_promotions():

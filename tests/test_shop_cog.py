@@ -50,6 +50,7 @@ def db(tmp_path):
           status TEXT, created_at REAL, buyer_ok INTEGER DEFAULT 0, seller_ok INTEGER DEFAULT 0);
     ''')
     conn.executescript(Path('migrations/phase12_shop_control.sql').read_text())
+    conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
     with patch.object(bot.C, 'DB_FILE', str(tmp_path / 'synthetic.sqlite')):
         yield conn
     conn.close()
@@ -217,6 +218,35 @@ def test_dispute_only_staff_can_close_then_records_and_deletes(db):
             channel.delete.assert_awaited_once()
             assert db.execute('SELECT status FROM shop_deals').fetchone() == ('closed',)
             assert channel.id not in bot._CLOSING_CHANNELS
+    asyncio.run(run())
+
+
+def test_confirmed_deal_close_records_lifecycle_then_sends_one_private_rating(db):
+    async def run():
+        guild, _, _, channel = guild_and_category()
+        guild.name = 'Synthetic'
+        buyer = Member(2)
+        buyer.send.return_value = SimpleNamespace(id=955)
+        guild.get_member = lambda user_id: buyer if user_id == buyer.id else None
+        insert_deal(db, channel.id)
+        close = button(bot.DealTicketView(), 'deal_close')
+        admin = Member(8)
+        i = interaction(guild, admin, channel)
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=2), patch.object(bot, 'log_action', new=AsyncMock()),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot.asyncio, 'sleep', new=AsyncMock()),
+              patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', True)):
+            await close.callback(i)
+        channel.delete.assert_awaited_once()
+        buyer.send.assert_awaited_once()
+        from db import ticket_lifecycle
+        assert ticket_lifecycle.schema_installed(bot.C.DB_FILE)
+        assert db.execute('SELECT state FROM ticket_lifecycle WHERE channel_id=?', (channel.id,)).fetchone() == ('closed',)
+        request = db.execute(
+            'SELECT service_id,seller_id,user_id,message_id,state FROM ticket_rating_requests '
+            'WHERE channel_id=?', (channel.id,)).fetchone()
+        assert request == (7, 3, 2, buyer.send.return_value.id, 'sent')
     asyncio.run(run())
 
 

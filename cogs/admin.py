@@ -7,12 +7,13 @@ import asyncio
 import logging
 import json
 import sqlite3
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 import config as C
 import content_game_preferences
@@ -23,7 +24,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import admin_reconciliation, control_access, mvp_audit, room_control, shop_control
+from db import admin_reconciliation, control_access, mvp_audit, operations, room_control, shop_control
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -42,6 +43,123 @@ class _Runtime:
 
 def _make_components(runtime, _SafeView, _SafeModal):
     """Bind host dependencies and safety bases without importing the bot."""
+    async def post_daily_operations_summary(guild, target_day=None):
+        """Post one aggregate report for a completed Cairo calendar day.
+
+        A durable receipt is reserved before Discord I/O. Any uncertain send or
+        result write is fenced for human review; the scheduler never retries it.
+        """
+        if not C.OPERATIONS_DAILY_SUMMARY_ENABLED:
+            return "disabled"
+        if guild is None or getattr(guild, "unavailable", False) is True:
+            return "unavailable"
+        now = C.now_cairo()
+        if target_day is None:
+            target_day = now.date() - timedelta(days=1)
+        if not isinstance(target_day, date):
+            return "unavailable"
+        start = datetime.combine(target_day, time.min, tzinfo=C.BOT_TZ).timestamp()
+        end = datetime.combine(target_day + timedelta(days=1), time.min, tzinfo=C.BOT_TZ).timestamp()
+        channel = runtime.find_text_channel(guild, C.CH_ADMIN)
+        if (not isinstance(channel, discord.TextChannel)
+                or getattr(getattr(channel, "guild", None), "id", None) != guild.id
+                or getattr(guild, "get_channel", lambda _cid: None)(channel.id) is not channel
+                or getattr(guild, "me", None) is None):
+            return "unavailable"
+        try:
+            permissions = channel.permissions_for(guild.me)
+            if not permissions.view_channel or not permissions.send_messages:
+                return "unavailable"
+            counts = await asyncio.to_thread(operations.read_summary, C.DB_FILE, guild.id, start, end)
+            attempt = await asyncio.to_thread(
+                operations.claim_daily_summary, C.DB_FILE, guild.id, target_day.isoformat())
+        except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+            log.warning("Daily operations summary unavailable; no report was sent")
+            return "unavailable"
+        if attempt is None:
+            try:
+                receipt = await asyncio.to_thread(
+                    operations.read_daily_summary_receipt, C.DB_FILE, guild.id, target_day.isoformat())
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return "review"
+            return "sent" if receipt == "sent" else "review"
+        body = (
+            f"📊 **ملخص العمليات اليومي | Daily operations summary — {target_day.isoformat()}**\n"
+            f"✅ تفعيلات جديدة | New verifications: **{counts['verified_new']}**\n"
+            f"🎫 تذاكر فُتحت | Tickets opened: **{counts['tickets_opened']}**\n"
+            f"🔒 تذاكر أُغلقت | Tickets closed: **{counts['tickets_closed']}**\n"
+            f"📂 تذاكر مفتوحة مسجلة الآن | Recorded open tickets: **{counts['tickets_open_ledger']}**\n"
+            f"⚠️ إغلاقات غير محسومة | Unresolved ticket closes: **{counts['tickets_unresolved']}**\n"
+            f"🛡️ تحذيرات الإشراف | Moderation warnings: **{counts['moderation_warnings']}**\n"
+            f"🚨 إنذارات Anti-Nuke | Anti-Nuke alerts: **{counts['anti_nuke_alerts']}**\n"
+            "يشمل الأحداث المسجلة بعد الترحيل فقط؛ الملخص تجميعي ولا يعرض معرّفات أعضاء. "
+            "Only recorded events are counted; historical/untracked activity may be absent."
+        )
+        try:
+            message = await channel.send(content=body, allowed_mentions=discord.AllowedMentions.none())
+            message_id = getattr(message, "id", None)
+            if type(message_id) is not int or message_id <= 0:
+                raise ValueError("Daily report send result could not be verified")
+            await asyncio.to_thread(
+                operations.mark_daily_summary_sent, C.DB_FILE, guild.id, target_day.isoformat(),
+                attempt, message_id)
+        except Exception:
+            try:
+                await asyncio.to_thread(
+                    operations.mark_daily_summary_unknown, C.DB_FILE, guild.id,
+                    target_day.isoformat(), attempt)
+            except (sqlite3.Error, OSError, ValueError, TypeError, operations.SummaryConflict):
+                log.warning("Daily operations report remains locked for manual review")
+            log.warning("Daily operations report send or receipt is uncertain; no retry will occur")
+            return "review"
+        return "sent"
+
+
+    @tasks.loop(minutes=15)
+    async def daily_operations_task():
+        if not C.OPERATIONS_DAILY_SUMMARY_ENABLED:
+            return
+        now = C.now_cairo()
+        if now.hour < C.OPERATIONS_DAILY_SUMMARY_HOUR:
+            return
+        target_day = now.date() - timedelta(days=1)
+        for guild in list(runtime.bot.guilds):
+            try:
+                result = await post_daily_operations_summary(guild, target_day)
+                if result in ("review", "unavailable"):
+                    log.warning("Daily operations report for guild %s needs review or is unavailable", guild.id)
+            except (discord.DiscordException, sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Daily operations report task failed")
+
+
+    @daily_operations_task.before_loop
+    async def _before_daily_operations_task():
+        await runtime.bot.wait_until_ready()
+
+
+    @app_commands.command(name="operations_summary", description="📊 نشر ملخص العمليات لليوم السابق مرة واحدة")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    @runtime.need_level(4)
+    async def operations_summary_cmd(interaction: discord.Interaction):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if not C.OPERATIONS_DAILY_SUMMARY_ENABLED:
+            return await interaction.response.send_message(
+                "⚠️ ملخص العمليات معطّل؛ لم ننشر شيئًا | Daily report is disabled.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await post_daily_operations_summary(interaction.guild)
+        response = {
+            "sent": "✅ نُشر ملخص اليوم السابق في غرفة العمليات. | Summary posted.",
+            "review": "⚠️ توجد مطالبة سابقة أو نتيجة ملتبسة؛ لا إعادة تلقائية. راجع غرفة العمليات والسجل يدويًا.",
+            "unavailable": "⚠️ المصدر أو القناة غير متاح؛ لم ننشر شيئًا جديدًا.",
+            "disabled": "⚠️ ملخص العمليات معطّل؛ لم ننشر شيئًا.",
+        }.get(result, "⚠️ تعذّر تحديد نتيجة التقرير؛ راجع الإدارة.")
+        return await interaction.followup.send(
+            response, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     def preview_server_structure(guild):
         """Compare a limited set of setup resources with the guild cache, without I/O.
 
@@ -2127,6 +2245,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         preview_gateway_permissions=preview_gateway_permissions,
         preview_upgrade_overview=preview_upgrade_overview,
         update_cmd=update_cmd,
+        operations_summary_cmd=operations_summary_cmd,
+        post_daily_operations_summary=post_daily_operations_summary,
+        daily_operations_task=daily_operations_task,
         control_cmd=control_cmd,
         OwnerControlView=OwnerControlView,
         ControlGameActions=ControlGameActions,
@@ -2163,3 +2284,11 @@ class Admin(commands.Cog):
 
     def __init__(self, bindings, safe_view, safe_modal):
         self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)
+
+    async def cog_load(self):
+        if C.OPERATIONS_DAILY_SUMMARY_ENABLED and not self.components.daily_operations_task.is_running():
+            self.components.daily_operations_task.start()
+
+    async def cog_unload(self):
+        if self.components.daily_operations_task.is_running():
+            self.components.daily_operations_task.cancel()

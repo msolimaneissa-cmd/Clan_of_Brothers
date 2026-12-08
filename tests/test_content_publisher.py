@@ -62,6 +62,13 @@ def news(game='apex-legends', app=1172470, gid='123'):
          'is_external_url': False, 'url': f'https://store.steampowered.com/news/app/{app}/view/{gid}'}]}}
 
 
+def gamerpower_offer(external_id='offer-123'):
+    return {'source': 'gamerpower', 'external_id': external_id, 'title': 'Synthetic game',
+            'kind': 'game_giveaway', 'status': 'active', 'ends_at': '2099-01-02T00:00:00Z',
+            'source_url': f'https://www.gamerpower.com/giveaway/{external_id}',
+            'store_url': 'https://store.steampowered.com/app/123/'}
+
+
 def test_news_publish_then_update_one_marked_message(migrated_db):
     async def run():
         guild = SimpleNamespace(id=1, me=object())
@@ -115,6 +122,49 @@ def test_missing_or_foreign_message_never_causes_replacement(migrated_db):
         with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', new=AsyncMock(return_value=news())):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
         channel.send.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_gamerpower_offer_posts_and_updates_with_marker(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
+        row = gamerpower_offer()
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[row])) as fetch,
+              patch.object(source, 'gamerpower_candidates', new=AsyncMock(return_value=[row])) as candidates):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        assert fetch.await_count == 2
+        assert candidates.await_count == 2
+        channel.send.assert_awaited_once()
+        message = next(iter(channel.messages.values()))
+        message.edit.assert_awaited_once()
+        assert outbox.get(migrated_db, 1, 'gamerpower', 'offer-123')[1] == 'sent'
+        assert 'Availability is not independently verified' in message.embeds[0].description
+        assert message.embeds[0].url == row['store_url']
+    asyncio.run(run())
+
+
+def test_gamerpower_uncertain_send_is_never_retried(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
+        row = gamerpower_offer()
+        channel.send.side_effect = TimeoutError('synthetic')
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[row])),
+              patch.object(source, 'gamerpower_candidates', new=AsyncMock(return_value=[row]))):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_awaited_once()
+        assert outbox.get(migrated_db, 1, 'gamerpower', 'offer-123')[1] == 'unknown'
     asyncio.run(run())
 
 
@@ -377,7 +427,7 @@ def test_epic_is_not_enabled_by_gamerpower(migrated_db):
         fetch = AsyncMock(return_value=epic_payload(epic_offer()))
         with (patch.object(discord, 'TextChannel', FakeChannel),
               patch.object(source, 'fetch_epic_promotions', fetch),
-              patch.object(source, 'fetch_gamerpower', new=AsyncMock()) as old_fetch):
+              patch.object(source, 'gamerpower_candidates', new=AsyncMock()) as old_fetch):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
             fetch.assert_not_awaited()
             old_fetch.assert_not_awaited()

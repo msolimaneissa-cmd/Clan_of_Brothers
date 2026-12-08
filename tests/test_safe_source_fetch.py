@@ -187,6 +187,80 @@ class SafeSourceFetchTests(unittest.IsolatedAsyncioTestCase):
         resolver.close.assert_awaited_once()
 
 
+class GamerPowerCandidateTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def offer(**updates):
+        row = {'id': 123, 'title': 'Free game', 'type': 'game', 'status': 'active',
+               'end_date': '2030-01-02T00:00:00Z',
+               'gamerpower_url': 'https://www.gamerpower.com/giveaway/123',
+               'store_url': 'https://store.steampowered.com/app/123/'}
+        return {**row, **updates}
+
+    async def test_direct_candidates_are_deduplicated_and_nonclaimable_rows_skipped(self):
+        from datetime import UTC, datetime
+
+        now = datetime(2030, 1, 1, tzinfo=UTC)
+        rows = [self.offer(), self.offer(), self.offer(id=124, title='Free-to-play game'),
+                self.offer(id=125, title='Game trial'), self.offer(id=126, title='Game DLC'),
+                self.offer(id=127, title='Free weekend'), self.offer(id=128, end_date='N/A'),
+                self.offer(id=129, type='dlc'), self.offer(id=True),
+                self.offer(id=130, gamerpower_url='https://www.gamerpower.com/api/giveaways')]
+        result = await source.gamerpower_candidates(rows, now=now)
+        self.assertEqual([row['external_id'] for row in result], ['123'])
+        self.assertEqual(result[0]['store_url'], 'https://store.steampowered.com/app/123/')
+
+    async def test_indirect_link_reads_gamerpower_html_but_never_requests_store_url(self):
+        from datetime import UTC, datetime
+        from unittest.mock import MagicMock, patch
+
+        now = datetime(2030, 1, 1, tzinfo=UTC)
+        open_url = 'https://www.gamerpower.com/open/123'
+        html = b'<p>Status: Active. Ends: 2030-01-02 00:00:00 UTC. Claim on the official store: https://store.steampowered.com/app/123/ today</p>'
+        html_context = MagicMock()
+        html_context.__aenter__ = AsyncMock(return_value=response(
+            [html], content_type='text/html', size=len(html)))
+        html_context.__aexit__ = AsyncMock()
+        session = MagicMock()
+        session.get.return_value = html_context
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=session)
+        session_context.__aexit__ = AsyncMock()
+        resolver = SimpleNamespace(close=AsyncMock())
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver) as resolver_factory,
+              patch.object(source.aiohttp, 'TCPConnector') as connector,
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_context) as factory):
+            result = await source.gamerpower_candidates(
+                [self.offer(store_url=None, open_giveaway_url=open_url)], now=now)
+        self.assertEqual(result[0]['store_url'], 'https://store.steampowered.com/app/123/')
+        resolver_factory.assert_called_once_with(host=source._HOST)
+        session.get.assert_called_once_with(open_url, allow_redirects=False)
+        self.assertFalse(connector.call_args.kwargs['use_dns_cache'])
+        self.assertFalse(factory.call_args.kwargs['trust_env'])
+        self.assertFalse(factory.call_args.kwargs['auto_decompress'])
+        resolver.close.assert_awaited_once()
+
+    async def test_indirect_resolution_is_capped(self):
+        from datetime import UTC, datetime
+        from unittest.mock import MagicMock, patch
+
+        rows = [self.offer(id=f'offer-{index}', store_url=None,
+                           open_giveaway_url=f'https://www.gamerpower.com/open/{index}')
+                for index in range(source._MAX_GAMERPOWER_RESOLVES + 2)]
+        resolver = SimpleNamespace(close=AsyncMock())
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=SimpleNamespace())
+        session_context.__aexit__ = AsyncMock()
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver),
+              patch.object(source.aiohttp, 'TCPConnector'),
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_context),
+              patch.object(source, '_resolve_gamerpower_store_url', new=AsyncMock(return_value=None)) as resolve):
+            result = await source.gamerpower_candidates(
+                rows, now=datetime(2030, 1, 1, tzinfo=UTC))
+        self.assertEqual(result, [])
+        self.assertEqual(resolve.await_count, source._MAX_GAMERPOWER_RESOLVES)
+        resolver.close.assert_awaited_once()
+
+
 class EpicFetchTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_fixed_official_host_and_public_addresses(self):
         inner = SimpleNamespace(resolve=AsyncMock(return_value=[{'host': '1.1.1.1'}]), close=AsyncMock())

@@ -232,6 +232,52 @@ def test_refresh_rejects_other_user_through_view_check():
     asyncio.run(run())
 
 
+def test_successful_captcha_records_metric_when_schema_exists_and_fails_open_without_it(tmp_path):
+    from pathlib import Path
+
+    async def run():
+        role = object()
+        for installed in (True, False):
+            path = str(tmp_path / f'verification-{installed}.sqlite')
+            with sqlite3.connect(path) as conn:
+                if installed:
+                    conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+                bot._CAPTCHA_STATES.clear()
+            _, challenge = bot._captcha_issue(2, 1, 100)
+            bot._CAPTCHA_STATES[(1, 2)]['attempts'] = 0
+            bot._CAPTCHA_STATES[(1, 2)]['locked'] = False
+            actor = member(2)
+            guild = SimpleNamespace(id=1, member_count=1, members=[actor])
+            modal = bot.CaptchaModal(2, challenge)
+            modal.code_input.component._value = bot._CAPTCHA_STATES[(1, 2)]['code']
+            i = interaction(actor, guild=guild)
+            db = sqlite3.connect(':memory:')
+            db.execute('CREATE TABLE xp (guild_id INTEGER,user_id INTEGER,xp INTEGER)')
+            try:
+                with (patch.object(bot.C, 'DB_FILE', path),
+                      patch.object(bot, '_db', db),
+                      patch.object(bot.time, 'monotonic', return_value=105),
+                      patch.object(bot, 'get_role', return_value=role),
+                      patch.object(bot, 'grant_level_roles', new=AsyncMock()),
+                      patch.object(bot, 'find_text_channel', return_value=None),
+                      patch.object(bot, 'reply_with_asset', new=AsyncMock()) as reply):
+                    await modal.on_submit(i)
+                actor.add_roles.assert_awaited_once_with(role, reason='كابتشا ناجح')
+                reply.assert_awaited_once()
+                i.followup.send.assert_awaited_once()
+                with sqlite3.connect(path) as conn:
+                    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                          "AND name='verification_events'").fetchone()
+                    if installed:
+                        assert exists and conn.execute(
+                            'SELECT guild_id,user_id FROM verification_events').fetchone() == (1, 2)
+                    else:
+                        assert exists is None
+            finally:
+                db.close()
+    asyncio.run(run())
+
+
 def test_gate_issues_private_challenge_and_respects_cooldown():
     async def run():
         i = interaction()

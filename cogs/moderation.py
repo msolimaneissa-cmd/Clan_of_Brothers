@@ -4,6 +4,7 @@ Importing this module does not initialize a database or contact Discord.
 """
 import asyncio
 import logging
+import sqlite3
 from types import SimpleNamespace
 
 import discord
@@ -11,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+from db import operations
 
 log = logging.getLogger(__name__)
 
@@ -697,6 +699,11 @@ def _make_components(runtime, _SafeView):
         if len(lst) < max_ops:
             return
         lst.clear()
+        try:
+            await asyncio.to_thread(
+                operations.record_anti_nuke, C.DB_FILE, gid, bucket, created_at=now)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.warning("Anti-Nuke summary event could not be stored")
         member = guild.get_member(actor.id)
         if member is None:
             return

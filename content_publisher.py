@@ -22,8 +22,9 @@ _MAX_POSTS = 3
 
 
 def _validator(kind):
-    return {'offer': epic_offers.parse_offer, 'steam-offer': store_offers.steam_offer,
-            'gog-offer': store_offers.gog_offer, 'dynamic-news': content_validation.validate_dynamic_news,
+    return {'offer': epic_offers.parse_offer, 'gamerpower': content_validation.validate_offer,
+            'steam-offer': store_offers.steam_offer, 'gog-offer': store_offers.gog_offer,
+            'dynamic-news': content_validation.validate_dynamic_news,
             'news': content_validation.validate_news}[kind]
 
 
@@ -50,8 +51,10 @@ async def _destination(path, guild, source):
 async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
     """Reserve before sending; unresolved outcomes never trigger an automatic retry."""
     validate = _validator(kind)
-    build = content_sync.offer_embed if kind in ('offer', 'steam-offer', 'gog-offer') else content_sync.news_embed
-    update = (content_sync.update_recorded_offer if kind == 'offer' else
+    build = (content_sync.gamerpower_embed if kind == 'gamerpower' else
+             content_sync.offer_embed if kind in ('offer', 'steam-offer', 'gog-offer') else content_sync.news_embed)
+    update = (content_sync.update_recorded_gamerpower if kind == 'gamerpower' else
+              content_sync.update_recorded_offer if kind == 'offer' else
               content_sync.update_recorded_dynamic_news if kind == 'dynamic-news' else content_sync.update_recorded_news)
     item = validate(raw)
     if item is None or not enabled():
@@ -105,7 +108,7 @@ async def publish_guild(path, guild, bot_id, *, enabled):
     if not enabled() or type(bot_id) is not int or bot_id <= 0:
         return
     games = await asyncio.to_thread(content_game_preferences.list_selected, path, guild.id)
-    sources = ['epic-free', 'steam-free', 'gog-free'] + [f'steamnews-{game}' for game in games
+    sources = ['gamerpower', 'epic-free', 'steam-free', 'gog-free'] + [f'steamnews-{game}' for game in games
                                 if game in safe_source_fetch.supported_news_games()]
     try:
         dynamic = await asyncio.to_thread(dynamic_news_games.list_games, path, guild.id)
@@ -121,7 +124,11 @@ async def publish_guild(path, guild, bot_id, *, enabled):
         if channel is None:
             continue
         try:
-            if source == 'epic-free':
+            if source == 'gamerpower':
+                payload = await safe_source_fetch.fetch_gamerpower()
+                raw_items = await safe_source_fetch.gamerpower_candidates(payload)
+                kind = 'gamerpower'
+            elif source == 'epic-free':
                 payload = await safe_source_fetch.fetch_epic_promotions()
                 raw_items, _ = epic_offers.candidates(payload)
                 kind = 'offer'

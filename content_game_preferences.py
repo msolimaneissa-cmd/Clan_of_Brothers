@@ -136,8 +136,13 @@ def claim_lfg_notification(path, guild_id, channel_id, user_id, game_id):
             if interested is None or type(interested[0]) is not int or interested[0] != 1:
                 conn.rollback()
                 return False
+            now = time.time()
             if conn.execute('SELECT 1 FROM lfg_notification_receipts WHERE guild_id=? AND user_id=? '
-                            'AND created_at>? LIMIT 1', (guild_id, user_id, time.time() - 3600)).fetchone():
+                            'AND created_at>? LIMIT 1', (guild_id, user_id, now - 3600)).fetchone():
+                conn.rollback()
+                return False
+            if conn.execute('SELECT COUNT(*) FROM lfg_notification_receipts WHERE guild_id=? AND created_at>? '
+                            'AND created_at<=?', (guild_id, now - 3600, now)).fetchone()[0] >= 40:
                 conn.rollback()
                 return False
             if conn.execute('SELECT 1 FROM game_room_cleanup_attempts WHERE guild_id=? AND channel_id=?',

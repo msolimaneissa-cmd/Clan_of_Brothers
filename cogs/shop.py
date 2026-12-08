@@ -15,7 +15,8 @@ import discord
 from discord.ext import commands
 
 import config as C
-from db import shop_control
+import ticket_feedback
+from db import shop_control, ticket_lifecycle
 
 log = logging.getLogger(__name__)
 
@@ -486,6 +487,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
             deal_id = cur.lastrowid
             runtime._db.commit()
             safe_to_finish = True
+            try:
+                if await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE):
+                    await asyncio.to_thread(
+                        ticket_lifecycle.record_open, C.DB_FILE, guild.id, ch.id, buyer.id,
+                        "deal", source_id=deal_id, opened_at=now)
+            except (sqlite3.Error, OSError, ValueError, TypeError,
+                    ticket_lifecycle.TicketLifecycleConflict):
+                log.warning("Deal opened but its lifecycle event could not be recorded")
 
             # بيانات أمان البائع (مستواه + متوسط تقييماته)
             seller_trust = ""
@@ -653,6 +662,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             member = interaction.user
             row = self._deal(interaction.channel_id)
             did = row[0] if row else 0
+            service_id = row[1] if row else 0
             buyer_id = row[2] if row else 0
             seller_id = row[3] if row else 0
             status = row[4] if row else "open"
@@ -667,6 +677,25 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if ch.id in runtime._CLOSING_CHANNELS:
                 return await interaction.response.send_message(
                     "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)
+            tracking_started = False
+            if (did and buyer_id > 0 and interaction.guild is not None
+                    and getattr(interaction.guild, "id", None) > 0):
+                try:
+                    installed = await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE)
+                    if installed:
+                        tracking_started = await asyncio.to_thread(
+                            ticket_lifecycle.begin_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            buyer_id, "deal", source_id=did)
+                        if not tracking_started:
+                            return await interaction.response.send_message(
+                                "⚠️ سجل الصفقة قيد الإغلاق أو المراجعة؛ لم نكرر الحذف. | Deal state requires review.",
+                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                except ticket_lifecycle.TicketLifecycleConflict:
+                    return await interaction.response.send_message(
+                        "⚠️ سجل الصفقة لا يطابق بياناتها؛ لم نغلقها. | Deal record mismatch.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    log.warning("Deal lifecycle state unavailable; feedback will not be sent")
             runtime._CLOSING_CHANNELS.add(ch.id)
             try:
                 if did:
@@ -694,10 +723,28 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Unable to save deal transcript")
                 await asyncio.sleep(3)
+                deleted = False
                 try:
                     await ch.delete(reason=f"إغلاق تذكرة صفقة #{did} بواسطة {member}")
+                    deleted = True
                 except Exception:
                     log.exception("Unable to delete closed deal ticket")
+                lifecycle_closed = False
+                if tracking_started:
+                    try:
+                        await asyncio.to_thread(
+                            ticket_lifecycle.finish_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            deleted=deleted, closed_at=time.time() if deleted else None)
+                        lifecycle_closed = deleted
+                    except (sqlite3.Error, OSError, ValueError, TypeError,
+                            ticket_lifecycle.TicketLifecycleConflict):
+                        log.warning("Deal close outcome could not be committed; keep it for manual review")
+                if (deleted and lifecycle_closed and C.TICKET_FEEDBACK_ENABLED and did
+                        and buyer_id > 0 and interaction.guild is not None):
+                    await ticket_feedback.send_rating_request(
+                        interaction.guild, path=C.DB_FILE, channel_id=ch.id, user_id=buyer_id,
+                        service_id=service_id, seller_id=seller_id, kind="deal",
+                        view=runtime.TicketRatingView())
             finally:
                 runtime._CLOSING_CHANNELS.discard(ch.id)
     return SimpleNamespace(

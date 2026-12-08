@@ -2,8 +2,8 @@
 
 Not invoked by the bot. This is not a backup, a production migration runner,
 proof of compatibility, or authorization to migrate. Proposed objects, including
-the phase13 audit, phase14 legacy effects and phase15 streamer effects, come from migration_readiness.
-The snapshot includes
+the phase13 audit, phase14 legacy effects, phase15 streamer effects and phase16
+operations/ticket feedback, come from migration_readiness. The snapshot includes
 sensitive data in memory and may be paged to swap. Do not use on frozen evidence.
 """
 import os
