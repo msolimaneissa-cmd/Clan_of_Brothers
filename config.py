@@ -426,7 +426,7 @@ CAT_CLAN = CAT_STREAMS   # بادئة أقسام مستقلّة لكل صانع 
 CAT_GENERAL = "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
 CAT_GAMING = "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
 CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
-CAT_ROB_RUN = "🚔 ┇ 𝗥𝗢𝗕 𝗥𝗨𝗡"  # قسم مستقل ملاصق للألعاب؛ Discord لا يدعم التصنيفات المتداخلة
+CAT_ROB_RUN = "🏃 ┇ Run"  # قسم Run مستقل ملاصق للألعاب؛ Discord لا يدعم التصنيفات المتداخلة
 CAT_SHOP = "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 CAT_OPS = "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
@@ -439,6 +439,7 @@ LEGACY_CATEGORY_RENAMES = {
     "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
     "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
+    "🚔 ┇ 𝗥𝗢𝗕 𝗥𝗨𝗡": CAT_ROB_RUN,
     "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
     "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
 }
@@ -713,7 +714,7 @@ CHANNEL_SPECS = {
     GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
     ROB_RUN_START: ("📌 دليل ROB RUN وروابط المصادر المعتمدة؛ استخدم /rob لفتح الفهارس ｜ ROB RUN guide and source directory; use /rob to browse", 0),
-    ROB_RUN_COLLECTIONS: ("📦 مجموعات العناصر والكميات وقيم الصناديق؛ راجع المصدر قبل الاعتماد على الأسعار ｜ Collections, quantities and crate values; verify source prices", 0),
+    ROB_RUN_COLLECTIONS: ("📦 فهرس جزئي 31/34؛ استخدم /rob collections search للبحث، والأسعار لقطة غير حيّة ｜ Partial catalog 31/34; use /rob collections search; prices are a non-live snapshot", 0),
     ROB_RUN_DATABASE: ("🔎 فهرس العناصر والخصائص؛ الصور والبيانات مرتبطة بمصدرها ｜ Item reference; images and data remain attributed to their source", 0),
     ROB_RUN_MAPS: ("🗺️ روابط خرائط ROB RUN ومواقع العثور والأدلة ｜ ROB RUN maps, loot locations and guides", 0),
     ROB_RUN_UPDATES: ("🔄 سجل تغييرات ROB RUN؛ المزامنة الآلية معلّقة حتى اعتماد مصدر مصرح به ｜ ROB RUN change log; automatic sync awaits an authorized source", 0),

@@ -1,8 +1,9 @@
-"""ROB RUN source directory, opt-in JSON checker, and human-reviewed updates.
+"""ROB RUN catalog, source directory, opt-in JSON checker, and reviewed updates.
 
-The checker is inert by default. It requires an explicitly authorized JSON URL,
-exact host allowlists, the separate feature gates, and a manually installed schema.
-It never scrapes HTML or creates Discord messages during a sync.
+Collections search uses an offline snapshot supplied by the user. The external
+checker remains inert by default, requires an explicitly authorized JSON URL,
+exact host allowlists and its separate feature gates; it never scrapes HTML or
+creates Discord messages during a sync.
 """
 import asyncio
 import logging
@@ -14,6 +15,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
+import rob_run_catalog
 import rob_run_state
 import rob_run_sync
 
@@ -123,14 +125,91 @@ def start_embed() -> discord.Embed:
 def collections_embed() -> discord.Embed:
     embed = _embed(
         "📦 مجموعات ROB RUN | Collections",
-        "افتح صفحة المجموعات للاطلاع على العناصر المطلوبة والكميات وقيمة الصندوق. "
-        "المكسب المعروض هو الفرق بين قيمة الصندوق ومجموع أسعار البيع المنفردة؛ "
-        "تحقّق من القيمة داخل اللعبة قبل التخطيط.",
+        (f"فهرس محلي قابل للبحث: **{len(rob_run_catalog.COLLECTIONS)} من "
+         f"{rob_run_catalog.EXPECTED_COLLECTION_COUNT} مجموعة** في النص المستخرج. "
+         "استخدم `/rob collections` للتصفّح أو اكتب كلمة من اسم مجموعة/عنصر للبحث.\n\n"
+         f"**غير مدخلة بعد:** {', '.join(rob_run_catalog.MISSING_COLLECTIONS)}.\n"
+         "البيانات لقطة ثابتة غير متصلة بالمصدر الحي، بلا تاريخ التقاط موثّق؛ "
+         "قيم الصناديق وأسعار العناصر قد تتغيّر مع تحديثات اللعبة. تحقّق من المصدر أو داخل اللعبة."),
         0xD97736,
     )
     embed.add_field(
+        name="بحث داخل Discord | Search in Discord",
+        value=("`/rob collections` — تصفّح كل المجموعات.\n"
+               "`/rob collections search:medications` — ابحث باسم أي عنصر أو مجموعة."),
+        inline=False,
+    )
+    embed.add_field(
         name="المصدر | Source",
-        value=f"[فتح Collections في MetaForge]({METAFORGE_COLLECTIONS})",
+        value=f"[صفحة Collections في MetaForge]({rob_run_catalog.SOURCE_URL})",
+        inline=False,
+    )
+    return C.bidi_fix_embed(embed)
+
+
+def _money(value: int) -> str:
+    return f"${value:,}"
+
+
+def collections_catalog_embed(results, *, page: int, query: str | None) -> discord.Embed:
+    page_count = max(1, (len(results) + RobRunCollectionsView.PAGE_SIZE - 1)
+                     // RobRunCollectionsView.PAGE_SIZE)
+    start = page * RobRunCollectionsView.PAGE_SIZE
+    current = results[start:start + RobRunCollectionsView.PAGE_SIZE]
+    title = "📦 نتائج مجموعات ROB RUN | Collections"
+    description = (
+        f"**النتائج:** {len(results)} · الصفحة {page + 1}/{page_count}"
+        + (f" · البحث: `{discord.utils.escape_markdown(query)[:80]}`" if query else "")
+        + f"\n**اكتمال الفهرس:** {len(rob_run_catalog.COLLECTIONS)}/"
+        f"{rob_run_catalog.EXPECTED_COLLECTION_COUNT}; غير مدخل: "
+        f"{', '.join(rob_run_catalog.MISSING_COLLECTIONS)}."
+        + "\nاختر مجموعة من القائمة لعرض كل العناصر المطلوبة والقيم المسجّلة. "
+        "الأرقام لقطة غير حيّة وقد تتغير مع تحديثات اللعبة."
+    )
+    embed = _embed(title, description, 0xD97736)
+    for index, collection in enumerate(current, start=start + 1):
+        items = "\n".join(
+            f"{item.quantity:,}× {discord.utils.escape_markdown(item.name)}"
+            if item.quantity > 1 else discord.utils.escape_markdown(item.name)
+            for item in collection.items
+        )
+        value = (
+            f"**العناصر المطلوبة:**\n{items}\n"
+            f"**بيع منفرد:** {_money(collection.items_sell_for)} · "
+            f"**{discord.utils.escape_markdown(collection.crate_name)}:** {_money(collection.crate_value)} · "
+            f"**الفرق:** +{_money(collection.gain)}"
+        )
+        embed.add_field(
+            name=f"{index}. {discord.utils.escape_markdown(collection.title)}",
+            value=value, inline=False,
+        )
+    return C.bidi_fix_embed(embed)
+
+
+def collection_detail_embed(collection: rob_run_catalog.Collection) -> discord.Embed:
+    embed = _embed(
+        f"📦 {discord.utils.escape_markdown(collection.title)}",
+        (f"المتطلبات والقيم كما وردت في لقطة غير حيّة ضمن فهرس جزئي "
+         f"({len(rob_run_catalog.COLLECTIONS)}/{rob_run_catalog.EXPECTED_COLLECTION_COUNT}). "
+         f"غير مدخل: {', '.join(rob_run_catalog.MISSING_COLLECTIONS)}. "
+         "لا يوجد تاريخ التقاط موثّق؛ تحقّق من الأسعار داخل اللعبة قبل البيع أو التخطيط."),
+        0xD97736,
+    )
+    items = "\n".join(
+        f"**{item.quantity:,}×** {discord.utils.escape_markdown(item.name)}"
+        if item.quantity > 1 else discord.utils.escape_markdown(item.name)
+        for item in collection.items
+    )
+    embed.add_field(name="العناصر المطلوبة | Required items", value=items, inline=False)
+    embed.add_field(name="بيع العناصر منفردة", value=_money(collection.items_sell_for), inline=True)
+    embed.add_field(
+        name=discord.utils.escape_markdown(collection.crate_name),
+        value=_money(collection.crate_value), inline=True,
+    )
+    embed.add_field(name="الفرق المعروض | Gain", value=f"+{_money(collection.gain)}", inline=True)
+    embed.add_field(
+        name="المصدر",
+        value=f"[صفحة Collections في MetaForge]({rob_run_catalog.SOURCE_URL})",
         inline=False,
     )
     return C.bidi_fix_embed(embed)
@@ -409,6 +488,130 @@ class RobRunReviewView(discord.ui.View):
         return await interaction.followup.send(
             "✅ رُفض المرشّح؛ بقيت البيانات المعتمدة كما هي، واستُعيدت البطاقة إن كانت نتيجة تعديلها ملتبسة.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def _authorize_collection_view(interaction, owner_id):
+    if interaction.user.id == owner_id:
+        return True
+    await interaction.response.send_message(
+        "هذه القائمة خاصة بالشخص الذي فتحها. | This private catalog belongs to its requester.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return False
+
+
+class RobRunCollectionsView(discord.ui.View):
+    """Private collection browser with bounded pages and requester-bound controls."""
+
+    PAGE_SIZE = 8
+
+    def __init__(self, owner_id: int, results, *, query: str | None = None, page: int = 0):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.results = tuple(results)
+        self.query = query
+        page_count = max(1, (len(self.results) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        self.page = min(max(0, page), page_count - 1)
+        self._render()
+
+    def _render(self):
+        self.clear_items()
+        start = self.page * self.PAGE_SIZE
+        current = self.results[start:start + self.PAGE_SIZE]
+        options = [
+            discord.SelectOption(
+                label=record.title[:100], value=record.key,
+                description=f"Gain +{_money(record.gain)} · crate {_money(record.crate_value)}"[:100],
+            )
+            for record in current
+        ]
+        if options:
+            select = discord.ui.Select(
+                placeholder="اختر مجموعة لعرض العناصر والقيم | Select a collection",
+                options=options, min_values=1, max_values=1,
+            )
+            select.callback = self._choose_collection
+            self.add_item(select)
+            self.collection_select = select
+
+        previous = discord.ui.Button(
+            label="السابق | Previous", style=discord.ButtonStyle.secondary,
+            disabled=self.page <= 0,
+        )
+        previous.callback = self._previous_page
+        self.add_item(previous)
+
+        next_page = discord.ui.Button(
+            label="التالي | Next", style=discord.ButtonStyle.secondary,
+            disabled=start + self.PAGE_SIZE >= len(self.results),
+        )
+        next_page.callback = self._next_page
+        self.add_item(next_page)
+        self.add_item(discord.ui.Button(
+            label="مصدر البيانات | MetaForge", style=discord.ButtonStyle.link,
+            url=rob_run_catalog.SOURCE_URL,
+        ))
+
+    async def _choose_collection(self, interaction: discord.Interaction):
+        if not await _authorize_collection_view(interaction, self.owner_id):
+            return
+        selected_key = self.collection_select.values[0]
+        collection = next((row for row in self.results if row.key == selected_key), None)
+        if collection is None:
+            return await interaction.response.send_message(
+                "تعذّر العثور على المجموعة المختارة؛ افتح `/rob collections` من جديد.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+        detail_view = RobRunCollectionDetailView(
+            self.owner_id, self.results, collection.key, query=self.query, page=self.page)
+        await interaction.response.edit_message(
+            embed=collection_detail_embed(collection), view=detail_view,
+        )
+
+    async def _change_page(self, interaction: discord.Interaction, page: int):
+        if not await _authorize_collection_view(interaction, self.owner_id):
+            return
+        page_count = max(1, (len(self.results) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        self.page = min(max(0, page), page_count - 1)
+        self._render()
+        await interaction.response.edit_message(
+            embed=collections_catalog_embed(self.results, page=self.page, query=self.query), view=self,
+        )
+
+    async def _previous_page(self, interaction: discord.Interaction):
+        await self._change_page(interaction, self.page - 1)
+
+    async def _next_page(self, interaction: discord.Interaction):
+        await self._change_page(interaction, self.page + 1)
+
+
+class RobRunCollectionDetailView(discord.ui.View):
+    """Return path for one collection detail; no public broadcast or image hotlink."""
+
+    def __init__(self, owner_id: int, results, selected_key: str, *, query=None, page=0):
+        super().__init__(timeout=300)
+        self.owner_id = owner_id
+        self.results = tuple(results)
+        self.selected_key = selected_key
+        self.query = query
+        self.page = page
+        back = discord.ui.Button(label="رجوع للنتائج | Back", style=discord.ButtonStyle.secondary)
+        back.callback = self._back_to_results
+        self.add_item(back)
+        self.add_item(discord.ui.Button(
+            label="صفحة المصدر | MetaForge", style=discord.ButtonStyle.link,
+            url=rob_run_catalog.SOURCE_URL,
+        ))
+
+    async def _back_to_results(self, interaction: discord.Interaction):
+        if not await _authorize_collection_view(interaction, self.owner_id):
+            return
+        view = RobRunCollectionsView(
+            self.owner_id, self.results, query=self.query, page=self.page)
+        await interaction.response.edit_message(
+            embed=collections_catalog_embed(self.results, page=self.page, query=self.query),
+            view=view,
+        )
 
 
 class RobRun(commands.Cog):
@@ -770,11 +973,30 @@ class RobRun(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    @rob.command(name="collections", description="📦 رابط مجموعات ROB RUN ومتطلباتها")
+    @rob.command(name="collections", description="📦 تصفّح وابحث في مجموعات ROB RUN")
     @app_commands.guild_only()
-    async def collections(self, interaction: discord.Interaction):
+    @app_commands.describe(search="اختياري: ابحث باسم مجموعة أو عنصر (حتى 100 حرف)")
+    async def collections(self, interaction: discord.Interaction, search: str | None = None):
+        if search is not None and len(search) > 100:
+            return await interaction.response.send_message(
+                "⚠️ اجعل عبارة البحث 100 حرف أو أقل.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        query = search.strip() if search and search.strip() else None
+        results = rob_run_catalog.search_collections(query)
+        if not results:
+            safe_query = discord.utils.escape_markdown(query or "")[:100]
+            return await interaction.response.send_message(
+                f"لا توجد نتائج لـ `{safe_query}` في الفهرس المحلي."
+                f" الفهرس جزئي ({len(rob_run_catalog.COLLECTIONS)}/"
+                f"{rob_run_catalog.EXPECTED_COLLECTION_COUNT})، وقد يكون العنصر ضمن المجموعات غير المدخلة: "
+                f"{', '.join(rob_run_catalog.MISSING_COLLECTIONS)}. افتح المصدر للتحقق.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+        view = RobRunCollectionsView(interaction.user.id, results, query=query)
         await interaction.response.send_message(
-            embed=collections_embed(), view=RobRunLinksView(section="collections"), ephemeral=True,
+            embed=collections_catalog_embed(results, page=0, query=query),
+            view=view, ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -845,6 +1067,7 @@ __all__ = [
     "METAFORGE_PRISON", "METAFORGE_SETTLEMENTS", "METAFORGE_HEISTS", "METAFORGE_SHIPMENTS",
     "METAFORGE_LOOT", "METAFORGE_WORKBENCHES", "METAFORGE_CARGO", "METAFORGE_WEAPONS",
     "METAFORGE_JAIL_TIME", "METAFORGE_ROULETTE", "METAFORGE_TERMS", "RobRunLinksView",
-    "RobRunReviewView", "RobRunDeliveryError", "start_embed", "collections_embed", "database_embed",
-    "maps_embed", "updates_embed", "panel_specs", "RobRun",
+    "RobRunReviewView", "RobRunCollectionsView", "RobRunCollectionDetailView",
+    "RobRunDeliveryError", "start_embed", "collections_embed", "collections_catalog_embed",
+    "collection_detail_embed", "database_embed", "maps_embed", "updates_embed", "panel_specs", "RobRun",
 ]

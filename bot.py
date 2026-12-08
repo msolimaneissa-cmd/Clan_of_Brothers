@@ -3467,7 +3467,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         except Exception as e:
             errors.append(f"لوحة روومات الألعاب: {e}")
 
-    # ── 11.5) قسم ROB RUN: فهرس وروابط مصدرية، دون استيراد أو جلب آلي للموقع ──
+    # ── 11.5) قسم Run: فهرس وروابط ROB RUN، دون جلب آلي للموقع ──
     rob_run_category = cats[C.CAT_ROB_RUN]
     rob_run_readonly = {**verified_ows(guild, send=False), **psows}
     rob_run_channels = []

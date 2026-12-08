@@ -1,8 +1,8 @@
-# ROB RUN on Discord
+# Run (ROB RUN) on Discord
 
 ## Channel layout
 
-`/setup` defines a dedicated top-level ROB RUN category immediately after Gaming (Discord categories cannot be nested). It contains:
+`/setup` defines a dedicated top-level **Run** category immediately after Gaming (Discord categories cannot be nested). It contains:
 
 - `#📌・Start-ابدأ-هنا` — bilingual overview and source links.
 - `#📦・Collections-المجموعات` — collections, required quantities and crate-value reference.
@@ -14,13 +14,14 @@
 
 Reference channels are read-only for verified members; chat and voice inherit the category's member permissions. No channel is created during development or testing. A server administrator must separately invoke `/setup` to create the resources.
 
-## Commands
+## Commands and local collection catalog
 
-- `/rob sources`, `/rob collections`, `/rob database`, `/rob maps` — ephemeral source navigation.
+- `/rob sources`, `/rob database`, `/rob maps` — ephemeral source navigation.
+- `/rob collections` — browse the local collection snapshot in a private response; optionally pass `search` to find a collection or required item. Select a result for its complete requirements and listed values, then use Previous/Next to browse pages.
 - `/rob sync` — checker/schema freshness, last result, failures and pending-review count.
 - `/rob review` — level-4 trusted staff review an individual candidate using ephemeral approve/reject actions.
 
-The links include MetaForge collections, item database, maps, heists, shipments, loot spots, workbenches, cargo, weapons, jail-time calculator and roulette. No item images are copied or hotlinked.
+The offline catalog currently contains **31 of the 34** collections in the text extract. The missing rows are Field Ration, SUGI Earrings and MAFFI Earrings; their exact requirements and values are intentionally not guessed. The extract had no confirmed capture date, and MetaForge notes values can change with game updates, so the bot labels the snapshot as non-live and links to the source. Per-item image/page URLs are not mapped to catalog rows, and image reuse permission was not verified; no images are copied or hotlinked. The other source links include MetaForge's item database, maps, heists, shipments, loot spots, workbenches, cargo, weapons, jail-time calculator and roulette.
 
 ## Secure checker and source contract
 

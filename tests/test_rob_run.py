@@ -9,7 +9,9 @@ import config as C
 from cogs import rob_run
 
 
-def test_rob_run_category_is_adjacent_to_gaming_and_wired_to_setup_specs():
+def test_rob_run_category_is_named_run_adjacent_to_gaming_and_wired_to_setup_specs():
+    assert C.CAT_ROB_RUN == "🏃 ┇ Run"
+    assert C.LEGACY_CATEGORY_RENAMES["🚔 ┇ 𝗥𝗢𝗕 𝗥𝗨𝗡"] == C.CAT_ROB_RUN
     assert C.MAIN_CATEGORIES.index(C.CAT_GAMING) + 1 == C.MAIN_CATEGORIES.index(C.CAT_ROB_RUN)
     assert C.CAT_ROB_RUN in C.MAIN_CATEGORIES
     assert C.ROB_RUN_SYNC_INTERVAL_SECONDS == 12 * 60 * 60
@@ -82,6 +84,8 @@ def test_update_panel_is_transparent_about_permission_and_12_hour_interval():
 def test_slash_group_exposes_navigation_status_and_reviewer_decisions():
     names = {command.name for command in rob_run.RobRun.rob.commands}
     assert names == {"sources", "collections", "database", "maps", "sync", "review"}
+    collections = rob_run.RobRun.rob.get_command("collections")
+    assert [(parameter.name, parameter.required) for parameter in collections.parameters] == [("search", False)]
     review = rob_run.RobRun.rob.get_command("review")
     assert review.default_permissions.ban_members is True
 
