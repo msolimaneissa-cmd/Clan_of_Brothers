@@ -14,6 +14,8 @@ def migrated_db(tmp):
     path = tmp / 'synthetic.sqlite'
     with sqlite3.connect(path) as conn:
         for migration in sorted((ROOT / 'migrations').glob('*.sql')):
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(migration.read_text(encoding='utf-8'))
         # The proposals do not define the existing application game_rooms table.
         conn.execute('CREATE TABLE game_rooms (channel_id INTEGER PRIMARY KEY, guild_id INTEGER, '

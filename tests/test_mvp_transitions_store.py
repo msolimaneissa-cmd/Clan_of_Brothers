@@ -15,6 +15,8 @@ def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
         for migration in sorted(Path('migrations').glob('*.sql')):
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(migration.read_text(encoding='utf-8'))
         schema.initialize_schema(conn, bot.C.PLATFORM_META)
         conn.execute("INSERT INTO mvp_period_runs "

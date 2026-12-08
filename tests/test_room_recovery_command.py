@@ -34,6 +34,8 @@ def db_path(tmp_path):
     with sqlite3.connect(path) as conn:
         migrations = Path(__file__).resolve().parents[1] / 'migrations'
         for script in sorted(migrations.glob('phase*.sql')):
+            if script.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(script.read_text())
         conn.execute('CREATE TABLE game_rooms (guild_id INTEGER, channel_id INTEGER, owner_id INTEGER, game TEXT)')
     return path

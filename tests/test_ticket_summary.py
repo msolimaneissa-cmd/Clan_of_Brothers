@@ -16,6 +16,8 @@ def summary_db(tmp_path):
     path = tmp_path / 'summary.sqlite'
     with sqlite3.connect(path) as conn:
         for migration in sorted(Path('migrations').glob('phase*.sql')):
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(migration.read_text())
         conn.executescript('''
             CREATE TABLE xp (guild_id INTEGER, user_id INTEGER, xp INTEGER);

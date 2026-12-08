@@ -18,6 +18,7 @@ _MIGRATIONS = (
     'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
     'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql', 'phase12_shop_control.sql',
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
+    'phase15_streamer_effect_intents.sql',
 )
 _OBJECTS = {
     'panel_publish_attempts': 'table',
@@ -42,12 +43,39 @@ _OBJECTS = {
     'shop_service_attempts_service': 'index',
     'admin_reconciliation_audit': 'table',
     'legacy_effect_intents': 'table',
+    'streamer_effect_intents': 'table',
+    'streamer_effect_open_resource': 'index',
+    'streamer_effect_intent_history': 'index',
+    'streamer_effect_guard_streamers_insert': 'trigger',
+    'streamer_effect_guard_streamers_update': 'trigger',
+    'streamer_effect_guard_streamers_delete': 'trigger',
+    'streamer_effect_guard_channels_insert': 'trigger',
+    'streamer_effect_guard_channels_update': 'trigger',
+    'streamer_effect_guard_channels_delete': 'trigger',
+    'streamer_effect_guard_state_insert': 'trigger',
+    'streamer_effect_guard_state_update': 'trigger',
+    'streamer_effect_guard_state_delete': 'trigger',
 }
 
 
 def _proposed_schema():
     directory = Path(__file__).resolve().parent / 'migrations'
     with closing(sqlite3.connect(':memory:')) as conn:
+        # Phase15 guards the core streamer tables; create a minimal synthetic
+        # application schema here so proposal comparison remains offline.
+        conn.executescript('''
+            CREATE TABLE streamers (
+                guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
+                PRIMARY KEY (guild_id,user_id));
+            CREATE TABLE streamer_channels (
+                guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,
+                channel_id INTEGER, active INTEGER,
+                PRIMARY KEY (guild_id,user_id,platform,kind));
+            CREATE TABLE streamer_platform_state (
+                guild_id INTEGER, user_id INTEGER, platform TEXT,
+                PRIMARY KEY (guild_id,user_id,platform));
+        ''')
         for name in _MIGRATIONS:
             conn.executescript((directory / name).read_text(encoding='utf-8'))
         return {name: (kind, sql) for name, kind, sql in conn.execute(

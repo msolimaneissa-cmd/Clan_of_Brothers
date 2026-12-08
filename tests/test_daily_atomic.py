@@ -21,6 +21,8 @@ def db_path(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
     with sqlite3.connect(path) as conn:
         for script in sorted((ROOT / 'migrations').glob('*.sql')):
+            if script.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(script.read_text(encoding='utf-8'))
         conn.executescript('''
             CREATE TABLE xp (guild_id INTEGER,user_id INTEGER,xp INTEGER,PRIMARY KEY(guild_id,user_id));
