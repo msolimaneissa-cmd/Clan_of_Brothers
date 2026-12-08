@@ -22,7 +22,7 @@ jobs:
       GUILD_ID: ""
       ALLOWED_GUILD_IDS: ""
       AUTO_UPDATE_TOKEN: ""
-      DB_FILE: ${{ runner.temp }}/clan-ci.sqlite
+      DB_FILE: ${{ github.workspace }}/clan-ci.sqlite
       BACKUP_ENABLED: "0"
       PURGE_EXPIRED_ENABLED: "0"
       CB_SINGLE_PROCESS: "0"
