@@ -21,7 +21,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_missing_then_matching_objects_and_unchanged_data(self):
         result = dict(readiness.inspect(self.path))
-        self.assertEqual(len(result), 21)
+        self.assertEqual(len(result), 22)
         self.assertEqual(set(result.values()), {'missing'})
         with sqlite3.connect(self.path) as conn:
             for name in readiness._MIGRATIONS:

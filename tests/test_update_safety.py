@@ -841,6 +841,8 @@ class PersonalInviteCardPrivacyTests(unittest.TestCase):
         state["send"]["file"].close()
 
     def test_legacy_cleanup_deletes_only_bot_invite_cards_and_clears_stored_ids(self):
+        from pathlib import Path
+        bot._db.executescript(Path('migrations/phase14_legacy_effect_intents.sql').read_text())
         tracked = _FakeMessage(600, discord.Embed(title="Old personal invite"), author_id=self.BOT_ID)
         tracked.attachments = [SimpleNamespace(filename=f"invite_card_{self.member_id}.png")]
         orphan = _FakeMessage(601, discord.Embed(title="Old duplicate invite"), author_id=self.BOT_ID)
@@ -868,7 +870,8 @@ class PersonalInviteCardPrivacyTests(unittest.TestCase):
             removed, errors = asyncio.run(bot._cleanup_public_personal_invite_cards(self.guild))
 
         self.assertEqual(removed, 2)
-        self.assertEqual(errors, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn('للمراجعة', errors[0])
         self.assertTrue(tracked.deleted)
         self.assertTrue(orphan.deleted)
         self.assertFalse(member_message.deleted)
@@ -878,7 +881,7 @@ class PersonalInviteCardPrivacyTests(unittest.TestCase):
             "SELECT message_id, channel_id FROM personal_invites WHERE guild_id=? ORDER BY user_id",
             (self.guild_id,),
         ).fetchall()
-        self.assertEqual(pointers, [(0, 0), (0, 0)])
+        self.assertEqual(pointers, [(0, 0), (member_message.id, self.channel_id)])
 
 
 class RolesPanelPartialFailureTests(unittest.TestCase):

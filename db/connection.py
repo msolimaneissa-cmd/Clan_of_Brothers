@@ -8,3 +8,10 @@ IntegrityError = sqlite3.IntegrityError
 def open_shared(path):
     """Open the legacy shared connection; schema setup remains a caller decision."""
     return sqlite3.connect(path, timeout=15.0, check_same_thread=False)
+
+
+def checkpoint_and_close(db):
+    """Preserve shutdown ordering; checkpoint must not run inside a write transaction."""
+    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    db.commit()
+    db.close()
