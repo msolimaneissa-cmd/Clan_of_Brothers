@@ -12,6 +12,7 @@ import content_game_preferences
 import content_outbox
 import content_sync
 import content_validation
+import dynamic_news_games
 import guild_content_settings
 import safe_source_fetch
 
@@ -20,7 +21,16 @@ _MAX_POSTS = 3
 
 
 async def _destination(path, guild, source):
-    channel_id, enabled = await asyncio.to_thread(guild_content_settings.read, path, guild.id, source)
+    if source.startswith('steamapp-'):
+        suffix = source.removeprefix('steamapp-')
+        if not suffix.isascii() or not suffix.isdigit() or len(suffix) > 10 or str(int(suffix)) != suffix:
+            return None
+        setting = await asyncio.to_thread(dynamic_news_games.read, path, guild.id, int(suffix))
+        if setting is None:
+            return None
+        _, channel_id, enabled = setting
+    else:
+        channel_id, enabled = await asyncio.to_thread(guild_content_settings.read, path, guild.id, source)
     if source.startswith('steamnews-') and not await asyncio.to_thread(
             content_game_preferences.read, path, guild.id, source.removeprefix('steamnews-')):
         return None
@@ -32,9 +42,11 @@ async def _destination(path, guild, source):
 
 async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
     """Reserve before sending; unresolved outcomes never trigger an automatic retry."""
-    validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
+    validate = (epic_offers.parse_offer if kind == 'offer' else
+                content_validation.validate_dynamic_news if kind == 'dynamic-news' else content_validation.validate_news)
     build = content_sync.offer_embed if kind == 'offer' else content_sync.news_embed
-    update = content_sync.update_recorded_offer if kind == 'offer' else content_sync.update_recorded_news
+    update = (content_sync.update_recorded_offer if kind == 'offer' else
+              content_sync.update_recorded_dynamic_news if kind == 'dynamic-news' else content_sync.update_recorded_news)
     item = validate(raw)
     if item is None or not enabled():
         return 'skipped'
@@ -47,7 +59,14 @@ async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
             return 'skipped'
         await update(path, guild, raw, bot_id, expected_channel=channel.id)
         return 'updated'
-    nonce = await asyncio.to_thread(content_outbox.reserve, path, guild.id, source, external_id, channel.id)
+    if kind == 'dynamic-news':
+        aliases = safe_source_fetch.news_aliases_for_app(raw['dynamic_app_id'])
+    elif kind == 'news':
+        aliases = (f"steamapp-{safe_source_fetch._news_app(raw['game_id'])}",)
+    else:
+        aliases = ()
+    nonce = await asyncio.to_thread(content_outbox.reserve, path, guild.id, source, external_id, channel.id,
+                                    alternate_sources=aliases)
     # A stale configuration after reservation is left for human review; no release
     # can race a dispatched request, including cancellation or process failure.
     if (not enabled() or await _destination(path, guild, source) is not channel or validate(raw) != item):
@@ -79,6 +98,12 @@ async def publish_guild(path, guild, bot_id, *, enabled):
     games = await asyncio.to_thread(content_game_preferences.list_selected, path, guild.id)
     sources = ['epic-free'] + [f'steamnews-{game}' for game in games
                                 if game in safe_source_fetch.supported_news_games()]
+    try:
+        dynamic = await asyncio.to_thread(dynamic_news_games.list_games, path, guild.id)
+        sources += [f'steamapp-{app_id}' for app_id, _, _, active in dynamic if active == 1]
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        # A missing optional proposal must not stop existing news/offer sources.
+        log.warning('Dynamic news settings unavailable; skipping those feeds')
     posted = 0
     for source in sources:
         if not enabled():
@@ -91,6 +116,14 @@ async def publish_guild(path, guild, bot_id, *, enabled):
                 payload = await safe_source_fetch.fetch_epic_promotions()
                 raw_items, _ = epic_offers.candidates(payload)
                 kind = 'offer'
+            elif source.startswith('steamapp-'):
+                app_id = int(source.removeprefix('steamapp-'))
+                setting = await asyncio.to_thread(dynamic_news_games.read, path, guild.id, app_id)
+                if setting is None or not setting[2] or setting[1] != channel.id:
+                    continue
+                payload = await safe_source_fetch.fetch_steam_news_app(app_id)
+                raw_items, _ = safe_source_fetch.dynamic_news_candidates(payload, app_id=app_id, name=setting[0])
+                kind = 'dynamic-news'
             else:
                 game = source.removeprefix('steamnews-')
                 payload = await safe_source_fetch.fetch_steam_news(game)
@@ -98,7 +131,9 @@ async def publish_guild(path, guild, bot_id, *, enabled):
                 kind = 'news'
             seen = set()
             for raw in raw_items:
-                validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
+                validate = (epic_offers.parse_offer if kind == 'offer' else
+                            content_validation.validate_dynamic_news if kind == 'dynamic-news' else
+                            content_validation.validate_news)
                 item = validate(raw)
                 if item is None or item['external_id'] in seen:
                     continue

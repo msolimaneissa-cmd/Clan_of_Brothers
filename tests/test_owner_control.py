@@ -125,3 +125,85 @@ async def test_source_toggle_rechecks_channel_and_fails_closed(database):
         i.user.roles = []
         await cls(102, 'steamnews-cs2').apply(i, False)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
+
+
+@pytest.mark.asyncio
+async def test_control_epic_toggle_requires_current_authorization_and_configured_channel(database):
+    import guild_content_settings as settings
+
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, get_channel=lambda cid: channel if cid == 500 else None, me=object())
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlSourceActions
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await cls(102, 'epic-free').apply(i, True)
+        assert settings.read(database, 1, 'epic-free') == (None, 0)
+        settings.configure_disabled(database, 1, 'epic-free', 500)
+        await cls(102, 'epic-free').apply(i, True)
+        assert settings.read(database, 1, 'epic-free') == (500, 1)
+        i.user.roles = []
+        await cls(102, 'epic-free').apply(i, False)
+        assert settings.read(database, 1, 'epic-free') == (500, 1)
+
+
+@pytest.mark.asyncio
+async def test_control_ledger_buttons_are_private_read_only_and_recheck(database):
+    import content_outbox
+    from db import mvp_audit
+
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.OwnerControlView
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(content_outbox, 'audit', return_value=({'reserved': 1, 'unknown': 2, 'sent': 0,
+                                                             'invalid': 0, 'shared_message': 0}, True)) as audit,
+          patch.object(mvp_audit, 'pending_cases', return_value=([('day', 'key', 'sending', None, None, None)], False)) as mvp):
+        view = cls(102)
+        await view.outbox_status.callback(i)
+        assert 'المجهول: 2' in i.followup.send.await_args.args[0]
+        assert i.followup.send.await_args.kwargs['ephemeral']
+        await view.mvp_status.callback(i)
+        assert 'مراجعة: 1' in i.followup.send.await_args.args[0]
+        i.user.roles = []
+        await view.outbox_status.callback(i)
+        await view.mvp_status.callback(i)
+        assert audit.call_count == 1 and mvp.call_count == 1
+        assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_fixperms_is_one_shot_and_rechecks_founder(database):
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(return_value=(3, []))) as repair):
+        panel = components.OwnerControlView(102)
+        await panel.fix_permissions.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        repair.assert_not_awaited()
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        repair.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        repair.assert_awaited_once_with(i.guild)
+        await confirm.confirm.callback(i)
+        repair.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fixperms_uncertain_result_is_not_retried_and_guild_is_bound(database):
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlFixPermissionsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(side_effect=OSError('simulated'))) as repair):
+        view = cls(102, 2)
+        await view.confirm.callback(i)
+        repair.assert_not_awaited()
+        view = cls(102, 1)
+        await view.confirm.callback(i)
+        assert 'Outcome uncertain' in i.followup.send.await_args.args[0]
+        await view.confirm.callback(i)
+        repair.assert_awaited_once()

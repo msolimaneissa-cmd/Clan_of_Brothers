@@ -102,3 +102,12 @@ def test_news_card_keeps_marker_and_reports_unverified_feed():
     assert 'Unverified feed item' in card.description
     assert '<t:1700000000:R>' in card.description
     assert card.footer.text == marker
+
+
+@pytest.mark.parametrize(('game', 'app'), [('call-of-duty', 1938090), ('gta-v', 271590)])
+def test_new_guild_games_use_reviewed_ids_and_reject_mismatched_response(game, app):
+    assert source._news_app(game) == app
+    assert f'appid={app}&' in source._news_endpoint(game)
+    assert source.summarize_steam_news({'appnews': {'appid': app, 'newsitems': []}}, game_id=game) == (0, 0)
+    with pytest.raises(source.SourceFetchError):
+        source.summarize_steam_news({'appnews': {'appid': 730, 'newsitems': []}}, game_id=game)

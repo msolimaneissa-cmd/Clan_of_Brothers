@@ -20,9 +20,16 @@ _EPIC_ENDPOINT = ('https://store-site-backend-static.ak.epicgames.com/freeGamesP
 # Only reviewed game IDs map to fixed public Steam app IDs; arbitrary URLs and
 # caller-supplied app IDs are not accepted. Steam aggregates outside sources.
 _NEWS_APPS = {'cs2': 730, 'pubg-battlegrounds': 578080,
-              'apex-legends': 1172470, 'overwatch-2': 2357570}
+              'apex-legends': 1172470, 'overwatch-2': 2357570,
+              'call-of-duty': 1938090, 'gta-v': 271590}
 _NEWS_ENDPOINT = 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&count=20&maxlength=1'
 _NEWS_APP_ID = _NEWS_APPS['cs2']
+
+
+def news_aliases_for_app(app_id):
+    """Existing legacy source keys for a Steam app ID."""
+    steam_news_app_endpoint(app_id)
+    return tuple(f'steamnews-{game}' for game, app in _NEWS_APPS.items() if app == app_id)
 
 
 def supported_news_games():
@@ -133,8 +140,8 @@ async def fetch_gamerpower():
 async def fetch_epic_promotions():
     """Fetch a fixed official Epic endpoint; raw data is not proof of entitlement.
 
-    This function is deliberately not wired to the publisher pending a reviewed
-    free-to-keep parser. Country and locale are fixed; availability may differ.
+    Country and locale are fixed; availability may differ. The publisher uses
+    price and promotion criteria, not proof of a permanent entitlement.
     """
     resolver = PublicAddressResolver(host=_EPIC_HOST)
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
@@ -149,9 +156,21 @@ async def fetch_epic_promotions():
         await resolver.close()
 
 
-async def fetch_steam_news(game_id="cs2"):
-    """Fetch one allowlisted public game feed; reject arbitrary hosts or app IDs."""
-    endpoint = _news_endpoint(game_id)
+def steam_news_app_endpoint(app_id):
+    """Construct a fixed-origin news URL from an integer Steam App ID only."""
+    if type(app_id) is not int or not 1 <= app_id <= 2**32 - 1:
+        raise ValueError('Invalid Steam app ID')
+    return (f'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/'
+            f'?appid={app_id}&count=20&maxlength=1')
+
+
+async def fetch_steam_news_app(app_id):
+    """Fetch a bounded feed by numeric ID, without accepting caller URLs.
+
+    The caller must authorize and select the ID and validate matching response
+    identity. This low-level fetch does not itself publish or enable a source.
+    """
+    endpoint = steam_news_app_endpoint(app_id)
     resolver = PublicAddressResolver(host=_NEWS_HOST)
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
     timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=8)
@@ -163,6 +182,11 @@ async def fetch_steam_news(game_id="cs2"):
             return await _read_response(response, news=True)
     finally:
         await resolver.close()
+
+
+async def fetch_steam_news(game_id="cs2"):
+    """Fetch an existing allowlisted game; dynamic settings are not wired yet."""
+    return await fetch_steam_news_app(_news_app(game_id))
 
 
 def news_candidates(payload, *, game_id="cs2", now=None):
@@ -191,6 +215,34 @@ def news_candidates(payload, *, game_id="cs2", now=None):
             skipped += 1
             continue
         seen.add(normalized['external_id'])
+        candidates.append(raw)
+    return candidates, skipped
+
+
+def dynamic_news_candidates(payload, *, app_id, name, now=None):
+    """Validate identity and bounded candidate items for a configured Steam app."""
+    import time
+    import content_validation
+    import dynamic_news_games
+
+    dynamic_news_games._key(1, app_id)
+    if dynamic_news_games._name(name) != name:
+        raise ValueError('Invalid game name')
+    if not isinstance(payload, dict) or not isinstance(payload.get('appnews'), dict):
+        raise SourceFetchError('Invalid news response')
+    data = payload['appnews']
+    rows = data.get('newsitems')
+    if type(data.get('appid')) is not int or data['appid'] != app_id or not isinstance(rows, list) or len(rows) > _NEWS_MAX_ITEMS:
+        raise SourceFetchError('Unexpected app ID or news item count')
+    reference = time.time() if now is None else now
+    candidates, seen, skipped = [], set(), 0
+    for row in rows:
+        raw = {**row, 'dynamic_app_id': app_id, 'dynamic_game_name': name} if isinstance(row, dict) else None
+        item = content_validation.validate_dynamic_news(raw, now=reference)
+        if item is None or item['external_id'] in seen:
+            skipped += 1
+            continue
+        seen.add(item['external_id'])
         candidates.append(raw)
     return candidates, skipped
 

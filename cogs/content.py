@@ -51,6 +51,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="📰 PUBG Battlegrounds | Steam", value="steamnews-pubg-battlegrounds"),
         app_commands.Choice(name="📰 Apex Legends | Steam", value="steamnews-apex-legends"),
         app_commands.Choice(name="📰 Overwatch 2 | Steam", value="steamnews-overwatch-2"),
+        app_commands.Choice(name="📰 Call of Duty | Steam", value="steamnews-call-of-duty"),
+        app_commands.Choice(name="📰 GTA V Legacy | Steam", value="steamnews-gta-v"),
     ])
     @runtime.need_level(4)
     async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
