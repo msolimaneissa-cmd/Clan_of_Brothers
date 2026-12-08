@@ -579,3 +579,80 @@ async def test_shop_control_modals_create_edit_and_disable_with_rechecks(databas
         disable = i.followup.send.await_args.kwargs['view']
         await disable.confirm.callback(i)
         assert shop_control.read(database, 1, sid)[7] == 0
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_modal_confirmation_rechecks_founder_and_writes_audit(database):
+    from db import admin_reconciliation as reconcile
+
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO content_outbox VALUES (1,'steam-free','123',500,'unknown',?,NULL,10)", ('a' * 32,))
+    i = interaction(member(102, [42]))
+    i.response.send_modal = AsyncMock()
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        health = components.ControlHealthView(102, 1)
+        await health.reconcile.callback(i)
+        view = i.response.send_message.await_args.kwargs['view']
+        await view.outbox.callback(i)
+        modal = i.response.send_modal.await_args.args[0]
+        for field, value in ((modal.identity, 'steam-free|123'), (modal.action, 'fail'),
+                             (modal.reason, 'independent review'), (modal.evidence, 'CASE-42'),
+                             (modal.attestation, 'STOPPED')):
+            field._value = value
+        await modal.on_submit(i)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+        i.user.roles = []
+        await confirmation.confirm.callback(i)
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirmation.confirm.callback(i)
+        assert reconcile.read(database, 1, 'outbox', ('steam-free', '123'))[0] == 'unknown'
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT actor_id,action,evidence FROM admin_reconciliation_audit').fetchone() == (102, 'fail', 'CASE-42')
+        await confirmation.confirm.callback(i)
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (1,)
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_rejects_invalid_attestation_and_wrong_guild(database):
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    modal = components.ControlReconcileModal(102, 1, 'shop')
+    for field, value in ((modal.identity, '7|' + 'b' * 32), (modal.action, 'release'),
+                         (modal.reason, 'reason'), (modal.evidence, 'CASE-42'),
+                         (modal.attestation, 'RUNNING')):
+        field._value = value
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await modal.on_submit(i)
+        assert 'Invalid' in i.response.send_message.await_args.args[0]
+        wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
+        modal.attestation._value = 'STOPPED'
+        await modal.on_submit(wrong)
+        assert 'Owner only' in wrong.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_history_is_guild_scoped_and_revocation_blocks(database):
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO admin_reconciliation_audit "
+                   "(guild_id,actor_id,record_type,record_key,attempt_id,action,reason,evidence,created_at) "
+                   "VALUES (1,102,'shop','[7,123]','nonce','release','review','CASE-42',20)")
+        db.execute("INSERT INTO admin_reconciliation_audit "
+                   "(guild_id,actor_id,record_type,record_key,attempt_id,action,reason,evidence,created_at) "
+                   "VALUES (2,102,'shop','[8,123]','nonce','release','review','PRIVATE-OTHER',20)")
+    i = interaction(member(102, [42]))
+    view = bot._admin_subsystem.components.ControlReconcileView(102, 1)
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await view.history.callback(i)
+        assert 'CASE-42' in i.followup.send.await_args.args[0]
+        assert 'PRIVATE-OTHER' not in i.followup.send.await_args.args[0]
+        i.followup.send.reset_mock()
+        i.user.roles = []
+        await view.history.callback(i)
+        i.followup.send.assert_not_awaited()
+        assert 'Owner only' in i.response.send_message.await_args.args[0]

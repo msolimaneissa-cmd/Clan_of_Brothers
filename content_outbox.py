@@ -5,6 +5,7 @@ an automatic resend: only explicit review can reconcile an unknown result. The
 schema migration is intentionally manual and not invoked by importing this file.
 """
 import os
+import json
 import re
 import secrets
 import sqlite3
@@ -156,6 +157,15 @@ def _transition(path, guild_id, source, external_id, nonce, state, message_id, a
             if (row is None or row[1] not in allowed or row[2] != nonce
                     or (channel_id is not None and row[0] != channel_id)):
                 raise OutboxConflict('Intent changed or does not match; review required')
+            # A manual decision is terminal for this exact attempt. An old sender
+            # can finish late; it must not overwrite an audited failed outcome.
+            has_audit = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                     "AND name='admin_reconciliation_audit'").fetchone()
+            record_key = json.dumps((source, external_id), ensure_ascii=True, separators=(',', ':'))
+            if has_audit and conn.execute(
+                    "SELECT 1 FROM admin_reconciliation_audit WHERE guild_id=? AND record_type='outbox' "
+                    "AND record_key=? AND attempt_id=? LIMIT 1", (guild_id, record_key, nonce)).fetchone():
+                raise OutboxConflict('Attempt already manually reconciled')
             if state == 'sent' and conn.execute(
                     'SELECT 1 FROM content_outbox WHERE guild_id=? AND message_id=? '
                     'AND (source<>? OR external_id<>?) LIMIT 1',

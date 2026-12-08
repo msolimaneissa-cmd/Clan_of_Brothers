@@ -105,3 +105,7 @@
 ### PR #85 accepted scope
 - Added conservative opt-in Steam/GOG offer parsers and outbox publishing with bounded store fetches and honest current-discount cards. Schemas remain unverified against live store data; first-page discovery is not exhaustive.
 - Extended the private channel/room tab with fixed content destination selection and a confirmed stored room name-pin setting. Remaining control tabs and fixperms button work are deferred to PR #86; live store-response verification is deferred to Staging.
+
+### PR #87 — manual reconciliation proposal
+- Adds an owner/founder-confirmed, evidence-referenced manual reconciliation workflow with transactional audit for MVP, content outbox and shop attempts. It never sends to Discord; an operator must independently verify evidence and quiesce workers.
+- Adds manual phase13 schema proposal and readiness/rehearsal coverage; no migration is applied automatically. Remaining direct SQLite sites are deferred to PR #88.
