@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import time
+from pathlib import Path
 import unittest
 import warnings
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ atexit.register(_TEST_DB_DIR.cleanup)
 discord = importlib.import_module('discord')
 
 bot = importlib.import_module('bot')
+bot._db.executescript(Path('migrations/phase15_streamer_effect_intents.sql').read_text(encoding='utf-8'))
 C = importlib.import_module('config')
 
 F = bot.F
@@ -1901,6 +1903,7 @@ class StreamerCategoryLayoutTests(unittest.TestCase):
     OWNER_ID = 90000652
 
     def tearDown(self):
+        bot._db.execute("DELETE FROM streamer_effect_intents WHERE guild_id=?", (self.GUILD_ID,))
         bot._db.execute("DELETE FROM streamer_channels WHERE guild_id=?", (self.GUILD_ID,))
         bot._db.execute("DELETE FROM streamers WHERE guild_id=?", (self.GUILD_ID,))
         bot._db.commit()
@@ -2056,7 +2059,7 @@ class StreamerCategoryLayoutTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual([row[0] for row in stored_categories], [90000670, 90000671])
 
-    def test_failed_retirement_is_retried_even_after_channel_was_marked_inactive(self):
+    def test_ambiguous_retirement_is_fenced_without_automatic_retry(self):
         class FakeTextChannel:
             def __init__(self, channel_id, category_id):
                 self.id = channel_id
@@ -2136,10 +2139,10 @@ class StreamerCategoryLayoutTests(unittest.TestCase):
 
         first_errors, second_errors = asyncio.run(exercise())
 
-        self.assertEqual(attempts, [channel_id, channel_id])
+        self.assertEqual(attempts, [channel_id])
         self.assertTrue(any("simulated archive permission failure" in error
                             for error in first_errors))
-        self.assertEqual(second_errors, [])
+        self.assertTrue(any("تعارض" in error for error in second_errors))
         active = bot._db.execute(
             "SELECT active FROM streamer_channels WHERE guild_id=? AND user_id=? "
             "AND platform='twitch' AND kind='live'",

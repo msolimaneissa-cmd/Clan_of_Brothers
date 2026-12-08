@@ -14,12 +14,25 @@ class RehearsalTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / 'synthetic.db'
         with sqlite3.connect(self.path) as conn:
-            conn.execute('CREATE TABLE example (text TEXT)')
+            conn.executescript('''
+                CREATE TABLE streamers (
+                    guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                    ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
+                    PRIMARY KEY (guild_id,user_id));
+                CREATE TABLE streamer_channels (
+                    guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,
+                    channel_id INTEGER, active INTEGER,
+                    PRIMARY KEY (guild_id,user_id,platform,kind));
+                CREATE TABLE streamer_platform_state (
+                    guild_id INTEGER, user_id INTEGER, platform TEXT,
+                    PRIMARY KEY (guild_id,user_id,platform));
+                CREATE TABLE example (text TEXT);
+            ''')
             conn.execute("INSERT INTO example VALUES ('fixture')")
 
     def test_all_migrations_run_in_memory_and_source_is_unchanged(self):
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 13, 'objects': 22})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 14, 'objects': 34})
         self.assertEqual(self.path.read_bytes(), before)
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute('SELECT * FROM example').fetchall(), [('fixture',)])
@@ -38,6 +51,17 @@ class RehearsalTests(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             rehearsal.rehearse(str(missing))
         self.assertFalse(missing.exists())
+
+    def test_missing_streamer_base_tables_are_not_fabricated(self):
+        incomplete = self.path.parent / 'missing-streamer-base.db'
+        with sqlite3.connect(incomplete) as conn:
+            conn.execute('CREATE TABLE example (value TEXT)')
+        before = incomplete.read_bytes()
+        with self.assertRaises(rehearsal.RehearsalError):
+            rehearsal.rehearse(str(incomplete))
+        self.assertEqual(incomplete.read_bytes(), before)
+        with sqlite3.connect(incomplete) as conn:
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='streamers'").fetchone())
 
     def test_size_and_time_limits_fail_closed(self):
         with (patch.object(rehearsal, '_MAX_BYTES', 1), self.assertRaises(rehearsal.RehearsalError)):
@@ -60,7 +84,7 @@ class RehearsalTests(unittest.TestCase):
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute("INSERT INTO example VALUES ('wal fixture')")
             conn.commit()
-            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 13, 'objects': 22})
+            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 14, 'objects': 34})
             self.assertEqual(conn.execute('SELECT count(*) FROM example').fetchone(), (2,))
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
 
@@ -73,7 +97,7 @@ class RehearsalTests(unittest.TestCase):
             conn.execute("INSERT INTO game_room_reservations VALUES (1,'cs2','recorded',?,5,0)", ('a'*32,))
             conn.commit()
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 12, 'objects': 22})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 13, 'objects': 34})
         self.assertEqual(before, self.path.read_bytes())
         with sqlite3.connect(self.path) as conn:
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
@@ -101,7 +125,7 @@ class RehearsalTests(unittest.TestCase):
             for name in rehearsal.migration_readiness._MIGRATIONS:
                 conn.executescript((directory / name).read_text())
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 12, 'objects': 22})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 13, 'objects': 34})
         self.assertEqual(before, self.path.read_bytes())
 
     def test_partial_content_conflict_fails_without_changing_source(self):

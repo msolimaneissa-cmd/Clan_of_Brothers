@@ -117,3 +117,8 @@
 ### PR #89 — accepted limited scope
 - Isolates legacy invite-card cleanup using durable pre-dispatch intents and snapshot-checked result recording; phase14 is a manual proposal. The cleanup remains disabled by default.
 - Streamer SQLite/Discord paths remain unfinished; the 11 direct SQL sites and their external-effect boundaries are deferred to PR #90.
+
+### PR #90 — streamer SQLite/Discord boundary
+- Removes all 11 measured direct `_db` SQL sites from `bot.py` and moves streamer synchronization, retirement, cleanup, role registration and removal behind `db/streamer_hub_sync.py` snapshots, durable effect intents and `BEGIN IMMEDIATE` compare-and-set writes.
+- Adds a manual-only phase15 proposal with permanent reserved/unknown fences. Ambiguous effects are not retried automatically; normal streamer mutations fail closed if the proposal is not installed. No migration or production/Discord operation was run; existing disabled cleanup flags remain off.
+- Validation: network-isolated synthetic pytest **945 passed, 124 subtests**; Ruff and `git diff --check` passed.

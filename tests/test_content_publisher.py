@@ -25,6 +25,8 @@ def migrated_db(tmp_path):
     assert {p.name.split('_')[0] for p in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as db:
         for migration in migrations:
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             db.executescript(migration.read_text())
     return str(path)
 

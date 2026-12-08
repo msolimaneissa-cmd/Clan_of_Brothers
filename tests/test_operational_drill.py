@@ -45,7 +45,20 @@ class OperationalDrillTests(unittest.TestCase):
         with sqlite3.connect(self.db) as writer:
             writer.execute('PRAGMA journal_mode=WAL')
             writer.execute('PRAGMA wal_autocheckpoint=0')
-            writer.execute('CREATE TABLE app_data (value TEXT)')
+            writer.executescript('''
+                CREATE TABLE streamers (
+                    guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                    ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
+                    PRIMARY KEY (guild_id,user_id));
+                CREATE TABLE streamer_channels (
+                    guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,
+                    channel_id INTEGER, active INTEGER,
+                    PRIMARY KEY (guild_id,user_id,platform,kind));
+                CREATE TABLE streamer_platform_state (
+                    guild_id INTEGER, user_id INTEGER, platform TEXT,
+                    PRIMARY KEY (guild_id,user_id,platform));
+                CREATE TABLE app_data (value TEXT);
+            ''')
             writer.execute("INSERT INTO app_data VALUES ('before-snapshot')")
             writer.commit()
             self.assertTrue(Path(str(self.db) + '-wal').exists())
@@ -58,7 +71,7 @@ class OperationalDrillTests(unittest.TestCase):
             with sqlite3.connect(self.restored) as restored:
                 self.assertEqual(restored.execute('PRAGMA integrity_check').fetchone(), ('ok',))
                 self.assertEqual(restored.execute('SELECT count(*) FROM app_data').fetchone(), (1,))
-            self.assertEqual(migration_rehearsal.rehearse(str(self.restored)), {'migrations': 13, 'objects': 22})
+            self.assertEqual(migration_rehearsal.rehearse(str(self.restored)), {'migrations': 14, 'objects': 34})
             with sqlite3.connect(self.restored) as restored:
                 self.assertIsNone(restored.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
                 migration = Path(__file__).resolve().parents[1] / 'migrations/phase3_content_outbox.sql'

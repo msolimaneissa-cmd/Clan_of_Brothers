@@ -2,7 +2,7 @@
 
 Not invoked by the bot. This is not a backup, a production migration runner,
 proof of compatibility, or authorization to migrate. Proposed objects, including
-the phase13 audit and phase14 legacy effect intents, come from migration_readiness.
+the phase13 audit, phase14 legacy effects and phase15 streamer effects, come from migration_readiness.
 The snapshot includes
 sensitive data in memory and may be paged to swap. Do not use on frozen evidence.
 """
@@ -21,6 +21,25 @@ _TIMEOUT = 15.0
 
 class RehearsalError(RuntimeError):
     """The source or proposal is not safe to rehearse without manual review."""
+
+
+def _verify_streamer_guard_tables(stage):
+    """Require source streamer tables; never fabricate them in a rehearsal."""
+    required = {
+        'streamers': {'guild_id', 'user_id', 'category_id', 'ch_live', 'ch_yt', 'ch_fans'},
+        'streamer_channels': {'guild_id', 'user_id', 'platform', 'kind', 'channel_id', 'active'},
+        'streamer_platform_state': {'guild_id', 'user_id', 'platform'},
+    }
+    for table, columns in required.items():
+        exists = stage.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE",
+            (table,),
+        ).fetchone()
+        if not exists:
+            raise RehearsalError(f'Source lacks required core {table} table for phase15 guards')
+        present = {row[1].casefold() for row in stage.execute(f'PRAGMA table_info({table})').fetchall()}
+        if not {column.casefold() for column in columns} <= present:
+            raise RehearsalError(f'Core {table} table lacks columns required by phase15 guards')
 
 
 def rehearse(path):
@@ -47,6 +66,7 @@ def rehearse(path):
 
         with closing(sqlite3.connect(':memory:')) as stage:
             source.backup(stage, pages=128, progress=progress, sleep=0.05)
+            _verify_streamer_guard_tables(stage)
             expected = migration_readiness._proposed_schema()
             if set(expected) != set(migration_readiness._OBJECTS):
                 raise RehearsalError('Proposed schema incomplete')

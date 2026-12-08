@@ -15,6 +15,8 @@ def database(tmp_path):
     path = tmp_path / 'xp-synthetic.sqlite'
     with sqlite3.connect(path) as conn:
         for migration in sorted((ROOT / 'migrations').glob('*.sql')):
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(migration.read_text(encoding='utf-8'))
         conn.executescript('''
             CREATE TABLE xp (guild_id INTEGER, user_id INTEGER, xp INTEGER,

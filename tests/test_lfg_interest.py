@@ -21,6 +21,8 @@ def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
         for migration in sorted(Path('migrations').glob('phase*.sql')):
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(migration.read_text())
         schema.initialize_schema(conn, C.PLATFORM_META)
         conn.execute("INSERT INTO game_rooms(channel_id,guild_id,owner_id,game,mode,limit_n,created_at) "

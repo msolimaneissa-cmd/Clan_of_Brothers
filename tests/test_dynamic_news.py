@@ -23,6 +23,8 @@ def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
         for file in sorted(Path('migrations').glob('phase*.sql')):
+            if file.name == 'phase15_streamer_effect_intents.sql':
+                continue
             conn.executescript(file.read_text())
         conn.execute('CREATE TABLE trusted_staff_roles(guild_id INTEGER,role_name TEXT,role_id INTEGER)')
         conn.execute('INSERT INTO trusted_staff_roles VALUES(1,?,42)', (bot.C.FOUNDER_ROLE,))

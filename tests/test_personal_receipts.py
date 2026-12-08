@@ -21,6 +21,8 @@ def migrated_db(tmp_path):
     assert {path.name.split('_', 1)[0] for path in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as db:
         for migration in migrations:
+            if migration.name == 'phase15_streamer_effect_intents.sql':
+                continue
             db.executescript(migration.read_text())
         db.executemany('INSERT INTO gift_transfers VALUES (?,?,?,?,?,?,?)', [
             (1, 10, 2, 3, 100, 95, '2030-01-01'),

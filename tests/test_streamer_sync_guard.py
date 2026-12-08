@@ -4,6 +4,7 @@ import atexit
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -12,6 +13,7 @@ atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
 bot = importlib.import_module('bot')
+bot._db.executescript(Path('migrations/phase15_streamer_effect_intents.sql').read_text(encoding='utf-8'))
 
 
 class StreamerSyncGuardTests(unittest.IsolatedAsyncioTestCase):
@@ -20,12 +22,14 @@ class StreamerSyncGuardTests(unittest.IsolatedAsyncioTestCase):
         self.user_id = 880002
         self.category_id = 880003
         self.channel_id = 880004
+        bot._db.execute('DELETE FROM streamer_effect_intents WHERE guild_id=?', (self.guild_id,))
         bot._db.execute('DELETE FROM streamer_channels WHERE guild_id=?', (self.guild_id,))
         bot._db.execute('DELETE FROM streamers WHERE guild_id=?', (self.guild_id,))
         bot._db.commit()
         self.addCleanup(self.cleanup_rows)
 
     def cleanup_rows(self):
+        bot._db.execute('DELETE FROM streamer_effect_intents WHERE guild_id=?', (self.guild_id,))
         bot._db.execute('DELETE FROM streamer_channels WHERE guild_id=?', (self.guild_id,))
         bot._db.execute('DELETE FROM streamers WHERE guild_id=?', (self.guild_id,))
         bot._db.commit()

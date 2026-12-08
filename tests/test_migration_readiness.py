@@ -21,9 +21,17 @@ class ReadinessTests(unittest.TestCase):
 
     def test_missing_then_matching_objects_and_unchanged_data(self):
         result = dict(readiness.inspect(self.path))
-        self.assertEqual(len(result), 22)
+        self.assertEqual(len(result), 34)
         self.assertEqual(set(result.values()), {'missing'})
         with sqlite3.connect(self.path) as conn:
+            conn.executescript('''
+                CREATE TABLE streamers (guild_id INTEGER,user_id INTEGER,category_id INTEGER,
+                    ch_live INTEGER,ch_yt INTEGER,ch_fans INTEGER,PRIMARY KEY(guild_id,user_id));
+                CREATE TABLE streamer_channels (guild_id INTEGER,user_id INTEGER,platform TEXT,kind TEXT,
+                    channel_id INTEGER,active INTEGER,PRIMARY KEY(guild_id,user_id,platform,kind));
+                CREATE TABLE streamer_platform_state (guild_id INTEGER,user_id INTEGER,platform TEXT,
+                    PRIMARY KEY(guild_id,user_id,platform));
+            ''')
             for name in readiness._MIGRATIONS:
                 conn.executescript((Path(readiness.__file__).parent / 'migrations' / name).read_text())
         self.assertEqual(set(dict(readiness.inspect(self.path)).values()), {'matching'})

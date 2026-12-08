@@ -48,7 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
-from db import invite_cleanup, maintenance, mvp_runs, streamer_accounts, streamer_hubs, streamer_presence, streamer_registry
+from db import invite_cleanup, maintenance, mvp_runs, streamer_accounts, streamer_hub_sync, streamer_hubs, streamer_presence, streamer_registry
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -265,6 +265,24 @@ def get_role(guild, name):
         if C.normalize_discord_name(role.name) == target:
             return role
     return None
+
+
+async def _fetch_guild_roles(guild):
+    """Fetch the complete remote role list when a cache miss is consequential."""
+    fetch_roles = getattr(guild, "fetch_roles", None)
+    if not callable(fetch_roles):
+        raise RuntimeError("Guild role cache miss cannot be verified without fetch_roles")
+    return list(await fetch_roles())
+
+
+def _role_from_list(roles, role_id=None, name=None):
+    if role_id is not None:
+        return next((role for role in roles if getattr(role, "id", None) == role_id), None)
+    if not name:
+        return None
+    target = C.normalize_discord_name(name)
+    return next((role for role in roles
+                 if C.normalize_discord_name(getattr(role, "name", "")) == target), None)
 
 
 def find_category(guild, name):
@@ -2297,8 +2315,8 @@ def _legacy_stream_platform_channel_aliases() -> set[str]:
 
 
 def _tracked_streamer_channel_ids(guild_id: int) -> set[int]:
-    """يحمي القنوات المرتبطة بصانع محتوى من التنظيف بالاسم، حتى أثناء الترحيل."""
-    return streamer_hubs.tracked_ids(_db, guild_id)
+    """يحمي القنوات المرتبطة بصانع محتوى من snapshot SQLite قصير مستقل."""
+    return streamer_hub_sync.track_ids(C.DB_FILE, guild_id)
 
 
 # مسارات حذف القنوات القديمة لا تعمل افتراضيًا، حتى لو بدأ /setup أو التوفيق التلقائي.
@@ -2309,14 +2327,18 @@ async def _delete_legacy_stream_platform_channels(
     guild: discord.Guild,
     errors: list[str],
 ) -> int:
-    """يحذف أسماء قنوات المنصات العامة المتقاعدة صراحةً، بما فيها أرشيفات النسخة القديمة."""
+    """Delete disabled-by-default legacy channels behind durable CAS intents."""
     legacy_aliases = _legacy_stream_platform_channel_aliases()
     if not _LEGACY_CHANNEL_CLEANUP_ENABLED:
         if any(C.normalize_discord_name(channel.name) in legacy_aliases
                for channel in getattr(guild, "text_channels", ())):
             errors.append("حذف قنوات المنصات القديمة معطّل؛ أُبقيت القنوات | Legacy channel cleanup disabled")
         return 0
-    protected_ids = _tracked_streamer_channel_ids(guild.id)
+    try:
+        protected_ids = await asyncio.to_thread(_tracked_streamer_channel_ids, guild.id)
+    except Exception as ex:
+        errors.append(f"تعذّرت قراءة مراجع القنوات؛ لم يُحذف شيء: {ex}")
+        return 0
     creator_category_prefixes = {
         C.normalize_discord_name(prefix) + " —"
         for prefix in C.LEGACY_STREAM_CATEGORY_PREFIXES
@@ -2341,11 +2363,37 @@ async def _delete_legacy_stream_platform_channels(
             )
             continue
         try:
+            snapshot = await asyncio.to_thread(
+                streamer_hub_sync.channel_snapshot, C.DB_FILE, guild.id, channel.id,
+            )
+            if snapshot != ((), ()):
+                continue
+            token = await asyncio.to_thread(
+                streamer_hub_sync.reserve, C.DB_FILE, guild.id, 0,
+                "legacy_channel_delete", snapshot, (f"channel:{channel.id}",),
+                snapshot_kind="channel", resource_id=channel.id,
+            )
+        except streamer_hub_sync.Conflict as ex:
+            errors.append(f"{channel.name}: تغيّرت المراجع؛ لم يُحذف | {ex}")
+            continue
+        except Exception as ex:
+            errors.append(f"{channel.name}: تعذّر إنشاء حجز آمن؛ لم يُحذف شيء: {ex}")
+            continue
+        try:
             await channel.delete(
                 reason="إزالة قنوات المنصات العامة المتقاعدة؛ التنبيهات أصبحت بقنوات كل صانع",
             )
         except Exception as ex:
-            errors.append(f"تعذّر حذف القناة العامة القديمة {channel.name}: {ex}")
+            try:
+                await asyncio.to_thread(
+                    streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, token,
+                    f"Discord delete response uncertain: {ex}",
+                )
+            except Exception:
+                log.exception("Legacy channel delete remains reserved after an uncertain response")
+            errors.append(
+                f"تعذّر تأكيد حذف القناة العامة القديمة {channel.name}؛ أوقفنا الإعادة للمراجعة: {ex}"
+            )
             continue
 
         removed += 1
@@ -2354,21 +2402,19 @@ async def _delete_legacy_stream_platform_channels(
         task = F._STICKY_TASKS.pop(channel.id, None)
         if task is not None and not task.done():
             task.cancel()
-        F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
-        _db.execute(
-            "UPDATE streamer_channels SET active=0 WHERE channel_id=?",
-            (channel.id,),
-        )
-        _db.execute(
-            "UPDATE streamers SET "
-            "ch_live=CASE WHEN ch_live=? THEN NULL ELSE ch_live END, "
-            "ch_yt=CASE WHEN ch_yt=? THEN NULL ELSE ch_yt END, "
-            "ch_fans=CASE WHEN ch_fans=? THEN NULL ELSE ch_fans END "
-            "WHERE ch_live=? OR ch_yt=? OR ch_fans=?",
-            (channel.id, channel.id, channel.id, channel.id, channel.id, channel.id),
-        )
-    F.db.commit()
-    _db.commit()
+        try:
+            finished = await asyncio.to_thread(
+                streamer_hub_sync.finish_legacy_delete, C.DB_FILE, guild.id,
+                channel.id, token, snapshot,
+            )
+        except streamer_hub_sync.OutcomeUnknown as ex:
+            errors.append(f"حُذفت {channel.name} لكن حفظ النتيجة غير مؤكد؛ راجعها قبل أي محاولة: {ex}")
+            continue
+        except Exception as ex:
+            errors.append(f"حُذفت {channel.name} لكن تعذّر تأكيد حالة SQLite؛ مراجعة يدوية مطلوبة: {ex}")
+            continue
+        if not finished:
+            errors.append(f"حُذفت {channel.name} لكن تغيّر snapshot؛ راجع Discord وقاعدة البيانات قبل الإعادة")
     return removed
 
 
@@ -2417,8 +2463,11 @@ async def _archive_streamer_channel(
     sticky_task = F._STICKY_TASKS.pop(channel.id, None)
     if sticky_task is not None and not sticky_task.done():
         sticky_task.cancel()
-    F.db.execute("DELETE FROM sticky_state WHERE channel_id=?", (channel.id,))
-    F.db.commit()
+    try:
+        await asyncio.to_thread(streamer_hub_sync.clear_sticky, C.DB_FILE, channel.id)
+    except Exception as ex:
+        errors.append(f"{channel.name}: تأكيد حذف sticky_state غير مؤكد بعد الأرشفة: {ex}")
+        return False
     return True
 
 
@@ -3498,7 +3547,7 @@ def _is_streamer_category_name(name: str) -> bool:
 
 
 def _streamer_categories_for_guild(guild: discord.Guild) -> list[discord.CategoryChannel]:
-    rows = streamer_hubs.categories(_db, guild.id, ordered=True)
+    rows = streamer_hub_sync.categories(C.DB_FILE, guild.id, ordered=True)
     categories = []
     seen = set()
     for _user_id, category_id in rows:
@@ -3526,19 +3575,32 @@ async def _sync_streamer_platform_channels(
     user_id: int,
     member: discord.Member | None = None,
 ) -> list[str]:
-    """ينشئ قسمًا باسم الصانع وقناة لكل حساب مرتبط، مع فصل فيديوهات YouTube."""
+    """Synchronize creator channels through durable snapshot-checked intents."""
+    if guild is None:
+        return ["السيرفر غير متاح؛ لم نغيّر قاعدة البيانات أو Discord"]
     errors: list[str] = []
-    row = streamer_hubs.creator(_db, guild.id, user_id)
+    try:
+        snapshot = await asyncio.to_thread(
+            streamer_hub_sync.creator_snapshot, C.DB_FILE, guild.id, user_id,
+        )
+    except Exception as ex:
+        log.exception("Could not read streamer sync snapshot")
+        return [f"تعذّرت قراءة snapshot الصانع؛ لم نغيّر القنوات: {ex}"]
+    row = snapshot[0]
     if not row:
         return [f"لا يوجد سجل صانع محتوى للعضو {user_id}"]
-    platforms_json, previous_category_id, previous_live_id, previous_yt_id, previous_fans_id = row
+    platforms_json, previous_category_id, previous_live_id, previous_yt_id, previous_fans_id = (
+        row[9], row[3], row[4], row[5], row[6],
+    )
     try:
         platforms = streamer_audit.parse_platforms(platforms_json, set(C.PLATFORM_META))
     except (ValueError, TypeError):
         return ["بيانات المنصات غير صالحة أو ملتبسة؛ لم نغيّر قنوات | Invalid platform data; no changes"]
+    existing_rows = tuple(
+        (saved[2], saved[3], saved[4], saved[5]) for saved in snapshot[1]
+    )
     if previous_category_id and not isinstance(guild.get_channel(previous_category_id), discord.CategoryChannel):
         return ["قسم الصانع المسجل غير ظاهر؛ لم نُنشئ بديلًا | Recorded category unavailable"]
-    existing_rows = streamer_hubs.mappings(_db, guild.id, user_id)
     recorded_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
     recorded_ids.update(value for value in (previous_live_id, previous_yt_id, previous_fans_id) if value)
     if any(not isinstance(guild.get_channel(channel_id), discord.TextChannel) for channel_id in recorded_ids):
@@ -3548,12 +3610,10 @@ async def _sync_streamer_platform_channels(
         try:
             member = await guild.fetch_member(user_id)
         except Exception as ex:
-            return errors + [f"تعذّر العثور على صاحب الحساب {user_id}: {ex}"]
+            return [f"تعذّر العثور على صاحب الحساب {user_id}: {ex}"]
 
     target_category_name = _creator_category_name(member, user_id)
-    previous_category = (
-        guild.get_channel(previous_category_id) if previous_category_id else None
-    )
+    previous_category = guild.get_channel(previous_category_id) if previous_category_id else None
     if not isinstance(previous_category, discord.CategoryChannel):
         previous_category = None
     category = (
@@ -3567,8 +3627,41 @@ async def _sync_streamer_platform_channels(
                            if C.normalize_discord_name(item.name) == C.normalize_discord_name(target_category_name)]
     if len(matching_categories) > 1:
         return ["أقسام الصانع متكررة؛ راجعها دون تعديل | Ambiguous creator categories"]
-    if category is not None and streamer_hubs.category_owned_by_other(_db, category.id, guild.id, user_id):
+    if category is not None and await asyncio.to_thread(
+        streamer_hub_sync.category_owned_by_other, C.DB_FILE, category.id, guild.id, user_id,
+    ):
         return ["القسم مسجل لصانع آخر؛ لم نغيّره | Category belongs to another creator"]
+
+    resource_keys = [
+        f"creator:{user_id}",
+        f"category-name:{C.normalize_discord_name(target_category_name)}",
+    ]
+    for category_id in {previous_category_id, getattr(category, "id", None)} - {None, 0}:
+        resource_keys.append(f"category:{category_id}")
+    resource_keys.extend(f"channel:{channel_id}" for channel_id in recorded_ids)
+    try:
+        token = await asyncio.to_thread(
+            streamer_hub_sync.reserve, C.DB_FILE, guild.id, user_id, "sync", snapshot,
+            resource_keys, snapshot_kind="creator",
+        )
+    except streamer_hub_sync.Conflict as ex:
+        return [f"يوجد تعارض أو محاولة سابقة غير محسومة؛ لم نكرر أي طلب Discord: {ex}"]
+    except Exception as ex:
+        log.exception("Streamer effect-intent schema unavailable; sync stopped before Discord mutation")
+        return [f"لم تُنفّذ مزامنة القنوات؛ راجع migration phase15 قبل أي طلب Discord: {ex}"]
+
+    async def mark_unknown(reason: str) -> None:
+        try:
+            await asyncio.to_thread(
+                streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, token, reason,
+            )
+        except Exception:
+            # A still-reserved intent also permanently blocks automatic retries.
+            log.exception("Could not mark streamer effect unknown; reserved fence remains")
+
+    def uncertain(message: str) -> list[str]:
+        return [f"{message}؛ نتيجة Discord غير مؤكدة، أوقفنا المحاولة للمراجعة اليدوية"]
+
     expected_category_ows = stream_channel_ows(guild)
     if category is None:
         try:
@@ -3578,7 +3671,8 @@ async def _sync_streamer_platform_channels(
                 reason=f"إنشاء قسم {target_category_name} لصانع محتوى معتمد",
             )
         except Exception as ex:
-            return errors + [f"تعذّر إنشاء قسم {target_category_name}: {ex}"]
+            await mark_unknown(f"category create response uncertain: {ex}")
+            return uncertain(f"تعذّر إنشاء قسم {target_category_name}: {ex}")
     else:
         edits = {}
         if category.name != target_category_name:
@@ -3591,10 +3685,12 @@ async def _sync_streamer_platform_channels(
                     **edits, reason="مزامنة قسم صانع المحتوى",
                 ) or category
             except Exception as ex:
-                errors.append(f"قسم {target_category_name}: تعذّر مزامنة الإعدادات: {ex}")
+                await mark_unknown(f"category edit response uncertain: {ex}")
+                return uncertain(f"قسم {target_category_name}: تعذّر مزامنة الإعدادات: {ex}")
     if (category.name != target_category_name
             or dict(getattr(category, "overwrites", {}) or {}) != expected_category_ows):
-        return errors + [f"قسم {target_category_name} لم يجتز التحقق من الاسم أو الصلاحيات"]
+        await mark_unknown("category verification failed after Discord request")
+        return uncertain(f"قسم {target_category_name} لم يجتز التحقق من الاسم أو الصلاحيات")
 
     desired: list[tuple[str, str]] = []
     for platform in C.PLATFORM_META:
@@ -3614,9 +3710,10 @@ async def _sync_streamer_platform_channels(
                 break
     mapped = {(platform, kind): (channel_id, bool(active))
               for platform, kind, channel_id, active in existing_rows}
-    active_ids: list[int] = []
     ensured_ids: dict[tuple[str, str], int] = {}
     ordered_channels: list[discord.TextChannel] = []
+    upserts: list[tuple[str, str, int]] = []
+    inactive: list[tuple[str, str]] = []
     retirement_pending = False
 
     for platform, kind in desired:
@@ -3636,8 +3733,14 @@ async def _sync_streamer_platform_channels(
         if channel is not None:
             existing_topic = getattr(channel, "topic", None) or ""
             conflict |= "creator_id=" in existing_topic and existing_topic not in (marker, topic)
-            conflict |= streamer_hubs.channel_mapping_owned_by_other(_db, channel.id, guild.id, user_id, platform, kind)
-            conflict |= streamer_hubs.legacy_channel_owned_by_other(_db, channel.id, guild.id, user_id)
+            conflict |= await asyncio.to_thread(
+                streamer_hub_sync.channel_mapping_owned_by_other, C.DB_FILE, channel.id,
+                guild.id, user_id, platform, kind,
+            )
+            conflict |= await asyncio.to_thread(
+                streamer_hub_sync.legacy_channel_owned_by_other, C.DB_FILE, channel.id,
+                guild.id, user_id,
+            )
         elif any(candidate.name == target_name for candidate in category.text_channels):
             # A name alone does not prove ownership of an unrelated channel.
             conflict = True
@@ -3655,13 +3758,8 @@ async def _sync_streamer_platform_channels(
                     reason=f"إنشاء قناة {platform}/{kind} لصانع المحتوى {user_id}",
                 )
             except Exception as ex:
-                _db.execute(
-                    "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-                    "AND platform=? AND kind=?",
-                    (guild.id, user_id, platform, kind),
-                )
-                errors.append(f"{target_name}: تعذّر إنشاء القناة: {ex}")
-                continue
+                await mark_unknown(f"channel create response uncertain ({platform}/{kind}): {ex}")
+                return uncertain(f"{target_name}: تعذّر إنشاء القناة: {ex}")
         else:
             edits = {}
             if channel.name != target_name:
@@ -3680,34 +3778,14 @@ async def _sync_streamer_platform_channels(
                         **edits, reason="مزامنة قناة صانع/منصة دون لمس الرسائل",
                     ) or channel
                 except Exception as ex:
-                    _db.execute(
-                        "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-                        "AND platform=? AND kind=?",
-                        (guild.id, user_id, platform, kind),
-                    )
-                    errors.append(f"{target_name}: تعذّر إصلاح القناة: {ex}")
-                    continue
+                    await mark_unknown(f"channel edit response uncertain ({platform}/{kind}): {ex}")
+                    return uncertain(f"{target_name}: تعذّر إصلاح القناة: {ex}")
         if (channel.category_id != category.id or channel.name != target_name
                 or (channel.topic or "") != topic
                 or dict(getattr(channel, "overwrites", {}) or {})):
-            _db.execute(
-                "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-                "AND platform=? AND kind=?",
-                (guild.id, user_id, platform, kind),
-            )
-            errors.append(f"{target_name}: فشل التحقق من الاسم/القسم/الموضوع/الصلاحيات")
-            continue
-        try:
-            _db.execute(
-                "INSERT INTO streamer_channels(guild_id,user_id,platform,kind,channel_id,active) "
-                "VALUES(?,?,?,?,?,1) ON CONFLICT(guild_id,user_id,platform,kind) DO UPDATE SET "
-                "channel_id=excluded.channel_id,active=1",
-                (guild.id, user_id, platform, kind, channel.id),
-            )
-        except connection.IntegrityError as ex:
-            errors.append(f"{target_name}: القناة مسجلة بالفعل لصانع/منصة أخرى: {ex}")
-            continue
-        active_ids.append(channel.id)
+            await mark_unknown(f"channel verification uncertain ({platform}/{kind})")
+            return uncertain(f"{target_name}: فشل التحقق من الاسم/القسم/الموضوع/الصلاحيات")
+        upserts.append((platform, kind, channel.id))
         ensured_ids[(platform, kind)] = channel.id
         ordered_channels.append(channel)
 
@@ -3719,22 +3797,20 @@ async def _sync_streamer_platform_channels(
             retirement_pending = True
             errors.append("قناة منصة قديمة تحتاج مراجعة؛ لم تُنقل أو يُغيّر سجلها | Review old channel")
             continue
-        # أعِد محاولة أرشفة الصفوف غير النشطة أيضًا؛ قد تكون محاولة نقل سابقة قد فشلت.
-        _db.execute(
-            "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-            "AND platform=? AND kind=?",
-            (guild.id, user_id, platform, kind),
-        )
         channel = guild.get_channel(channel_id)
         if isinstance(channel, discord.TextChannel):
-            await _archive_streamer_channel(
+            archived = await _archive_streamer_channel(
                 guild, channel, user_id, platform, kind, errors,
             )
+            if not archived:
+                await mark_unknown(f"archive result uncertain for channel {channel_id}")
+                return errors + uncertain(f"تعذّرت أرشفة القناة {channel_id}")
+            inactive.append((platform, kind))
 
     # ترحيل القناة العامة القديمة لصانع المحتوى إلى أرشيف مخفي دون حذف المحادثات أو الرسائل.
     known_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
     for legacy_id in {previous_live_id, previous_yt_id, previous_fans_id} - {None, 0}:
-        if legacy_id in known_ids or legacy_id in active_ids:
+        if legacy_id in known_ids or legacy_id in ensured_ids.values():
             continue
         legacy_channel = guild.get_channel(legacy_id)
         if isinstance(legacy_channel, discord.TextChannel) and not _STREAMER_AUTO_ARCHIVE_ENABLED:
@@ -3742,9 +3818,12 @@ async def _sync_streamer_platform_channels(
             errors.append("قناة قديمة تحتاج مراجعة؛ لم تُنقل | Review legacy channel")
             continue
         if isinstance(legacy_channel, discord.TextChannel):
-            await _archive_streamer_channel(
+            archived = await _archive_streamer_channel(
                 guild, legacy_channel, user_id, "legacy", "hub", errors,
             )
+            if not archived:
+                await mark_unknown(f"legacy archive result uncertain for channel {legacy_id}")
+                return errors + uncertain(f"تعذّرت أرشفة القناة القديمة {legacy_id}")
 
     if (isinstance(previous_category, discord.CategoryChannel)
             and previous_category.id != category.id
@@ -3756,7 +3835,9 @@ async def _sync_streamer_platform_channels(
             and previous_category.id != category.id
             and _is_streamer_category_name(previous_category.name)
             and _STREAMER_AUTO_ARCHIVE_ENABLED):
-        shared_legacy_category = streamer_hubs.category_shared(_db, guild.id, previous_category.id, user_id)
+        shared_legacy_category = await asyncio.to_thread(
+            streamer_hub_sync.category_shared, C.DB_FILE, guild.id, previous_category.id, user_id,
+        )
         if shared_legacy_category:
             log.info(
                 "إرجاء تنظيف القسم القديم %s حتى تنتقل بقية حساباته إلى أقسامها الخاصة",
@@ -3764,9 +3845,12 @@ async def _sync_streamer_platform_channels(
             )
         else:
             for old_channel in list(previous_category.text_channels):
-                await _archive_streamer_channel(
+                archived = await _archive_streamer_channel(
                     guild, old_channel, user_id, "legacy", "category", errors,
                 )
+                if not archived:
+                    await mark_unknown(f"legacy category channel archive uncertain: {old_channel.id}")
+                    return errors + uncertain(f"تعذّرت أرشفة القناة القديمة {old_channel.id}")
             archive_category = find_category(guild, C.CAT_OPS)
             for old_channel in list(previous_category.channels):
                 if isinstance(old_channel, discord.TextChannel):
@@ -3782,40 +3866,57 @@ async def _sync_streamer_platform_channels(
                         reason="نقل قناة قديمة بعد تحويل القسم إلى أقسام صناع منفصلة",
                     )
                 except Exception as ex:
-                    errors.append(f"تعذّر نقل القناة القديمة {old_channel.name}: {ex}")
+                    await mark_unknown(f"legacy channel edit response uncertain: {ex}")
+                    return uncertain(f"تعذّر نقل القناة القديمة {old_channel.name}: {ex}")
             if not previous_category.channels:
                 try:
                     await previous_category.delete(
                         reason="إزالة القسم العام القديم بعد نقل كل صانع إلى قسمه الخاص",
                     )
                 except Exception as ex:
-                    errors.append(f"تعذّر إزالة القسم القديم {previous_category.name}: {ex}")
+                    await mark_unknown(f"legacy category delete response uncertain: {ex}")
+                    return uncertain(f"تعذّر إزالة القسم القديم {previous_category.name}: {ex}")
 
-    live_id = next((ensured_ids[(platform, "live")]
-                    for platform in C.PLATFORM_META if (platform, "live") in ensured_ids), None)
-    youtube_id = ensured_ids.get(("youtube", "videos"))
-    category_id = category.id
-    if not retirement_pending:
-        _db.execute(
-            "UPDATE streamers SET category_id=?,ch_live=?,ch_yt=?,ch_fans=? "
-            "WHERE guild_id=? AND user_id=?",
-            (category_id, live_id, youtube_id, live_id, guild.id, user_id),
-        )
     if ordered_channels:
         try:
             await _order_channels(ordered_channels)
         except Exception as ex:
-            errors.append(f"ترتيب قنوات الصانع {user_id}: {ex}")
-    _db.commit()
+            await mark_unknown(f"channel ordering response uncertain: {ex}")
+            return uncertain(f"ترتيب قنوات الصانع {user_id}: {ex}")
+
+    live_id = next((ensured_ids[(platform, "live")]
+                    for platform in C.PLATFORM_META if (platform, "live") in ensured_ids), None)
+    youtube_id = ensured_ids.get(("youtube", "videos"))
+    creator_update = None if retirement_pending else (category.id, live_id, youtube_id, live_id)
+    try:
+        saved = await asyncio.to_thread(
+            streamer_hub_sync.finish_sync, C.DB_FILE, guild.id, user_id, token, snapshot,
+            upserts=tuple(upserts), inactive=tuple(inactive), creator_update=creator_update,
+        )
+    except streamer_hub_sync.OutcomeUnknown as ex:
+        return uncertain(str(ex))
+    except Exception as ex:
+        log.exception("Streamer sync database finalization uncertain")
+        return uncertain(f"تعذّر تأكيد حفظ مزامنة الصانع: {ex}")
+    if not saved:
+        return uncertain("تغيّر snapshot قاعدة بيانات الصانع أثناء طلبات Discord؛ راجع Discord والقاعدة")
     return errors
 
 
 async def create_streamer_hub(
     guild: discord.Guild, user_id: int, *, refresh_select: bool = True,
 ) -> str:
-    """يعتمد الصانع ويجهّز قسمًا باسمه وقنوات المنصات المرتبطة فقط، بلا غرفة عامة موحّدة."""
+    """Register a creator and synchronize roles/channels through durable intents."""
     if guild is None:
         return "❌ الأمر متاح داخل السيرفر فقط."
+    try:
+        ready = await asyncio.to_thread(streamer_hub_sync.protocol_ready, C.DB_FILE)
+        if not ready:
+            return "⚠️ مزامنة الصانع متوقفة بأمان؛ migration phase15 المقترح غير مطبّق. لم نغيّر Discord."
+        if await asyncio.to_thread(streamer_hub_sync.creator_blocked, C.DB_FILE, guild.id, user_id):
+            return "⚠️ توجد محاولة Discord محجوزة أو نتيجتها مجهولة؛ لا إعادة تلقائية، راجعها يدويًا."
+    except Exception as ex:
+        return f"⚠️ تعذّرت قراءة حالة مزامنة الصانع؛ لم نغيّر Discord: {ex}"
     member = guild.get_member(user_id)
     if member is None:
         try:
@@ -3823,13 +3924,60 @@ async def create_streamer_hub(
         except Exception:
             return "❌ مقدرتش ألاقي العضو في السيرفر."
 
-    previous = await asyncio.to_thread(streamer_registry.follower_role_row, C.DB_FILE, guild.id, user_id)
-    previous_role_id = previous[0] if previous else 0
+    try:
+        role_snapshot = await asyncio.to_thread(
+            streamer_hub_sync.creator_snapshot, C.DB_FILE, guild.id, user_id,
+        )
+    except Exception as ex:
+        return f"⚠️ تعذّرت قراءة snapshot الصانع؛ لم نغيّر Discord: {ex}"
+    previous_role_id = role_snapshot[0][2] if role_snapshot[0] else 0
     display_name = (member.display_name or member.name or f"creator-{user_id}").strip()
     role_slug = re.sub(r"[^\w-]+", "-", display_name, flags=re.UNICODE).strip("-")[:18]
     role_slug = role_slug or f"creator-{user_id}"
     follower_role_name = f"💖・محبي-{role_slug}-{user_id % 10000:04d}｜Fans"
-    followers_role = guild.get_role(previous_role_id) if previous_role_id else None
+    role_catalog = None
+    try:
+        followers_role = guild.get_role(previous_role_id) if previous_role_id else None
+        if previous_role_id and followers_role is None:
+            role_catalog = await _fetch_guild_roles(guild)
+            followers_role = _role_from_list(role_catalog, role_id=previous_role_id)
+        try:
+            streamer_role = get_role(guild, C.STREAMER_ROLE)
+        except Exception:
+            streamer_role = None
+        if C.STREAMER_ROLE and streamer_role is None:
+            if role_catalog is None:
+                role_catalog = await _fetch_guild_roles(guild)
+            streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
+    except Exception as ex:
+        return f"⚠️ تعذّر التحقق من الأدوار المسجلة؛ لم نغيّر Discord: {ex}"
+    if streamer_role:
+        try:
+            member = await guild.fetch_member(user_id)
+        except Exception as ex:
+            return f"⚠️ تعذّر تحديث حالة العضو قبل منح رتبة الصانع؛ لم نغيّر Discord: {ex}"
+
+    resource_keys = [f"creator:{user_id}"]
+    if previous_role_id:
+        resource_keys.append(f"role:{previous_role_id}")
+    try:
+        role_token = await asyncio.to_thread(
+            streamer_hub_sync.reserve, C.DB_FILE, guild.id, user_id, "register_role",
+            role_snapshot, resource_keys, snapshot_kind="creator",
+        )
+    except streamer_hub_sync.Conflict as ex:
+        return f"⚠️ تغيّر سجل الصانع أو توجد محاولة غير محسومة؛ لم نكرر Discord: {ex}"
+    except Exception as ex:
+        return f"⚠️ لم يبدأ تسجيل الرتبة؛ راجع migration phase15 أولًا، ولم نغيّر Discord: {ex}"
+
+    async def leave_role_unknown(reason: str) -> None:
+        try:
+            await asyncio.to_thread(
+                streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, role_token, reason,
+            )
+        except Exception:
+            log.exception("Follower role effect remains reserved after uncertain result")
+
     if followers_role is None:
         try:
             followers_role = await guild.create_role(
@@ -3839,7 +3987,8 @@ async def create_streamer_hub(
                 reason=f"إنشاء رتبة متابعي صانع المحتوى {member}",
             )
         except Exception as ex:
-            return f"❌ مقدرتش أعمل رتبة المتابعين: {ex}"
+            await leave_role_unknown(f"follower role create response uncertain: {ex}")
+            return f"⚠️ نتيجة إنشاء رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {ex}"
     else:
         role_edits = {}
         if followers_role.name != follower_role_name:
@@ -3854,19 +4003,27 @@ async def create_streamer_hub(
                     **role_edits, reason="مزامنة رتبة متابعي صانع المحتوى",
                 ) or followers_role
             except Exception as ex:
-                return f"⚠️ رتبة المتابعين موجودة لكن تعذّر إصلاحها: {ex}"
+                await leave_role_unknown(f"follower role edit response uncertain: {ex}")
+                return f"⚠️ نتيجة إصلاح رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {ex}"
 
-    stored = await asyncio.to_thread(streamer_registry.register_role, C.DB_FILE, guild.id, user_id,
-                                     previous, followers_role.id)
-    if not stored:
-        return "⚠️ بيانات الصانع تغيّرت؛ راجع الرتبة قبل المحاولة | Creator state changed; review role."
-
-    streamer_role = get_role(guild, C.STREAMER_ROLE)
     if streamer_role and streamer_role not in member.roles:
         try:
             await member.add_roles(streamer_role, reason="اعتماد صانع محتوى")
         except Exception as ex:
-            log.warning("تعذّر منح رتبة صانع المحتوى %s: %s", user_id, ex)
+            await leave_role_unknown(f"streamer role grant response uncertain: {ex}")
+            return f"⚠️ نتيجة منح رتبة الصانع غير مؤكدة؛ راجعها قبل أي إعادة: {ex}"
+
+    try:
+        stored = await asyncio.to_thread(
+            streamer_hub_sync.finish_role_registration, C.DB_FILE, guild.id,
+            user_id, role_token, role_snapshot, followers_role.id,
+        )
+    except streamer_hub_sync.OutcomeUnknown as ex:
+        return f"⚠️ قد تكون الرتبة تغيّرت وتعذّر تأكيد SQLite؛ راجعها قبل أي إعادة: {ex}"
+    except Exception as ex:
+        return f"⚠️ تعذّر تأكيد تسجيل رتبة الصانع؛ لا تعِد المحاولة قبل المراجعة: {ex}"
+    if not stored:
+        return "⚠️ تغيّر snapshot الصانع بعد تغيير Discord؛ لم نتابع، ومطلوب فحص يدوي."
 
     sync_errors = await _sync_streamer_platform_channels(guild, user_id, member)
     if sync_errors:
@@ -3899,8 +4056,8 @@ async def _retire_unreferenced_streamer_categories(
     guild: discord.Guild,
     errors: list[str],
 ) -> None:
-    """ينقل الأقسام القديمة غير المرتبطة بصنّاع معتمدين إلى أرشيف خاص، ويحذف القسم الفارغ."""
-    streamer_rows = streamer_hubs.categories(_db, guild.id)
+    """Retire orphan categories behind category/channel resource reservations."""
+    streamer_rows = await asyncio.to_thread(streamer_hub_sync.categories, C.DB_FILE, guild.id)
     kept_ids = {category_id for _user_id, category_id in streamer_rows if category_id}
     kept_names = {
         C.normalize_discord_name(
@@ -3918,9 +4075,37 @@ async def _retire_unreferenced_streamer_categories(
         and C.normalize_discord_name(category.name) not in kept_names
     ]
     for category in categories:
+        category_channels = list(category.channels)
+        channel_ids = tuple(channel.id for channel in category_channels)
+        try:
+            snapshot = await asyncio.to_thread(
+                streamer_hub_sync.category_snapshot, C.DB_FILE, guild.id, category.id, channel_ids,
+            )
+            creator_refs, channel_refs = snapshot
+            if creator_refs:
+                errors.append(f"{category.name}: توجد مراجع صانع للقسم أو قنواته؛ لم نعدّله")
+                continue
+            if any(row[5] for row in channel_refs):
+                errors.append(f"{category.name}: توجد قنوات نشطة مسجلة لصانع؛ لم نؤرشفها")
+                continue
+            resources = [f"category:{category.id}"]
+            resources.extend(f"channel:{channel.id}" for channel in category_channels)
+            token = await asyncio.to_thread(
+                streamer_hub_sync.reserve, C.DB_FILE, guild.id, 0, "retire_category",
+                snapshot, resources, snapshot_kind="category", resource_id=category.id,
+                snapshot_channel_ids=channel_ids,
+            )
+        except streamer_hub_sync.Conflict as ex:
+            errors.append(f"{category.name}: تغيّرت مراجع القسم؛ لم نعدّله | {ex}")
+            continue
+        except Exception as ex:
+            errors.append(f"{category.name}: تعذّر إنشاء حجز آمن؛ لم نعدّل القسم: {ex}")
+            continue
+
+        uncertain = False
         for channel in list(category.text_channels):
             if C.normalize_discord_name(channel.name) in retired_names:
-                # القناة الثابتة فشل حذفها؛ لا نحوّلها إلى أرشيف أو نعيد تسميتها.
+                # The old fixed channel did not delete; keep it untouched.
                 continue
             match = re.search(
                 r"creator_id=(\d+);platform=([a-z]+);kind=([a-z]+)",
@@ -3935,174 +4120,290 @@ async def _retire_unreferenced_streamer_categories(
                 guild, channel, owner_id, platform, kind, errors,
             )
             if not archived:
+                uncertain = True
+                errors.append(f"أُوقفت متابعة القسم {category.name} بعد نتيجة أرشفة غير مؤكدة")
+                break
+
+        if not uncertain:
+            for channel in list(category.channels):
+                if isinstance(channel, discord.TextChannel):
+                    continue
+                if archive_category is None:
+                    errors.append(f"{channel.name}: لا يوجد قسم عمليات لنقل القناة القديمة")
+                    try:
+                        await channel.edit(overwrites=archive_ows)
+                    except Exception as ex:
+                        uncertain = True
+                        errors.append(f"نتيجة إخفاء القناة {channel.name} غير مؤكدة: {ex}")
+                        break
+                    continue
                 try:
                     await channel.edit(
+                        name=f"🗄️・legacy-stream-{channel.id}"[:100],
+                        category=archive_category,
                         overwrites=archive_ows,
-                        reason="إخفاء قناة قديمة غير مرتبطة بصانع معتمد دون حذف سجلها",
+                        reason="نقل قناة قديمة بعد فصل أقسام صنّاع المحتوى",
                     )
                 except Exception as ex:
-                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {ex}")
+                    uncertain = True
+                    errors.append(f"نتيجة نقل القناة القديمة {channel.name} غير مؤكدة؛ لم نعد المحاولة: {ex}")
+                    break
 
-        for channel in list(category.channels):
-            if isinstance(channel, discord.TextChannel):
-                continue
-            if archive_category is None:
-                errors.append(f"{channel.name}: لا يوجد قسم عمليات لنقل القناة القديمة")
+        if not uncertain:
+            if not category.channels:
                 try:
-                    await channel.edit(overwrites=archive_ows)
+                    await category.delete(
+                        reason="إزالة قسم بث قديم بلا صانع محتوى معتمد",
+                    )
                 except Exception as ex:
-                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {ex}")
-                continue
-            try:
-                await channel.edit(
-                    name=f"🗄️・legacy-stream-{channel.id}"[:100],
-                    category=archive_category,
-                    overwrites=archive_ows,
-                    reason="نقل قناة قديمة بعد فصل أقسام صنّاع المحتوى",
+                    uncertain = True
+                    errors.append(f"نتيجة حذف القسم {category.name} غير مؤكدة؛ راجع قبل الإعادة: {ex}")
+            elif any(
+                C.normalize_discord_name(channel.name) in retired_names
+                for channel in category.channels
+            ):
+                errors.append(
+                    f"القسم {category.name}: بقيت قناة منصة متقاعدة بعد تعذّر حذفها؛ لم تُؤرشف"
                 )
-            except Exception as ex:
-                errors.append(f"تعذّر نقل القناة القديمة {channel.name}: {ex}")
+            else:
                 try:
-                    await channel.edit(overwrites=archive_ows)
-                except Exception as lock_ex:
-                    errors.append(f"تعذّر إخفاء القناة القديمة {channel.name}: {lock_ex}")
+                    await category.edit(
+                        name=f"🗄️・Legacy-Streamers-{category.id % 10000:04d}",
+                        overwrites=archive_ows,
+                        reason="إخفاء قسم بث قديم لا يرتبط بصانع معتمد",
+                    )
+                except Exception as ex:
+                    uncertain = True
+                    errors.append(f"نتيجة إخفاء القسم {category.name} غير مؤكدة؛ لم نكرر الطلب: {ex}")
 
-        if not category.channels:
+        if uncertain:
             try:
-                await category.delete(
-                    reason="إزالة قسم بث قديم بلا صانع محتوى معتمد",
+                await asyncio.to_thread(
+                    streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, token,
+                    "Discord category/channel effect returned an ambiguous result",
                 )
-            except Exception as ex:
-                errors.append(f"تعذّر حذف القسم القديم {category.name}: {ex}")
-        elif any(
-            C.normalize_discord_name(channel.name) in retired_names
-            for channel in category.channels
-        ):
-            errors.append(
-                f"القسم {category.name}: بقيت قناة منصة متقاعدة بعد تعذّر حذفها؛ لم تُؤرشف"
+            except Exception:
+                log.exception("Orphan streamer category remains reserved after an uncertain effect")
+            continue
+        try:
+            finished = await asyncio.to_thread(
+                streamer_hub_sync.finish_resource, C.DB_FILE, guild.id, token, snapshot,
+                snapshot_kind="category", resource_id=category.id,
+                snapshot_channel_ids=channel_ids,
             )
-        else:
-            try:
-                await category.edit(
-                    name=f"🗄️・Legacy-Streamers-{category.id % 10000:04d}",
-                    overwrites=archive_ows,
-                    reason="إخفاء قسم بث قديم لا يرتبط بصانع معتمد",
-                )
-            except Exception as ex:
-                errors.append(f"تعذّر إخفاء القسم القديم {category.name}: {ex}")
+        except Exception as ex:
+            errors.append(f"تغيّرت نتيجة القسم {category.name} أو تعذّر حفظها؛ مراجعة يدوية مطلوبة: {ex}")
+            continue
+        if not finished:
+            errors.append(f"تغيّر snapshot مراجع القسم {category.name} بعد Discord؛ مراجعة يدوية مطلوبة")
 
 
 async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list[str]]:
-    """يعيد توفيق قنوات كل صانع؛ لا يحذف قنوات أو رسائل، ويخفي القنوات غير النشطة بأرشفتها."""
-    rows = streamer_hubs.creator_ids(_db, guild.id)
+    """Reconcile creators without holding SQLite transactions across Discord awaits."""
     errors: list[str] = []
     synced = 0
-    for (user_id,) in rows:
+    try:
+        creator_rows, _channel_snapshot = await asyncio.to_thread(
+            streamer_hub_sync.guild_snapshot, C.DB_FILE, guild.id,
+        )
+    except Exception as ex:
+        return 0, 0, [f"تعذّرت قراءة snapshot الستريمر؛ لم نغيّر Discord: {ex}"]
+    creator_ids = [(row[1],) for row in creator_rows]
+    for (user_id,) in creator_ids:
         result = await create_streamer_hub(guild, user_id, refresh_select=False)
         if result.startswith(("❌", "⚠️")):
             errors.append(result)
         else:
             synced += 1
 
-    if not rows:
+    if not creator_ids:
         await _delete_legacy_stream_platform_channels(guild, errors)
-        channel_rows = streamer_hubs.guild_channels(_db, guild.id)
-        for user_id, platform, kind, channel_id in channel_rows:
-            _db.execute(
-                "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-                "AND platform=? AND kind=?",
-                (guild.id, user_id, platform, kind),
+        try:
+            channel_rows = await asyncio.to_thread(
+                streamer_hub_sync.guild_channels, C.DB_FILE, guild.id,
             )
+        except Exception as ex:
+            errors.append(f"تعذّرت قراءة قنوات الصنّاع القديمة: {ex}")
+            channel_rows = []
+        for user_id, platform, kind, channel_id in channel_rows:
             channel = guild.get_channel(channel_id)
-            if isinstance(channel, discord.TextChannel):
-                await _archive_streamer_channel(
-                    guild, channel, user_id, platform, kind, errors,
+            if not isinstance(channel, discord.TextChannel):
+                errors.append(f"قناة الصانع {channel_id} غير ظاهرة؛ لم نعتبر cache miss حذفًا مؤكّدًا")
+                continue
+            try:
+                snapshot = await asyncio.to_thread(
+                    streamer_hub_sync.creator_snapshot, C.DB_FILE, guild.id, user_id,
                 )
+                token = await asyncio.to_thread(
+                    streamer_hub_sync.reserve, C.DB_FILE, guild.id, user_id,
+                    "stale_channel_archive", snapshot,
+                    (f"creator:{user_id}", f"channel:{channel_id}"),
+                    snapshot_kind="creator",
+                )
+            except streamer_hub_sync.Conflict as ex:
+                errors.append(f"قناة {channel_id}: يوجد تعارض/أثر غير محسوم؛ لم نكرر الطلب | {ex}")
+                continue
+            except Exception as ex:
+                errors.append(f"قناة {channel_id}: لم يُنشأ حجز آمن؛ لم تُؤرشف: {ex}")
+                continue
+            archive_errors: list[str] = []
+            archived = await _archive_streamer_channel(
+                guild, channel, user_id, platform, kind, archive_errors,
+            )
+            if not archived:
+                try:
+                    await asyncio.to_thread(
+                        streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, token,
+                        "orphan channel archive result uncertain",
+                    )
+                except Exception:
+                    log.exception("Orphan streamer archive remains reserved")
+                errors.extend(archive_errors or [f"قناة {channel_id}: نتيجة الأرشفة غير مؤكدة؛ مراجعة يدوية مطلوبة"])
+                continue
+            try:
+                saved = await asyncio.to_thread(
+                    streamer_hub_sync.finish_channel_deactivation, C.DB_FILE, guild.id,
+                    user_id, token, snapshot, platform, kind,
+                )
+            except Exception as ex:
+                errors.append(f"أُرشفت القناة {channel_id} لكن نتيجة SQLite غير مؤكدة؛ لا تعِد المحاولة: {ex}")
+                continue
+            if not saved:
+                errors.append(f"أُرشفت القناة {channel_id} لكن تغيّر snapshot؛ مراجعة يدوية مطلوبة")
 
     await _retire_unreferenced_streamer_categories(guild, errors)
-    _db.commit()
-    channel_count = streamer_hubs.active_count(_db, guild.id)
+    try:
+        channel_count = await asyncio.to_thread(streamer_hub_sync.active_count, C.DB_FILE, guild.id)
+    except Exception as ex:
+        errors.append(f"تعذّر حساب القنوات النشطة: {ex}")
+        channel_count = 0
     return synced, channel_count, errors
 
 
 async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
-    """يفصل اعتماد الصانع ويؤرشف قنواته دون حذف أي رسالة أو محتوى منشور."""
-    row = streamer_hubs.creator_legacy(_db, guild.id, user_id)
+    """Archive creator channels and remove registry rows through one durable intent."""
+    try:
+        snapshot = await asyncio.to_thread(
+            streamer_hub_sync.creator_snapshot, C.DB_FILE, guild.id, user_id,
+        )
+    except Exception as ex:
+        return f"⚠️ تعذّرت قراءة سجل الصانع؛ لم نغيّر Discord: {ex}"
+    row = snapshot[0]
     if not row:
         return "❌ مفيش سجل صانع محتوى للعضو ده."
-    followers_role_id, *legacy_ids = row
-    errors: list[str] = []
-    channel_rows = streamer_hubs.creator_channels(_db, guild.id, user_id)
+    followers_role_id, *legacy_ids = (row[2], row[4], row[5], row[6])
+    channel_rows = tuple((saved[2], saved[3], saved[4]) for saved in snapshot[1])
     mapped_ids = {channel_id for _platform, _kind, channel_id in channel_rows}
-    for platform, kind, channel_id in channel_rows:
-        channel = guild.get_channel(channel_id)
-        if isinstance(channel, discord.TextChannel):
-            if await _archive_streamer_channel(
-                guild, channel, user_id, platform, kind, errors,
-            ):
-                _db.execute(
-                    "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
-                    "AND platform=? AND kind=?",
-                    (guild.id, user_id, platform, kind),
-                )
-    for channel_id in {cid for cid in legacy_ids if cid} - mapped_ids:
-        channel = guild.get_channel(channel_id)
-        if isinstance(channel, discord.TextChannel):
-            if await _archive_streamer_channel(guild, channel, user_id, "legacy", "hub", errors):
-                _db.execute(
-                    "UPDATE streamers SET "
-                    "ch_live=CASE WHEN ch_live=? THEN NULL ELSE ch_live END, "
-                    "ch_yt=CASE WHEN ch_yt=? THEN NULL ELSE ch_yt END, "
-                    "ch_fans=CASE WHEN ch_fans=? THEN NULL ELSE ch_fans END "
-                    "WHERE guild_id=? AND user_id=?",
-                    (channel_id, channel_id, channel_id, guild.id, user_id),
-                )
-    _db.commit()
-    if errors:
-        return (
-            "⚠️ لم يُحذف سجل الصانع لأن أرشفة بعض القنوات لم تكتمل؛ "
-            "كل الرسائل محفوظة، أعد المحاولة بعد إصلاح صلاحيات البوت.\n"
-            + "\n".join(f"• {error}" for error in errors[:5])
-        )
-
-    # Snapshot only after archival writes have committed, before Discord role changes.
-    removal_snapshot = streamer_hubs.removal_snapshot(_db, guild.id, user_id)
-    if removal_snapshot[0] is None:
-        return "⚠️ تغيّر سجل الصانع؛ لم يُحذف | Record changed; review required."
-
-    if followers_role_id:
-        followers_role = guild.get_role(followers_role_id)
-        if followers_role:
-            try:
-                await followers_role.delete(reason="إزالة اعتماد صانع المحتوى بعد أرشفة القنوات")
-            except Exception as ex:
-                log.warning("تعذّر حذف رتبة متابعي %s: %s", user_id, ex)
-    streamer_role = get_role(guild, C.STREAMER_ROLE)
-    member = guild.get_member(user_id)
-    if member is None:
+    role_catalog = None
+    try:
+        followers_role = guild.get_role(followers_role_id) if followers_role_id else None
+        if followers_role_id and followers_role is None:
+            role_catalog = await _fetch_guild_roles(guild)
+            followers_role = _role_from_list(role_catalog, role_id=followers_role_id)
+        try:
+            streamer_role = get_role(guild, C.STREAMER_ROLE)
+        except Exception:
+            streamer_role = None
+        if C.STREAMER_ROLE and streamer_role is None:
+            if role_catalog is None:
+                role_catalog = await _fetch_guild_roles(guild)
+            streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
+    except Exception as ex:
+        return f"⚠️ تعذّر التحقق من الرتب قبل الإزالة؛ لم نغيّر Discord أو SQLite: {ex}"
+    member = None
+    if streamer_role:
         try:
             member = await guild.fetch_member(user_id)
+        except Exception as ex:
+            return f"⚠️ تعذّر تحديث العضو قبل الإزالة؛ لم نغيّر Discord أو SQLite: {ex}"
+    resource_keys = [f"creator:{user_id}"]
+    if row[3]:
+        resource_keys.append(f"category:{row[3]}")
+    resource_keys.extend(f"channel:{channel_id}" for _platform, _kind, channel_id in channel_rows)
+    resource_keys.extend(f"channel:{channel_id}" for channel_id in legacy_ids if channel_id)
+    if followers_role_id:
+        resource_keys.append(f"role:{followers_role_id}")
+    try:
+        token = await asyncio.to_thread(
+            streamer_hub_sync.reserve, C.DB_FILE, guild.id, user_id, "remove", snapshot,
+            resource_keys, snapshot_kind="creator",
+        )
+    except streamer_hub_sync.Conflict as ex:
+        return f"⚠️ يوجد تعارض أو أثر Discord غير محسوم؛ لم نكرر الطلب: {ex}"
+    except Exception as ex:
+        return f"⚠️ لم تبدأ الإزالة؛ راجع migration phase15 أولًا، ولم نغيّر Discord: {ex}"
+
+    async def leave_unknown(reason: str) -> None:
+        try:
+            await asyncio.to_thread(
+                streamer_hub_sync.mark_unknown, C.DB_FILE, guild.id, token, reason,
+            )
         except Exception:
-            member = None
+            log.exception("Streamer removal remains reserved after an uncertain effect")
+
+    for platform, kind, channel_id in channel_rows:
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            await leave_unknown(f"recorded channel {channel_id} unavailable in cache")
+            return ("⚠️ قناة مسجلة غير ظاهرة؛ لم نعتبر cache miss دليلًا على غيابها. "
+                    "الأثر محفوظ للمراجعة اليدوية قبل أي إعادة.")
+        archive_errors: list[str] = []
+        archived = await _archive_streamer_channel(
+            guild, channel, user_id, platform, kind, archive_errors,
+        )
+        if not archived:
+            await leave_unknown(f"archive result uncertain for channel {channel_id}")
+            return (
+                "⚠️ لم تكتمل أرشفة القنوات؛ قد تكون تغييرات Discord حدثت. "
+                "راجعها قبل إعادة المحاولة.\n"
+                + "\n".join(f"• {error}" for error in archive_errors[:5])
+            )
+
+    for channel_id in {cid for cid in legacy_ids if cid} - mapped_ids:
+        channel = guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            await leave_unknown(f"legacy channel {channel_id} unavailable in cache")
+            return "⚠️ قناة قديمة مسجلة غير ظاهرة؛ راجع الحالة يدويًا قبل إعادة المحاولة."
+        archive_errors: list[str] = []
+        archived = await _archive_streamer_channel(
+            guild, channel, user_id, "legacy", "hub", archive_errors,
+        )
+        if not archived:
+            await leave_unknown(f"legacy archive result uncertain for channel {channel_id}")
+            return (
+                "⚠️ لم تكتمل أرشفة قناة قديمة؛ قد تكون تغييرات Discord حدثت. "
+                "راجعها قبل إعادة المحاولة.\n"
+                + "\n".join(f"• {error}" for error in archive_errors[:5])
+            )
+
+    if followers_role:
+        try:
+            await followers_role.delete(reason="إزالة اعتماد صانع المحتوى بعد أرشفة القنوات")
+        except Exception as ex:
+            await leave_unknown(f"follower role delete response uncertain: {ex}")
+            return f"⚠️ نتيجة حذف رتبة المتابعين غير مؤكدة؛ راجع Discord قبل أي إعادة: {ex}"
     if member and streamer_role and streamer_role in member.roles:
         try:
             await member.remove_roles(streamer_role, reason="إزالة اعتماد صانع محتوى")
         except Exception as ex:
-            log.warning("تعذّر سحب رتبة صانع المحتوى %s: %s", user_id, ex)
+            await leave_unknown(f"streamer role removal response uncertain: {ex}")
+            return f"⚠️ نتيجة سحب رتبة الصانع غير مؤكدة؛ راجع Discord قبل أي إعادة: {ex}"
+
+    try:
+        removed_record = await asyncio.to_thread(
+            streamer_hub_sync.finish_creator_removal, C.DB_FILE, guild.id, user_id, token, snapshot,
+        )
+    except streamer_hub_sync.OutcomeUnknown as ex:
+        return f"⚠️ قد تكون تغييرات Discord حدثت وتعذّر تأكيد حذف السجل؛ مراجعة يدوية مطلوبة: {ex}"
+    except Exception as ex:
+        return f"⚠️ تعذّر تأكيد حذف سجل الصانع بعد تغييرات Discord؛ لا تعِد المحاولة قبل المراجعة: {ex}"
+    if not removed_record:
+        return ("⚠️ تغيّر سجل الصانع أثناء الإزالة؛ قد تكون تغييرات Discord حدثت. "
+                "راجع الحالة قبل المحاولة | State changed; review required.")
 
     for platform in C.PLATFORM_META:
         STREAM_DUE.pop((guild.id, user_id, platform), None)
         STREAM_FAILS.pop((guild.id, user_id, platform), None)
-    try:
-        removed_record = await asyncio.to_thread(streamer_hubs.remove_if_unchanged, C.DB_FILE, guild.id, user_id,
-                                                 removal_snapshot)
-    except (connection.DatabaseError, OSError, ValueError, TypeError):
-        log.exception("Streamer removal database outcome uncertain")
-        return ("⚠️ تعذّر تأكيد حذف سجل الصانع؛ قد تكون تغييرات Discord حدثت. "
-                "راجع السجل وDiscord قبل المحاولة | Outcome uncertain; review required.")
-    if not removed_record:
-        return ("⚠️ تغيّر سجل الصانع أثناء الإزالة؛ لم يُحذف السجل، وقد تكون تغييرات Discord حدثت. "
-                "راجع الحالة قبل المحاولة | State changed; Discord changes may have occurred.")
 
     _synced, _active_count, cleanup_errors = await _reconcile_streamer_hubs(guild)
     await refresh_streamer_select(guild)
@@ -4111,7 +4412,7 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         "وعند إزالة آخر صانع يُحذف أو يُخفى أي قسم بث قديم لا يرتبط بصانع معتمد."
     )
     if cleanup_errors:
-        result += "\n⚠️ بعض القنوات القديمة تحتاج إصلاح صلاحيات؛ راجع السجل أو شغّل `/update`."
+        result += "\n⚠️ بعض القنوات القديمة تحتاج إصلاح صلاحيات أو مراجعة؛ لا تُعد المحاولة عمياء."
     return result
 
 

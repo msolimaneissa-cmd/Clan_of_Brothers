@@ -186,6 +186,20 @@ def test_all_migrations_on_empty_database(tmp_path):
     migrations = sorted(Path('migrations').glob('*.sql'))
     assert any(p.name == 'phase9_room_cleanup_lfg.sql' for p in migrations)
     with sqlite3.connect(tmp_path / 'empty.sqlite') as conn:
+        # These are pre-existing application tables referenced by phase15 guards.
+        conn.executescript('''
+            CREATE TABLE streamers (
+                guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
+                PRIMARY KEY (guild_id,user_id));
+            CREATE TABLE streamer_channels (
+                guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,
+                channel_id INTEGER, active INTEGER,
+                PRIMARY KEY (guild_id,user_id,platform,kind));
+            CREATE TABLE streamer_platform_state (
+                guild_id INTEGER, user_id INTEGER, platform TEXT,
+                PRIMARY KEY (guild_id,user_id,platform));
+        ''')
         for migration in migrations:
             conn.executescript(migration.read_text(encoding='utf-8'))
         assert conn.execute('PRAGMA integrity_check').fetchone() == ('ok',)
