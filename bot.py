@@ -45,7 +45,7 @@ from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
 from db import backup as db_backup
-from db import config_store, connection, member_history, schema, staff_roles, update_store
+from db import config_store, connection, member_history, mvp_transitions, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import streamer_accounts, streamer_presence, streamer_registry
@@ -8415,15 +8415,10 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
                         guild.id, period_kind, period_key)
                     return
                 now_ts = time.time()
-                bound = _db.execute(
-                    "UPDATE mvp_period_runs SET announcement_channel_id=?, "
-                    "channel_resolution_required=0, updated_at=? "
-                    "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending' "
-                    "AND send_attempted_at IS NULL AND COALESCE(announcement_channel_id, 0)<=0",
-                    (int(current_channel_id), now_ts, guild.id, period_kind, period_key),
-                )
-                _db.commit()
-                if bound.rowcount != 1:
+                bound = await asyncio.to_thread(
+                    mvp_transitions.bind_channel, C.DB_FILE, guild.id, period_kind, period_key,
+                    int(current_channel_id), now_ts)
+                if not bound:
                     return
                 stored_channel_id = int(current_channel_id)
                 announcement_channel_id = stored_channel_id
@@ -8449,14 +8444,11 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
                     return
             channel = original_channel
         if channel_resolution_required:
-            _db.execute(
-                "UPDATE mvp_period_runs SET channel_resolution_required=0, updated_at=? "
-                "WHERE guild_id=? AND period_kind=? AND period_key=? "
-                "AND status IN ('pending', 'sending') AND channel_resolution_required=1 "
-                "AND announcement_channel_id=?",
-                (time.time(), guild.id, period_kind, period_key, stored_channel_id),
-            )
-            _db.commit()
+            resolved = await asyncio.to_thread(
+                mvp_transitions.clear_channel_resolution, C.DB_FILE, guild.id, period_kind,
+                period_key, stored_channel_id, time.time())
+            if not resolved:
+                return
         try:
             permissions = channel.permissions_for(guild.me)
         except Exception:
@@ -8486,32 +8478,23 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
             return
         if existing is not None:
             message_id = getattr(existing, "id", None)
-            reconciled = _db.execute(
-                "UPDATE mvp_period_runs SET status='sent', message_id=?, lease_until=0, updated_at=? "
-                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
-                "AND send_attempted_at=? AND lease_until=?",
-                (message_id, time.time(), guild.id, period_kind, period_key,
-                 send_attempted_at, lease_until),
-            )
-            _db.commit()
-            if reconciled.rowcount != 1:
+            reconciled = await asyncio.to_thread(
+                mvp_transitions.reconcile_sent, C.DB_FILE, guild.id, period_kind, period_key,
+                message_id, send_attempted_at, lease_until, time.time())
+            if not reconciled:
                 return
             status = "sent"
         else:
-            now_ts = time.time()
-            reopened = _db.execute(
-                "UPDATE mvp_period_runs SET status='pending', lease_until=0, updated_at=? "
-                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
-                "AND send_attempted_at=? AND lease_until=? AND lease_until<=?",
-                (now_ts, guild.id, period_kind, period_key,
-                 send_attempted_at, lease_until, now_ts),
-            )
-            _db.commit()
-            if reopened.rowcount != 1:
-                return
-            status = "pending"
+            log.error("MVP manual reconciliation required: expired attempt not found in bounded history "
+                      "guild=%s marker=%s; refusing resend", guild.id, marker)
+            return
 
     if status == "pending":
+        # A legacy reopened attempt may already have reached Discord.
+        if send_attempted_at is not None:
+            log.error("MVP manual reconciliation required: pending run has an earlier attempt "
+                      "guild=%s marker=%s; refusing resend", guild.id, marker)
+            return
         if not send_attempted_at:
             try:
                 legacy = await _find_mvp_period_message(
@@ -8523,13 +8506,11 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
                 return
             if legacy is not None:
                 message_id = getattr(legacy, "id", None)
-                _db.execute(
-                    "UPDATE mvp_period_runs SET status='done', message_id=?, lease_until=0, "
-                    "reward_applied=0, legacy_reward_unknown=1, updated_at=? "
-                "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending'",
-                (message_id, time.time(), guild.id, period_kind, period_key),
-            )
-                _db.commit()
+                recovered = await asyncio.to_thread(
+                    mvp_transitions.recover_legacy, C.DB_FILE, guild.id, period_kind, period_key,
+                    message_id, time.time())
+                if not recovered:
+                    return
                 if get_cfg(guild.id).get(cfg_field) != period_key:
                     cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
                 log.warning("MVP legacy announcement recovered; historical reward is ambiguous and will not be repeated guild=%s marker=%s",
@@ -8569,14 +8550,10 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
 
         # Claim only immediately before the remote side effect: rendering cannot expire a lease.
         now_ts = time.time()
-        claimed = _db.execute(
-            "UPDATE mvp_period_runs SET status='sending', send_attempted_at=?, lease_until=?, updated_at=? "
-            "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='pending'",
-            (now_ts, now_ts + _MVP_SEND_LEASE_SECONDS, now_ts,
-             guild.id, period_kind, period_key),
-        )
-        _db.commit()
-        if claimed.rowcount != 1:
+        claimed = await asyncio.to_thread(
+            mvp_transitions.claim_send, C.DB_FILE, guild.id, period_kind, period_key,
+            now_ts, now_ts + _MVP_SEND_LEASE_SECONDS)
+        if not claimed:
             return
         send_attempted_at = now_ts
         try:
@@ -8589,14 +8566,10 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
                           guild.id, marker)
             return
         message_id = getattr(sent_message, "id", None)
-        finalized_send = _db.execute(
-            "UPDATE mvp_period_runs SET status='sent', message_id=?, lease_until=0, updated_at=? "
-            "WHERE guild_id=? AND period_kind=? AND period_key=? AND status='sending' "
-            "AND send_attempted_at=?",
-            (message_id, time.time(), guild.id, period_kind, period_key, send_attempted_at),
-        )
-        _db.commit()
-        if finalized_send.rowcount != 1:
+        finalized_send = await asyncio.to_thread(
+            mvp_transitions.finalize_send, C.DB_FILE, guild.id, period_kind, period_key,
+            message_id, send_attempted_at, time.time())
+        if not finalized_send:
             log.warning("MVP send completed after its lease was superseded guild=%s marker=%s",
                         guild.id, marker)
             return
@@ -8617,12 +8590,10 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
         return
 
     # Persist completion before the best-effort transient alert and config mirror.
-    _db.execute(
-        "UPDATE mvp_period_runs SET status='done', updated_at=? "
-        "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=1",
-        (time.time(), guild.id, period_kind, period_key),
-    )
-    _db.commit()
+    completed = await asyncio.to_thread(
+        mvp_transitions.mark_done, C.DB_FILE, guild.id, period_kind, period_key, time.time())
+    if not completed:
+        return
     award_title = "♛ نجم الشهر" if period_kind == "monthly" else "⭐ نجم الأسبوع"
     if winner is None:
         winner = guild.get_member(int(winner_id))

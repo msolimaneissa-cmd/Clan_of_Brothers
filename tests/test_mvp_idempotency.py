@@ -116,6 +116,7 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
     def runtime(self, *extra_patchers):
         with ExitStack() as stack:
             stack.enter_context(patch.object(bot, "_db", self.db))
+            stack.enter_context(patch.object(bot.C, "DB_FILE", self.db_path))
             stack.enter_context(patch.object(features, "db", self.db))
             stack.enter_context(patch.object(bot.bot._connection, "_guilds", {77: self.guild}))
             stack.enter_context(patch.object(bot.C, "now_cairo", return_value=self.now))
@@ -176,6 +177,18 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
             ("sending", 123.0, 0, 1), ("sent", 123.0, 0, 0),
         ])
         legacy_db.close()
+
+    async def test_claim_storage_failure_never_dispatches_announcement(self):
+        with self.runtime(patch.object(bot.mvp_transitions, "claim_send", side_effect=sqlite3.OperationalError("test"))):
+            await bot.mvp_spotlight_task.coro()
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.db.execute("SELECT status FROM mvp_period_runs").fetchone(), ("pending",))
+
+    async def test_finalize_storage_failure_keeps_sending_state(self):
+        with self.runtime(patch.object(bot.mvp_transitions, "finalize_send", side_effect=sqlite3.OperationalError("test"))):
+            await bot.mvp_spotlight_task.coro()
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.db.execute("SELECT status FROM mvp_period_runs").fetchone(), ("sending",))
 
     async def test_retry_after_config_write_failure_does_not_repeat_announcement_or_reward(self):
         real_cfg_update = bot.cfg_update
@@ -512,51 +525,27 @@ class MvpIdempotencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channel.send.await_count, 1)
         self.assertEqual(self._weekly_points(), (1, 35))
 
-    async def test_late_reconciler_cannot_clear_a_newer_send_attempt_lease(self):
+    async def test_expired_attempt_absent_from_history_never_resends(self):
         self.db.execute(
             "INSERT INTO mvp_period_runs "
             "(guild_id, period_kind, period_key, winner_id, points, announcement_channel_id, "
             "status, send_attempted_at, lease_until, created_at, updated_at) "
             "VALUES (77, 'weekly', '2026-W49', 21, 1234, 900, 'sending', 1, 0, 1, 1)")
         self.db.commit()
+        with self.runtime(), self.assertLogs(bot.log, level="ERROR"):
+            await asyncio.gather(bot.mvp_spotlight_task.coro(), bot.mvp_spotlight_task.coro())
+        self.channel.send.assert_not_awaited()
+        self.assertIsNone(self._weekly_points())
+        self.assertEqual(self.db.execute("SELECT status FROM mvp_period_runs").fetchone(), ("sending",))
 
-        stale_history_started = asyncio.Event()
-        release_stale_history = asyncio.Event()
-        send_started = asyncio.Event()
-        release_send = asyncio.Event()
-        history_calls = 0
-        send_calls = 0
-        real_send = self.channel._send
-
-        async def history_iter():
-            nonlocal history_calls
-            history_calls += 1
-            if history_calls == 1:
-                stale_history_started.set()
-                await release_stale_history.wait()
-            if False:
-                yield None
-
-        self.channel.history = lambda **kwargs: history_iter()
-
-        async def delayed_first_send(**kwargs):
-            nonlocal send_calls
-            send_calls += 1
-            if send_calls == 1:
-                send_started.set()
-                await release_send.wait()
-            return await real_send(**kwargs)
-
-        self.channel.send = AsyncMock(side_effect=delayed_first_send)
-        with self.runtime():
-            stale_worker = asyncio.create_task(bot.mvp_spotlight_task.coro())
-            await asyncio.wait_for(stale_history_started.wait(), timeout=1)
-            current_worker = asyncio.create_task(bot.mvp_spotlight_task.coro())
-            await asyncio.wait_for(send_started.wait(), timeout=1)
-            release_stale_history.set()
-            await stale_worker
-            release_send.set()
-            await current_worker
-
-        self.assertEqual(self.channel.send.await_count, 1)
-        self.assertEqual(self._weekly_points(), (1, 35))
+    async def test_previously_reopened_pending_attempt_never_resends(self):
+        self.db.execute(
+            "INSERT INTO mvp_period_runs "
+            "(guild_id, period_kind, period_key, winner_id, points, announcement_channel_id, "
+            "status, send_attempted_at, lease_until, created_at, updated_at) "
+            "VALUES (77, 'weekly', '2026-W49', 21, 1234, 900, 'pending', 1, 0, 1, 1)")
+        self.db.commit()
+        with self.assertLogs(bot.log, level="ERROR"):
+            await self._run_scheduler()
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.db.execute("SELECT status FROM mvp_period_runs").fetchone(), ("pending",))

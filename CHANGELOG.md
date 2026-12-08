@@ -76,3 +76,7 @@
 ### Streamer registry SQLite extraction (PR #80)
 - Moved dashboard account/theme reads and follower-role registration into an isolated SQLite store; reused the active-channel store. Role snapshot conflicts stop further synchronization, and theme updates do not recreate deleted accounts.
 - Offline synthetic SQLite and mocked Discord tests only; Discord role creation and DB persistence remain non-atomic and may require manual review.
+
+### MVP state transition SQLite extraction (PR #81)
+- Moved seven conditional MVP transitions to an independent transactional store; stale resolution/recovery/completion stops processing.
+- Expired or previously reopened ambiguous attempts no longer automatically resend after a missing bounded-history result; they remain for manual review. Old binaries can bypass this guard, and Discord and SQLite remain non-atomic.
