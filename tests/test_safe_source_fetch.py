@@ -185,3 +185,39 @@ class SafeSourceFetchTests(unittest.IsolatedAsyncioTestCase):
               self.assertRaises(source.SourceFetchError)):
             await source.fetch_steam_news()
         resolver.close.assert_awaited_once()
+
+
+class EpicFetchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_fixed_official_host_and_public_addresses(self):
+        inner = SimpleNamespace(resolve=AsyncMock(return_value=[{'host': '1.1.1.1'}]), close=AsyncMock())
+        resolver = source.PublicAddressResolver(inner, host=source._EPIC_HOST)
+        await resolver.resolve(source._EPIC_HOST, 443)
+        with self.assertRaises(source.SourceFetchError):
+            await resolver.resolve('evil.example', 443)
+        inner.resolve.return_value = [{'host': '127.0.0.1'}]
+        with self.assertRaises(source.SourceFetchError):
+            await resolver.resolve(source._EPIC_HOST, 443)
+
+    async def test_epic_fetch_security_options_and_shape(self):
+        from unittest.mock import MagicMock, patch
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response([b'{"data":{}}']))
+        context.__aexit__ = AsyncMock()
+        session = MagicMock()
+        session.get.return_value = context
+        session_context = MagicMock()
+        session_context.__aenter__ = AsyncMock(return_value=session)
+        session_context.__aexit__ = AsyncMock()
+        resolver = SimpleNamespace(close=AsyncMock())
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver) as factory,
+              patch.object(source.aiohttp, 'TCPConnector') as connector,
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_context) as client):
+            self.assertEqual(await source.fetch_epic_promotions(), {'data': {}})
+        factory.assert_called_once_with(host=source._EPIC_HOST)
+        session.get.assert_called_once_with(source._EPIC_ENDPOINT, allow_redirects=False)
+        self.assertFalse(client.call_args.kwargs['trust_env'])
+        self.assertFalse(client.call_args.kwargs['auto_decompress'])
+        self.assertFalse(connector.call_args.kwargs['use_dns_cache'])
+        resolver.close.assert_awaited_once()
+        with self.assertRaises(source.SourceFetchError):
+            await source._read_response(response([b'[]']), news=True)
