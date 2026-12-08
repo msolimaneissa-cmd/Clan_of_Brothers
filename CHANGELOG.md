@@ -99,3 +99,4 @@
 ### PR #84 initial work (incomplete)
 - Added independently opt-in Steam news for Call of Duty and GTA V Legacy; no member news preferences or full server-game coverage yet.
 - Owner control can toggle an already-configured Epic source and privately review outbox and MVP counts; the requested full dashboard and Steam/GOG free-to-keep sources remain outstanding.
+- PR #84 follow-up: adds a guild-bound, owner-confirmed fixperms entry point and a bounded numeric Steam News fetch helper. Dynamic game configuration, Steam/GOG offers and the comprehensive dashboard remain incomplete.

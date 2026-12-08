@@ -150,9 +150,21 @@ async def fetch_epic_promotions():
         await resolver.close()
 
 
-async def fetch_steam_news(game_id="cs2"):
-    """Fetch one allowlisted public game feed; reject arbitrary hosts or app IDs."""
-    endpoint = _news_endpoint(game_id)
+def steam_news_app_endpoint(app_id):
+    """Construct a fixed-origin news URL from an integer Steam App ID only."""
+    if type(app_id) is not int or not 1 <= app_id <= 2**32 - 1:
+        raise ValueError('Invalid Steam app ID')
+    return (f'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/'
+            f'?appid={app_id}&count=20&maxlength=1')
+
+
+async def fetch_steam_news_app(app_id):
+    """Fetch a bounded feed by numeric ID, without accepting caller URLs.
+
+    The caller must authorize and select the ID and validate matching response
+    identity. This low-level fetch does not itself publish or enable a source.
+    """
+    endpoint = steam_news_app_endpoint(app_id)
     resolver = PublicAddressResolver(host=_NEWS_HOST)
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
     timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=8)
@@ -164,6 +176,11 @@ async def fetch_steam_news(game_id="cs2"):
             return await _read_response(response, news=True)
     finally:
         await resolver.close()
+
+
+async def fetch_steam_news(game_id="cs2"):
+    """Fetch an existing allowlisted game; dynamic settings are not wired yet."""
+    return await fetch_steam_news_app(_news_app(game_id))
 
 
 def news_candidates(payload, *, game_id="cs2", now=None):

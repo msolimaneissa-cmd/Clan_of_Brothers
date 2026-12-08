@@ -221,3 +221,19 @@ class EpicFetchTests(unittest.IsolatedAsyncioTestCase):
         resolver.close.assert_awaited_once()
         with self.assertRaises(source.SourceFetchError):
             await source._read_response(response([b'[]']), news=True)
+
+
+class DynamicSteamEndpointTests(unittest.IsolatedAsyncioTestCase):
+    def test_numeric_app_id_only(self):
+        self.assertEqual(source.steam_news_app_endpoint(123),
+                         'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=123&count=20&maxlength=1')
+        for invalid in (True, False, 0, -1, 2**32, '123', '123&count=999', 'https://evil.example/', None):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                source.steam_news_app_endpoint(invalid)
+
+    async def test_invalid_id_rejected_before_network(self):
+        from unittest.mock import patch
+        with patch.object(source, 'PublicAddressResolver') as resolver:
+            with self.assertRaises(ValueError):
+                await source.fetch_steam_news_app('123')
+            resolver.assert_not_called()

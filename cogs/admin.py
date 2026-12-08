@@ -537,6 +537,67 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await self.apply(interaction, False)
 
 
+    class ControlFixPermissionsConfirm(_SafeView):
+        """One-shot, guild-bound confirmation for a potentially partial Discord repair."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=90)
+            self.requester_id = requester_id
+            self.guild_id = guild_id
+            self._started = False
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ تأكيد إصلاح الصلاحيات", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message(
+                    "⚠️ التأكيد استُخدم أو انتهى | Confirmation expired or used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            # Set before the first await: overlapping clicks cannot start two repairs.
+            self._started = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if self.is_finished() or not await control_authorized(interaction, self.requester_id):
+                self.stop()
+                return await interaction.followup.send(
+                    "🔒 أُلغي التنفيذ لانتهاء الصلاحية | Authorization expired.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            try:
+                fixed, errors = await runtime.run_fixperms(interaction.guild)
+            except Exception:  # A Discord operation may have partially succeeded.
+                log.exception("Confirmed fixperms outcome uncertain")
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد النتيجة؛ قد تكون تغييرات جزئية حدثت. راجع Discord قبل أي إعادة. "
+                    "| Outcome uncertain; inspect before retry.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.followup.send(
+                f"🔒 نُفذ فحص الصلاحيات: {fixed} تعديل، {len(errors)} ملاحظات. "
+                "قد تكون بعض التغييرات جزئية؛ راجع القنوات والسجلات | Review results.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self._started:
+                return await interaction.response.send_message(
+                    "⏳ بدأ التنفيذ ولا يمكن إلغاؤه | Already started.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+
     class OwnerControlView(_SafeView):
         """Private short-lived control; changes require explicit owner actions."""
         def __init__(self, requester_id):
@@ -638,6 +699,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "النتائج لا تؤكد أمان الترحيل أو حالة Discord.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
+
+        @discord.ui.button(label="🔧 إصلاح الصلاحيات", style=discord.ButtonStyle.danger, row=3)
+        async def fix_permissions(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "⚠️ سيعدّل هذا الصلاحيات وربما أسماء قنوات وأقسام متعددة؛ "
+                "قد يتوقف بعد تغييرات جزئية. افحص الهيكل أولاً؛ لا توجد معاينة كاملة أو تراجع تلقائي. "
+                "اضغط التأكيد لتنفيذ الإصلاح | This may modify many resources; confirm explicitly.",
+                view=ControlFixPermissionsConfirm(self.requester_id, interaction.guild.id),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="📋 سجل المحتوى", style=discord.ButtonStyle.secondary, row=3)
         async def outbox_status(self, interaction, button):
@@ -953,6 +1025,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         OwnerControlView=OwnerControlView,
         ControlGameActions=ControlGameActions,
         ControlSourceActions=ControlSourceActions,
+        ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
         control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,
         WipeConfirmView=WipeConfirmView,

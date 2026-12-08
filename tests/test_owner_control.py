@@ -171,3 +171,39 @@ async def test_control_ledger_buttons_are_private_read_only_and_recheck(database
         await view.mvp_status.callback(i)
         assert audit.call_count == 1 and mvp.call_count == 1
         assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_fixperms_is_one_shot_and_rechecks_founder(database):
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(return_value=(3, []))) as repair):
+        panel = components.OwnerControlView(102)
+        await panel.fix_permissions.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        repair.assert_not_awaited()
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        repair.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        repair.assert_awaited_once_with(i.guild)
+        await confirm.confirm.callback(i)
+        repair.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fixperms_uncertain_result_is_not_retried_and_guild_is_bound(database):
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlFixPermissionsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(side_effect=OSError('simulated'))) as repair):
+        view = cls(102, 2)
+        await view.confirm.callback(i)
+        repair.assert_not_awaited()
+        view = cls(102, 1)
+        await view.confirm.callback(i)
+        assert 'Outcome uncertain' in i.followup.send.await_args.args[0]
+        await view.confirm.callback(i)
+        repair.assert_awaited_once()
