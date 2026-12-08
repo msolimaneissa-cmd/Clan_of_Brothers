@@ -104,7 +104,7 @@ Python · discord.py · SQLite
 | `CB_SINGLE_PROCESS` | اختياري: `1` يشغّل البوت في العملية الأمامية دون مشرف فرعي؛ استخدمه فقط مع إيقاف auto-updater واعتماد الاستضافة لإعادة التشغيل بعد الخروج. الافتراضي `0`. |
 | `BACKUP_ENABLED` | النسخ المحلي اليومي opt-in؛ الافتراضي متوقف. لا يغيّر سجلات قاعدة المصدر ولا يشغّل الصيانة. لا يرفع النسخ إلى Discord أو تخزين خارجي. |
 | `PURGE_EXPIRED_ENABLED` | صيانة يومية منفصلة لحذف بعض السجلات المنتهية؛ الافتراضي متوقف. لا تُفعّلها بمجرد الرغبة في النسخ الاحتياطي. |
-| `BACKUP_DIR`, `BACKUP_KEEP`, `BACKUP_MAX_BYTES`, `BACKUP_TOTAL_MAX_BYTES` | مسار النسخ، عدد النسخ المدارة (1–3، الافتراضي 2)، حد لكل قاعدة (الافتراضي 8 MiB، والحد الأعلى 16 MiB)، وحصة المجلد (الافتراضي والحد الأعلى 24 MiB). الملفات غير المُدارة لا تُحذف وتدخل في الحصة. |
+| `BACKUP_DIR`, `BACKUP_KEEP`, `BACKUP_MAX_BYTES`, `BACKUP_TOTAL_MAX_BYTES` | مسار النسخ، عدد النسخ المدارة (1–2، الافتراضي 2)، حد لكل قاعدة (الافتراضي 8 MiB، والحد الأعلى 16 MiB)، وحصة المجلد (الافتراضي والحد الأعلى 20 MiB). الملفات غير المُدارة لا تُحذف وتدخل في الحصة. |
 | `BACKUP_ENCRYPTION_KEY` | اختياري: مفتاح AES-GCM بطول 32 بايت ممثل بـ64 خانة hex. دون مفتاح تكون النسخة محلية plaintext؛ عند ضبطه يحتاج المسار المشفّر تثبيت `requirements-backup.txt`، ويفشل بأمان إذا غابت الاعتمادات ولا يخفض التشفير تلقائيًا. راجع التخزين وخطة الاستعادة قبل التفعيل. |
 | `LOG_FILE`, `LOG_MAX_BYTES` | سجل دوّار افتراضيًا في `.runtime/bot.log`؛ 2–5 MiB ونسختان محفوظتان، مع متابعة التسجيل على console إذا تعذر الملف. |
 | `STREAMER_AUTO_ARCHIVE_ENABLED`, `LEGACY_CHANNEL_CLEANUP_ENABLED` | عمليتان قد تنقلان/تحذفان قنوات؛ الافتراضي متوقف. لا تضبطهما إلا في Staging منفصل بعد مراجعة أثر Discord. |
@@ -161,7 +161,7 @@ ruff check .
 | محدّث البوت الداخلي | **معطّل**؛ لا يكفي ضبط متغير أو توكن لتشغيله. نشر GitHub بواسطة الاستضافة نظام منفصل وغير متحقق منه. |
 | مشرف التشغيل | `CB_SINGLE_PROCESS=1` اختياري لتشغيل عملية واحدة مع تعطيل auto-updater؛ يعتمد الاسترجاع بعد الخروج على إعادة تشغيل المضيف. لم يُختبر على Bothosting حيًا. |
 | حذف الغرف تلقائيًا | **معطّل** لحين اختبارات السلامة المطلوبة؛ الحذف اليدوي وبعض العمليات الأخرى قد تغيّر Discord. |
-| النسخ اليومي المحدود | **متوقف افتراضيًا** عبر `BACKUP_ENABLED`; عند التفعيل يحفظ محليًا مع تدوير وحصة قصوى 24 MiB، ولا يشغّل `purge_expired`. التشفير يتطلب `requirements-backup.txt` ومفتاحًا صالحًا؛ دونه plaintext محلي. لا يوجد رفع خارجي أو اعتماد إنتاجي. |
+| النسخ اليومي المحدود | **متوقف افتراضيًا** عبر `BACKUP_ENABLED`; عند التفعيل يحفظ محليًا مع تدوير حتى نسختين وحصة قصوى 20 MiB، ولا يشغّل `purge_expired`. التشفير يتطلب `requirements-backup.txt` ومفتاحًا صالحًا؛ دونه plaintext محلي. لا يوجد رفع خارجي أو اعتماد إنتاجي. |
 | صيانة `purge_expired` | **متوقفة افتراضيًا** خلف `PURGE_EXPIRED_ENABLED=1` المستقل؛ قد تحذف سجلات منتهية ولا ترتبط بالنسخ. |
 | نشر لوحات جديدة / نشر العروض القديم | **معطّل افتراضيًا**؛ مراجعة اللوحات المسجلة قد تعدّلها عند الطلب أو بدء التشغيل. |
 | حجز الغرف المحمي | قيد العمل وغير مفعّل افتراضيًا؛ يتطلب `GAME_ROOM_RESERVATIONS_ENABLED=1` ومراجعة وترحيلات يدوية. عند وجود مخطط الحجز يرفض الوضع القديم إنشاء الروم بدل تجاوز السجل. |
@@ -217,7 +217,7 @@ Panel role-selection views, synchronization, bounded audit/recovery and gated pu
 
 ### Rooms implementation
 
-Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, opt-in LFG notifications, reservation-backed creation and backfill remain disabled by default. Recovery and Discord/SQLite boundaries have important limitations; see [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
+Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, opt-in LFG notifications, reservation-backed creation and backfill remain disabled by default. Temporary-voice cleanup now keeps its ledger on cache misses, mismatched channels and failed/uncertain Discord deletes; it removes only the exact unchanged row after an acknowledged delete. Smart-room reconciliation no longer deletes partial/orphaned resources or clears their records: unavailable, foreign, extra or mismatched resources are left for review, and a valid occupied room is preserved while its card is refreshed. Temporary voices still lack a durable deletion-attempt claim, so an ambiguous delete can be retried on a later pass if cleanup is enabled; do not enable cleanup until that state/recovery path and migrations are separately reviewed. No schema change or migration was made for this fix. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
 
 ### Streamers and content
 

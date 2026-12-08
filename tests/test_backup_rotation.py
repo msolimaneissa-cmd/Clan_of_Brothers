@@ -31,6 +31,26 @@ def _managed_files(directory):
                   if backup._BACKUP_NAME.fullmatch(path.name))
 
 
+def test_retention_policy_rejects_more_than_two_managed_backups():
+    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 2"):
+        backup._validate_limits(3, _MAX_BYTES)
+    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 2"):
+        backup.rotate_backups("synthetic-backups", 3)
+
+
+def test_directory_quota_rejects_limits_above_twenty_mib(tmp_path):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+
+    with pytest.raises(ValueError, match="BACKUP_TOTAL_MAX_BYTES must be between 1 and 20 MiB"):
+        backup.create_rotating_backup(
+            source, destination, keep=1, max_bytes=_MAX_BYTES,
+            total_max_bytes=20 * 1024 * 1024 + 1)
+
+    assert not destination.exists()
+
+
 def test_plaintext_backup_does_not_require_optional_encryption_dependencies(tmp_path, monkeypatch):
     source = tmp_path / "synthetic.sqlite"
     destination = tmp_path / "backups"
@@ -112,12 +132,12 @@ def test_quota_counts_unknown_files_and_never_removes_them(tmp_path):
     destination.mkdir(mode=0o700)
     unknown = destination / "unmanaged.bin"
     with unknown.open("wb") as handle:
-        handle.truncate(24 * 1024 * 1024 + 1)
+        handle.truncate(20 * 1024 * 1024 + 1)
 
-    with pytest.raises(backup.BackupError, match="24 MiB"):
-        backup.create_rotating_backup(source, destination, keep=1, max_bytes=1024)
+    with pytest.raises(backup.BackupError, match="20 MiB"):
+        backup.create_rotating_backup(source, destination, keep=1, max_bytes=_MAX_BYTES)
 
-    assert unknown.stat().st_size == 24 * 1024 * 1024 + 1
+    assert unknown.stat().st_size == 20 * 1024 * 1024 + 1
     assert _managed_files(destination) == []
 
 
@@ -127,14 +147,16 @@ def test_concurrent_backup_calls_serialize_rotation_and_leave_no_staging_files(t
     _make_database(source)
     destination.mkdir(mode=0o700)
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    oldest = _create(source, destination, "2026-01-01T00:00:00", keep=2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
         outputs = list(pool.map(
             lambda minute: _create(
-                source, destination, f"2027-01-01T00:{minute:02d}:00", keep=3),
-            range(4),
+                source, destination, f"2027-01-01T00:{minute:02d}:00", keep=2),
+            (1, 2),
         ))
 
     retained = _managed_files(destination)
-    assert len(retained) == 3
-    assert set(retained) == set(outputs[1:])
+    assert not oldest.exists()
+    assert len(retained) == 2
+    assert set(retained) == set(outputs)
     assert not list(destination.glob(".cb-backup-*.tmp"))
