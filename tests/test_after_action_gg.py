@@ -154,7 +154,7 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         for name in ("phase6_gift_transfers.sql", "phase7_xp_receipts_and_epoch.sql",
-                     "phase16_operations_and_ticket_feedback.sql"):
+                     "phase16_operations_and_ticket_feedback.sql", "phase17_rob_run_sync.sql"):
             self.db.executescript((Path(__file__).resolve().parents[1] / "migrations" / name).read_text())
         for table in wipe_store.TABLES:
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (guild_id INTEGER)")

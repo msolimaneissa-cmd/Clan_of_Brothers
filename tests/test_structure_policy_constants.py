@@ -9,6 +9,8 @@ def test_category_and_channel_aliases_are_intentional():
     assert len(C.MAIN_CATEGORIES) == len(set(C.MAIN_CATEGORIES))
     assert C.MAIN_CATEGORIES.index(C.CAT_NEWS) < C.MAIN_CATEGORIES.index(C.CAT_STREAMS)
     assert C.MAIN_CATEGORIES.index(C.CAT_STREAMS) < C.MAIN_CATEGORIES.index(C.CAT_GENERAL)
+    assert C.MAIN_CATEGORIES.index(C.CAT_GAMING) + 1 == C.MAIN_CATEGORIES.index(C.CAT_ROB_RUN)
+    assert C.MAIN_CATEGORIES.index(C.CAT_ROB_RUN) < C.MAIN_CATEGORIES.index(C.CAT_SHOP)
     assert C.CH_CLAN_CHAT != C.CH_CHAT
     assert C.CH_CLAN_CHAT in C.CHANNEL_SPECS
 

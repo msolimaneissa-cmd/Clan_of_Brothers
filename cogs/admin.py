@@ -167,7 +167,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         This is not an authorization, permission, or repair plan. A missing cache
         entry is a candidate only and must never be used to auto-create resources.
         """
-        categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS)
+        categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING,
+                      C.CAT_ROB_RUN, C.CAT_SHOP, C.CAT_OPS)
         specs = [
             (C.CAT_GATEWAY, "text", name) for name in
             (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
@@ -182,6 +183,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             specs += [(C.CAT_GAMING, "text", name) for name in
                       (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
             specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+        specs += [(C.CAT_ROB_RUN, "text", name) for name in
+                  (C.ROB_RUN_START, C.ROB_RUN_COLLECTIONS, C.ROB_RUN_DATABASE,
+                   C.ROB_RUN_MAPS, C.ROB_RUN_UPDATES, C.ROB_RUN_CHAT)]
+        specs.append((C.CAT_ROB_RUN, "voice", C.ROB_RUN_VOICE))
         specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
         specs += [(C.CAT_OPS, "text", name) for name in
                   (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
