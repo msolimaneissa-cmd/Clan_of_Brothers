@@ -101,3 +101,7 @@
 - Owner control can toggle an already-configured Epic source and privately review outbox and MVP counts; the requested full dashboard and Steam/GOG free-to-keep sources remain outstanding.
 - PR #84 follow-up: adds a guild-bound, owner-confirmed fixperms entry point and a bounded numeric Steam News fetch helper. Dynamic game configuration, Steam/GOG offers and the comprehensive dashboard remain incomplete.
 - PR #84 revised scope: dynamic guild Steam news games can be added disabled, enabled, disabled or removed from owner control; a manually reviewed phase11 schema is required. Guarded publication retains opt-in, outbox reservations and cross-source alias checks. Remaining Steam/GOG free offers, broader channel/room controls, SQLite work and phase10 settlement are deferred to #85.
+
+### PR #85 accepted scope
+- Added conservative opt-in Steam/GOG offer parsers and outbox publishing with bounded store fetches and honest current-discount cards. Schemas remain unverified against live store data; first-page discovery is not exhaustive.
+- Extended the private channel/room tab with fixed content destination selection and a confirmed stored room name-pin setting. Remaining control tabs and fixperms button work are deferred to PR #86; live store-response verification is deferred to Staging.

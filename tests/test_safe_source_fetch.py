@@ -237,3 +237,51 @@ class DynamicSteamEndpointTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await source.fetch_steam_news_app('123')
             resolver.assert_not_called()
+
+
+class OfficialStoreFetchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_store_hosts_reject_other_hosts_and_private_addresses(self):
+        for host in (source._STEAM_STORE_HOST, source._GOG_CATALOG_HOST):
+            inner = SimpleNamespace(resolve=AsyncMock(return_value=[{'host': '1.1.1.1'}]), close=AsyncMock())
+            resolver = source.PublicAddressResolver(inner, host=host)
+            await resolver.resolve(host, 443)
+            with self.assertRaises(source.SourceFetchError):
+                await resolver.resolve('evil.example', 443)
+            inner.resolve.return_value = [{'host': '127.0.0.1'}]
+            with self.assertRaises(source.SourceFetchError):
+                await resolver.resolve(host, 443)
+
+    async def test_fixed_store_endpoints_and_invalid_app_id(self):
+        from unittest.mock import patch
+        with patch.object(source, '_fetch_store_object', new=AsyncMock(return_value={})) as fetch:
+            await source.fetch_steam_store_app(123)
+            fetch.assert_awaited_with(source._STEAM_STORE_HOST,
+                                      'https://store.steampowered.com/api/appdetails?appids=123&cc=US&l=english')
+            await source.fetch_gog_free_catalog()
+            fetch.assert_awaited_with(source._GOG_CATALOG_HOST, source._GOG_CATALOG_ENDPOINT)
+            before = fetch.await_count
+            for bad in (True, 0, -1, '123&cc=bad', 2**32):
+                with self.assertRaises(ValueError):
+                    await source.fetch_steam_store_app(bad)
+            self.assertEqual(fetch.await_count, before)
+
+    async def test_store_fetch_no_redirect_proxy_decompression_and_closes_resolver(self):
+        from unittest.mock import MagicMock, patch
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response([b'{}']))
+        context.__aexit__ = AsyncMock()
+        session = MagicMock()
+        session.get.return_value = context
+        session_cm = MagicMock()
+        session_cm.__aenter__ = AsyncMock(return_value=session)
+        session_cm.__aexit__ = AsyncMock()
+        resolver = SimpleNamespace(close=AsyncMock())
+        with (patch.object(source, 'PublicAddressResolver', return_value=resolver),
+              patch.object(source.aiohttp, 'TCPConnector') as connector,
+              patch.object(source.aiohttp, 'ClientSession', return_value=session_cm) as client):
+            await source.fetch_gog_free_catalog()
+        session.get.assert_called_once_with(source._GOG_CATALOG_ENDPOINT, allow_redirects=False)
+        self.assertFalse(client.call_args.kwargs['trust_env'])
+        self.assertFalse(client.call_args.kwargs['auto_decompress'])
+        self.assertFalse(connector.call_args.kwargs['use_dns_cache'])
+        resolver.close.assert_awaited_once()

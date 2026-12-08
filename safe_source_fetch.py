@@ -15,6 +15,12 @@ _HOST = 'www.gamerpower.com'
 _ENDPOINT = 'https://www.gamerpower.com/api/giveaways'
 _NEWS_HOST = 'api.steampowered.com'
 _EPIC_HOST = 'store-site-backend-static.ak.epicgames.com'
+_STEAM_STORE_HOST = 'store.steampowered.com'
+_STEAM_SEARCH_ENDPOINT = ('https://store.steampowered.com/search/results/?start=0&count=20'
+                          '&maxprice=free&specials=1&category1=998&cc=US&l=english&json=1')
+_GOG_CATALOG_HOST = 'catalog.gog.com'
+_GOG_CATALOG_ENDPOINT = ('https://catalog.gog.com/v1/catalog?limit=48&productType=in%3Agame'
+                         '&countryCode=US&locale=en-US&currencyCode=USD&price=between%3A0%2C0')
 _EPIC_ENDPOINT = ('https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions'
                   '?locale=en-US&country=US&allowCountries=US')
 # Only reviewed game IDs map to fixed public Steam app IDs; arbitrary URLs and
@@ -69,7 +75,7 @@ def _public_address(value):
 class PublicAddressResolver(aiohttp.abc.AbstractResolver):
     """Only return validated IPs for the exact approved host, pinning the DNS result."""
     def __init__(self, inner=None, *, host=_HOST):
-        if host not in (_HOST, _NEWS_HOST, _EPIC_HOST):
+        if host not in (_HOST, _NEWS_HOST, _EPIC_HOST, _STEAM_STORE_HOST, _GOG_CATALOG_HOST):
             raise ValueError('Unapproved source host')
         self._host = host
         self._inner = inner if inner is not None else aiohttp.resolver.DefaultResolver()
@@ -187,6 +193,42 @@ async def fetch_steam_news_app(app_id):
 async def fetch_steam_news(game_id="cs2"):
     """Fetch an existing allowlisted game; dynamic settings are not wired yet."""
     return await fetch_steam_news_app(_news_app(game_id))
+
+
+def steam_store_app_endpoint(app_id):
+    """Fixed official store app-details URL; rejects all nonnumeric input."""
+    steam_news_app_endpoint(app_id)
+    return f'https://store.steampowered.com/api/appdetails?appids={app_id}&cc=US&l=english'
+
+
+async def _fetch_store_object(host, endpoint):
+    """Bounded untrusted JSON fetch; no independent promotion verification."""
+    resolver = PublicAddressResolver(host=host)
+    connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
+    timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=8)
+    try:
+        async with (aiohttp.ClientSession(
+            connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
+            headers={'Accept': 'application/json', 'Accept-Encoding': 'identity'},
+        ) as session, session.get(endpoint, allow_redirects=False) as response):
+            return await _read_response(response, news=True)
+    finally:
+        await resolver.close()
+
+
+async def fetch_steam_free_search():
+    """Fetch one bounded Steam specials page; its IDs require app detail checks."""
+    return await _fetch_store_object(_STEAM_STORE_HOST, _STEAM_SEARCH_ENDPOINT)
+
+
+async def fetch_steam_store_app(app_id):
+    """Price data alone cannot distinguish permanent offers from temporary access."""
+    return await _fetch_store_object(_STEAM_STORE_HOST, steam_store_app_endpoint(app_id))
+
+
+async def fetch_gog_free_catalog():
+    """Fetch one bounded catalog page; this is not proof of a temporary giveaway."""
+    return await _fetch_store_object(_GOG_CATALOG_HOST, _GOG_CATALOG_ENDPOINT)
 
 
 def news_candidates(payload, *, game_id="cs2", now=None):

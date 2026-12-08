@@ -9,7 +9,7 @@ import time
 from contextlib import closing
 from urllib.parse import quote
 
-_ALLOWED_SOURCES = frozenset({'gamerpower', 'epic-free', 'steamnews-cs2', 'steamnews-pubg-battlegrounds',
+_ALLOWED_SOURCES = frozenset({'gamerpower', 'epic-free', 'steam-free', 'gog-free', 'steamnews-cs2', 'steamnews-pubg-battlegrounds',
                               'steamnews-apex-legends', 'steamnews-overwatch-2',
                               'steamnews-call-of-duty', 'steamnews-gta-v'})
 
@@ -88,6 +88,32 @@ def set_enabled(path, guild_id, source, expected_channel_id, enabled):
                 (int(enabled), time.time(), guild_id, source, expected_channel_id)).rowcount
             if changed != 1:
                 raise ValueError('Destination changed or unavailable')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def configure_disabled_if_unchanged(path, guild_id, source, channel_id, expected):
+    """Change destination only if the reviewed source setting is unchanged."""
+    _validate(guild_id, source, channel_id)
+    if channel_id is None or not isinstance(expected, tuple) or len(expected) != 2:
+        raise ValueError('Invalid destination or snapshot')
+    old_channel, old_enabled = expected
+    _validate(guild_id, source, old_channel)
+    if type(old_enabled) is not int or old_enabled not in (0, 1):
+        raise ValueError('Invalid previous state')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            rows = conn.execute('SELECT channel_id,enabled FROM guild_content_settings '
+                                'WHERE guild_id=? AND source=? LIMIT 2', (guild_id, source)).fetchall()
+            if len(rows) > 1 or (rows[0] if rows else (None, 0)) != expected:
+                raise ValueError('Settings changed since confirmation')
+            conn.execute('INSERT INTO guild_content_settings (guild_id,source,channel_id,enabled,updated_at) '
+                         'VALUES (?,?,?,0,?) ON CONFLICT(guild_id,source) DO UPDATE SET '
+                         'channel_id=excluded.channel_id,enabled=0,updated_at=excluded.updated_at',
+                         (guild_id, source, channel_id, time.time()))
             conn.commit()
         except BaseException:
             conn.rollback()
