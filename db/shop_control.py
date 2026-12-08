@@ -108,6 +108,9 @@ def reserve(path, guild_id, service_id):
             row = _read(conn, guild_id, service_id)
             if row is None or row[7] != 1:
                 raise Conflict('Service unavailable')
+            if conn.execute('SELECT 1 FROM shop_service_attempts WHERE guild_id=? AND service_id=? LIMIT 1',
+                            (guild_id, service_id)).fetchone():
+                raise Conflict('Deal creation is in flight or unresolved')
             attempt = secrets.token_hex(16)
             conn.execute('INSERT INTO shop_service_attempts VALUES (?,?,?,?)',
                          (guild_id, service_id, attempt, time.time()))

@@ -23,7 +23,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import control_access, mvp_audit, room_control
+from db import control_access, mvp_audit, room_control, shop_control
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -1140,6 +1140,201 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
 
+    class ControlShopConfirm(_SafeView):
+        """Confirm a DB-only change; no Discord listing is created or edited."""
+        def __init__(self, requester_id, guild_id, service_id, expected, values, enabled):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id, self.service_id = requester_id, guild_id, service_id
+            self.expected, self.values, self.enabled = expected, values, enabled
+            self._started = False
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="✅ تأكيد الحفظ | Confirm", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
+            self._started = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if self.is_finished() or not await control_authorized(interaction, self.requester_id):
+                self.stop()
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            try:
+                if self.service_id is None:
+                    sid = await asyncio.to_thread(shop_control.create, C.DB_FILE, self.guild_id, **self.values)
+                else:
+                    sid = self.service_id
+                    await asyncio.to_thread(shop_control.update, C.DB_FILE, self.guild_id, sid, self.expected,
+                                            **self.values, enabled=self.enabled)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ لم يتأكد الحفظ أو الحالة تغيرت أو توجد صفقة جارية/مجهولة. "
+                    "راجع السجل قبل المحاولة | Conflict or outcome uncertain.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.followup.send(
+                f"✅ حُفظت الخدمة `{sid}` في السجل؛ لم ننشر أو نحدّث بطاقة Discord. "
+                "قد تبقى البطاقات القديمة بمعلومات مختلفة | Database only.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self._started:
+                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
+
+
+    class ControlShopCreateModal(_SafeModal, title="➕ إضافة خدمة | Add service"):
+        seller = discord.ui.TextInput(label="معرف البائع | Seller ID", min_length=1, max_length=19)
+        service_title = discord.ui.TextInput(label="العنوان | Title", min_length=1, max_length=100)
+        description = discord.ui.TextInput(label="الوصف | Description", style=discord.TextStyle.paragraph,
+                                           min_length=1, max_length=1000)
+        price = discord.ui.TextInput(label="السعر | Price", min_length=1, max_length=100)
+        contact = discord.ui.TextInput(label="التواصل | Contact", min_length=1, max_length=100)
+
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def on_submit(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            seller = str(self.seller.value)
+            if not seller.isascii() or not seller.isdigit() or not 1 <= int(seller) <= 2**63 - 1:
+                return await interaction.response.send_message("❌ معرف البائع غير صالح | Invalid seller ID.", ephemeral=True)
+            values = dict(seller_id=int(seller), title=str(self.service_title.value), description=str(self.description.value),
+                          price=str(self.price.value), contact=str(self.contact.value))
+            try:
+                shop_control._values(**values)
+            except ValueError:
+                return await interaction.response.send_message("❌ بيانات غير صالحة | Invalid fields.", ephemeral=True)
+            safe_title = discord.utils.escape_markdown(discord.utils.escape_mentions(values['title']))
+            await interaction.response.send_message(
+                f"⚠️ إنشاء خدمة `{safe_title}` للبائع `{seller}`، معطلة وبلا بطاقة منشورة. تأكيد مطلوب.",
+                view=ControlShopConfirm(self.requester_id, self.guild_id, None, None, values, False),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlShopEditModal(_SafeModal, title="✏️ تعديل خدمة | Edit service"):
+        service = discord.ui.TextInput(label="معرف الخدمة | Service ID", min_length=1, max_length=19)
+        service_title = discord.ui.TextInput(label="العنوان | Title", min_length=1, max_length=100)
+        description = discord.ui.TextInput(label="الوصف | Description", style=discord.TextStyle.paragraph,
+                                           min_length=1, max_length=1000)
+        price = discord.ui.TextInput(label="السعر | Price", min_length=1, max_length=100)
+        contact = discord.ui.TextInput(label="التواصل | Contact", min_length=1, max_length=100)
+
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def on_submit(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            raw = str(self.service.value)
+            if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1:
+                return await interaction.response.send_message("❌ معرف غير صالح | Invalid ID.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                snapshot = await asyncio.to_thread(shop_control.read, C.DB_FILE, self.guild_id, int(raw))
+                if snapshot is None:
+                    raise ValueError('Service missing')
+                values = dict(seller_id=snapshot[0], title=str(self.service_title.value),
+                              description=str(self.description.value), price=str(self.price.value),
+                              contact=str(self.contact.value))
+                shop_control._values(**values)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return await interaction.followup.send("⚠️ الخدمة أو البيانات غير متاحة | Invalid or unavailable.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            safe_title = discord.utils.escape_markdown(discord.utils.escape_mentions(values['title']))
+            await interaction.followup.send(
+                f"⚠️ تعديل `{raw}` إلى `{safe_title}` في السجل فقط؛ البطاقة المنشورة لن تتحدث. تأكيد مطلوب.",
+                view=ControlShopConfirm(self.requester_id, self.guild_id, int(raw), snapshot, values, bool(snapshot[7])),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlShopStatusModal(_SafeModal, title="⏯️ حالة خدمة | Service status"):
+        service = discord.ui.TextInput(label="معرف الخدمة | Service ID", min_length=1, max_length=19)
+        status = discord.ui.TextInput(label="تفعيل 1 / تعطيل 0 | Enabled 1 / disabled 0", min_length=1, max_length=1)
+
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def on_submit(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            raw, status = str(self.service.value), str(self.status.value)
+            if (not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1
+                    or status not in ('0', '1')):
+                return await interaction.response.send_message("❌ قيم غير صالحة | Invalid values.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                snapshot = await asyncio.to_thread(shop_control.read, C.DB_FILE, self.guild_id, int(raw))
+                if snapshot is None:
+                    raise ValueError('Service missing')
+                values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))
+                shop_control._values(**values)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return await interaction.followup.send("⚠️ الخدمة غير متاحة | Service unavailable.", ephemeral=True,
+                                                       allowed_mentions=discord.AllowedMentions.none())
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            await interaction.followup.send(
+                f"⚠️ {'تفعيل' if status == '1' else 'تعطيل'} الخدمة `{raw}`؛ الصفقة الجارية تمنع التغيير. "
+                "لا تُعدل البطاقة المنشورة. تأكيد مطلوب.",
+                view=ControlShopConfirm(self.requester_id, self.guild_id, int(raw), snapshot, values, status == '1'),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlShopView(_SafeView):
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def open_modal(self, interaction, cls):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            await interaction.response.send_modal(cls(self.requester_id, self.guild_id))
+
+        @discord.ui.button(label="➕ إضافة خدمة", style=discord.ButtonStyle.success)
+        async def add(self, interaction, button):
+            await self.open_modal(interaction, ControlShopCreateModal)
+
+        @discord.ui.button(label="✏️ تعديل خدمة", style=discord.ButtonStyle.primary)
+        async def edit(self, interaction, button):
+            await self.open_modal(interaction, ControlShopEditModal)
+
+        @discord.ui.button(label="⏯️ تفعيل / تعطيل", style=discord.ButtonStyle.secondary)
+        async def status(self, interaction, button):
+            await self.open_modal(interaction, ControlShopStatusModal)
+
+
     class ControlAuditView(_SafeView):
         """Read-only panel and streamer reviews, with explicit confirmation."""
         def __init__(self, requester_id, guild_id):
@@ -1160,6 +1355,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.response.send_message(
                 "🔎 معاينة محدودة للقراءة فقط؛ النتائج قد تكون غير شاملة. تأكيد مطلوب | Confirm bounded audit.",
                 view=ControlAuditConfirm(self.requester_id, self.guild_id, kind), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🛒 خدمات المتجر", style=discord.ButtonStyle.primary)
+        async def shop(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "🛒 إدارة السجل فقط؛ الإضافة معطلة ولا تنشر بطاقة. يتطلب الترحيل اليدوي المقترح.",
+                view=ControlShopView(self.requester_id, self.guild_id), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="🖼️ تدقيق الألواح", style=discord.ButtonStyle.secondary)
@@ -1716,6 +1921,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlStructureView=ControlStructureView,
         ControlAuditConfirm=ControlAuditConfirm,
         ControlAuditView=ControlAuditView,
+        ControlShopView=ControlShopView,
+        ControlShopConfirm=ControlShopConfirm,
+        ControlShopCreateModal=ControlShopCreateModal,
+        ControlShopEditModal=ControlShopEditModal,
+        ControlShopStatusModal=ControlShopStatusModal,
         ControlHealthView=ControlHealthView,
         ControlRoomPinConfirm=ControlRoomPinConfirm,
         ControlRoomSettingsModal=ControlRoomSettingsModal,

@@ -2,6 +2,7 @@
 import asyncio
 import sqlite3
 from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import discord
@@ -48,7 +49,9 @@ def db(tmp_path):
           service_id INTEGER, buyer_id INTEGER, seller_id INTEGER, details TEXT, price TEXT,
           status TEXT, created_at REAL, buyer_ok INTEGER DEFAULT 0, seller_ok INTEGER DEFAULT 0);
     ''')
-    yield conn
+    conn.executescript(Path('migrations/phase12_shop_control.sql').read_text())
+    with patch.object(bot.C, 'DB_FILE', str(tmp_path / 'synthetic.sqlite')):
+        yield conn
     conn.close()
 
 
@@ -77,8 +80,15 @@ def insert_deal(conn, channel_id, service_id=7, status='open', buyer_id=2, selle
 
 
 def create(i, service_id=7):
+    if service_id:
+        bot._db.execute("INSERT OR IGNORE INTO services (id,guild_id,seller_id,title,description,price,contact,created_at) "
+                        "VALUES (?,1,3,'test','description','10','contact',0)", (service_id,))
+        bot._db.commit()
+    from db import shop_control
+    snapshot = shop_control.read(bot.C.DB_FILE, i.guild.id, service_id) if service_id else None
     return bot._create_deal_ticket(i, seller=None, seller_label='unknown', service_id=service_id,
-                                   service_title='test', details='details', price='10')
+                                   service_title='test', details='details', price='10',
+                                   expected_service=snapshot)
 
 
 def button(view, uid):
@@ -95,7 +105,7 @@ def test_shop_cog_registration_ids_and_safe_bases():
             cog.register_persistent_views(instance)
             views = instance.persistent_views
             assert {frozenset(x.custom_id for x in v.children) for v in views} == {
-                frozenset({'shop_create', 'shop_deal'}),
+                frozenset({'shop_create', 'shop_deal', 'shop_service_lookup'}),
                 frozenset({'svc_deal', 'svc_contact', 'svc_vouch', 'svc_delete'}),
                 frozenset({'deal_confirm', 'deal_dispute', 'deal_close'}),
             }
@@ -270,6 +280,8 @@ def test_listing_vouch_and_deal_buttons_reject_seller(db):
                 i.response.send_modal.assert_not_awaited()
             customer = interaction(guild, Member(2), message=SimpleNamespace(id=20))
             await button(bot.ServiceActionsView(), 'svc_deal').callback(customer)
+            quote = customer.response.send_message.await_args.kwargs['view']
+            await quote.request.callback(customer)
             assert isinstance(customer.response.send_modal.await_args.args[0], bot.ServiceDealModal)
             customer = interaction(guild, Member(2), message=SimpleNamespace(id=20))
             await button(bot.ServiceActionsView(), 'svc_vouch').callback(customer)
@@ -358,4 +370,123 @@ def test_deal_modal_submits_to_shared_creation_service():
             await modal.on_submit(i)
             create_deal.assert_awaited_once()
             assert create_deal.await_args.kwargs['service_id'] == 0
+    asyncio.run(run())
+
+
+def test_disabled_service_denied_at_deal_path_and_race_with_disable(db):
+    from db import shop_control
+
+    async def run():
+        guild, category, _, channel = guild_and_category()
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def create_channel(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return channel
+        category.create_text_channel = AsyncMock(side_effect=create_channel)
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'ov', return_value=object()), patch.object(bot, 'staff_ows', return_value={}),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            first = asyncio.create_task(create(interaction(guild)))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            snapshot = shop_control.read(bot.C.DB_FILE, 1, 7)
+            values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))
+            with pytest.raises(shop_control.Conflict):
+                await asyncio.to_thread(shop_control.update, bot.C.DB_FILE, 1, 7, snapshot, **values, enabled=False)
+            release.set()
+            await first
+            shop_control.update(bot.C.DB_FILE, 1, 7, snapshot, **values, enabled=False)
+            denied = interaction(guild, Member(4))
+            await create(denied)
+            assert 'معطلة' in denied.followup.send.await_args.args[0]
+            category.create_text_channel.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_ambiguous_deal_create_reservation_blocks_disable_and_retry(db):
+    from db import shop_control
+
+    async def run():
+        guild, category, _, _ = guild_and_category()
+        category.create_text_channel.side_effect = TimeoutError('ambiguous')
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'ov', return_value=object()), patch.object(bot, 'staff_ows', return_value={})):
+            await create(interaction(guild))
+            snapshot = shop_control.read(bot.C.DB_FILE, 1, 7)
+            values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))
+            with pytest.raises(shop_control.Conflict):
+                shop_control.update(bot.C.DB_FILE, 1, 7, snapshot, **values, enabled=False)
+            assert db.execute('SELECT count(*) FROM shop_service_attempts').fetchone() == (1,)
+            await create(interaction(guild, Member(4)))
+            category.create_text_channel.assert_awaited_once()
+    asyncio.run(run())
+
+
+def test_actual_listing_quote_then_disable_blocks_modal_submission(db):
+    from db import shop_control
+
+    async def run():
+        guild, category, _, _ = guild_and_category()
+        seller = Member(3)
+        guild.get_member = lambda uid: seller if uid == 3 else None
+        db.execute("INSERT INTO services (id,guild_id,seller_id,title,description,price,contact,message_id,created_at) "
+                   "VALUES (7,1,3,'test','description','10','contact',20,0)")
+        db.commit()
+        customer = interaction(guild, Member(2), message=SimpleNamespace(id=20))
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member)):
+            await button(bot.ServiceActionsView(), 'svc_deal').callback(customer)
+            quote = customer.response.send_message.await_args.kwargs['view']
+            await quote.request.callback(customer)
+            modal = customer.response.send_modal.await_args.args[0]
+            snapshot = shop_control.read(bot.C.DB_FILE, 1, 7)
+            values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))
+            shop_control.update(bot.C.DB_FILE, 1, 7, snapshot, **values, enabled=False)
+            modal.details_f.component._value = 'details'
+            modal.pay_f.component._value = 'cash'
+            await modal.on_submit(customer)
+            category.create_text_channel.assert_not_awaited()
+            assert 'معطلة' in customer.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_missing_shop_control_schema_fails_closed_for_service_deals(db):
+    async def run():
+        guild, category, _, _ = guild_and_category()
+        db.execute('DROP TABLE shop_service_attempts')
+        db.commit()
+        with patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member):
+            i = interaction(guild)
+            # The normal UI cannot offer a usable control without both phase12 objects.
+            db.execute("INSERT INTO services (id,guild_id,seller_id,title,description,price,contact,created_at) "
+                       "VALUES (7,1,3,'test','description','10','contact',0)")
+            db.commit()
+            await bot._create_deal_ticket(i, seller=None, seller_label='unknown', service_id=7,
+                                          service_title='test', details='details', price='10', expected_service=None)
+            category.create_text_channel.assert_not_awaited()
+            assert 'غير متاحة' in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_shop_lookup_quotes_enabled_unpublished_service_and_blocks_disabled(db):
+    from db import shop_control
+
+    async def run():
+        guild, _, _, _ = guild_and_category()
+        sid = shop_control.create(bot.C.DB_FILE, 1, seller_id=3, title='unpublished',
+                                  description='description', price='10', contact='contact')
+        snapshot = shop_control.read(bot.C.DB_FILE, 1, sid)
+        with patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member):
+            i = interaction(guild, Member(2))
+            await button(bot.ShopPanelView(), 'shop_service_lookup').callback(i)
+            modal = i.response.send_modal.await_args.args[0]
+            modal.service._value = str(sid)
+            await modal.on_submit(i)
+            assert 'غير متاحة' in i.followup.send.await_args.args[0]
+            values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))
+            shop_control.update(bot.C.DB_FILE, 1, sid, snapshot, **values, enabled=True)
+            await modal.on_submit(i)
+            quote = i.followup.send.await_args.kwargs['view']
+            assert 'unpublished' in i.followup.send.await_args.args[0]
+            await quote.request.callback(i)
+            assert isinstance(i.response.send_modal.await_args.args[0], bot.ServiceDealModal)
     asyncio.run(run())
