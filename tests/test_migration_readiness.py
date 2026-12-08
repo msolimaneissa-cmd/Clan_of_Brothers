@@ -11,6 +11,52 @@ import migration_readiness as readiness
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_migration_manifest_covers_all_sql_files_in_numeric_order(self):
+        actual = readiness.validate_migration_inventory()
+        self.assertEqual(actual, readiness._MIGRATIONS)
+        phases = [int(name.split('_', 1)[0][5:]) for name in actual]
+        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15])
+
+    def test_manifest_rejects_missing_and_unlisted_migration_files(self):
+        with tempfile.TemporaryDirectory(prefix='cb-migration-manifest-') as directory:
+            root = Path(directory)
+            for name in readiness._MIGRATIONS:
+                (root / name).write_text('-- synthetic manifest file\n', encoding='utf-8')
+            self.assertEqual(readiness.validate_migration_inventory(root), readiness._MIGRATIONS)
+            (root / 'phase15_streamer_effect_intents.sql').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'missing files'):
+                readiness.validate_migration_inventory(root)
+            (root / 'phase15_streamer_effect_intents.sql').write_text('-- synthetic\n', encoding='utf-8')
+            (root / 'phase16_unregistered.sql').write_text('-- synthetic\n', encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'unlisted files'):
+                readiness.validate_migration_inventory(root)
+
+    def test_manifest_rejects_duplicate_phases_and_unrecognized_sql_filenames(self):
+        with tempfile.TemporaryDirectory(prefix='cb-migration-names-') as directory:
+            root = Path(directory)
+            for name in readiness._MIGRATIONS:
+                (root / name).write_text('-- synthetic manifest file\n', encoding='utf-8')
+            duplicate = root / 'phase15_another_migration.sql'
+            duplicate.write_text('-- duplicate phase\n', encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'Duplicate migration phase'):
+                readiness.validate_migration_inventory(root)
+            duplicate.unlink()
+            (root / 'unrecognized.sql').write_text('-- unexpected SQL file\n', encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'Unrecognized migration SQL filename'):
+                readiness.validate_migration_inventory(root)
+
+    def test_proposed_schema_rejects_unlisted_objects_from_migrations(self):
+        with tempfile.TemporaryDirectory(prefix='cb-migration-objects-') as directory:
+            root = Path(directory)
+            source = Path(readiness.__file__).resolve().parent / 'migrations'
+            for name in readiness._MIGRATIONS:
+                (root / name).write_text((source / name).read_text(encoding='utf-8'), encoding='utf-8')
+            extra = 'phase16_unlisted_test_object.sql'
+            (root / extra).write_text('CREATE TABLE unlisted_test_object (id INTEGER);\n', encoding='utf-8')
+            with (patch.object(readiness, '_MIGRATIONS', readiness._MIGRATIONS + (extra,)),
+                  self.assertRaisesRegex(RuntimeError, 'unlisted')):
+                readiness._proposed_schema(root)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='cb-schema-')
         self.addCleanup(self.tmp.cleanup)
@@ -25,7 +71,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(set(result.values()), {'missing'})
         with sqlite3.connect(self.path) as conn:
             conn.executescript('''
-                CREATE TABLE streamers (guild_id INTEGER,user_id INTEGER,category_id INTEGER,
+                CREATE TABLE streamers (guild_id INTEGER,user_id INTEGER,followers_role_id INTEGER,category_id INTEGER,
                     ch_live INTEGER,ch_yt INTEGER,ch_fans INTEGER,PRIMARY KEY(guild_id,user_id));
                 CREATE TABLE streamer_channels (guild_id INTEGER,user_id INTEGER,platform TEXT,kind TEXT,
                     channel_id INTEGER,active INTEGER,PRIMARY KEY(guild_id,user_id,platform,kind));
