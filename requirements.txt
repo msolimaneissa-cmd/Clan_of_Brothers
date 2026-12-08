@@ -1,3 +1,4 @@
+# Runtime requires Python 3.11+ (Pillow 13.0.0); discord.py adds audioop-lts on Python >=3.13.
 # من النسخة الأصلية — discord.py هو الأساسي
 discord.py==2.7.1
 Pillow==13.0.0

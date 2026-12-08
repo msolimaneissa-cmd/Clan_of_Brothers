@@ -47,7 +47,7 @@ class OperationalDrillTests(unittest.TestCase):
             writer.execute('PRAGMA wal_autocheckpoint=0')
             writer.executescript('''
                 CREATE TABLE streamers (
-                    guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                    guild_id INTEGER, user_id INTEGER, followers_role_id INTEGER, category_id INTEGER,
                     ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
                     PRIMARY KEY (guild_id,user_id));
                 CREATE TABLE streamer_channels (

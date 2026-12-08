@@ -26,7 +26,7 @@ class RehearsalError(RuntimeError):
 def _verify_streamer_guard_tables(stage):
     """Require source streamer tables; never fabricate them in a rehearsal."""
     required = {
-        'streamers': {'guild_id', 'user_id', 'category_id', 'ch_live', 'ch_yt', 'ch_fans'},
+        'streamers': {'guild_id', 'user_id', 'followers_role_id', 'category_id', 'ch_live', 'ch_yt', 'ch_fans'},
         'streamer_channels': {'guild_id', 'user_id', 'platform', 'kind', 'channel_id', 'active'},
         'streamer_platform_state': {'guild_id', 'user_id', 'platform'},
     }
@@ -52,6 +52,7 @@ def rehearse(path):
     """
     if not isinstance(path, str) or not path or path == ':memory:':
         raise ValueError('An explicit existing database path is required')
+    migrations = migration_readiness.validate_migration_inventory()
     uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
     deadline = time.monotonic() + _TIMEOUT
     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as source:
@@ -84,7 +85,7 @@ def rehearse(path):
             directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'
             # Phase 1 lacks IF NOT EXISTS; skip it only when its sole object
             # already matches. Remaining scripts create only missing objects.
-            names = [name for name in migration_readiness._MIGRATIONS
+            names = [name for name in migrations
                      if name != 'phase1_panel_publish_attempts.sql' or 'panel_publish_attempts' not in existing]
             scripts = [(directory / name).read_text(encoding='utf-8') for name in names]
             if time.monotonic() >= deadline:

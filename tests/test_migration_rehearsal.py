@@ -6,6 +6,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 import migration_rehearsal as rehearsal
+import migration_readiness
+
+
+def apply_scripts(conn, scripts):
+    """Apply a caller-selected sequence atomically to a disposable SQLite fixture."""
+    text = "\n".join(Path(script).read_text(encoding='utf-8') for script in scripts)
+    try:
+        conn.executescript('BEGIN IMMEDIATE;\n' + text + '\nCOMMIT;')
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 class RehearsalTests(unittest.TestCase):
@@ -16,7 +28,7 @@ class RehearsalTests(unittest.TestCase):
         with sqlite3.connect(self.path) as conn:
             conn.executescript('''
                 CREATE TABLE streamers (
-                    guild_id INTEGER, user_id INTEGER, category_id INTEGER,
+                    guild_id INTEGER, user_id INTEGER, followers_role_id INTEGER, category_id INTEGER,
                     ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
                     PRIMARY KEY (guild_id,user_id));
                 CREATE TABLE streamer_channels (
@@ -37,6 +49,46 @@ class RehearsalTests(unittest.TestCase):
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute('SELECT * FROM example').fetchall(), [('fixture',)])
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
+
+    def test_all_migrations_apply_from_fresh_synthetic_application_schema(self):
+        migration_dir = Path(migration_readiness.__file__).resolve().parent / 'migrations'
+        names = migration_readiness.validate_migration_inventory()
+        scripts = [migration_dir / name for name in names]
+        with sqlite3.connect(self.path) as conn:
+            apply_scripts(conn, scripts)
+            self.assertEqual(conn.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+            self.assertEqual(
+                {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE sql IS NOT NULL"
+                )} & set(migration_readiness._OBJECTS),
+                set(migration_readiness._OBJECTS),
+            )
+        self.assertEqual(set(dict(migration_readiness.inspect(str(self.path))).values()), {'matching'})
+
+    def test_incremental_upgrade_from_phase9_through_latest(self):
+        migration_dir = Path(migration_readiness.__file__).resolve().parent / 'migrations'
+        names = migration_readiness.validate_migration_inventory()
+        def phase(name):
+            return int(name.split('_', 1)[0][5:])
+
+        through_phase9 = [migration_dir / name for name in names if phase(name) <= 9]
+        later = [migration_dir / name for name in names if phase(name) > 9]
+        self.assertEqual([phase(path.name) for path in later], [11, 12, 13, 14, 15])
+        with sqlite3.connect(self.path) as conn:
+            for script in through_phase9:
+                apply_scripts(conn, [script])
+                self.assertEqual(conn.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+        before_rehearsal = self.path.read_bytes()
+        self.assertEqual(
+            rehearsal.rehearse(str(self.path)),
+            {'migrations': len(names) - 1, 'objects': len(migration_readiness._OBJECTS)},
+        )
+        self.assertEqual(self.path.read_bytes(), before_rehearsal)
+        with sqlite3.connect(self.path) as conn:
+            for script in later:
+                apply_scripts(conn, [script])
+                self.assertEqual(conn.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+        self.assertEqual(set(dict(migration_readiness.inspect(str(self.path))).values()), {'matching'})
 
     def test_existing_incompatible_or_case_variant_object_is_rejected(self):
         with sqlite3.connect(self.path) as conn:

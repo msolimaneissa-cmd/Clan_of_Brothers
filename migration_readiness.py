@@ -20,6 +20,10 @@ _MIGRATIONS = (
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
     'phase15_streamer_effect_intents.sql',
 )
+_MIGRATION_FILENAME = re.compile(r"phase([1-9][0-9]*)_[a-z0-9_]+\.sql")
+_BASE_OBJECTS = {"streamers", "streamer_channels", "streamer_platform_state"}
+_SQLITE_INTERNAL_OBJECTS = {"sqlite_sequence"}
+
 _OBJECTS = {
     'panel_publish_attempts': 'table',
     'game_room_reservations': 'table',
@@ -58,15 +62,39 @@ _OBJECTS = {
 }
 
 
-def _proposed_schema():
-    directory = Path(__file__).resolve().parent / 'migrations'
+def validate_migration_inventory(directory=None):
+    """Fail if a migration SQL file is missing, unlisted, duplicated or unordered."""
+    directory = Path(directory) if directory is not None else Path(__file__).resolve().parent / 'migrations'
+    paths = list(directory.glob('*.sql'))
+    phases = []
+    for path in paths:
+        match = _MIGRATION_FILENAME.fullmatch(path.name)
+        if match is None:
+            raise RuntimeError(f'Unrecognized migration SQL filename: {path.name}')
+        phases.append((int(match.group(1)), path.name))
+    if len({phase for phase, _name in phases}) != len(phases):
+        raise RuntimeError('Duplicate migration phase number')
+    actual = tuple(name for _phase, name in sorted(phases))
+    expected = tuple(_MIGRATIONS)
+    if len(set(expected)) != len(expected) or actual != expected:
+        missing = sorted(set(expected) - set(actual))
+        unlisted = sorted(set(actual) - set(expected))
+        raise RuntimeError(
+            f'Migration inventory mismatch; missing files={missing}, unlisted files={unlisted}'
+        )
+    return actual
+
+
+def _proposed_schema(directory=None):
+    directory = Path(directory) if directory is not None else Path(__file__).resolve().parent / 'migrations'
+    migrations = validate_migration_inventory(directory)
     with closing(sqlite3.connect(':memory:')) as conn:
         # Phase15 guards the core streamer tables; create a minimal synthetic
         # application schema here so proposal comparison remains offline.
         conn.executescript('''
             CREATE TABLE streamers (
-                guild_id INTEGER, user_id INTEGER, category_id INTEGER,
-                ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
+                guild_id INTEGER, user_id INTEGER, followers_role_id INTEGER,
+                category_id INTEGER, ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,
                 PRIMARY KEY (guild_id,user_id));
             CREATE TABLE streamer_channels (
                 guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,
@@ -76,10 +104,27 @@ def _proposed_schema():
                 guild_id INTEGER, user_id INTEGER, platform TEXT,
                 PRIMARY KEY (guild_id,user_id,platform));
         ''')
-        for name in _MIGRATIONS:
+        for name in migrations:
             conn.executescript((directory / name).read_text(encoding='utf-8'))
-        return {name: (kind, sql) for name, kind, sql in conn.execute(
-            "SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL") if name in _OBJECTS}
+        rows = conn.execute(
+            "SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL",
+        ).fetchall()
+        proposed = {
+            name: (kind, sql) for name, kind, sql in rows
+            if name not in _BASE_OBJECTS and name not in _SQLITE_INTERNAL_OBJECTS
+        }
+        if set(proposed) != set(_OBJECTS):
+            missing = sorted(set(_OBJECTS) - set(proposed))
+            unlisted = sorted(set(proposed) - set(_OBJECTS))
+            raise RuntimeError(
+                f'Proposed object inventory mismatch; missing={missing}, unlisted={unlisted}'
+            )
+        wrong_types = sorted(
+            name for name, (kind, _sql) in proposed.items() if kind != _OBJECTS[name]
+        )
+        if wrong_types:
+            raise RuntimeError(f'Proposed object type mismatch: {wrong_types}')
+        return proposed
 
 
 # Preserve quoted strings/identifiers exactly: their case and whitespace can
