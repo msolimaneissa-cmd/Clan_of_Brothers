@@ -109,3 +109,7 @@
 ### PR #87 — manual reconciliation proposal
 - Adds an owner/founder-confirmed, evidence-referenced manual reconciliation workflow with transactional audit for MVP, content outbox and shop attempts. It never sends to Discord; an operator must independently verify evidence and quiesce workers.
 - Adds manual phase13 schema proposal and readiness/rehearsal coverage; no migration is applied automatically. Remaining direct SQLite sites are deferred to PR #88.
+
+### PR #88 — SQLite extraction batch
+- Moves 38 of the 54 measured direct `bot.py` SQL lines, including atomic MVP run creation and snapshot-checked atomic streamer record removal, into scoped database modules. Sixteen measured lines remain, notably legacy streamer/invite writes interleaved with Discord; the textual metric excludes aliases and cogs.
+- Disabled features remain disabled; cross-system operations remain non-atomic and require review on ambiguous outcomes.

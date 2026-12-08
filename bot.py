@@ -48,7 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
-from db import streamer_accounts, streamer_presence, streamer_registry
+from db import maintenance, mvp_runs, streamer_accounts, streamer_hubs, streamer_presence, streamer_registry
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -2300,20 +2300,7 @@ def _legacy_stream_platform_channel_aliases() -> set[str]:
 
 def _tracked_streamer_channel_ids(guild_id: int) -> set[int]:
     """يحمي القنوات المرتبطة بصانع محتوى من التنظيف بالاسم، حتى أثناء الترحيل."""
-    ids = {
-        int(row[0])
-        for row in _db.execute(
-            "SELECT channel_id FROM streamer_channels WHERE guild_id=?",
-            (guild_id,),
-        ).fetchall()
-        if row[0]
-    }
-    for row in _db.execute(
-        "SELECT ch_live,ch_yt,ch_fans FROM streamers WHERE guild_id=?",
-        (guild_id,),
-    ).fetchall():
-        ids.update(int(channel_id) for channel_id in row if channel_id)
-    return ids
+    return streamer_hubs.tracked_ids(_db, guild_id)
 
 
 # مسارات حذف القنوات القديمة لا تعمل افتراضيًا، حتى لو بدأ /setup أو التوفيق التلقائي.
@@ -3513,11 +3500,7 @@ def _is_streamer_category_name(name: str) -> bool:
 
 
 def _streamer_categories_for_guild(guild: discord.Guild) -> list[discord.CategoryChannel]:
-    rows = _db.execute(
-        "SELECT user_id,category_id FROM streamers WHERE guild_id=? "
-        "ORDER BY user_id",
-        (guild.id,),
-    ).fetchall()
+    rows = streamer_hubs.categories(_db, guild.id, ordered=True)
     categories = []
     seen = set()
     for _user_id, category_id in rows:
@@ -3547,11 +3530,7 @@ async def _sync_streamer_platform_channels(
 ) -> list[str]:
     """ينشئ قسمًا باسم الصانع وقناة لكل حساب مرتبط، مع فصل فيديوهات YouTube."""
     errors: list[str] = []
-    row = _db.execute(
-        "SELECT platforms,category_id,ch_live,ch_yt,ch_fans "
-        "FROM streamers WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchone()
+    row = streamer_hubs.creator(_db, guild.id, user_id)
     if not row:
         return [f"لا يوجد سجل صانع محتوى للعضو {user_id}"]
     platforms_json, previous_category_id, previous_live_id, previous_yt_id, previous_fans_id = row
@@ -3561,11 +3540,7 @@ async def _sync_streamer_platform_channels(
         return ["بيانات المنصات غير صالحة أو ملتبسة؛ لم نغيّر قنوات | Invalid platform data; no changes"]
     if previous_category_id and not isinstance(guild.get_channel(previous_category_id), discord.CategoryChannel):
         return ["قسم الصانع المسجل غير ظاهر؛ لم نُنشئ بديلًا | Recorded category unavailable"]
-    existing_rows = _db.execute(
-        "SELECT platform,kind,channel_id,active FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchall()
+    existing_rows = streamer_hubs.mappings(_db, guild.id, user_id)
     recorded_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
     recorded_ids.update(value for value in (previous_live_id, previous_yt_id, previous_fans_id) if value)
     if any(not isinstance(guild.get_channel(channel_id), discord.TextChannel) for channel_id in recorded_ids):
@@ -3594,9 +3569,7 @@ async def _sync_streamer_platform_channels(
                            if C.normalize_discord_name(item.name) == C.normalize_discord_name(target_category_name)]
     if len(matching_categories) > 1:
         return ["أقسام الصانع متكررة؛ راجعها دون تعديل | Ambiguous creator categories"]
-    if category is not None and _db.execute(
-            "SELECT 1 FROM streamers WHERE category_id=? AND (guild_id<>? OR user_id<>?) LIMIT 1",
-            (category.id, guild.id, user_id)).fetchone():
+    if category is not None and streamer_hubs.category_owned_by_other(_db, category.id, guild.id, user_id):
         return ["القسم مسجل لصانع آخر؛ لم نغيّره | Category belongs to another creator"]
     expected_category_ows = stream_channel_ows(guild)
     if category is None:
@@ -3665,14 +3638,8 @@ async def _sync_streamer_platform_channels(
         if channel is not None:
             existing_topic = getattr(channel, "topic", None) or ""
             conflict |= "creator_id=" in existing_topic and existing_topic not in (marker, topic)
-            conflict |= bool(_db.execute(
-                "SELECT 1 FROM streamer_channels WHERE channel_id=? "
-                "AND (guild_id<>? OR user_id<>? OR platform<>? OR kind<>?) LIMIT 1",
-                (channel.id, guild.id, user_id, platform, kind)).fetchone())
-            conflict |= bool(_db.execute(
-                "SELECT 1 FROM streamers WHERE (guild_id<>? OR user_id<>?) "
-                "AND (ch_live=? OR ch_yt=? OR ch_fans=?) LIMIT 1",
-                (guild.id, user_id, channel.id, channel.id, channel.id)).fetchone())
+            conflict |= streamer_hubs.channel_mapping_owned_by_other(_db, channel.id, guild.id, user_id, platform, kind)
+            conflict |= streamer_hubs.legacy_channel_owned_by_other(_db, channel.id, guild.id, user_id)
         elif any(candidate.name == target_name for candidate in category.text_channels):
             # A name alone does not prove ownership of an unrelated channel.
             conflict = True
@@ -3791,10 +3758,7 @@ async def _sync_streamer_platform_channels(
             and previous_category.id != category.id
             and _is_streamer_category_name(previous_category.name)
             and _STREAMER_AUTO_ARCHIVE_ENABLED):
-        shared_legacy_category = _db.execute(
-            "SELECT 1 FROM streamers WHERE guild_id=? AND category_id=? AND user_id!=? LIMIT 1",
-            (guild.id, previous_category.id, user_id),
-        ).fetchone()
+        shared_legacy_category = streamer_hubs.category_shared(_db, guild.id, previous_category.id, user_id)
         if shared_legacy_category:
             log.info(
                 "إرجاء تنظيف القسم القديم %s حتى تنتقل بقية حساباته إلى أقسامها الخاصة",
@@ -3938,10 +3902,7 @@ async def _retire_unreferenced_streamer_categories(
     errors: list[str],
 ) -> None:
     """ينقل الأقسام القديمة غير المرتبطة بصنّاع معتمدين إلى أرشيف خاص، ويحذف القسم الفارغ."""
-    streamer_rows = _db.execute(
-        "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
-        (guild.id,),
-    ).fetchall()
+    streamer_rows = streamer_hubs.categories(_db, guild.id)
     kept_ids = {category_id for _user_id, category_id in streamer_rows if category_id}
     kept_names = {
         C.normalize_discord_name(
@@ -4035,10 +3996,7 @@ async def _retire_unreferenced_streamer_categories(
 
 async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list[str]]:
     """يعيد توفيق قنوات كل صانع؛ لا يحذف قنوات أو رسائل، ويخفي القنوات غير النشطة بأرشفتها."""
-    rows = _db.execute(
-        "SELECT user_id FROM streamers WHERE guild_id=? ORDER BY user_id",
-        (guild.id,),
-    ).fetchall()
+    rows = streamer_hubs.creator_ids(_db, guild.id)
     errors: list[str] = []
     synced = 0
     for (user_id,) in rows:
@@ -4050,11 +4008,7 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
 
     if not rows:
         await _delete_legacy_stream_platform_channels(guild, errors)
-        channel_rows = _db.execute(
-            "SELECT user_id,platform,kind,channel_id FROM streamer_channels "
-            "WHERE guild_id=?",
-            (guild.id,),
-        ).fetchall()
+        channel_rows = streamer_hubs.guild_channels(_db, guild.id)
         for user_id, platform, kind, channel_id in channel_rows:
             _db.execute(
                 "UPDATE streamer_channels SET active=0 WHERE guild_id=? AND user_id=? "
@@ -4069,29 +4023,18 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
 
     await _retire_unreferenced_streamer_categories(guild, errors)
     _db.commit()
-    channel_count = _db.execute(
-        "SELECT COUNT(*) FROM streamer_channels WHERE guild_id=? AND active=1",
-        (guild.id,),
-    ).fetchone()[0]
+    channel_count = streamer_hubs.active_count(_db, guild.id)
     return synced, channel_count, errors
 
 
 async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     """يفصل اعتماد الصانع ويؤرشف قنواته دون حذف أي رسالة أو محتوى منشور."""
-    row = _db.execute(
-        "SELECT followers_role_id,ch_live,ch_yt,ch_fans FROM streamers "
-        "WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchone()
+    row = streamer_hubs.creator_legacy(_db, guild.id, user_id)
     if not row:
         return "❌ مفيش سجل صانع محتوى للعضو ده."
     followers_role_id, *legacy_ids = row
     errors: list[str] = []
-    channel_rows = _db.execute(
-        "SELECT platform,kind,channel_id FROM streamer_channels "
-        "WHERE guild_id=? AND user_id=?",
-        (guild.id, user_id),
-    ).fetchall()
+    channel_rows = streamer_hubs.creator_channels(_db, guild.id, user_id)
     mapped_ids = {channel_id for _platform, _kind, channel_id in channel_rows}
     for platform, kind, channel_id in channel_rows:
         channel = guild.get_channel(channel_id)
@@ -4124,6 +4067,11 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             + "\n".join(f"• {error}" for error in errors[:5])
         )
 
+    # Snapshot only after archival writes have committed, before Discord role changes.
+    removal_snapshot = streamer_hubs.removal_snapshot(_db, guild.id, user_id)
+    if removal_snapshot[0] is None:
+        return "⚠️ تغيّر سجل الصانع؛ لم يُحذف | Record changed; review required."
+
     if followers_role_id:
         followers_role = guild.get_role(followers_role_id)
         if followers_role:
@@ -4147,10 +4095,16 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
     for platform in C.PLATFORM_META:
         STREAM_DUE.pop((guild.id, user_id, platform), None)
         STREAM_FAILS.pop((guild.id, user_id, platform), None)
-    _db.execute("DELETE FROM streamer_channels WHERE guild_id=? AND user_id=?", (guild.id, user_id))
-    _db.execute("DELETE FROM streamer_platform_state WHERE guild_id=? AND user_id=?", (guild.id, user_id))
-    _db.execute("DELETE FROM streamers WHERE guild_id=? AND user_id=?", (guild.id, user_id))
-    _db.commit()
+    try:
+        removed_record = await asyncio.to_thread(streamer_hubs.remove_if_unchanged, C.DB_FILE, guild.id, user_id,
+                                                 removal_snapshot)
+    except (connection.DatabaseError, OSError, ValueError, TypeError):
+        log.exception("Streamer removal database outcome uncertain")
+        return ("⚠️ تعذّر تأكيد حذف سجل الصانع؛ قد تكون تغييرات Discord حدثت. "
+                "راجع السجل وDiscord قبل المحاولة | Outcome uncertain; review required.")
+    if not removed_record:
+        return ("⚠️ تغيّر سجل الصانع أثناء الإزالة؛ لم يُحذف السجل، وقد تكون تغييرات Discord حدثت. "
+                "راجع الحالة قبل المحاولة | State changed; Discord changes may have occurred.")
 
     _synced, _active_count, cleanup_errors = await _reconcile_streamer_hubs(guild)
     await refresh_streamer_select(guild)
@@ -4477,9 +4431,7 @@ def _compute_progression_rank(member: discord.Member, cur_level: int) -> tuple[s
             days_in = 0
     streak_n = 0
     try:
-        st = _db.execute(
-            "SELECT streak FROM daily_streak WHERE guild_id=? AND user_id=?",
-            (member.guild.id, member.id)).fetchone()
+        st = daily_claim.read_streak(_db, member.guild.id, member.id)
         if st:
             streak_n = int(st[0] or 0)
     except Exception:
@@ -5853,7 +5805,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     if vr_sync is not None:
         xp_map = {
             int(r[0]): int(r[1])
-            for r in _db.execute("SELECT user_id, xp FROM xp WHERE guild_id=?", (guild.id,)).fetchall()
+            for r in xp_store.guild_balances(_db, guild.id)
         }
         for m_sync in list(guild.members):
             if m_sync.bot or vr_sync not in m_sync.roles:
@@ -7275,8 +7227,7 @@ async def health_cmd(interaction: discord.Interaction):
     m, s = divmod(rem, 60)
     uptime_txt = f"{d}d {h}h {m}m" if d else (f"{h}h {m}m {s}s" if h else f"{m}m {s}s")
 
-    n_tables = _db.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+    n_tables = maintenance.table_count(_db)
     ping_ms = round(bot.latency * 1000)
 
     all_tasks = [
@@ -7645,21 +7596,14 @@ async def creator_dashboard_cmd(interaction: discord.Interaction):
 async def creators_cmd(interaction: discord.Interaction):
     if interaction.guild is None:
         return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    streamers = _db.execute(
-        "SELECT user_id FROM streamers WHERE guild_id=? ORDER BY user_id",
-        (interaction.guild_id,),
-    ).fetchall()
+    streamers = streamer_hubs.creator_ids(_db, interaction.guild_id)
     if not streamers:
         return await interaction.response.send_message(
             "لا يوجد صنّاع محتوى معتمدون بعد.", ephemeral=True,
         )
     lines = []
     for (user_id,) in streamers:
-        channels = _db.execute(
-            "SELECT platform,kind,channel_id FROM streamer_channels "
-            "WHERE guild_id=? AND user_id=? AND active=1 ORDER BY platform,kind",
-            (interaction.guild_id, user_id),
-        ).fetchall()
+        channels = streamer_hubs.creator_channels(_db, interaction.guild_id, user_id, active_only=True)
         lines.append(f"• <@{user_id}>")
         for platform, kind, channel_id in channels:
             platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
@@ -7817,10 +7761,7 @@ def _is_member_streamer(member: discord.Member | None) -> bool:
     if st_r and st_r in member.roles:
         return True
     try:
-        row = _db.execute(
-            "SELECT 1 FROM streamers WHERE guild_id=? AND user_id=?",
-            (member.guild.id, member.id)).fetchone()
-        return bool(row)
+        return streamer_store.is_registered(_db, member.guild.id, member.id)
     except Exception:
         return False
 
@@ -8252,10 +8193,7 @@ async def daily_backup():
         # S4: تنظيف السجلات المؤقتة الأقدم من 30 يومًا + تحسين فهارس SQLite بدون حظر
         cutoff_day = (now - timedelta(days=30)).strftime("%Y-%m-%d")
         try:
-            _db.execute("DELETE FROM welcome_greets WHERE day_key < ?", (cutoff_day,))
-            _db.execute("DELETE FROM gift_daily WHERE day_key < ?", (cutoff_day,))
-            _db.execute("PRAGMA optimize")
-            _db.commit()
+            maintenance.purge_expired(C.DB_FILE, cutoff_day)
         except Exception:
             pass
 
@@ -8293,24 +8231,8 @@ async def _before_backup():
 # ══════════════════════ نجم الأسبوع / الشهر (MVP Card — هادئ بدون منشن جماعي) ══════════════════════
 def _resolve_mvp_winner(guild: discord.Guild, period_kind: str, period_key: str) -> tuple[discord.Member | None, int]:
     """يرجع أعلى عضو (غير بوت) في الأسبوع أو الشهر المطلوب مع نقاطه."""
-    if period_kind == "weekly":
-        rows = _db.execute(
-            "SELECT user_id, xp FROM xp_week WHERE guild_id=? AND week=? ORDER BY xp DESC LIMIT 15",
-            (guild.id, period_key)).fetchall()
-        # رجوع تلقائي لـ xp_month لو لم تتجمع بيانات xp_week بعد (مثلاً أول أسبوع بعد التحديث)
-        if not rows:
-            mkey = C.now_cairo().strftime("%Y-%m")
-            rows = _db.execute(
-                "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? ORDER BY xp DESC LIMIT 15",
-                (guild.id, mkey)).fetchall()
-    else:
-        rows = _db.execute(
-            "SELECT user_id, xp FROM xp_month WHERE guild_id=? AND month=? ORDER BY xp DESC LIMIT 15",
-            (guild.id, period_key)).fetchall()
-    if not rows:
-        rows = _db.execute(
-            "SELECT user_id, xp FROM xp WHERE guild_id=? ORDER BY xp DESC LIMIT 15",
-            (guild.id,)).fetchall()
+    rows = mvp_runs.candidates(_db, guild.id, period_kind, period_key,
+                               lambda: C.now_cairo().strftime("%Y-%m"))
     for uid, pts in rows:
         if pts <= 0:
             continue
@@ -8337,13 +8259,7 @@ def _mvp_period_label(period_kind: str, period_key: str) -> str:
 
 
 def _load_mvp_period_run(guild_id: int, period_kind: str, period_key: str):
-    return _db.execute(
-        "SELECT winner_id, points, status, announcement_channel_id, message_id, send_attempted_at, "
-        "lease_until, reward_applied, legacy_reward_unknown, channel_resolution_required "
-        "FROM mvp_period_runs "
-        "WHERE guild_id=? AND period_kind=? AND period_key=?",
-        (guild_id, period_kind, period_key),
-    ).fetchone()
+    return mvp_runs.load(_db, guild_id, period_kind, period_key)
 
 
 def _create_mvp_period_run(guild, channel, period_kind: str, period_key: str):
@@ -8357,15 +8273,8 @@ def _create_mvp_period_run(guild, channel, period_kind: str, period_key: str):
     if winner is None:
         return None
     now_ts = time.time()
-    _db.execute(
-        "INSERT OR IGNORE INTO mvp_period_runs "
-        "(guild_id, period_kind, period_key, winner_id, points, announcement_channel_id, "
-        "status, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
-        (guild.id, period_kind, period_key, winner.id, int(points), int(channel.id), now_ts, now_ts),
-    )
-    _db.commit()
-    return _load_mvp_period_run(guild.id, period_kind, period_key)
+    return mvp_runs.create(C.DB_FILE, guild.id, period_kind, period_key,
+                           winner.id, int(points), int(channel.id), now_ts)
 
 
 async def _find_mvp_period_message(
@@ -8677,12 +8586,7 @@ async def mvp_spotlight_task():
     for guild in bot.guilds:
         periods = {
             (kind, key): _mvp_period_label(kind, key)
-            for kind, key in _db.execute(
-                "SELECT period_kind, period_key FROM mvp_period_runs "
-                "WHERE guild_id=? AND status IN ('pending', 'sending', 'sent') "
-                "ORDER BY created_at",
-                (guild.id,),
-            ).fetchall()
+            for kind, key in mvp_runs.unfinished(_db, guild.id)
         }
         if in_weekly_window:
             wkey = now.strftime("%G-W%V")
@@ -8769,7 +8673,7 @@ def prune_memory_caches(now: float = None) -> int:
             SR_PENDING.pop(k, None)
             removed += 1
     # B4: تنظيف كاشات الستريمرز غير النشطين في قاعدة البيانات
-    active_st = {(r[0], r[1]) for r in _db.execute("SELECT guild_id, user_id FROM streamers")}
+    active_st = set(streamer_hubs.all_creators(_db))
     for sd in (STREAM_DUE, STREAM_FAILS):
         for k in list(sd.keys()):
             if (k[0], k[1]) not in active_st:
@@ -8826,7 +8730,7 @@ def prune_memory_caches(now: float = None) -> int:
         _YT_ID_CACHE.clear()
         removed += 1
     # تصفية SR_JOINED و SR_OWNER_GONE مقابل الغرف النشطة فعليًا
-    active_cats = {r[0] for r in _db.execute("SELECT category_id FROM smart_rooms")}
+    active_cats = maintenance.smart_room_categories(_db)
     for s in (SR_JOINED, SR_OWNER_GONE):
         dead = s - active_cats
         if dead:
@@ -8842,7 +8746,7 @@ def prune_memory_caches(now: float = None) -> int:
         for k in stale:
             cache.pop(k, None)
             removed += 1
-    active_gr = {r[0] for r in _db.execute("SELECT channel_id FROM game_rooms")}
+    active_gr = maintenance.game_room_channels(_db)
     for cid in [c for c in list(_GR_JOIN_ORDER) if c not in active_gr]:
         _GR_JOIN_ORDER.pop(cid, None)
         removed += 1
@@ -9373,8 +9277,7 @@ async def on_ready():
     ver = (_read_saved_sha() or "")[:7]
     ver_tag = f" — إصدار: {ver}" if ver else ""
     print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}{ver_tag}")
-    n_tables = len(list(_db.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'")))
+    n_tables = maintenance.table_names_count(_db)
     print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
     print(f"🕒 التوقيت: {C.TIMEZONE} (توقيت مصر — مع توقيت ديسكورد الديناميكي لكل عضو)")
     print(f"🔒 قفل السيرفر: {'مفعّل ✅ (' + ', '.join(str(x) for x in sorted(C.ALLOWED_GUILD_IDS)) + ')' if C.STRICT_GUILD_LOCK else 'مفتوح'}")
