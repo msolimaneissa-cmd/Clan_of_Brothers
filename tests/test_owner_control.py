@@ -359,3 +359,223 @@ async def test_room_pin_confirm_rechecks_role_and_is_one_shot(database):
         assert room_control.read_pin(database, 1, 500)[2] == 1
         await view.confirm.callback(i)
         assert room_control.read_pin(database, 1, 500)[2] == 1
+
+
+@pytest.mark.asyncio
+async def test_audit_tabs_confirm_recheck_and_cancel(database):
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    audit = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'panel_audit_cmd', audit)):
+        owner = components.OwnerControlView(102)
+        await owner.audits_tab.callback(i)
+        tab = i.response.send_message.await_args.kwargs['view']
+        assert isinstance(tab, components.ControlAuditView)
+        await tab.panels.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        audit.callback.assert_not_awaited()
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        audit.callback.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once_with(i)
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once()
+        await tab.panels.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        await confirm.cancel.callback(i)
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once()
+        wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
+        await tab.panels.callback(wrong)
+        assert 'Owner only' in wrong.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_health_tab_routes_only_read_only_scope_and_rechecks(database):
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    update = SimpleNamespace(callback=AsyncMock())
+    health = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'update_cmd', update), patch.object(bot, 'health_cmd', health)):
+        await components.OwnerControlView(102).health_tab.callback(i)
+        view = i.response.send_message.await_args.kwargs['view']
+        assert isinstance(view, components.ControlHealthView)
+        await view.schema.callback(i)
+        await view.mvp.callback(i)
+        await view.health.callback(i)
+        assert update.callback.await_args_list[0].args == (i, 'preview_schema')
+        assert update.callback.await_args_list[1].args == (i, 'preview_mvp')
+        health.callback.assert_awaited_once_with(i)
+        i.user.roles = []
+        await view.health.callback(i)
+        health.callback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_structure_confirmed_audits_bind_guild(database):
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlStructureView
+    audit = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'game_room_audit_cmd', audit)):
+        view = cls(102, 1)
+        await view.rooms_audit.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
+        await confirm.confirm.callback(wrong)
+        audit.callback.assert_not_awaited()
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once_with(i)
+
+
+@pytest.mark.asyncio
+async def test_room_controls_confirm_success_stale_role_and_ambiguous_discord(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = 500
+    channel.edit = AsyncMock()
+    channel.permissions_for.return_value.manage_channels = True
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlRoomSettingsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, '_gr_build_overwrites', return_value={}) as build):
+        snapshot = room_control.read_controls(database, 1, 500)
+        confirm = cls(102, 1, 500, snapshot, True, 4)
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        channel.edit.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        assert room_control.read_controls(database, 1, 500)[3:5] == (1, 4)
+        await confirm.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        stale = cls(102, 1, 500, snapshot, False, 2)
+        await stale.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        assert build.call_count == 1
+        snapshot = room_control.read_controls(database, 1, 500)
+        channel.edit.side_effect = TimeoutError('ambiguous')
+        uncertain = cls(102, 1, 500, snapshot, False, 2)
+        await uncertain.confirm.callback(i)
+        assert room_control.read_controls(database, 1, 500) == snapshot
+        assert 'غير مؤكدة' in i.followup.send.await_args.args[0]
+        await uncertain.confirm.callback(i)
+        assert channel.edit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_room_controls_race_after_discord_edit_reports_uncertainty(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = 500
+    channel.permissions_for.return_value.manage_channels = True
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+
+    async def race(**kwargs):
+        with sqlite3.connect(database) as db:
+            db.execute('UPDATE game_rooms SET limit_n=8 WHERE channel_id=500')
+
+    channel.edit = AsyncMock(side_effect=race)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlRoomSettingsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, '_gr_build_overwrites', return_value={})):
+        snapshot = room_control.read_controls(database, 1, 500)
+        view = cls(102, 1, 500, snapshot, True, 4)
+        await view.confirm.callback(i)
+        assert room_control.read_controls(database, 1, 500)[3:5] == (0, 8)
+        assert 'غير مؤكدة' in i.followup.send.await_args.args[0]
+        await view.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_room_settings_modal_requires_confirmation(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlRoomSettingsModal
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        modal = cls(102, 1, 500)
+        modal.locked._value = '1'
+        modal.limit._value = '5'
+        await modal.on_submit(i)
+        assert isinstance(i.followup.send.await_args.kwargs['view'],
+                          bot._admin_subsystem.components.ControlRoomSettingsConfirm)
+        assert room_control.read_controls(database, 1, 500)[3:5] == (0, 0)
+        i.user.roles = []
+        await modal.on_submit(i)
+        assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_shop_control_modals_create_edit_and_disable_with_rechecks(database):
+    from db import shop_control
+
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    i.response.send_modal = AsyncMock()
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        audit = components.ControlAuditView(102, 1)
+        await audit.shop.callback(i)
+        tab = i.response.send_message.await_args.kwargs['view']
+        await tab.add.callback(i)
+        modal = i.response.send_modal.await_args.args[0]
+        assert isinstance(modal, components.ControlShopCreateModal)
+        for field, value in ((modal.seller, '103'), (modal.service_title, 'test'),
+                             (modal.description, 'description'), (modal.price, '10'), (modal.contact, 'contact')):
+            field._value = value
+        await modal.on_submit(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM services').fetchone() == (0,)
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM services').fetchone() == (0,)
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        sid = 1
+        snapshot = shop_control.read(database, 1, sid)
+        assert snapshot[7] == 0
+        await confirm.confirm.callback(i)
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT count(*) FROM services').fetchone() == (1,)
+        await tab.edit.callback(i)
+        edit = i.response.send_modal.await_args.args[0]
+        for field, value in ((edit.service, '1'), (edit.service_title, 'updated'),
+                             (edit.description, 'new'), (edit.price, '20'), (edit.contact, 'contact')):
+            field._value = value
+        await edit.on_submit(i)
+        edit_confirm = i.followup.send.await_args.kwargs['view']
+        await edit_confirm.confirm.callback(i)
+        assert shop_control.read(database, 1, sid)[1] == 'updated'
+        await tab.status.callback(i)
+        status = i.response.send_modal.await_args.args[0]
+        status.service._value, status.status._value = '1', '1'
+        await status.on_submit(i)
+        enable = i.followup.send.await_args.kwargs['view']
+        await enable.confirm.callback(i)
+        assert shop_control.read(database, 1, sid)[7] == 1
+        status = components.ControlShopStatusModal(102, 1)
+        status.service._value, status.status._value = '1', '0'
+        await status.on_submit(i)
+        disable = i.followup.send.await_args.kwargs['view']
+        await disable.confirm.callback(i)
+        assert shop_control.read(database, 1, sid)[7] == 0
