@@ -753,9 +753,8 @@ def _make_components(runtime, _SafeView):
     def _panel_audit_signatures(guild) -> dict[str, tuple[set[str], str]]:
         """بصمات استدلالية للمعاينة فقط؛ التطابق لا يثبت الملكية أو يسمح بالحذف."""
         specs = [(key, factory, view) for _ch, key, factory, view, _img in runtime._get_static_panel_specs()]
-        guild_id = getattr(guild, "id", None)
         specs.extend((key, factory, view) for _ch, key, factory, view
-                     in runtime._get_guide_panel_specs(guild_id))
+                     in runtime._get_guide_panel_specs())
         signatures = {}
         for key, factory, view_factory in specs:
             embed = factory()
@@ -855,7 +854,7 @@ def _make_components(runtime, _SafeView):
     def _panel_recovery_target(guild, key):
         specs = [(C.CH_TRAP, "trap_warn"),
                  *((ch, name) for ch, name, *_ in runtime._get_static_panel_specs()),
-                 *((ch, name) for ch, name, *_ in runtime._get_guide_panel_specs(guild.id))]
+                 *((ch, name) for ch, name, *_ in runtime._get_guide_panel_specs())]
         if key in runtime._PANEL_ROLE_KEYS:
             return runtime.find_text_channel(guild, C.CH_ROLES)
         return next((runtime.find_text_channel(guild, ch) for ch, name in specs if name == key), None)
@@ -1100,7 +1099,7 @@ def _make_components(runtime, _SafeView):
                                        panel_key=key, attempt_marker=attempt_marker)
         specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
                  *runtime._get_static_panel_specs(),
-                 *((ch, name, factory, view, None) for ch, name, factory, view in runtime._get_guide_panel_specs(guild.id))]
+                 *((ch, name, factory, view, None) for ch, name, factory, view in runtime._get_guide_panel_specs())]
         for _ch, name, factory, view, image in specs:
             if name == key:
                 return await runtime._panel_sender(channel, factory(), view() if view else None, image_name=image,

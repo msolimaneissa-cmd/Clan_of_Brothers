@@ -172,7 +172,7 @@ async def test_uncertain_private_rating_dm_is_locked_without_automatic_resend(ph
         assert conn.execute('SELECT state,message_id FROM ticket_rating_requests').fetchone() == ('unknown', None)
 
 
-def test_latest_schema_passes_wipe_preflight_and_wipe_clears_rob_run_data(tmp_path):
+def test_latest_schema_passes_wipe_preflight_and_wipe_clears_guild_data(tmp_path):
     path = str(tmp_path / 'synthetic-wipe.sqlite')
     with sqlite3.connect(path) as conn:
         schema.initialize_schema(conn, {'twitch': 'Twitch', 'youtube': 'YouTube'})
@@ -188,29 +188,10 @@ def test_latest_schema_passes_wipe_preflight_and_wipe_clears_rob_run_data(tmp_pa
         conn.execute("INSERT INTO ticket_lifecycle VALUES (1,10,2,'support',0,100,'closed',101,102)")
         conn.execute("INSERT INTO ticket_rating_requests VALUES (?,1,10,2,-10,0,103,200,NULL,'reserved',NULL)",
                      ('b' * 32,))
-        conn.execute("INSERT INTO rob_run_sync_state "
-                     "(guild_id,source_fingerprint,last_attempt_at,last_success_at,consecutive_failures,updated_at) "
-                     "VALUES (1,?,104,104,0,104)", ('c' * 64,))
-        conn.execute("INSERT INTO rob_run_snapshots "
-                     "VALUES (1,'collections',?,?,?, ?,104,104,?)",
-                     ('d' * 64, 'Collections', 'approved baseline',
-                      'https://docs.example.org/rob-run/collections', None))
-        conn.execute("INSERT INTO rob_run_reviews "
-                     "(guild_id,section,base_hash,candidate_hash,latest_hash_seen,latest_seen_at,title,"
-                     "candidate_text,source_url,diff_summary,state,delivery_state,created_at,review_due_at) "
-                     "VALUES (1,'collections',?,?,?,?,?,?,?,?,'pending','ready',105,86505)",
-                     ('d' * 64, 'e' * 64, 'e' * 64, 105, 'Collections v2', 'candidate',
-                      'https://docs.example.org/rob-run/collections', 'Changed lines +1'))
-        conn.execute("INSERT INTO rob_run_snapshot_history "
-                     "(guild_id,section,old_hash,new_hash,old_title,new_title,source_url,diff_summary,changed_at,reviewer_id) "
-                     "VALUES (1,'collections',?,?,?,?,?,?,106,7)",
-                     ('d' * 64, 'e' * 64, 'Collections', 'Collections v2',
-                      'https://docs.example.org/rob-run/collections', 'Changed lines +1'))
     wipe.preflight(path)
     wipe.clear(path, 1, 10 << 22)
     with sqlite3.connect(path) as conn:
         for table in ('verification_events', 'anti_nuke_events', 'admin_daily_summary_receipts',
-                      'ticket_lifecycle', 'ticket_rating_requests', 'rob_run_sync_state',
-                      'rob_run_snapshots', 'rob_run_reviews', 'rob_run_snapshot_history'):
+                      'ticket_lifecycle', 'ticket_rating_requests'):
             assert conn.execute(f'SELECT COUNT(*) FROM {table} WHERE guild_id=1').fetchone() == (0,)
         assert conn.execute('SELECT COUNT(*) FROM xp_wipe_epochs WHERE guild_id=1').fetchone() == (1,)

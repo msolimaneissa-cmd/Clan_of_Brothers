@@ -15,7 +15,7 @@ class ReadinessTests(unittest.TestCase):
         actual = readiness.validate_migration_inventory()
         self.assertEqual(actual, readiness._MIGRATIONS)
         phases = [int(name.split('_', 1)[0][5:]) for name in actual]
-        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18])
+        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18])
 
     def test_manifest_rejects_missing_and_unlisted_migration_files(self):
         with tempfile.TemporaryDirectory(prefix='cb-migration-manifest-') as directory:
@@ -67,7 +67,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_missing_then_matching_objects_and_unchanged_data(self):
         result = dict(readiness.inspect(self.path))
-        self.assertEqual(len(result), 52)
+        self.assertEqual(len(result), 46)
         self.assertEqual(set(result.values()), {'missing'})
         with sqlite3.connect(self.path) as conn:
             conn.executescript('''

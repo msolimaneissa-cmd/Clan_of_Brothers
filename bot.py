@@ -44,7 +44,6 @@ from cogs.panels import Panels
 from cogs.rooms import Rooms
 from cogs.streamers import Streamers
 from cogs.content import Content
-from cogs.rob_run import RobRun, panel_specs as rob_run_panel_specs
 from cogs.moderation import Moderation
 from cogs.community import Community
 from cogs.admin import Admin
@@ -1625,7 +1624,6 @@ class SamBot(commands.Bot):
         await self.add_cog(_rooms_subsystem)
         await self.add_cog(_streamers_subsystem)
         await self.add_cog(_content_subsystem)
-        await self.add_cog(RobRun(bot_instance=self, get_cfg=get_cfg, staff_level=staff_level))
         await self.add_cog(_moderation_subsystem)
         await self.add_cog(_community_subsystem)
         await self.add_cog(_admin_subsystem)
@@ -2126,7 +2124,6 @@ def _setup_category_overwrites(guild):
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
-        C.CAT_ROB_RUN: {**verified_ows(guild), **sows},
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
     }
@@ -3467,21 +3464,6 @@ async def run_setup(guild: discord.Guild, progress=None):
         except Exception as e:
             errors.append(f"لوحة روومات الألعاب: {e}")
 
-    # ── 11.5) قسم Run: فهرس وروابط ROB RUN، دون جلب آلي للموقع ──
-    rob_run_category = cats[C.CAT_ROB_RUN]
-    rob_run_readonly = {**verified_ows(guild, send=False), **psows}
-    rob_run_channels = []
-    for name in (C.ROB_RUN_START, C.ROB_RUN_COLLECTIONS, C.ROB_RUN_DATABASE,
-                 C.ROB_RUN_MAPS, C.ROB_RUN_UPDATES):
-        channel = await ensure_text(guild, rob_run_category, name, errors,
-                                    overwrites=rob_run_readonly)
-        rob_run_channels.append(channel)
-    rob_run_chat = await ensure_text(guild, rob_run_category, C.ROB_RUN_CHAT, errors)
-    rob_run_voice = await ensure_voice(
-        guild, rob_run_category, C.ROB_RUN_VOICE, errors,
-        overwrites={**verified_ows(guild, send=False), **sows})
-    await _order_channels([*rob_run_channels, rob_run_chat, rob_run_voice])
-
     # ── 12) تحديث اللوحات المسجّلة فقط، كل لوحة مستقلة عن إخفاق الأخرى ──
     for panel_ch, key, factory, view_factory, image_name in (
         (verify_ch, "gate", C.gate_embed, GateView, "verify"),
@@ -3520,7 +3502,6 @@ async def run_setup(guild: discord.Guild, progress=None):
         (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
         (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
         (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
-        *rob_run_panel_specs(guild.id),
     ):
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
@@ -6123,7 +6104,6 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     news_cat = cats.get(C.CAT_NEWS)
     gen_cat = cats.get(C.CAT_GENERAL)
     gam_cat = cats.get(C.CAT_GAMING)
-    rob_run_cat = cats.get(C.CAT_ROB_RUN)
     shop_cat = cats.get(C.CAT_SHOP)
     ops_cat = cats.get(C.CAT_OPS)
 
@@ -6256,10 +6236,6 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             find_voice_channel(guild, C.CH_VOICE_MAIN, cat=gam_cat),
             find_voice_channel(guild, C.CH_AFK, cat=gam_cat),
             stats_v]) if gam_cat else [],
-        ([find_text_channel(guild, n, cat=rob_run_cat)
-          for n in (C.ROB_RUN_START, C.ROB_RUN_COLLECTIONS, C.ROB_RUN_DATABASE,
-                    C.ROB_RUN_MAPS, C.ROB_RUN_UPDATES, C.ROB_RUN_CHAT)]
-         + [find_voice_channel(guild, C.ROB_RUN_VOICE, cat=rob_run_cat)]) if rob_run_cat else [],
         [find_text_channel(guild, n, cat=shop_cat) for n in (C.CH_TICKETS, C.CH_SHOP)] if shop_cat else [],
         ([find_text_channel(guild, n, cat=ops_cat) for n in (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
          + [find_voice_channel(guild, C.CH_ADMIN_VOICE, cat=ops_cat)]) if ops_cat else [],
@@ -6304,7 +6280,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     stats["duplicates_cleaned"] += legacy_guides_cleaned
     errors.extend(legacy_guides_errors)
 
-    for g_ch_name, g_key, g_emb_fn, g_vw_fn in _get_guide_panel_specs(guild.id):
+    for g_ch_name, g_key, g_emb_fn, g_vw_fn in _get_guide_panel_specs():
         g_ch = find_text_channel(guild, g_ch_name)
         if g_ch is not None:
             try:
@@ -6369,12 +6345,11 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
 
 
 
-def _get_guide_panel_specs(guild_id=None):
+def _get_guide_panel_specs():
     return (
         (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
         (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
         (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
-        *rob_run_panel_specs(guild_id),
     )
 
 
@@ -6430,7 +6405,7 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
         *_get_static_panel_specs(),
-        *((ch, key, emb_fn, vw_fn, None) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs(guild.id)),
+        *((ch, key, emb_fn, vw_fn, None) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
     ]
     for ch_name, key, emb_fn, vw_fn, img_nm in all_specs:
         entry = panels.get(key)
@@ -6897,7 +6872,7 @@ async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = T
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning", True),
         *((ch, key, emb_fn, vw_fn, img_nm, False) for ch, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs()),
-        *((ch, key, emb_fn, vw_fn, None, True) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs(guild.id)),
+        *((ch, key, emb_fn, vw_fn, None, True) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
     ]
     for ch_name, key, emb_fn, vw_fn, img_nm, should_pin in all_specs:
         panels = get_cfg(guild.id).get("panels", {})
@@ -6950,7 +6925,7 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
         raise TypeError("إعداد اللوحات غير صالح | Invalid panel configuration")
     specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
              *_get_static_panel_specs(),
-             *((ch, key, factory, view, None) for ch, key, factory, view in _get_guide_panel_specs(guild.id))]
+             *((ch, key, factory, view, None) for ch, key, factory, view in _get_guide_panel_specs())]
     results = []
     for ch_name, key, factory, view_factory, image_name in specs:
         entry = panels.get(key)
@@ -7082,11 +7057,11 @@ _TEXT_CATALOG_CHOICES = (
 )
 
 
-def _text_catalog_embed(key: str, guild_id: int | None = None) -> discord.Embed | None:
-    """Current local panel text; approved ROB RUN snapshots are read-only additions."""
+def _text_catalog_embed(key: str) -> discord.Embed | None:
+    """Build current local panel text without mutating stored state."""
     factories = {key: factory for _channel, key, factory, _view, _image in _get_static_panel_specs()}
     factories.update({key: factory for _channel, key, factory, _view
-                      in _get_guide_panel_specs(guild_id)})
+                      in _get_guide_panel_specs()})
     factories["trap_warn"] = C.trap_warning_embed
     if key in factories:
         return C.bidi_fix_embed(factories[key]())
@@ -7105,7 +7080,7 @@ def _text_catalog_embed(key: str, guild_id: int | None = None) -> discord.Embed 
 @app_commands.choices(item=[app_commands.Choice(name=name, value=value) for name, value in _TEXT_CATALOG_CHOICES])
 @need_level(4)
 async def text_catalog_cmd(interaction: discord.Interaction, item: str):
-    embed = _text_catalog_embed(item, getattr(interaction, "guild_id", None))
+    embed = _text_catalog_embed(item)
     if embed is None:
         return await interaction.response.send_message(
             "❌ النص مش موجود | Text not found.", ephemeral=True,

@@ -426,7 +426,6 @@ CAT_CLAN = CAT_STREAMS   # بادئة أقسام مستقلّة لكل صانع 
 CAT_GENERAL = "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
 CAT_GAMING = "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
 CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
-CAT_ROB_RUN = "🏃 ┇ Run"  # قسم Run مستقل ملاصق للألعاب؛ Discord لا يدعم التصنيفات المتداخلة
 CAT_SHOP = "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 CAT_OPS = "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
 
@@ -439,7 +438,6 @@ LEGACY_CATEGORY_RENAMES = {
     "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
     "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
-    "🚔 ┇ 𝗥𝗢𝗕 𝗥𝗨𝗡": CAT_ROB_RUN,
     "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
     "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
 }
@@ -452,7 +450,7 @@ LEGACY_STREAM_CATEGORY_PREFIXES = {
 }
 MAIN_CATEGORIES = [
     CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL,
-    CAT_GAMING, CAT_ROB_RUN, CAT_SHOP, CAT_OPS,
+    CAT_GAMING, CAT_SHOP, CAT_OPS,
 ]
 
 # — البوابة (حروف Bold Unicode تحفظ أول حرف كبير حقيقي داخل ديسكورد!) —
@@ -574,31 +572,6 @@ GAM_CHAT = "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعا
 GAM_NEWS = "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب"    # قناة ثابتة لأخبار الألعاب (قراءة فقط للأعضاء)
 GAM_FREE_GAMES = "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية"   # عروض ألعاب مجانية جديدة تلقائيًا (قراءة فقط)
 GAM_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب"         # قناة ثابتة للقطات وفيديوهات الألعاب
-ROB_RUN_START = "📌・𝗦𝘁𝗮𝗿𝘁-ابدأ-هنا"
-ROB_RUN_COLLECTIONS = "📦・𝗖𝗼𝗹𝗹𝗲𝗰𝘁𝗶𝗼𝗻𝘀-المجموعات"
-ROB_RUN_DATABASE = "🔎・𝗗𝗮𝘁𝗮𝗯𝗮𝘀𝗲-العناصر"
-ROB_RUN_MAPS = "🗺️・𝗠𝗮𝗽𝘀-الخرائط"
-ROB_RUN_UPDATES = "🔄・𝗨𝗽𝗱𝗮𝘁𝗲𝘀-التحديثات"
-ROB_RUN_CHAT = "💬・𝗦𝗾𝘂𝗮𝗱-الشات"
-ROB_RUN_VOICE = "🔊・𝗦𝗾𝘂𝗮𝗱-سكواد"
-ROB_RUN_SYNC_INTERVAL_SECONDS = 12 * 60 * 60
-# Separate normalized ROB RUN review-feed checker; unrelated to the documented
-# on-demand MetaForge API client, which uses fixed routes and an in-memory cache.
-# This background checker remains opt-in and fails closed until configured.
-ROB_RUN_SYNC_ENABLED = os.environ.get("ROB_RUN_SYNC_ENABLED", "").strip() == "1"
-ROB_RUN_SOURCE_AUTHORIZED = os.environ.get("ROB_RUN_SOURCE_AUTHORIZED", "").strip() == "1"
-ROB_RUN_SOURCE_URL = os.environ.get("ROB_RUN_SOURCE_URL", "").strip()
-ROB_RUN_SOURCE_HOST = os.environ.get("ROB_RUN_SOURCE_HOST", "").strip().lower()
-ROB_RUN_SOURCE_LINK_HOST = os.environ.get("ROB_RUN_SOURCE_LINK_HOST", "").strip().lower()
-# Network I/O is always short and bounded. The 24-hour timeout is a stale-feed /
-# reviewer-escalation threshold, never a 24-hour blocking HTTP request.
-ROB_RUN_REQUEST_TIMEOUT_SECONDS = 20
-ROB_RUN_CONNECT_TIMEOUT_SECONDS = 5
-ROB_RUN_MAX_RESPONSE_BYTES = 512 * 1024
-ROB_RUN_MAX_STALE_SECONDS = 24 * 60 * 60
-ROB_RUN_REVIEW_DUE_SECONDS = 24 * 60 * 60
-ROB_RUN_HISTORY_RETENTION_SECONDS = 90 * 24 * 60 * 60
-ROB_RUN_HISTORY_PER_SECTION = 20
 GAM_LFG = GAM_CHAT                            # تم إلغاء روم البحث عن فريق بالكامل (مرجع داخلي للتوافق)
 
 # GamerPower مصدر اكتشاف فقط؛ تُنشر العروض عند التحقق من رابط متجر رسمي معروف.
@@ -714,12 +687,6 @@ CHANNEL_SPECS = {
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
     GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),
     GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
-    ROB_RUN_START: ("📌 دليل ROB RUN وروابط المصادر المعتمدة؛ استخدم /rob لفتح الفهارس ｜ ROB RUN guide and source directory; use /rob to browse", 0),
-    ROB_RUN_COLLECTIONS: ("📦 فهرس جزئي 31/34؛ استخدم /rob collections search للبحث، والأسعار لقطة غير حيّة ｜ Partial catalog 31/34; use /rob collections search; prices are a non-live snapshot", 0),
-    ROB_RUN_DATABASE: ("🔎 استخدم /rob api endpoint:items لعرض JSON عند الطلب؛ رابط MetaForge ظاهر دائمًا ｜ Run /rob api endpoint:items for on-demand JSON; MetaForge attribution is always shown", 0),
-    ROB_RUN_MAPS: ("🗺️ روابط خرائط ROB RUN ومواقع العثور والأدلة ｜ ROB RUN maps, loot locations and guides", 0),
-    ROB_RUN_UPDATES: ("🔄 `/rob api` يعمل عند الطلب بكاش؛ مزامنة المراجعة الخلفية منفصلة ومتوقفة ｜ `/rob api` is on-demand and cached; background review sync remains disabled", 0),
-    ROB_RUN_CHAT: ("💬 نقاش ROB RUN وتنسيق السكواد ｜ ROB RUN discussion and squad coordination", 3),
     GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
     SCH_LIVE:    ("🔴 إشعارات البث المباشر — للستريمر فقط ｜ Live Stream Alerts Only", 0),
@@ -751,7 +718,6 @@ READONLY_CHANNELS = [
     CH_RULES, CH_WELCOME, CH_ROLES, CH_GAME_PLAY,
     CH_SHOP, CH_TICKETS, CH_SMART_ROOM, CH_ANNOUNCE, CH_LEVELUP,
     GAM_NEWS, GAM_FREE_GAMES,
-    ROB_RUN_START, ROB_RUN_COLLECTIONS, ROB_RUN_DATABASE, ROB_RUN_MAPS, ROB_RUN_UPDATES,
 ]
 
 # رومات عامة لازم صلاحياتها تجي من القسم مباشرة (مفيش channel-level
