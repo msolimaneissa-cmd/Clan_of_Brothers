@@ -15,6 +15,7 @@ from discord.ext import commands
 import config as C
 import content_game_preferences
 import content_outbox
+import guild_content_settings
 import game_room_identity
 import game_room_reservations
 import migration_readiness
@@ -430,7 +431,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 or getattr(getattr(member, "guild", None), "id", None) != guild.id
                 or (requester_id is not None and member.id != requester_id)):
             return False
-        if member.id in C.OWNER_IDS or member.id == guild.owner_id:
+        if member.id in C.OWNER_IDS:
             return True
         try:
             role_id = await asyncio.to_thread(control_access.founder_role_id, C.DB_FILE, guild.id, C.FOUNDER_ROLE)
@@ -445,11 +446,133 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                 allowed_mentions=discord.AllowedMentions.none())
 
 
+    class ControlGameActions(_SafeView):
+        """Explicit game selection, reauthorized at the write boundary."""
+        def __init__(self, requester_id, game_id):
+            super().__init__(timeout=120)
+            self.requester_id, self.game_id = requester_id, game_id
+
+        async def interaction_check(self, interaction):
+            if not await control_authorized(interaction, self.requester_id):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def apply(self, interaction, selected):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                await asyncio.to_thread(content_game_preferences.configure, C.DB_FILE,
+                                        interaction.guild.id, self.game_id, selected)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Owner game preference outcome unknown")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد الحفظ؛ راجع الحالة | Outcome unknown.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            return await interaction.followup.send(
+                f"✅ تفضيل اللعبة `{self.game_id}`: {'مختارة' if selected else 'غير مختارة'}. "
+                "لم ننشر شيئًا | Preference saved.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="✅ اختيار اللعبة", style=discord.ButtonStyle.success)
+        async def select_game(self, interaction, button):
+            await self.apply(interaction, True)
+
+        @discord.ui.button(label="⏸️ إلغاء الاختيار", style=discord.ButtonStyle.secondary)
+        async def unselect_game(self, interaction, button):
+            await self.apply(interaction, False)
+
+
+    class ControlSourceActions(_SafeView):
+        """Toggle only a previously configured and rechecked news destination."""
+        def __init__(self, requester_id, source):
+            super().__init__(timeout=120)
+            self.requester_id, self.source = requester_id, source
+
+        async def interaction_check(self, interaction):
+            if not await control_authorized(interaction, self.requester_id):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def apply(self, interaction, enabled):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            if self.source not in {f"steamnews-{game}" for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")}:
+                return await interaction.response.send_message("❌ مصدر غير مدعوم | Unsupported source.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                channel_id, _ = await asyncio.to_thread(guild_content_settings.read, C.DB_FILE,
+                                                        interaction.guild.id, self.source)
+                target = interaction.guild.get_channel(channel_id) if channel_id else None
+                if channel_id is None or (enabled and (not isinstance(target, discord.TextChannel)
+                        or not guild_content_settings.can_send_embeds(interaction.guild, target))):
+                    return await interaction.followup.send(
+                        "⚠️ الوجهة غير متاحة أو غير مهيأة؛ استخدم `/content_settings` | Destination unavailable.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if not await control_authorized(interaction, self.requester_id):
+                    return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.",
+                                                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                await asyncio.to_thread(guild_content_settings.set_enabled, C.DB_FILE,
+                                        interaction.guild.id, self.source, channel_id, enabled)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("Owner source setting outcome unknown")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد الحفظ؛ راجع الحالة | Outcome unknown.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            return await interaction.followup.send(
+                f"✅ المصدر `{self.source}`: {'مفعّل' if enabled else 'متوقف'}؛ "
+                f"المفتاح العام {'مفعّل' if C.CONTENT_AUTOPUBLISH_ENABLED else 'متوقف'}. "
+                "لم ننشر شيئًا | No publication.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="▶️ تفعيل المصدر", style=discord.ButtonStyle.success)
+        async def enable(self, interaction, button):
+            await self.apply(interaction, True)
+
+        @discord.ui.button(label="⏸️ إيقاف المصدر", style=discord.ButtonStyle.secondary)
+        async def disable(self, interaction, button):
+            await self.apply(interaction, False)
+
+
     class OwnerControlView(_SafeView):
-        """Private short-lived navigation only; no implicit activation or repair."""
+        """Private short-lived control; changes require explicit owner actions."""
         def __init__(self, requester_id):
             super().__init__(timeout=180)
             self.requester_id = requester_id
+            games = discord.ui.Select(placeholder="🎮 اختر لعبة لإدارة متابعتها", row=1,
+                options=[discord.SelectOption(label=game, value=game)
+                         for game in sorted(game_room_identity.known_ids())])
+
+            async def choose_game(interaction):
+                if not await control_authorized(interaction, self.requester_id):
+                    return await deny_control(interaction)
+                game = games.values[0]
+                if game not in game_room_identity.known_ids():
+                    return await interaction.response.send_message("❌ لعبة غير صالحة | Invalid game.", ephemeral=True)
+                await interaction.response.send_message(f"🎮 اختر إجراء للعبة `{game}` | Choose an action.",
+                    view=ControlGameActions(self.requester_id, game), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+
+            games.callback = choose_game
+            self.add_item(games)
+            sources = discord.ui.Select(placeholder="📰 اختر مصدر أخبار مهيأ", row=2,
+                options=[discord.SelectOption(label=game, value=f"steamnews-{game}")
+                         for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")])
+
+            async def choose_source(interaction):
+                if not await control_authorized(interaction, self.requester_id):
+                    return await deny_control(interaction)
+                source = sources.values[0]
+                if source not in {f"steamnews-{game}" for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")}:
+                    return await interaction.response.send_message("❌ مصدر غير صالح | Invalid source.", ephemeral=True)
+                await interaction.response.send_message(f"📰 اختر إجراء للمصدر `{source}` | Choose an action.",
+                    view=ControlSourceActions(self.requester_id, source), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+
+            sources.callback = choose_source
+            self.add_item(sources)
 
         async def interaction_check(self, interaction):
             if not await control_authorized(interaction, self.requester_id):
@@ -466,7 +589,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.followup.send(
                 f"📰 النشر المحروس: **{state}** | Global publishing status.\n"
                 "إعداد كل مصدر ولعبته منفصل: `/content_settings` و`/content_game`؛ "
-                "اللوحة لا تفعّل أي مصدر. اعرض `/content_audit` للحالات المعلّقة.",
+                "يمكن تغيير تفضيل الأخبار المهيأ من القائمة. اعرض `/content_audit` للحالات المعلّقة.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="🎮 الألعاب المتابعة", style=discord.ButtonStyle.secondary)
@@ -520,7 +643,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if not await control_authorized(interaction):
             return await deny_control(interaction)
         await interaction.response.send_message(
-            "🔒 **لوحة المالك | Owner control**\nمعاينة فقط؛ لا تشغيل أو صيانة تلقائية. "
+            "🔒 **لوحة المالك | Owner control**\nاختيار اللعبة أو تغيير مصدر أخبار يتطلب إجراءً صريحًا؛ لا صيانة تلقائية. "
             "إدارة الصنّاع: `/streamer-admin`، الصحة: `/health`.",
             view=OwnerControlView(interaction.user.id), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
@@ -793,6 +916,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         update_cmd=update_cmd,
         control_cmd=control_cmd,
         OwnerControlView=OwnerControlView,
+        ControlGameActions=ControlGameActions,
+        ControlSourceActions=ControlSourceActions,
         control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,
         WipeConfirmView=WipeConfirmView,

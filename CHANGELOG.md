@@ -91,3 +91,4 @@
 ### Owner control and news presentation (PR #83 draft)
 - Added a private, owner/founder-authorized, read-only navigation view and a dated unverified-feed label for existing Steam news cards.
 - Official free-to-keep sources and store verification, complete control/management workflows and broader news coverage remain unimplemented; no source was enabled and GamerPower is not yet replaced.
+- Draft follow-up: owner control can explicitly select/unselect known games and toggle previously configured Steam news destinations; no automatic publication or global feature activation. Official free-to-keep replacement and the comprehensive dashboard remain incomplete.
