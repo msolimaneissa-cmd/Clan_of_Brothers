@@ -114,6 +114,6 @@
 - Moves 38 of the 54 measured direct `bot.py` SQL lines, including atomic MVP run creation and snapshot-checked atomic streamer record removal, into scoped database modules. Sixteen measured lines remain, notably legacy streamer/invite writes interleaved with Discord; the textual metric excludes aliases and cogs.
 - Disabled features remain disabled; cross-system operations remain non-atomic and require review on ambiguous outcomes.
 
-### PR #89 — in progress
+### PR #89 — accepted limited scope
 - Isolates legacy invite-card cleanup using durable pre-dispatch intents and snapshot-checked result recording; phase14 is a manual proposal. The cleanup remains disabled by default.
-- Streamer SQLite/Discord paths remain unfinished; PR #89 must remain Draft.
+- Streamer SQLite/Discord paths remain unfinished; the 11 direct SQL sites and their external-effect boundaries are deferred to PR #90.
