@@ -1,4 +1,5 @@
 """Panel reconciliation must adopt exact/stable bot-owned matches, never member messages."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -11,7 +12,7 @@ _test_dir = tempfile.TemporaryDirectory(prefix="cb-panel-upsert-")
 atexit.register(_test_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_test_dir.name, "test.db")
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class FakeChannel:

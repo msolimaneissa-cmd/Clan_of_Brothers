@@ -84,3 +84,5 @@
 ### In-progress quick-level and help review (PR #82 draft)
 - Read quick-level XP, rank and streak using a separate consistent SQLite snapshot; offer a verification-first help section for unverified members and correct misleading update guidance.
 - This does not complete the requested SQLite extraction, server-permission audit, recovery workflows or lint cleanup; see the workboard before review or rollout.
+- Draft follow-up: corrected the clan-chat setup comment, added static structure-policy checks and a private bounded read-only MVP review; automated safe settlement and comprehensive permission/order verification remain outstanding.
+- Test imports now explicitly defer loading until after synthetic DB selection; default Ruff check is clean without E402 suppressions.

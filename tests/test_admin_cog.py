@@ -1,4 +1,5 @@
 """Admin wiring and authorization checks, with no live Discord operations."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import os
@@ -13,7 +14,7 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-admin-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "test.db")
 
-import bot
+bot = importlib.import_module('bot')
 
 
 def test_admin_registration_and_command_metadata():

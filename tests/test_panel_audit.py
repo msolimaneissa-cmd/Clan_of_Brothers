@@ -1,4 +1,5 @@
 """Audit is bounded and read-only, and never treats matches as proof."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -11,7 +12,7 @@ atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class FakeChannel:

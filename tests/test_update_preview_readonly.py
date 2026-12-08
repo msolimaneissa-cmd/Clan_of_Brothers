@@ -1,4 +1,5 @@
 """The update status must not run migrations or mutate stored state."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,12 +11,12 @@ _dir = tempfile.TemporaryDirectory(prefix="cb-preview-tests-")
 atexit.register(_dir.cleanup)
 os.environ["DB_FILE"] = os.path.join(_dir.name, "test.db")
 
-import bot
-import config as C
-import content_outbox
-import game_room_identity
-import game_room_reservations
-import migration_readiness
+bot = importlib.import_module('bot')
+C = importlib.import_module('config')
+content_outbox = importlib.import_module('content_outbox')
+game_room_identity = importlib.import_module('game_room_identity')
+game_room_reservations = importlib.import_module('game_room_reservations')
+migration_readiness = importlib.import_module('migration_readiness')
 
 
 class UpdatePreviewTests(unittest.TestCase):

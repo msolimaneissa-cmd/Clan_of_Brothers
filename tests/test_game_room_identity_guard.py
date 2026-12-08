@@ -1,4 +1,5 @@
 """Synthetic tests for guarded automatic room identity changes."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import sqlite3
@@ -11,8 +12,8 @@ _dir = tempfile.TemporaryDirectory(prefix='cb-identity-guard-')
 atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
-import bot
-import game_room_reservations
+bot = importlib.import_module('bot')
+game_room_reservations = importlib.import_module('game_room_reservations')
 
 
 class RoomIdentityGuardTests(unittest.IsolatedAsyncioTestCase):

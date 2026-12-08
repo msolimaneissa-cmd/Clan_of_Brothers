@@ -1,4 +1,5 @@
 """Regression tests for moderator-facing warning delivery messages."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import sqlite3
@@ -11,9 +12,9 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-moderation-message-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 def _warnings_db():

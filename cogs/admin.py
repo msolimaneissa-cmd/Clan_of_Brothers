@@ -17,6 +17,7 @@ import content_outbox
 import game_room_identity
 import game_room_reservations
 import migration_readiness
+from db import mvp_audit
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -210,6 +211,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
         app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
         app_commands.Choice(name="🗃️ فحص مخطط الترحيلات دون تطبيق", value="preview_schema"),
+        app_commands.Choice(name="⭐ مراجعة محاولات MVP المعلقة", value="preview_mvp"),
         app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
         app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
         app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
@@ -250,6 +252,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.followup.send(
                 await runtime.preview_upgrade_overview(interaction.guild), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
+
+        if scope == "preview_mvp":
+            try:
+                cases, truncated = await asyncio.to_thread(mvp_audit.pending_cases, C.DB_FILE, interaction.guild.id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.exception("MVP review unavailable")
+                return await interaction.followup.send(
+                    "⚠️ مراجعة MVP غير متاحة؛ لم نغيّر شيئًا | Review unavailable.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            lines = ["⭐ **محاولات MVP للمراجعة | Read-only review**"]
+            for kind, key, status, channel_id, attempted_at, lease in cases:
+                safe_kind = discord.utils.escape_markdown(discord.utils.escape_mentions(str(kind)))[:20]
+                safe_key = discord.utils.escape_markdown(discord.utils.escape_mentions(str(key)))[:30]
+                channel = "قناة محفوظة" if type(channel_id) is int and channel_id > 0 else "القناة غير معروفة"
+                lines.append(f"• {safe_kind} / {safe_key}: {status} — {channel}")
+            if not cases:
+                lines.append("لا توجد محاولات مطابقة في هذه العينة | No matching attempts.")
+            if truncated:
+                lines.append("⚠️ نتائج إضافية غير معروضة | Truncated.")
+            lines.append("قد تكون المحاولة جارية أو انتهت بنتيجة غامضة؛ لا يعرض هذا الفحص Discord "
+                         "أو يثبت عدم الإرسال. لم نغيّر شيئًا؛ لا توجد أداة تسوية بعد.")
+            return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
 
         if scope == "preview_schema":
             try:

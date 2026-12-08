@@ -1,4 +1,5 @@
 """Regression tests for idempotent periodic MVP announcements and rewards."""
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import io
@@ -16,7 +17,7 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="cb-mvp-idempotency-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "bot.db")
 
-import bot
+bot = importlib.import_module('bot')
 
 features = bot.F
 

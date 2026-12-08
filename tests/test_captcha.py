@@ -1,5 +1,6 @@
 """CAPTCHA verification without Discord or a real database."""
 
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -12,10 +13,10 @@ _TEST_DIR = tempfile.TemporaryDirectory(prefix="captcha-tests-")
 atexit.register(_TEST_DIR.cleanup)
 os.environ["DB_FILE"] = os.path.join(_TEST_DIR.name, "captcha.db")
 
-import discord
-from PIL import Image
+discord = importlib.import_module('discord')
+Image = importlib.import_module('PIL.Image')
 
-import bot
+bot = importlib.import_module('bot')
 
 
 class CaptchaStateTests(unittest.TestCase):

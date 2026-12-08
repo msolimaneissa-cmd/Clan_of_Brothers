@@ -1,5 +1,6 @@
 """Regression tests for bidi formatting and message-safe panel/sticky updates."""
 
+import importlib  # Deferred until the synthetic DB path is set.
 import asyncio
 import atexit
 import inspect
@@ -17,10 +18,10 @@ _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="cb-update-tests-")
 os.environ["DB_FILE"] = os.path.join(_TEST_DB_DIR.name, "test.db")
 atexit.register(_TEST_DB_DIR.cleanup)
 
-import discord
+discord = importlib.import_module('discord')
 
-import bot
-import config as C
+bot = importlib.import_module('bot')
+C = importlib.import_module('config')
 
 F = bot.F
 

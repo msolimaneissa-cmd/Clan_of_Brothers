@@ -1,4 +1,5 @@
 """Test content settings command with mocks and synthetic DB path only."""
+import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
 import tempfile
@@ -10,11 +11,11 @@ _dir = tempfile.TemporaryDirectory(prefix='cb-content-cmd-')
 atexit.register(_dir.cleanup)
 os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
-import bot
-import content_game_preferences
-import content_outbox
-import guild_content_settings
-import safe_source_fetch
+bot = importlib.import_module('bot')
+content_game_preferences = importlib.import_module('content_game_preferences')
+content_outbox = importlib.import_module('content_outbox')
+guild_content_settings = importlib.import_module('guild_content_settings')
+safe_source_fetch = importlib.import_module('safe_source_fetch')
 
 
 class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
