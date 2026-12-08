@@ -909,6 +909,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+        @discord.ui.button(label="🏗️ تفاصيل الهيكل", style=discord.ButtonStyle.secondary, row=4)
+        async def structure_audit(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.send_message("🔎 تأكيد معاينة الهيكل من الكاش | Confirm preview.",
+                view=ControlAuditConfirm(self.requester_id, self.guild_id, 'structure'), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🎮 تفاصيل الغرف", style=discord.ButtonStyle.secondary, row=4)
+        async def rooms_audit(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.send_message("🔎 تأكيد تدقيق الغرف | Confirm audit.",
+                view=ControlAuditConfirm(self.requester_id, self.guild_id, 'rooms'), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="📺 تفاصيل الصنّاع", style=discord.ButtonStyle.secondary, row=4)
+        async def streamer_audit(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.send_message("🔎 تأكيد تدقيق الصنّاع | Confirm audit.",
+                view=ControlAuditConfirm(self.requester_id, self.guild_id, 'streamers'), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
         @discord.ui.select(placeholder="📋 اختر مصدر الوجهة | Choose source", row=2,
             options=[discord.SelectOption(label=source, value=source) for source in
                      sorted(guild_content_settings._ALLOWED_SOURCES - {'gamerpower'})])
@@ -944,6 +968,154 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "تأكيد مطلوب، وقد تتغير الحالة بالتزامن | Confirm stored setting.",
                 view=ControlRoomPinConfirm(self.requester_id, self.guild_id, target.id, snapshot),
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlAuditConfirm(_SafeView):
+        """Request-bound one-shot confirmation for bounded read-only audits."""
+        def __init__(self, requester_id, guild_id, kind):
+            super().__init__(timeout=90)
+            if kind not in ('panels', 'streamers', 'rooms', 'structure'):
+                raise ValueError('Invalid audit')
+            self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
+            self._started = False
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="✅ تأكيد المعاينة | Confirm audit", style=discord.ButtonStyle.primary)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
+            self._started = True
+            self.stop()
+            if self.kind == 'panels':
+                return await runtime.panel_audit_cmd.callback(interaction)
+            if self.kind == 'streamers':
+                return await runtime.streamer_audit_cmd.callback(interaction)
+            if self.kind == 'rooms':
+                return await runtime.game_room_audit_cmd.callback(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                findings = runtime.preview_server_structure(interaction.guild)
+                labels = [f"• {discord.utils.escape_markdown(discord.utils.escape_mentions(str(kind)))}: "
+                          f"{discord.utils.escape_markdown(discord.utils.escape_mentions(str(name)))[:80]} — {state}"
+                          for kind, name, state in findings[:15]]
+                text = f"🏗️ {len(findings)} عناصر للمراجعة من الكاش.\n" + "\n".join(labels)
+                if len(findings) > 15:
+                    text += "\n⚠️ القائمة مقطوعة | Truncated."
+            except (AttributeError, TypeError, ValueError):
+                text = "⚠️ المعاينة غير متاحة | Preview unavailable."
+            await interaction.followup.send(text + "\nلم نعدّل شيئًا؛ الكاش غير شامل.", ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self._started or self.is_finished():
+                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
+
+
+    class ControlAuditView(_SafeView):
+        """Read-only panel and streamer reviews, with explicit confirmation."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def request_audit(self, interaction, kind):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "🔎 معاينة محدودة للقراءة فقط؛ النتائج قد تكون غير شاملة. تأكيد مطلوب | Confirm bounded audit.",
+                view=ControlAuditConfirm(self.requester_id, self.guild_id, kind), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🖼️ تدقيق الألواح", style=discord.ButtonStyle.secondary)
+        async def panels(self, interaction, button):
+            await self.request_audit(interaction, 'panels')
+
+        @discord.ui.button(label="📺 تدقيق الستريمرز", style=discord.ButtonStyle.secondary)
+        async def streamers(self, interaction, button):
+            await self.request_audit(interaction, 'streamers')
+
+        @discord.ui.button(label="📺 قائمة الستريمرز", style=discord.ButtonStyle.secondary)
+        async def streamer_list(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                creators, _, truncated = await asyncio.to_thread(runtime.streamer_audit.snapshot, C.DB_FILE,
+                                                                 self.guild_id, creator_limit=40)
+                ids = [str(row[0]) for row in creators if type(row[0]) is int and row[0] > 0]
+                text = "📺 معرّفات الصنّاع المسجلين: " + (", ".join(ids) if ids else "لا يوجد")
+                if truncated:
+                    text += "\n⚠️ العينة مقطوعة | Truncated."
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ القائمة غير متاحة | List unavailable."
+            if not await control_authorized(interaction, self.requester_id):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True,
+                                                       allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlHealthView(_SafeView):
+        """Single navigation surface for runtime, schema and unresolved ledgers."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        async def allowed(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return True
+
+        @discord.ui.button(label="💚 صحة البوت", style=discord.ButtonStyle.secondary)
+        async def health(self, interaction, button):
+            if await self.allowed(interaction):
+                await runtime.health_cmd.callback(interaction)
+
+        @discord.ui.button(label="🗃️ جاهزية الترحيل", style=discord.ButtonStyle.secondary)
+        async def schema(self, interaction, button):
+            if await self.allowed(interaction):
+                await runtime.update_cmd.callback(interaction, 'preview_schema')
+
+        @discord.ui.button(label="⭐ معاينة MVP", style=discord.ButtonStyle.secondary)
+        async def mvp(self, interaction, button):
+            if await self.allowed(interaction):
+                await runtime.update_cmd.callback(interaction, 'preview_mvp')
+
+        @discord.ui.button(label="📋 معاينة المحتوى", style=discord.ButtonStyle.secondary)
+        async def outbox(self, interaction, button):
+            if await self.allowed(interaction):
+                await OwnerControlView(self.requester_id).outbox_status.callback(interaction)
 
 
     class OwnerControlView(_SafeView):
@@ -1000,6 +1172,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.response.send_message(
                 "🏠 **القنوات والغرف | Channels and rooms**\nالمعاينات جزئية؛ تغيير الوجهة والإصلاح يتطلبان تأكيدًا.",
                 view=ControlStructureView(self.requester_id, interaction.guild.id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🖼️ الألواح والستريمرز", style=discord.ButtonStyle.primary, row=4)
+        async def audits_tab(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.send_message("🔎 اختر مراجعة | Choose an audit.",
+                view=ControlAuditView(self.requester_id, interaction.guild.id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="💚 الصحة والترحيلات", style=discord.ButtonStyle.primary, row=4)
+        async def health_tab(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.send_message("💚 **الصحة والترحيلات | Health and migrations**",
+                view=ControlHealthView(self.requester_id, interaction.guild.id), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="📋 حالة المحتوى", style=discord.ButtonStyle.primary)
@@ -1412,6 +1600,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlSourceActions=ControlSourceActions,
         ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
         ControlStructureView=ControlStructureView,
+        ControlAuditConfirm=ControlAuditConfirm,
+        ControlAuditView=ControlAuditView,
+        ControlHealthView=ControlHealthView,
         ControlRoomPinConfirm=ControlRoomPinConfirm,
         ControlDestinationConfirm=ControlDestinationConfirm,
         ControlNewsGameModal=ControlNewsGameModal,

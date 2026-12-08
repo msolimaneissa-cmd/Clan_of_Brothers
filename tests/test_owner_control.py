@@ -359,3 +359,74 @@ async def test_room_pin_confirm_rechecks_role_and_is_one_shot(database):
         assert room_control.read_pin(database, 1, 500)[2] == 1
         await view.confirm.callback(i)
         assert room_control.read_pin(database, 1, 500)[2] == 1
+
+
+@pytest.mark.asyncio
+async def test_audit_tabs_confirm_recheck_and_cancel(database):
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    audit = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'panel_audit_cmd', audit)):
+        owner = components.OwnerControlView(102)
+        await owner.audits_tab.callback(i)
+        tab = i.response.send_message.await_args.kwargs['view']
+        assert isinstance(tab, components.ControlAuditView)
+        await tab.panels.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        audit.callback.assert_not_awaited()
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        audit.callback.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once_with(i)
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once()
+        await tab.panels.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        await confirm.cancel.callback(i)
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once()
+        wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
+        await tab.panels.callback(wrong)
+        assert 'Owner only' in wrong.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_health_tab_routes_only_read_only_scope_and_rechecks(database):
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    update = SimpleNamespace(callback=AsyncMock())
+    health = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'update_cmd', update), patch.object(bot, 'health_cmd', health)):
+        await components.OwnerControlView(102).health_tab.callback(i)
+        view = i.response.send_message.await_args.kwargs['view']
+        assert isinstance(view, components.ControlHealthView)
+        await view.schema.callback(i)
+        await view.mvp.callback(i)
+        await view.health.callback(i)
+        assert update.callback.await_args_list[0].args == (i, 'preview_schema')
+        assert update.callback.await_args_list[1].args == (i, 'preview_mvp')
+        health.callback.assert_awaited_once_with(i)
+        i.user.roles = []
+        await view.health.callback(i)
+        health.callback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_structure_confirmed_audits_bind_guild(database):
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlStructureView
+    audit = SimpleNamespace(callback=AsyncMock())
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'game_room_audit_cmd', audit)):
+        view = cls(102, 1)
+        await view.rooms_audit.callback(i)
+        confirm = i.response.send_message.await_args.kwargs['view']
+        wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
+        await confirm.confirm.callback(wrong)
+        audit.callback.assert_not_awaited()
+        await confirm.confirm.callback(i)
+        audit.callback.assert_awaited_once_with(i)
