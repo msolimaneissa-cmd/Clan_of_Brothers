@@ -398,3 +398,26 @@ This is a **review-only** route, not an in-bot admin dashboard or a recovery too
 3. Record the findings privately for an authorized operator; avoid sharing IDs, log contents or personal data publicly. Do **not** resend, delete a message, edit SQLite state, or reset the lease based on this review. A matching message may be reconciled by the existing scheduler on a later pass, subject to its checks; other cases have no documented, tested resolution mechanism yet. Review does not establish reward state or guarantee exactly-once delivery.
 
 No live logs, Discord channels or production databases were inspected to validate this route. A dedicated authorized case-list and safe reconciliation workflow remains future work.
+
+## PR #82 — in-progress: quick-level SQLite snapshot and help review
+
+This is a **partial draft**, not completion of the requested four-axis package. Starting inventory of 57 matching `_db.execute` / `_db.executemany` / cursor reference lines (same textual metric as prior PRs; excludes other connection use and Cogs):
+
+| Area | Before | Moved | Remaining |
+|---|---:|---:|---:|
+| Streamer hub/channel synchronization | 25 | 0 | 25 |
+| Setup / legacy streamer cleanup | 4 | 0 | 4 |
+| Startup WAL checkpoint | 1 | 0 | 1 |
+| XP rank | 1 | 0 | 1 |
+| Setup/update/invite cleanup | 5 | 0 | 5 |
+| Health/creator/profile/help reads | 7 | 3 | 4 |
+| Backup maintenance / MVP state | 10 | 0 | 10 |
+| Memory scans | 3 | 0 | 3 |
+| Startup table count | 1 | 0 | 1 |
+| **Total** | **57** | **3** | **54** |
+
+- Quick-level XP, rank and streak reads now use `db/profile_summary.py`, an explicit existing database and a consistent read transaction, offloaded by the async interaction. No writes were moved; `BEGIN IMMEDIATE` is not appropriate for this read-only snapshot. Profile extras and many other paths still use legacy services/connections. Import-time initialization is unchanged. A failed read returns a private unavailable message; deferred responses are a UX change.
+- Existing rank help now provides a short verification-first guide instead of member command sections to users without verified or streamer/staff status; privileged sections remain gated by existing trusted staff-level logic. The guide is advisory, not an authorization mechanism; command checks remain authoritative and additional conditions can apply. Updated misleading help text describing backup/update as harmless. This is not a comprehensive audit of all messages, commands or rank permissions.
+- Inventory review: `CAT_CLAN == CAT_STREAMS` is a creator-category prefix/order placeholder, not a general parent to auto-create; `CAT_VOICE == CAT_GAMING` in the current merged mode; `CH_ENGLISH_CHAT == CH_CHAT`. Existing inventory notes the `CH_CLAN_CHAT` comment conflicts with actual setup, which creates it. We did not rename resources or alter roles, positioning, permissions, server settings or disabled flags. Cache-only `/update preview_structure` does not establish complete live order or permissions. Full safety/ordering audit and any justified fixes remain outstanding.
+- **Recovery still outstanding:** the PR #81 log/Discord review procedure is conditional and not exhaustive; there is no dedicated admin workflow to list and safely resolve all ambiguous MVP records. Existing `/content_audit` can review a bounded outbox sample but is not a resolution workflow. Never assume expiry or an empty bounded scan proves no remote effect. No automated clearing or resend was added. These gaps, the 54 remaining references (especially sensitive streamer writes), and comprehensive UX and server-permission checks must be addressed before declaring this PR complete.
+- Tests: **801 passed, 115 subtests** in a copied chroot/network namespace using a fresh explicit synthetic DB; audioop and pytest-asyncio configuration deprecation warnings. New tests include concurrent consistent snapshots, missing DB/schema, guild scoping, unverified and staff/streamer help. `ruff 0.15.7 check .` reports **82 pre-existing E402 diagnostics across 39 test files**; changed Python files pass default rules. Those imports deliberately follow per-test DB environment setup and were not blindly moved or suppressed. Readiness/rehearsal on a separate synthetic DB: 16 missing before, 9 migrations and 16 objects in in-memory rehearsal with source bytes unchanged, 16 matching and `integrity_check=ok` after applying migrations to that disposable fixture only. No real Discord, production DB/migrations or deployment were accessed.
