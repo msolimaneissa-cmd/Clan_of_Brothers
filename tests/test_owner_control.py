@@ -207,3 +207,106 @@ async def test_fixperms_uncertain_result_is_not_retried_and_guild_is_bound(datab
         assert 'Outcome uncertain' in i.followup.send.await_args.args[0]
         await view.confirm.callback(i)
         repair.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_channels_tab_navigation_and_room_audit_rechecks_authorization(database):
+    import game_room_identity
+
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(game_room_identity, 'read_report', return_value=({}, [], True, {})) as audit):
+        panel = components.OwnerControlView(102)
+        await panel.channels_tab.callback(i)
+        view = i.response.send_message.await_args.kwargs['view']
+        assert isinstance(view, components.ControlStructureView)
+        assert i.response.send_message.await_args.kwargs['ephemeral']
+        await view.rooms.callback(i)
+        assert 'العينة مقطوعة' in i.followup.send.await_args.args[0]
+        assert i.followup.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        i.user.roles = []
+        await view.rooms.callback(i)
+        audit.assert_called_once()
+        assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_channel_confirmation_revalidates_role_channel_and_prior_state(database):
+    import guild_content_settings as settings
+
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlDestinationConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        settings.configure_disabled(database, 1, 'epic-free', 400)
+        settings.set_enabled(database, 1, 'epic-free', 400, True)
+        view = cls(102, 1, 500, (400, 1))
+        i.user.roles = []
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (400, 1)
+        i.user.roles = [SimpleNamespace(id=42)]
+        channel.permissions_for.return_value.embed_links = False
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (400, 1)
+        channel.permissions_for.return_value.embed_links = True
+        view = cls(102, 1, 500, (400, 1))
+        settings.set_enabled(database, 1, 'epic-free', 400, False)
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (400, 0)
+        view = cls(102, 1, 500, (400, 0))
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (500, 0)
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (500, 0)
+
+
+@pytest.mark.asyncio
+async def test_channel_confirmation_rejects_cross_guild(database):
+    import guild_content_settings as settings
+
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlDestinationConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await cls(102, 2, 500, (None, 0)).confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (None, 0)
+
+
+@pytest.mark.asyncio
+async def test_channels_tab_select_requires_confirmation_before_destination_write(database):
+    import guild_content_settings as settings
+
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlStructureView
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        view = cls(102, 1)
+        view.choose_destination._values = [channel]
+        await view.choose_destination.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (None, 0)
+        confirm = i.followup.send.await_args.kwargs['view']
+        await confirm.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (500, 0)
+
+
+@pytest.mark.asyncio
+async def test_channels_tab_fixperms_requires_explicit_confirmation(database):
+    i = interaction(member(102, [42]))
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(return_value=(1, []))) as repair):
+        view = components.ControlStructureView(102, 1)
+        await view.fixperms.callback(i)
+        repair.assert_not_awaited()
+        confirm = i.response.send_message.await_args.kwargs['view']
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        repair.assert_not_awaited()

@@ -733,6 +733,136 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await super().interaction_check(interaction)
 
 
+    class ControlDestinationConfirm(_SafeView):
+        """One-shot guild-bound confirmation of an Epic channel change."""
+        def __init__(self, requester_id, guild_id, channel_id, expected):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
+            self._started = False
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="✅ تأكيد الوجهة | Confirm", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used or expired.",
+                                                               ephemeral=True)
+            self._started = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            target = interaction.guild.get_channel(self.channel_id)
+            if (self.is_finished() or not await control_authorized(interaction, self.requester_id)
+                    or not isinstance(target, discord.TextChannel)
+                    or not guild_content_settings.can_send_embeds(interaction.guild, target)):
+                self.stop()
+                return await interaction.followup.send("⚠️ الصلاحية أو القناة غير متاحة | Authorization or channel unavailable.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await asyncio.to_thread(guild_content_settings.configure_disabled_if_unchanged,
+                                        C.DB_FILE, self.guild_id, 'epic-free', self.channel_id, self.expected)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد الحفظ أو تغيّرت الحالة؛ راجع الإعداد | Save uncertain or state changed.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.followup.send("✅ حُفظت الوجهة والمصدر متوقف | Destination saved, source disabled.",
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self._started:
+                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
+
+
+    class ControlStructureView(_SafeView):
+        """Private channel/room tab; audits are read-only and cached or sampled."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+
+        async def authorized(self, interaction):
+            return (getattr(interaction.guild, "id", None) == self.guild_id
+                    and await control_authorized(interaction, self.requester_id))
+
+        async def interaction_check(self, interaction):
+            if not await self.authorized(interaction):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="🏗️ معاينة الهيكل", style=discord.ButtonStyle.secondary, row=0)
+        async def structure(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                findings = runtime.preview_server_structure(interaction.guild)
+                text = f"🏗️ عناصر تحتاج مراجعة: {len(findings)} | Cache-only preview."
+            except (AttributeError, TypeError, ValueError):
+                text = "⚠️ المعاينة غير متاحة | Preview unavailable."
+            await interaction.followup.send(text + " لا يتحقق هذا من كل الصلاحيات أو الترتيب.", ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🎮 تدقيق الغرف", style=discord.ButtonStyle.secondary, row=0)
+        async def rooms(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                groups, unresolved, truncated, shared = await asyncio.to_thread(
+                    game_room_identity.read_report, C.DB_FILE, self.guild_id, include_shared_channels=True)
+                text = (f"🎮 مكررة: {len(groups)}، غير مصنفة: {len(unresolved)}، مراجع مشتركة: {len(shared)}. "
+                        f"{'العينة مقطوعة. ' if truncated else ''}")
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ تدقيق الغرف غير متاح | Room audit unavailable. "
+            await interaction.followup.send(text + "من السجل فقط؛ لا يثبت حالة Discord ولا ينظف الغرف.",
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🔧 إصلاح الصلاحيات", style=discord.ButtonStyle.danger, row=0)
+        async def fixperms(self, interaction, button):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "⚠️ قد يغيّر إصلاح الصلاحيات أسماء وصلاحيات عديدة، وقد ينجح جزئيًا. "
+                "التأكيد مطلوب ولا توجد استعادة تلقائية | Confirm broad potentially partial repair.",
+                view=ControlFixPermissionsConfirm(self.requester_id, self.guild_id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.select(cls=discord.ui.ChannelSelect, placeholder="🎁 اختر قناة عروض Epic",
+                           channel_types=[discord.ChannelType.text], row=1)
+        async def choose_destination(self, interaction, select):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            target = interaction.guild.get_channel(select.values[0].id) if select.values else None
+            if not isinstance(target, discord.TextChannel) or not guild_content_settings.can_send_embeds(interaction.guild, target):
+                return await interaction.response.send_message("⚠️ القناة غير متاحة | Destination unavailable.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                expected = await asyncio.to_thread(guild_content_settings.read, C.DB_FILE, self.guild_id, 'epic-free')
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return await interaction.followup.send("⚠️ الإعداد غير متاح | Settings unavailable.", ephemeral=True)
+            if not await self.authorized(interaction):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            await interaction.followup.send(
+                f"⚠️ تعيين <#{target.id}> لعروض Epic سيوقف المصدر حتى تعيد تفعيله. "
+                "لا ينتقل سجل الرسائل تلقائيًا؛ تأكيد مطلوب | Confirmation required.",
+                view=ControlDestinationConfirm(self.requester_id, self.guild_id, target.id, expected),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     class OwnerControlView(_SafeView):
         """Private short-lived control; changes require explicit owner actions."""
         def __init__(self, requester_id):
@@ -777,6 +907,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await deny_control(interaction)
                 return False
             return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="🏠 القنوات والغرف", style=discord.ButtonStyle.primary, row=0)
+        async def channels_tab(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "🏠 **القنوات والغرف | Channels and rooms**\nالمعاينات جزئية؛ تغيير الوجهة والإصلاح يتطلبان تأكيدًا.",
+                view=ControlStructureView(self.requester_id, interaction.guild.id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="📋 حالة المحتوى", style=discord.ButtonStyle.primary)
         async def content_status(self, interaction, button):
@@ -1187,6 +1326,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlGameActions=ControlGameActions,
         ControlSourceActions=ControlSourceActions,
         ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
+        ControlStructureView=ControlStructureView,
+        ControlDestinationConfirm=ControlDestinationConfirm,
         ControlNewsGameModal=ControlNewsGameModal,
         ControlDynamicGameActions=ControlDynamicGameActions,
         ControlDynamicGamesView=ControlDynamicGamesView,
