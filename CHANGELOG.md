@@ -87,3 +87,11 @@
 - Draft follow-up: corrected the clan-chat setup comment, added static structure-policy checks and a private bounded read-only MVP review; automated safe settlement and comprehensive permission/order verification remain outstanding.
 - Test imports now explicitly defer loading until after synthetic DB selection; default Ruff check is clean without E402 suppressions.
 - Draft follow-up: include the free-games channel in separate-layout structure previews; document setup order and add design-level regression tests. Administrative settlement and full permission review remain incomplete.
+
+### Owner control and news presentation (PR #83 draft)
+- Added a private, owner/founder-authorized, read-only navigation view and a dated unverified-feed label for existing Steam news cards.
+- Official free-to-keep sources and store verification, complete control/management workflows and broader news coverage remain unimplemented; no source was enabled and GamerPower is not yet replaced.
+- Draft follow-up: owner control can explicitly select/unselect known games and toggle previously configured Steam news destinations; no automatic publication or global feature activation. Official free-to-keep replacement and the comprehensive dashboard remain incomplete.
+
+### Epic promotion publisher (PR #83)
+- The guarded publisher uses a separate `epic-free` source; old GamerPower settings are not migrated, and global autopublish remains disabled by default. Active Epic base-game offers with positive original and zero discounted price and a current promotion are filtered conservatively; the response does not prove permanent entitlement. Discord cards show the browser HTTPS link and a launcher URI for copying, not a clickable client link.

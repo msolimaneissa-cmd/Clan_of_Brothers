@@ -14,6 +14,9 @@ import aiohttp
 _HOST = 'www.gamerpower.com'
 _ENDPOINT = 'https://www.gamerpower.com/api/giveaways'
 _NEWS_HOST = 'api.steampowered.com'
+_EPIC_HOST = 'store-site-backend-static.ak.epicgames.com'
+_EPIC_ENDPOINT = ('https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions'
+                  '?locale=en-US&country=US&allowCountries=US')
 # Only reviewed game IDs map to fixed public Steam app IDs; arbitrary URLs and
 # caller-supplied app IDs are not accepted. Steam aggregates outside sources.
 _NEWS_APPS = {'cs2': 730, 'pubg-battlegrounds': 578080,
@@ -59,7 +62,7 @@ def _public_address(value):
 class PublicAddressResolver(aiohttp.abc.AbstractResolver):
     """Only return validated IPs for the exact approved host, pinning the DNS result."""
     def __init__(self, inner=None, *, host=_HOST):
-        if host not in (_HOST, _NEWS_HOST):
+        if host not in (_HOST, _NEWS_HOST, _EPIC_HOST):
             raise ValueError('Unapproved source host')
         self._host = host
         self._inner = inner if inner is not None else aiohttp.resolver.DefaultResolver()
@@ -124,6 +127,25 @@ async def fetch_gamerpower():
             return await _read_response(response)
     finally:
         # A caller-created resolver is not owned by TCPConnector in all versions.
+        await resolver.close()
+
+
+async def fetch_epic_promotions():
+    """Fetch a fixed official Epic endpoint; raw data is not proof of entitlement.
+
+    This function is deliberately not wired to the publisher pending a reviewed
+    free-to-keep parser. Country and locale are fixed; availability may differ.
+    """
+    resolver = PublicAddressResolver(host=_EPIC_HOST)
+    connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)
+    timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=8)
+    try:
+        async with (aiohttp.ClientSession(
+            connector=connector, timeout=timeout, trust_env=False, auto_decompress=False,
+            headers={'Accept': 'application/json', 'Accept-Encoding': 'identity'},
+        ) as session, session.get(_EPIC_ENDPOINT, allow_redirects=False) as response):
+            return await _read_response(response, news=True)
+    finally:
         await resolver.close()
 
 

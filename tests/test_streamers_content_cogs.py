@@ -76,11 +76,11 @@ def test_stream_decisions_and_unready_channel_do_not_post():
 def test_preview_uses_safe_fetch_and_validation_without_publication():
     async def run():
         source = safe_source_fetch
-        valid = {'id': 123, 'title': 'Game', 'type': 'Game', 'status': 'Active',
-                 'end_date': '2099-01-02T00:00:00Z',
-                 'gamerpower_url': 'https://www.gamerpower.com/giveaway/123',
-                 'store_url': 'https://store.steampowered.com/app/123/'}
-        payload = json.dumps([valid, {**valid, 'id': 124, 'store_url': 'https://bad.example/'}]).encode()
+        from epic_fixture import offer, payload as epic_payload
+        valid = offer()
+        invalid = offer()
+        invalid['price']['totalPrice']['discountPrice'] = 500
+        payload = json.dumps(epic_payload(valid, invalid)).encode()
         async def chunks(_size):
             yield payload
         response = SimpleNamespace(status=200, headers={}, content_type='application/json',
@@ -99,9 +99,9 @@ def test_preview_uses_safe_fetch_and_validation_without_publication():
               patch.object(source.aiohttp, 'TCPConnector') as connector,
               patch.object(source.aiohttp, 'ClientSession', return_value=session_context) as factory,
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publisher,
-              patch.object(content_validation, 'validate_offer', wraps=content_validation.validate_offer) as validate):
+              patch('epic_offers.parse_offer', wraps=__import__('epic_offers').parse_offer) as validate):
             await bot._content_subsystem.components.content_preview_cmd.callback(i)
-        session.get.assert_called_once_with(source._ENDPOINT, allow_redirects=False)
+        session.get.assert_called_once_with(source._EPIC_ENDPOINT, allow_redirects=False)
         assert not factory.call_args.kwargs['trust_env'] and not factory.call_args.kwargs['auto_decompress']
         assert not connector.call_args.kwargs['use_dns_cache']
         assert validate.call_count == 2
@@ -150,7 +150,7 @@ def test_preview_rejects_redirect_without_fallback():
               patch.object(source.aiohttp, 'ClientSession', return_value=session_context),
               patch.object(bot, '_fetch_free_game_offers', new=AsyncMock()) as legacy):
             await bot._content_subsystem.components.content_preview_cmd.callback(i)
-        session.get.assert_called_once_with(source._ENDPOINT, allow_redirects=False)
+        session.get.assert_called_once_with(source._EPIC_ENDPOINT, allow_redirects=False)
         legacy.assert_not_awaited()
         assert 'Source unavailable' in i.followup.send.await_args.args[0]
     asyncio.run(run())

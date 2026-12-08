@@ -84,3 +84,21 @@ def test_non_cs2_fetch_uses_only_static_endpoint():
         session.get.assert_called_once_with(source._news_endpoint('apex-legends'), allow_redirects=False)
         resolver.close.assert_awaited_once()
     asyncio.run(run())
+
+
+def test_news_card_keeps_marker_and_reports_unverified_feed():
+    import content_sync
+    import content_validation
+
+    raw = {'game_id': 'cs2', 'gid': '123', 'title': 'Patch notes', 'date': 1700000000,
+           'url': 'https://store.steampowered.com/news/app/730/view/123',
+           'appid': 730, 'is_external_url': False}
+    item = content_validation.validate_news(raw, now=1700000001)
+    assert item is not None
+    marker = content_sync.marker(item['source'], item['external_id'], 'a' * 32)
+    card = content_sync.news_embed(item, marker)
+    assert card.title == 'Patch notes'
+    assert card.url == raw['url']
+    assert 'Unverified feed item' in card.description
+    assert '<t:1700000000:R>' in card.description
+    assert card.footer.text == marker

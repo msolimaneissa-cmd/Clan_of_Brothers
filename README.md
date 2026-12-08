@@ -215,7 +215,7 @@ Smart rooms, temporary voices, game rooms and admin room controls are implemente
 
 ### Streamers and content
 
-Streamer live selection, polling and notifications are in [`cogs/streamers.py`](cogs/streamers.py); content previews, settings, outbox audit and legacy free-game helpers are in [`cogs/content.py`](cogs/content.py). Content previews use [`safe_source_fetch.py`](safe_source_fetch.py) and [`content_validation.py`](content_validation.py); [`content_sync.py`](content_sync.py) remains an unwired tracked-edit primitive. Legacy free-game publishing stays disabled; streamer polling retains its existing behavior. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for safety limitations and offline verification.
+Streamer live selection, polling and notifications are in [`cogs/streamers.py`](cogs/streamers.py); content previews, settings, outbox audit and legacy free-game helpers are in [`cogs/content.py`](cogs/content.py). Content previews use [`safe_source_fetch.py`](safe_source_fetch.py), [`epic_offers.py`](epic_offers.py) and [`content_validation.py`](content_validation.py); [`content_sync.py`](content_sync.py) supplies tracked-only edits for the guarded publisher. Legacy free-game publishing stays disabled; streamer polling retains its existing behavior. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) for safety limitations and offline verification.
 
 ### Moderation and security
 
@@ -256,3 +256,5 @@ Welcome and invite cards/tracking, greeting rewards, suggestion views and quick 
 معاينة `/update preview_structure` تشمل قناة الألعاب المجانية في تخطيط الألعاب الموحّد والمنفصل. هي مقارنة جزئية من الكاش فقط، وليست إثباتًا لترتيب السيرفر أو صلاحياته الفعلية.
 
 تسوية حالات MVP وoutbox الغامضة مؤجلة إلى PR #83 لتصميم سجل تدقيق ومعاملة آمنة؛ معاينات PR #82 للقراءة فقط ولا تثبت نجاح أو فشل الإرسال.
+
+`/control` لوحة خاصة ومؤقتة للمالك أو صاحب رتبة المؤسس الموثوقة؛ تتيح معاينات وتغيير تفضيل الألعاب وحالة مصادر أخبار Steam المُهيّأة عبر إجراء صريح، ولا تشغّل النشر تلقائيًا. لا تتضمن باقي وظائف لوحة التحكم الشاملة بعد. بطاقات Steam News تذكر تاريخ الخبر وتنبه أن المصدر غير متحقق منه. المصدر الجديد `epic-free` مستقل عن إعداد GamerPower القديم؛ يلزم تعيين قناة وتفعيله صراحةً بالإضافة إلى المفتاح العام المعطّل افتراضيًا. ترشح عروض Epic حسب السعر والمدة والنوع، دون ضمان صلاحية دائمة أو إتاحة في كل منطقة. رابط العميل معروض للنسخ وليس رابط Discord قابلًا للنقر. التفاصيل والقيود في [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md).

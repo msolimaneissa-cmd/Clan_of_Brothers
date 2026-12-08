@@ -4,6 +4,9 @@ import logging
 import sqlite3
 
 import discord
+import aiohttp
+
+import epic_offers
 
 import content_game_preferences
 import content_outbox
@@ -14,18 +17,6 @@ import safe_source_fetch
 
 log = logging.getLogger(__name__)
 _MAX_POSTS = 3
-
-
-def _offer(raw):
-    if not isinstance(raw, dict):
-        return None
-    identity = raw.get('id')
-    if type(identity) is int:
-        identity = str(identity)
-    return {'source': 'gamerpower', 'external_id': identity, 'title': raw.get('title'),
-            'kind': 'game_giveaway' if str(raw.get('type', '')).strip().casefold() == 'game' else 'other',
-            'status': str(raw.get('status', '')).strip().casefold(), 'ends_at': raw.get('end_date'),
-            'source_url': raw.get('gamerpower_url'), 'store_url': raw.get('store_url')}
 
 
 async def _destination(path, guild, source):
@@ -41,7 +32,7 @@ async def _destination(path, guild, source):
 
 async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
     """Reserve before sending; unresolved outcomes never trigger an automatic retry."""
-    validate = content_validation.validate_offer if kind == 'offer' else content_validation.validate_news
+    validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
     build = content_sync.offer_embed if kind == 'offer' else content_sync.news_embed
     update = content_sync.update_recorded_offer if kind == 'offer' else content_sync.update_recorded_news
     item = validate(raw)
@@ -86,7 +77,7 @@ async def publish_guild(path, guild, bot_id, *, enabled):
     if not enabled() or type(bot_id) is not int or bot_id <= 0:
         return
     games = await asyncio.to_thread(content_game_preferences.list_selected, path, guild.id)
-    sources = ['gamerpower'] + [f'steamnews-{game}' for game in games
+    sources = ['epic-free'] + [f'steamnews-{game}' for game in games
                                 if game in safe_source_fetch.supported_news_games()]
     posted = 0
     for source in sources:
@@ -96,9 +87,9 @@ async def publish_guild(path, guild, bot_id, *, enabled):
         if channel is None:
             continue
         try:
-            if source == 'gamerpower':
-                payload = await safe_source_fetch.fetch_gamerpower()
-                raw_items = [_offer(raw) for raw in payload]
+            if source == 'epic-free':
+                payload = await safe_source_fetch.fetch_epic_promotions()
+                raw_items, _ = epic_offers.candidates(payload)
                 kind = 'offer'
             else:
                 game = source.removeprefix('steamnews-')
@@ -107,7 +98,7 @@ async def publish_guild(path, guild, bot_id, *, enabled):
                 kind = 'news'
             seen = set()
             for raw in raw_items:
-                validate = content_validation.validate_offer if kind == 'offer' else content_validation.validate_news
+                validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
                 item = validate(raw)
                 if item is None or item['external_id'] in seen:
                     continue
@@ -122,6 +113,6 @@ async def publish_guild(path, guild, bot_id, *, enabled):
                 except (sqlite3.Error, OSError, ValueError, TypeError, content_outbox.OutboxConflict,
                         content_sync.ContentSyncError, discord.HTTPException):
                     log.warning('Content item failed or needs review; no automatic retry of uncertain sends')
-        except (safe_source_fetch.SourceFetchError, sqlite3.Error, OSError, ValueError, TypeError,
+        except (safe_source_fetch.SourceFetchError, aiohttp.ClientError, sqlite3.Error, OSError, ValueError, TypeError,
                 content_outbox.OutboxConflict, TimeoutError):
             log.warning('Content source unavailable or requires review')
