@@ -22,6 +22,54 @@ from db import ticket_lifecycle, ticket_ratings, ticket_summary
 log = logging.getLogger(__name__)
 
 
+_TICKET_KINDS = frozenset({"support", "streamer", "princess", "appeal"})
+
+
+def _parse_ticket_topic(topic):
+    """Parse only the exact legacy topic format; malformed or ambiguous data fails closed."""
+    if not isinstance(topic, str):
+        return None
+    parts = topic.split("|")
+    if (len(parts) != 3 or parts[0] != "ticket" or parts[2] not in _TICKET_KINDS
+            or not parts[1].isascii() or not parts[1].isdigit()):
+        return None
+    opener_id = int(parts[1])
+    if opener_id <= 0:
+        return None
+    return opener_id, parts[2]
+
+
+def _streamer_applications_for_channel(db, guild_id, channel_id):
+    return db.execute(
+        "SELECT id,user_id,platforms_json,status FROM streamer_applications "
+        "WHERE guild_id=? AND ticket_channel_id=? ORDER BY id",
+        (guild_id, channel_id),
+    ).fetchall()
+
+
+def _permission_ticket_owner(guild, channel):
+    """Infer a legacy owner from exactly one explicit private-member overwrite."""
+    if not hasattr(channel, "overwrites"):
+        return None, False
+    try:
+        entries = list(channel.overwrites.items())
+    except Exception:
+        log.exception("Unable to inspect ticket overwrites for channel %s", getattr(channel, "id", None))
+        return None, True
+    if not entries:
+        return None, False
+    bot_id = getattr(getattr(guild, "me", None), "id", None)
+    owners = {
+        target.id for target, overwrite in entries
+        if isinstance(target, discord.Member)
+        and not getattr(target, "bot", False)
+        and target.id != bot_id
+        and getattr(overwrite, "view_channel", None) is True
+        and getattr(overwrite, "send_messages", None) is True
+    }
+    return (next(iter(owners)) if len(owners) == 1 else None), True
+
+
 def ticket_panel_embed():
     return discord.Embed(
         title="🎫 الدعم والتذاكر",
@@ -76,21 +124,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
             for platform, handle in platforms.items()
             if platform in C.PLATFORM_META and isinstance(handle, str) and handle.strip()
         }
-        runtime._db.execute(
-            "INSERT INTO streamer_applications "
-            "(guild_id,user_id,ticket_channel_id,channel_url,followers,platforms_json,status,created_at) "
-            "VALUES(?,?,?,?,?,?, 'pending', ?)",
-            (
-                guild_id,
-                user_id,
-                ticket_channel_id,
-                str(application_data.get("channel_url", "")).strip(),
-                str(application_data.get("followers", "")).strip(),
-                json.dumps(platforms, ensure_ascii=False),
-                time.time(),
-            ),
-        )
-        runtime._db.commit()
+        def insert_application(db):
+            db.execute(
+                "INSERT INTO streamer_applications "
+                "(guild_id,user_id,ticket_channel_id,channel_url,followers,platforms_json,status,created_at) "
+                "VALUES(?,?,?,?,?,?, 'pending', ?)",
+                (
+                    guild_id,
+                    user_id,
+                    ticket_channel_id,
+                    str(application_data.get("channel_url", "")).strip(),
+                    str(application_data.get("followers", "")).strip(),
+                    json.dumps(platforms, ensure_ascii=False),
+                    time.time(),
+                ),
+            )
+            db.commit()
+
+        runtime.connection.run_serialized(runtime._db, insert_application)
 
 
     def _cancel_pending_streamer_application(
@@ -101,13 +152,76 @@ def _make_components(runtime, _SafeView, _SafeModal):
         reviewer_id: int,
     ) -> bool:
         """يلغي الطلب المعلّق عند إغلاق التذكرة، ويسمح بإعادة التقديم لاحقًا."""
-        cursor = runtime._db.execute(
-            "UPDATE streamer_applications SET status='cancelled',reviewed_by=?,reviewed_at=? "
-            "WHERE guild_id=? AND user_id=? AND ticket_channel_id=? AND status='pending'",
-            (reviewer_id, time.time(), guild_id, user_id, ticket_channel_id),
-        )
-        runtime._db.commit()
-        return cursor.rowcount == 1
+        def cancel_application(db):
+            cursor = db.execute(
+                "UPDATE streamer_applications SET status='cancelled',reviewed_by=?,reviewed_at=? "
+                "WHERE guild_id=? AND user_id=? AND ticket_channel_id=? AND status='pending'",
+                (reviewer_id, time.time(), guild_id, user_id, ticket_channel_id),
+            )
+            db.commit()
+            return cursor.rowcount == 1
+
+        return runtime.connection.run_serialized(runtime._db, cancel_application)
+
+
+    async def _ticket_identity(guild, channel):
+        """Resolve durable identity first, then safe DB/topic fallbacks for legacy tickets."""
+        channel_id = getattr(channel, "id", None)
+        guild_id = getattr(guild, "id", None)
+        if type(channel_id) is not int or type(guild_id) is not int:
+            return None
+        topic_identity = _parse_ticket_topic(getattr(channel, "topic", None))
+        durable = None
+        try:
+            if await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE):
+                durable = await asyncio.to_thread(
+                    ticket_lifecycle.read_ticket, C.DB_FILE, guild_id, channel_id)
+        except (sqlite3.Error, OSError, ValueError, TypeError, ticket_lifecycle.TicketLifecycleConflict):
+            log.exception("Unable to read durable ticket identity for channel %s", channel_id)
+            raise
+
+        applications = []
+        if durable is None or durable[1] == "streamer":
+            try:
+                applications = runtime.connection.run_serialized(
+                    runtime._db, _streamer_applications_for_channel, guild_id, channel_id)
+            except sqlite3.Error:
+                log.exception("Unable to read streamer ticket identity for channel %s", channel_id)
+                raise
+        if len(applications) > 1:
+            log.warning("Ambiguous streamer application records for ticket channel %s", channel_id)
+            return None
+        application = applications[0] if applications else None
+
+        if durable is not None:
+            opener_id, kind, _source_id, _opened_at, state = durable
+            if topic_identity is not None and topic_identity != (opener_id, kind):
+                log.warning("Ticket topic differs from durable identity for channel %s", channel_id)
+            if kind == "streamer" and application is not None and application[1] != opener_id:
+                log.warning("Streamer application identity differs from lifecycle for channel %s", channel_id)
+                return None
+            return opener_id, kind, state, application
+
+        if application is not None:
+            opener_id = application[1]
+            if topic_identity is not None and topic_identity != (opener_id, "streamer"):
+                log.warning("Ticket topic differs from streamer application for channel %s", channel_id)
+            return opener_id, "streamer", None, application
+
+        permission_owner, has_overwrites = _permission_ticket_owner(guild, channel)
+        if has_overwrites:
+            if permission_owner is None:
+                return None
+            if topic_identity is not None and topic_identity[0] == permission_owner:
+                return permission_owner, topic_identity[1], None, None
+            if topic_identity is not None:
+                log.warning("Ticket topic owner differs from channel overwrites for channel %s", channel_id)
+            # Type is deliberately unknown: close authorization remains owner-bound, while
+            # lifecycle/rating side effects are skipped rather than trusting a changed topic.
+            return permission_owner, None, None, None
+        if topic_identity is not None:
+            return topic_identity[0], topic_identity[1], None, None
+        return None
 
 
     class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Streamer App"):
@@ -195,72 +309,96 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     async def _do_streamer_accept(interaction: discord.Interaction):
-        """لا يعتمد صانعًا إلا من طلب معلّق مرتبط بنفس تذكرة الستريمر."""
-        if not interaction.guild or runtime.staff_level(interaction.user) < 3:
+        """لا يعتمد صانعًا إلا من طلب معلّق مرتبط بمعرف القناة المخزن."""
+        guild = interaction.guild
+        if guild is None or runtime.staff_level(interaction.user) < 3:
             return await interaction.response.send_message(
                 "❌ للمشرف فما فوق.", ephemeral=True)
-        ch = interaction.channel
-        topic = getattr(ch, "topic", None) if isinstance(ch, discord.TextChannel) else None
-        parts = topic.split("|") if topic and topic.startswith("ticket|") else []
-        if len(parts) != 3 or parts[2] != "streamer":
+        channel_id = getattr(interaction.channel, "id", None)
+        if type(channel_id) is not int:
             return await interaction.response.send_message(
                 "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
         try:
-            opener_id = int(parts[1])
-        except (TypeError, ValueError):
+            applications = runtime.connection.run_serialized(
+                runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
+        except sqlite3.Error:
+            log.exception("Unable to load streamer application for channel %s", channel_id)
             return await interaction.response.send_message(
-                "❌ معرفتش صاحب التذكرة.", ephemeral=True)
-        application = runtime._db.execute(
-            "SELECT id,platforms_json,status FROM streamer_applications "
-            "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
-            (interaction.guild.id, opener_id, ch.id),
-        ).fetchone()
-        if not application or application[2] in ("approved", "rejected", "cancelled"):
+                "⚠️ تعذّر التحقق من الطلب بأمان؛ لم يتم اعتماده.", ephemeral=True)
+        if len(applications) != 1:
             return await interaction.response.send_message(
-                "❌ مفيش طلب معلّق مرتبط بالتذكرة دي؛ مش هاعتمد الحساب تلقائيًا.",
-                ephemeral=True,
-            )
-        review_key = (interaction.guild.id, ch.id)
+                "❌ لا يوجد طلب وحيد مرتبط بهذه التذكرة؛ لم يتم اعتماد أي حساب.", ephemeral=True)
+        application = applications[0]
+        application_id, opener_id, _platforms_json, status = application
+        topic_identity = _parse_ticket_topic(getattr(interaction.channel, "topic", None))
+        if topic_identity is not None and topic_identity != (opener_id, "streamer"):
+            log.warning("Ticket topic differs from streamer application for channel %s", channel_id)
+        if status != "pending":
+            message = "⏳ الطلب بيتراجع بالفعل؛ انتظر اكتمال المراجعة." if status == "approving" else \
+                "❌ مفيش طلب معلّق مرتبط بالتذكرة دي."
+            return await interaction.response.send_message(message, ephemeral=True)
+
+        review_key = (guild.id, channel_id)
         if not runtime_cache.bounded_add(
                 runtime._STREAMER_REVIEW_INFLIGHT, review_key, max_entries=512):
             return await interaction.response.send_message(
                 "⏳ الطلب ده بيتراجع بالفعل.", ephemeral=True)
+
+        def transition_to_approving(db):
+            cursor = db.execute(
+                "UPDATE streamer_applications SET status='approving',reviewed_by=? "
+                "WHERE id=? AND status='pending'",
+                (interaction.user.id, application_id),
+            )
+            db.commit()
+            return cursor.rowcount == 1
+
+        def restore_pending(db):
+            db.execute(
+                "UPDATE streamer_applications SET status='pending' "
+                "WHERE id=? AND status='approving'",
+                (application_id,),
+            )
+            db.commit()
+
         try:
-            if application[2] == "pending":
-                runtime._db.execute(
-                    "UPDATE streamer_applications SET status='approving',reviewed_by=? "
-                    "WHERE id=? AND status='pending'",
-                    (interaction.user.id, application[0]),
-                )
-                runtime._db.commit()
+            if not runtime.connection.run_serialized(runtime._db, transition_to_approving):
+                return await interaction.response.send_message(
+                    "⏳ تغيّرت حالة الطلب؛ أعد فتح التذكرة للتحقق.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             try:
                 result = await runtime.create_streamer_hub(
-                    interaction.guild, opener_id, refresh_select=False,
+                    guild, opener_id, refresh_select=False,
                 )
-            except Exception as ex:
-                log.exception("فشل اعتماد طلب الستريمر %s", application[0])
-                runtime._db.execute(
-                    "UPDATE streamer_applications SET status='pending' "
-                    "WHERE id=? AND status='approving'",
-                    (application[0],),
-                )
-                runtime._db.commit()
+            except Exception:
+                log.exception("Streamer application approval failed for application %s", application_id)
+                try:
+                    runtime.connection.run_serialized(runtime._db, restore_pending)
+                except Exception:
+                    log.exception("Unable to restore streamer application %s to pending", application_id)
+                    return await interaction.followup.send(
+                        "⚠️ تعذّر تأكيد حالة الطلب؛ راجع الإدارة قبل أي إعادة محاولة.", ephemeral=True)
                 return await interaction.followup.send(
-                    f"❌ حصل خطأ أثناء الاعتماد؛ الطلب ما زال للمراجعة ويمكن إعادة المحاولة. ({ex})",
+                    "❌ حدث خطأ داخلي أثناء الاعتماد؛ الطلب لم يُعتمد ويمكن مراجعته مجددًا.",
                     ephemeral=True,
                 )
             if result.startswith("❌"):
-                runtime._db.execute(
-                    "UPDATE streamer_applications SET status='pending' "
-                    "WHERE id=? AND status='approving'",
-                    (application[0],),
-                )
-                runtime._db.commit()
-                return await interaction.followup.send(result, ephemeral=True)
+                log.warning("Streamer application service rejected approval for application %s", application_id)
+                try:
+                    runtime.connection.run_serialized(runtime._db, restore_pending)
+                except Exception:
+                    log.exception("Unable to restore streamer application %s after rejected approval", application_id)
+                    return await interaction.followup.send(
+                        "⚠️ تعذّر تأكيد حالة الطلب؛ راجع الإدارة قبل أي إعادة محاولة.", ephemeral=True)
+                return await interaction.followup.send(
+                    "❌ تعذّر إكمال الاعتماد؛ الطلب ما زال متاحًا للمراجعة.", ephemeral=True)
+            if result.startswith("⚠️"):
+                log.warning("Streamer application outcome requires review for application %s", application_id)
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد نتيجة الاعتماد؛ راجع الحالة قبل إعادة المحاولة.", ephemeral=True)
 
             try:
-                platforms = json.loads(application[1] or "{}")
+                platforms = json.loads(application[2] or "{}")
             except (TypeError, json.JSONDecodeError):
                 platforms = {}
             if not isinstance(platforms, dict):
@@ -270,75 +408,98 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 for platform, handle in platforms.items()
                 if platform in C.PLATFORM_META and isinstance(handle, str) and handle.strip()
             }
-            sync_errors = []
+            sync_warning = False
             if platforms:
-                row = runtime._db.execute(
-                    "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                    (interaction.guild.id, opener_id),
-                ).fetchone()
-                try:
-                    merged = json.loads(row[0] or "{}") if row else {}
-                except (TypeError, json.JSONDecodeError):
-                    merged = {}
-                if not isinstance(merged, dict):
-                    merged = {}
-                merged.update(platforms)
-                runtime._db.execute(
-                    "INSERT INTO streamers(guild_id,user_id,platforms) VALUES(?,?,?) "
-                    "ON CONFLICT(guild_id,user_id) DO UPDATE SET platforms=excluded.platforms",
-                    (interaction.guild.id, opener_id, json.dumps(merged, ensure_ascii=False)),
-                )
-                runtime._db.commit()
-                try:
-                    member = interaction.guild.get_member(opener_id)
-                    sync_errors = await runtime._sync_streamer_platform_channels(
-                        interaction.guild, opener_id, member,
+                def merge_streamer_platforms(db):
+                    row = db.execute(
+                        "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                        (guild.id, opener_id),
+                    ).fetchone()
+                    try:
+                        merged = json.loads(row[0] or "{}") if row else {}
+                    except (TypeError, json.JSONDecodeError):
+                        merged = {}
+                    if not isinstance(merged, dict):
+                        merged = {}
+                    merged.update(platforms)
+                    db.execute(
+                        "INSERT INTO streamers(guild_id,user_id,platforms) VALUES(?,?,?) "
+                        "ON CONFLICT(guild_id,user_id) DO UPDATE SET platforms=excluded.platforms",
+                        (guild.id, opener_id, json.dumps(merged, ensure_ascii=False)),
                     )
-                except Exception as ex:
-                    log.exception("تعذّرت مزامنة منصات طلب الستريمر %s", application[0])
-                    sync_errors = [f"تعذّرت مزامنة قنوات المنصات: {ex}"]
-            runtime._db.execute(
-                "UPDATE streamer_applications SET status='approved',reviewed_by=?,reviewed_at=? "
-                "WHERE id=? AND status='approving'",
-                (interaction.user.id, time.time(), application[0]),
-            )
-            runtime._db.commit()
-            try:
-                await runtime.refresh_streamer_select(interaction.guild)
-            except Exception:
-                log.exception("تعذّر تحديث قائمة صناع المحتوى بعد قبول الطلب %s", application[0])
-            if sync_errors:
-                result += "\n⚠️ الاعتماد تم، لكن مزامنة بعض القنوات تحتاج مراجعة:\n" + "\n".join(
-                    f"• {error}" for error in sync_errors[:5]
+                    db.commit()
+
+                runtime.connection.run_serialized(runtime._db, merge_streamer_platforms)
+                try:
+                    member = guild.get_member(opener_id)
+                    sync_errors = await runtime._sync_streamer_platform_channels(
+                        guild, opener_id, member,
+                    )
+                    sync_warning = bool(sync_errors)
+                except Exception:
+                    log.exception("Streamer platform synchronization failed for application %s", application_id)
+                    sync_warning = True
+
+            def mark_approved(db):
+                cursor = db.execute(
+                    "UPDATE streamer_applications SET status='approved',reviewed_by=?,reviewed_at=? "
+                    "WHERE id=? AND status='approving'",
+                    (interaction.user.id, time.time(), application_id),
                 )
-            await interaction.followup.send(result, ephemeral=False)
+                db.commit()
+                return cursor.rowcount == 1
+
+            if not runtime.connection.run_serialized(runtime._db, mark_approved):
+                log.error("Streamer application %s left approving state unexpectedly", application_id)
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد تسجيل الاعتماد؛ راجع الإدارة قبل أي إعادة محاولة.", ephemeral=True)
+            try:
+                await runtime.refresh_streamer_select(guild)
+            except Exception:
+                log.exception("Unable to refresh streamer select after application %s approval", application_id)
+            message = "✅ تم اعتماد طلب صانع المحتوى بنجاح."
+            if sync_warning:
+                message += "\n⚠️ تعذّرت مزامنة بعض القنوات؛ راجع الإدارة."
+            await interaction.followup.send(message, ephemeral=False)
         finally:
             runtime._STREAMER_REVIEW_INFLIGHT.discard(review_key)
 
 
     async def _do_streamer_reject(interaction: discord.Interaction):
-        """يرفض طلبًا معلّقًا مرتبطًا بالتذكرة دون إنشاء سجل صانع أو منحه رتبة."""
-        if not interaction.guild or runtime.staff_level(interaction.user) < 3:
+        """يرفض الطلب المعلّق المرتبط بمعرف القناة، دون الاعتماد على topic وحده."""
+        guild = interaction.guild
+        if guild is None or runtime.staff_level(interaction.user) < 3:
             return await interaction.response.send_message(
                 "❌ للمشرف فما فوق.", ephemeral=True)
-        ch = interaction.channel
-        topic = getattr(ch, "topic", None) if isinstance(ch, discord.TextChannel) else None
-        parts = topic.split("|") if topic and topic.startswith("ticket|") else []
-        if len(parts) != 3 or parts[2] != "streamer":
+        channel_id = getattr(interaction.channel, "id", None)
+        if type(channel_id) is not int:
             return await interaction.response.send_message(
                 "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
         try:
-            opener_id = int(parts[1])
-        except (TypeError, ValueError):
+            applications = runtime.connection.run_serialized(
+                runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
+        except sqlite3.Error:
+            log.exception("Unable to load streamer application for channel %s", channel_id)
             return await interaction.response.send_message(
-                "❌ معرفتش صاحب التذكرة.", ephemeral=True)
-        cursor = runtime._db.execute(
-            "UPDATE streamer_applications SET status='rejected',reviewed_by=?,reviewed_at=? "
-            "WHERE guild_id=? AND user_id=? AND ticket_channel_id=? AND status='pending'",
-            (interaction.user.id, time.time(), interaction.guild.id, opener_id, ch.id),
-        )
-        runtime._db.commit()
-        if cursor.rowcount != 1:
+                "⚠️ تعذّر التحقق من الطلب بأمان؛ لم يتم رفضه.", ephemeral=True)
+        if len(applications) != 1:
+            return await interaction.response.send_message(
+                "❌ لا يوجد طلب وحيد مرتبط بهذه التذكرة لرفضه.", ephemeral=True)
+        application_id, opener_id, _platforms, _status = applications[0]
+        topic_identity = _parse_ticket_topic(getattr(interaction.channel, "topic", None))
+        if topic_identity is not None and topic_identity != (opener_id, "streamer"):
+            log.warning("Ticket topic differs from streamer application for channel %s", channel_id)
+
+        def reject_application(db):
+            cursor = db.execute(
+                "UPDATE streamer_applications SET status='rejected',reviewed_by=?,reviewed_at=? "
+                "WHERE id=? AND status='pending'",
+                (interaction.user.id, time.time(), application_id),
+            )
+            db.commit()
+            return cursor.rowcount == 1
+
+        if not runtime.connection.run_serialized(runtime._db, reject_application):
             return await interaction.response.send_message(
                 "❌ مفيش طلب معلّق مرتبط بالتذكرة دي لرفضه.", ephemeral=True)
         await interaction.response.send_message(
@@ -348,23 +509,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         )
 
 
-    class StreamerTicketAcceptView(_SafeView):
-        """زر قبول داخل تذكرة التقديم — بينشئ قسم الستريمر فورًا.
-        ملاحظة: الـ custom_id "ticket_st_accept" مشترك مع _AcceptButton عمدًا
-        (نمط توافق): رسايل التذاكر القديمة بعد restart بتلاقي الماندل هنا."""
-        def __init__(self):
-            super().__init__(timeout=None)
-
-        @discord.ui.button(label="✅ قبول وإنشاء قسم الستريمر | Approve",
-                           style=discord.ButtonStyle.success, custom_id="ticket_st_accept")
-        async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
-            await runtime._do_streamer_accept(interaction)
-
-
     class _AcceptButton(discord.ui.Button):
-        """زر القبول — Button subclass عشان يتسريالز صح في الرسائل.
-        الـ custom_id المشترك مع StreamerTicketAcceptView مقصود (نمط توافق):
-        بعد أي restart الضغط على الزر القديم بيوصل لنفس المنطق المشترك."""
+        """زر القبول داخل الرسالة؛ معرفه القديم تعالجه شاشة الاستعادة الموحدة بعد restart."""
 
         def __init__(self):
             super().__init__(label="✅ قبول وإنشاء قسم الستريمر | Approve",
@@ -432,10 +578,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class TicketCloseView(_SafeView):
-        def __init__(self, with_accept: bool = False):
+        def __init__(self, with_accept: bool = False, with_reject: bool = False):
             super().__init__(timeout=None)
             if with_accept:
                 self.add_item(_AcceptButton())
+            if with_reject:
+                self.add_item(_RejectButton())
 
         @discord.ui.button(label="ملخص العضو / Staff Summary",
                            style=discord.ButtonStyle.secondary, custom_id="ticket_staff_summary")
@@ -447,13 +595,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "❌ للطاقم فقط | Staff only.", ephemeral=True)
             channel = interaction.channel
-            parts = (getattr(channel, "topic", None) or "").split("|")
-            if (getattr(channel, "guild", None) != guild or len(parts) != 3
-                    or parts[0] != "ticket" or parts[2] not in {"support", "streamer", "princess", "appeal"}
-                    or not parts[1].isascii() or not parts[1].isdigit() or int(parts[1]) <= 0):
+            if getattr(channel, "guild", guild) not in (None, guild):
                 return await interaction.response.send_message(
                     "⚠️ تعذّر تحديد صاحب التذكرة | Ticket owner unavailable.", ephemeral=True)
-            opener_id = int(parts[1])
+            try:
+                identity = await _ticket_identity(guild, channel)
+            except (sqlite3.Error, OSError, ValueError, TypeError,
+                    ticket_lifecycle.TicketLifecycleConflict):
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر التحقق من بيانات التذكرة بأمان | Ticket state unavailable.", ephemeral=True)
+            if identity is None or identity[1] not in _TICKET_KINDS:
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر تحديد صاحب التذكرة | Ticket owner unavailable.", ephemeral=True)
+            opener_id = identity[0]
             await interaction.response.defer(ephemeral=True)
             try:
                 xp, warnings, streamer = await asyncio.to_thread(ticket_summary.read, C.DB_FILE, guild.id, opener_id)
@@ -476,65 +630,81 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🔒 إغلاق + حفظ Transcript | Close",
                            style=discord.ButtonStyle.danger, custom_id="ticket_close")
         async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+            guild = interaction.guild
             ch = interaction.channel
             member = interaction.user
-            opener_id = None
-            topic_parts = (getattr(ch, "topic", None) or "").split("|")
-            ticket_kind = None
-            if len(topic_parts) == 3 and topic_parts[0] == "ticket":
-                try:
-                    opener_id = int(topic_parts[1])
-                    if topic_parts[2] in {"support", "streamer", "princess", "appeal"}:
-                        ticket_kind = topic_parts[2]
-                except (TypeError, ValueError):
-                    log.warning("Ticket topic could not be parsed; rating will be skipped")
-            allowed = (isinstance(member, discord.Member) and runtime.staff_level(member) >= 2) \
-                or member.id == opener_id
-            if not allowed:
-                return await interaction.response.send_message("❌ ده مش تذكرة ليك.",
-                                                               ephemeral=True)
-            if ch.id in runtime._CLOSING_CHANNELS:
+            if guild is None:
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            is_staff = isinstance(member, discord.Member) and runtime.staff_level(member) >= 2
+            try:
+                identity = await _ticket_identity(guild, ch)
+            except (sqlite3.Error, OSError, ValueError, TypeError,
+                    ticket_lifecycle.TicketLifecycleConflict):
+                log.exception("Unable to resolve ticket identity for channel %s", getattr(ch, "id", None))
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر التحقق من بيانات التذكرة بأمان؛ لم نغلقها.", ephemeral=True)
+            if identity is None:
+                category_name = getattr(getattr(ch, "category", None), "name", None)
+                ticket_categories = {
+                    name for name in (getattr(C, "CAT_SHOP", None), getattr(C, "CAT_TICKETS", None))
+                    if isinstance(name, str) and name
+                }
+                if not is_staff or category_name not in ticket_categories:
+                    return await interaction.response.send_message(
+                        "⚠️ تعذّر التحقق من هوية التذكرة؛ لم نغلقها.", ephemeral=True)
+                opener_id, ticket_kind, lifecycle_state, application = None, None, None, None
+            else:
+                opener_id, ticket_kind, lifecycle_state, application = identity
+                if ticket_kind is not None and ticket_kind not in _TICKET_KINDS:
+                    return await interaction.response.send_message(
+                        "⚠️ نوع التذكرة غير مدعوم للإغلاق من هذا الزر.", ephemeral=True)
+                if lifecycle_state is not None and lifecycle_state != "open":
+                    return await interaction.response.send_message(
+                        "⚠️ التذكرة مسجلة في حالة إغلاق أو مراجعة؛ لم نكرر الحذف.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if not is_staff and member.id != opener_id:
+                    return await interaction.response.send_message("❌ ده مش تذكرة ليك.", ephemeral=True)
+            channel_id = getattr(ch, "id", None)
+            if type(channel_id) is not int:
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر التحقق من قناة التذكرة؛ لم نغلقها.", ephemeral=True)
+            if channel_id in runtime._CLOSING_CHANNELS:
                 return await interaction.response.send_message(
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
-            topic_parts = ch.topic.split("|") if getattr(ch, "topic", None) else []
-            if len(topic_parts) == 3 and topic_parts[2] == "streamer" and opener_id is not None:
-                application = runtime._db.execute(
-                    "SELECT status FROM streamer_applications "
-                    "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
-                    (interaction.guild.id, opener_id, ch.id),
-                ).fetchone()
-                if application and application[0] == "approving":
+            if ticket_kind == "streamer" and opener_id is not None and application is not None:
+                if application[3] == "approving":
                     return await interaction.response.send_message(
                         "⏳ طلب الستريمر بيتعتمد دلوقتي؛ استنى ما يخلص قبل إغلاق التذكرة.",
                         ephemeral=True,
                     )
-                try:
-                    runtime._cancel_pending_streamer_application(
-                        interaction.guild.id, opener_id, ch.id, reviewer_id=member.id,
-                    )
-                except Exception:
-                    log.exception("تعذّر إلغاء طلب الستريمر قبل إغلاق التذكرة %s", ch.id)
-                    return await interaction.response.send_message(
-                        "❌ ماقدرتش أغيّر حالة الطلب بأمان؛ التذكرة ما اتقفلتش.",
-                        ephemeral=True,
-                    )
-                latest = runtime._db.execute(
-                    "SELECT status FROM streamer_applications "
-                    "WHERE guild_id=? AND user_id=? AND ticket_channel_id=?",
-                    (interaction.guild.id, opener_id, ch.id),
-                ).fetchone()
-                if latest and latest[0] == "approving":
-                    return await interaction.response.send_message(
-                        "⏳ طلب الستريمر بدأ اعتماده للتو؛ استنى ما يخلص قبل إغلاق التذكرة.",
-                        ephemeral=True,
-                    )
+                if application[3] == "pending":
+                    try:
+                        runtime._cancel_pending_streamer_application(
+                            guild.id, opener_id, channel_id, reviewer_id=member.id,
+                        )
+                    except Exception:
+                        log.exception("Unable to cancel streamer application before closing channel %s", channel_id)
+                        return await interaction.response.send_message(
+                            "❌ ماقدرتش أغيّر حالة الطلب بأمان؛ التذكرة ما اتقفلتش.", ephemeral=True)
+                    try:
+                        latest = runtime.connection.run_serialized(
+                            runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
+                    except sqlite3.Error:
+                        log.exception("Unable to recheck streamer application before closing channel %s", channel_id)
+                        return await interaction.response.send_message(
+                            "❌ تعذّر التحقق من حالة الطلب؛ التذكرة ما اتقفلتش.", ephemeral=True)
+                    if len(latest) != 1 or latest[0][3] == "approving":
+                        return await interaction.response.send_message(
+                            "⏳ تغيّرت حالة طلب الستريمر للتو؛ استنى ما تخلص المراجعة قبل الإغلاق.",
+                            ephemeral=True,
+                        )
             tracking_started = False
             if ticket_kind is not None and opener_id is not None and interaction.guild is not None:
                 try:
                     installed = await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE)
                     if installed:
                         tracking_started = await asyncio.to_thread(
-                            ticket_lifecycle.begin_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            ticket_lifecycle.begin_close, C.DB_FILE, guild.id, ch.id,
                             opener_id, ticket_kind)
                         if not tracking_started:
                             return await interaction.response.send_message(
@@ -558,7 +728,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
                         lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed/attachment>'}")
                     transcript = "\n".join(lines) or "(فارغة)"
-                    log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
+                    log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
                     if log_ch:
                         buf = io.BytesIO(transcript.encode("utf-8"))
                         f = None
@@ -587,16 +757,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if tracking_started:
                     try:
                         await asyncio.to_thread(
-                            ticket_lifecycle.finish_close, C.DB_FILE, interaction.guild.id, ch.id,
+                            ticket_lifecycle.finish_close, C.DB_FILE, guild.id, ch.id,
                             deleted=deleted, closed_at=time.time() if deleted else None)
                         lifecycle_closed = deleted
                     except (sqlite3.Error, OSError, ValueError, TypeError,
                             ticket_lifecycle.TicketLifecycleConflict):
                         log.warning("Ticket close outcome could not be committed; keep it for manual review")
                 if (deleted and lifecycle_closed and C.TICKET_FEEDBACK_ENABLED and ticket_kind is not None
-                        and opener_id is not None and interaction.guild is not None):
+                        and opener_id is not None):
                     await ticket_feedback.send_rating_request(
-                        interaction.guild, path=C.DB_FILE, channel_id=ch.id, user_id=opener_id,
+                        guild, path=C.DB_FILE, channel_id=ch.id, user_id=opener_id,
                         service_id=-ch.id, seller_id=0, kind="ticket", view=TicketRatingView())
             finally:
                 runtime._CLOSING_CHANNELS.discard(ch.id)
@@ -605,8 +775,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
     class StreamerTicketCloseView(TicketCloseView):
         """تذكرة ستريمر: إغلاق، وقبول، ورفض صريح لطلب التقديم."""
         def __init__(self):
-            super().__init__(with_accept=True)
-            self.add_item(_RejectButton())
+            super().__init__(with_accept=True, with_reject=True)
 
 
 
@@ -656,9 +825,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     overwrites=overwrites,
                     topic=f"ticket|{member.id}|{kind_key}",
                     reason=f"تذكرة {kind_key}")
-            except Exception as e:
+            except Exception:
                 log.exception("Ticket creation failed or outcome uncertain")
-                return await interaction.followup.send(f"❌ {e}", ephemeral=True)
+                return await interaction.followup.send(
+                    "❌ تعذّر فتح التذكرة؛ تحقّق من السجل قبل إعادة المحاولة.", ephemeral=True)
             if application_data is not None:
                 if kind_key != "streamer":
                     try:
@@ -672,14 +842,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     runtime._save_streamer_application(
                         guild.id, member.id, ch.id, application_data,
                     )
-                except Exception as e:
+                except Exception:
                     log.exception("تعذّر حفظ طلب الستريمر للتذكرة %s", ch.id)
                     try:
                         await ch.delete(reason="تعذّر حفظ سجل طلب صانع المحتوى")
                     except Exception:
                         log.exception("تعذّر حذف تذكرة بلا سجل طلب: %s", ch.id)
                     return await interaction.followup.send(
-                        f"❌ ماقدرتش أحفظ طلبك بأمان؛ حاول تاني أو تواصل مع الإدارة. ({e})",
+                        "❌ ماقدرتش أحفظ طلبك بأمان؛ حاول تاني أو تواصل مع الإدارة.",
                         ephemeral=True,
                     )
             try:
@@ -717,7 +887,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
         TicketPanelView=TicketPanelView,
         _do_streamer_accept=_do_streamer_accept,
         _do_streamer_reject=_do_streamer_reject,
-        StreamerTicketAcceptView=StreamerTicketAcceptView,
         _AcceptButton=_AcceptButton,
         _RejectButton=_RejectButton,
         TicketRatingView=TicketRatingView,
@@ -736,7 +905,7 @@ class Tickets(commands.Cog):
 
     def register_persistent_views(self, bot):
         ui = self.components
-        for view_type in (ui.TicketPanelView, ui.TicketCloseView,
-                          ui.TicketRatingView, ui.StreamerTicketAcceptView,
-                          ui.StreamerTicketCloseView):
-            bot.add_view(view_type())
+        bot.add_view(ui.TicketPanelView())
+        # One superset recovery view owns each legacy close/review ID exactly once.
+        bot.add_view(ui.TicketCloseView(with_accept=True, with_reject=True))
+        bot.add_view(ui.TicketRatingView())
