@@ -48,9 +48,28 @@ class UpdateRecoveryTests(unittest.TestCase):
             self.assertEqual(main._run(), 23)
         popen.assert_not_called()
 
+    def test_dotenv_single_process_flag_is_loaded_before_startup_choice(self):
+        (self.base / ".env").write_text("CB_SINGLE_PROCESS=1\n", encoding="utf-8")
+
+        def run_worker_without_supervisor_marker():
+            self.assertNotIn("CB_UPDATER_WORKER", os.environ)
+            return 17
+
+        with patch.dict(os.environ):
+            os.environ.pop("CB_SINGLE_PROCESS", None)
+            os.environ.pop("CB_UPDATER_WORKER", None)
+            with (patch.object(main, "_BASE_DIR", str(self.base)),
+                  patch.object(main, "_load_json", return_value=None),
+                  patch.object(main, "_run_worker", side_effect=run_worker_without_supervisor_marker),
+                  patch.object(main.subprocess, "Popen", side_effect=AssertionError("spawned child")) as popen):
+                self.assertEqual(main._run(), 17)
+                self.assertEqual(os.environ.get("CB_SINGLE_PROCESS"), "1")
+            popen.assert_not_called()
+
     def install_runtime_logging_fixture(self):
-        source = Path(main.__file__).resolve().with_name("runtime_logging.py")
-        (self.base / "runtime_logging.py").write_bytes(source.read_bytes())
+        for name in ("runtime_logging.py", "settings.py"):
+            source = Path(main.__file__).resolve().with_name(name)
+            (self.base / name).write_bytes(source.read_bytes())
 
     def test_successful_update_marks_heartbeat_and_keeps_snapshot(self):
         state = main.prepare_update(str(self.base), {"bot.py": b"new bot"}, str(self.db), "newsha")
