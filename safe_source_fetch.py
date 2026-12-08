@@ -20,7 +20,8 @@ _EPIC_ENDPOINT = ('https://store-site-backend-static.ak.epicgames.com/freeGamesP
 # Only reviewed game IDs map to fixed public Steam app IDs; arbitrary URLs and
 # caller-supplied app IDs are not accepted. Steam aggregates outside sources.
 _NEWS_APPS = {'cs2': 730, 'pubg-battlegrounds': 578080,
-              'apex-legends': 1172470, 'overwatch-2': 2357570}
+              'apex-legends': 1172470, 'overwatch-2': 2357570,
+              'call-of-duty': 1938090, 'gta-v': 271590}
 _NEWS_ENDPOINT = 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&count=20&maxlength=1'
 _NEWS_APP_ID = _NEWS_APPS['cs2']
 
@@ -133,8 +134,8 @@ async def fetch_gamerpower():
 async def fetch_epic_promotions():
     """Fetch a fixed official Epic endpoint; raw data is not proof of entitlement.
 
-    This function is deliberately not wired to the publisher pending a reviewed
-    free-to-keep parser. Country and locale are fixed; availability may differ.
+    Country and locale are fixed; availability may differ. The publisher uses
+    price and promotion criteria, not proof of a permanent entitlement.
     """
     resolver = PublicAddressResolver(host=_EPIC_HOST)
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2)

@@ -19,6 +19,7 @@ import guild_content_settings
 import game_room_identity
 import game_room_reservations
 import migration_readiness
+import safe_source_fetch
 from db import control_access, mvp_audit
 from db import wipe as wipe_store
 
@@ -485,7 +486,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlSourceActions(_SafeView):
-        """Toggle only a previously configured and rechecked news destination."""
+        """Toggle only a previously configured and rechecked content destination."""
         def __init__(self, requester_id, source):
             super().__init__(timeout=120)
             self.requester_id, self.source = requester_id, source
@@ -499,7 +500,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def apply(self, interaction, enabled):
             if not await control_authorized(interaction, self.requester_id):
                 return await deny_control(interaction)
-            if self.source not in {f"steamnews-{game}" for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")}:
+            if self.source not in {"epic-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                 return await interaction.response.send_message("❌ مصدر غير مدعوم | Unsupported source.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
@@ -557,15 +558,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
             games.callback = choose_game
             self.add_item(games)
-            sources = discord.ui.Select(placeholder="📰 اختر مصدر أخبار مهيأ", row=2,
-                options=[discord.SelectOption(label=game, value=f"steamnews-{game}")
-                         for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")])
+            sources = discord.ui.Select(placeholder="📰 اختر مصدر محتوى مهيأ", row=2,
+                options=[discord.SelectOption(label="Epic Free Games", value="epic-free")] +
+                        [discord.SelectOption(label=game, value=f"steamnews-{game}")
+                         for game in sorted(safe_source_fetch.supported_news_games())])
 
             async def choose_source(interaction):
                 if not await control_authorized(interaction, self.requester_id):
                     return await deny_control(interaction)
                 source = sources.values[0]
-                if source not in {f"steamnews-{game}" for game in ("cs2", "pubg-battlegrounds", "apex-legends", "overwatch-2")}:
+                if source not in {"epic-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                     return await interaction.response.send_message("❌ مصدر غير صالح | Invalid source.", ephemeral=True)
                 await interaction.response.send_message(f"📰 اختر إجراء للمصدر `{source}` | Choose an action.",
                     view=ControlSourceActions(self.requester_id, source), ephemeral=True,
@@ -634,6 +636,39 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.followup.send(
                 text + " لم نطبّق ترحيلًا. حالات MVP: `/update preview_mvp`؛ "
                 "النتائج لا تؤكد أمان الترحيل أو حالة Discord.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+        @discord.ui.button(label="📋 سجل المحتوى", style=discord.ButtonStyle.secondary, row=3)
+        async def outbox_status(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                counts, truncated = await asyncio.to_thread(content_outbox.audit, C.DB_FILE, interaction.guild.id)
+                text = (f"📋 الحجز: {counts['reserved']}، المجهول: {counts['unknown']}، "
+                        f"المرسل: {counts['sent']}، غير الصالح: {counts['invalid']}، "
+                        f"المراجع المشتركة: {counts['shared_message']}. "
+                        f"{'العينة مقطوعة. ' if truncated else ''}")
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ سجل المحتوى غير متاح | Outbox unavailable. "
+            await interaction.followup.send(
+                text + "مراجعة فقط؛ لا تثبت حالة Discord ولا تسمح بإعادة إرسال تلقائية.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="⭐ مراجعة MVP", style=discord.ButtonStyle.secondary, row=3)
+        async def mvp_status(self, interaction, button):
+            if not await control_authorized(interaction, self.requester_id):
+                return await deny_control(interaction)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                cases, truncated = await asyncio.to_thread(mvp_audit.pending_cases, C.DB_FILE, interaction.guild.id)
+                text = f"⭐ محاولات تحتاج مراجعة: {len(cases)}. {'العينة مقطوعة. ' if truncated else ''}"
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                text = "⚠️ مراجعة MVP غير متاحة | MVP review unavailable. "
+            await interaction.followup.send(
+                text + "قد تكون العمليات جارية أو نتيجتها مجهولة؛ لا يثبت ذلك عدم الإرسال. "
+                "للتفاصيل `/update preview_mvp`؛ لا توجد تسوية تلقائية.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

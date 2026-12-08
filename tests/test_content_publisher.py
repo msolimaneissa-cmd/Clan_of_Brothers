@@ -404,3 +404,21 @@ def test_epic_rejects_inactive_and_free_to_play_without_reservation(migrated_db)
         channel.send.assert_not_awaited()
         reserve.assert_not_called()
     asyncio.run(run())
+
+
+def test_gta_news_requires_separate_opt_in_and_deduplicates(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        setup_destination(migrated_db, guild, 'gta-v')
+        fetch = AsyncMock(return_value=news('gta-v', 271590))
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_steam_news', fetch)):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        assert outbox.get(migrated_db, 1, 'steamnews-gta-v', '123')[1] == 'sent'
+        channel.send.assert_awaited_once()
+        next(iter(channel.messages.values())).edit.assert_awaited_once()
+        assert fetch.await_count == 2
+    asyncio.run(run())

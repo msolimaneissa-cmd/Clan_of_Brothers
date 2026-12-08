@@ -95,3 +95,7 @@
 
 ### Epic promotion publisher (PR #83)
 - The guarded publisher uses a separate `epic-free` source; old GamerPower settings are not migrated, and global autopublish remains disabled by default. Active Epic base-game offers with positive original and zero discounted price and a current promotion are filtered conservatively; the response does not prove permanent entitlement. Discord cards show the browser HTTPS link and a launcher URI for copying, not a clickable client link.
+
+### PR #84 initial work (incomplete)
+- Added independently opt-in Steam news for Call of Duty and GTA V Legacy; no member news preferences or full server-game coverage yet.
+- Owner control can toggle an already-configured Epic source and privately review outbox and MVP counts; the requested full dashboard and Steam/GOG free-to-keep sources remain outstanding.

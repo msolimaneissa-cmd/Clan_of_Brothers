@@ -10,7 +10,8 @@ from contextlib import closing
 from urllib.parse import quote
 
 _ALLOWED_SOURCES = frozenset({'gamerpower', 'epic-free', 'steamnews-cs2', 'steamnews-pubg-battlegrounds',
-                              'steamnews-apex-legends', 'steamnews-overwatch-2'})
+                              'steamnews-apex-legends', 'steamnews-overwatch-2',
+                              'steamnews-call-of-duty', 'steamnews-gta-v'})
 
 
 def can_send_embeds(guild, channel):
