@@ -15,6 +15,8 @@ import warnings
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from bidi import get_display
+
 _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="cb-update-tests-")
 os.environ["DB_FILE"] = os.path.join(_TEST_DB_DIR.name, "test.db")
 atexit.register(_TEST_DB_DIR.cleanup)
@@ -64,14 +66,100 @@ class _SampleModal(discord.ui.Modal, title="النموذج | Example Form"):
 
 
 class BidiFormattingTests(unittest.TestCase):
-    def test_english_segment_precedes_arabic_explanation_and_is_idempotent(self):
-        fixed = C.bidi_fix("لا تكتب هنا أبدًا ｜ Do Not Type")
-        self.assertLess(fixed.index("Do Not Type"), fixed.index("لا تكتب"))
+    def test_rtl_context_keeps_logical_order_and_places_english_visually_left(self):
+        source = "لا تكتب هنا أبدًا ｜ Do Not Type"
+        fixed = C.bidi_fix(source)
+        self.assertTrue(fixed.startswith(C._RLM))
+        self.assertIn(f"{C._LRI}Do Not Type{C._PDI}", fixed)
+        self.assertEqual(C._BIDI_CLEAN_RX.sub("", fixed), source)
+        visual = get_display(C._BIDI_CLEAN_RX.sub("", fixed), base_dir="R")
+        self.assertLess(visual.index("Do Not Type"), visual.index("اًدبأ"))
         self.assertEqual(C.bidi_fix(fixed), fixed)
 
-        styled = C.bidi_fix("القوانين ｜ 𝗥𝗨𝗟𝗘𝗦")
-        self.assertLess(styled.index("𝗥𝗨𝗟𝗘𝗦"), styled.index("القوانين"))
+        styled_source = "القوانين ｜ 𝗥𝗨𝗟𝗘𝗦"
+        styled = C.bidi_fix(styled_source)
+        self.assertTrue(styled.startswith(C._RLM))
+        self.assertIn(f"{C._LRI}𝗥𝗨𝗟𝗘𝗦{C._PDI}", styled)
+        self.assertEqual(C._BIDI_CLEAN_RX.sub("", styled), styled_source)
+        visual = get_display(C._BIDI_CLEAN_RX.sub("", styled), base_dir="R")
+        arabic_visual = get_display("القوانين", base_dir="R")
+        self.assertLess(visual.index("𝗥𝗨𝗟𝗘𝗦"), visual.index(arabic_visual))
         self.assertEqual(C.bidi_fix(styled), styled)
+
+        numeric_source = "المستوى 42 | Sam Official #1_sam"
+        numeric_visual = get_display(numeric_source, base_dir="R")
+        arabic_level_visual = get_display("المستوى", base_dir="R")
+        self.assertLess(numeric_visual.index("Sam Official"), numeric_visual.index("42"))
+        self.assertLess(numeric_visual.index("#1_sam"), numeric_visual.index(arabic_level_visual))
+        for ltr_token in ("/about", "#1_sam", "42"):
+            self.assertEqual(get_display(ltr_token, base_dir="L"), ltr_token)
+
+    def test_mixed_identifiers_numbers_mentions_and_emoji_are_ltr_isolated(self):
+        source = "🛡️ العربية | /about #1_sam 42 <@12345> 🎮"
+        fixed = C.bidi_fix(source)
+        self.assertTrue(fixed.startswith(C._RLM))
+        for token in ("/about", "#1_sam", "42", "<@12345>"):
+            start = fixed.index(token)
+            self.assertGreater(fixed.rfind(C._LRI, 0, start), -1, token)
+            self.assertGreater(fixed.find(C._PDI, start + len(token)), start, token)
+        self.assertIn("|", fixed)
+        self.assertIn("🛡️", fixed)
+        self.assertIn("🎮", fixed)
+        self.assertEqual(C._BIDI_CLEAN_RX.sub("", fixed), source)
+        self.assertEqual(C.bidi_fix(fixed), fixed)
+
+        mention_only = C.bidi_fix("<@12345>")
+        self.assertTrue(mention_only.startswith(C._LRM))
+        self.assertIn(f"{C._LRI}<@12345>{C._PDI}", mention_only)
+        self.assertTrue(C.bidi_fix("١٢٣").startswith(C._LRM))
+
+    def test_message_embed_footer_and_room_names_share_arabic_first_direction(self):
+        source = "🎮 العربية | Sam Official #1_sam 42"
+        message = C.bidi_fix(source)
+        self.assertTrue(message.startswith(C._RLM))
+        self.assertIn(f"{C._LRI}Sam Official{C._PDI}", message)
+        self.assertIn(f"{C._LRI}#1_sam{C._PDI}", message)
+
+        embed = discord.Embed(title=source, description=source)
+        embed.add_field(name="الغرفة | Room #1", value="منشن <@12345> 🎮", inline=False)
+        embed.set_footer(text="العربية | Sam Official #1_sam")
+        C.bidi_fix_embed(embed)
+        self.assertTrue(embed.title.startswith(C._RLM))
+        self.assertTrue(embed.description.startswith(C._RLM))
+        self.assertTrue(embed.fields[0].name.startswith(C._RLM))
+        self.assertTrue(embed.fields[0].value.startswith(C._RLM))
+        self.assertTrue(embed.footer.text.startswith(C._RLM))
+        self.assertIn(f"{C._LRI}<@12345>{C._PDI}", embed.fields[0].value)
+        self.assertIn(f"{C._LRI}#1_sam{C._PDI}", embed.footer.text)
+
+        room_name = bot._gr_channel_name("🎮", "General", "general")
+        self.assertLessEqual(len(room_name), 100)
+        self.assertTrue(room_name.startswith(C._RLM))
+        self.assertIn(C._LRI, room_name)
+        self.assertIn("｜", room_name)
+        expected_room = f"{C.GAME_ROOM_MODES['general'][0]}・لعب عام ｜ {C.beautify_en('General')}"
+        self.assertEqual(C._BIDI_CLEAN_RX.sub("", room_name), expected_room)
+        self.assertEqual(C.normalize_discord_name(room_name),
+                         C.normalize_discord_name(expected_room))
+
+    def test_creator_signature_is_exact_idempotent_and_fits_footer_limit(self):
+        signature = "صنع بـ ❤️ من Sam Official • #1_sam"
+        footer = C.append_creator_signature("تذييل | Footer")
+        visible = C._BIDI_CLEAN_RX.sub("", footer)
+        self.assertEqual(visible, f"تذييل | Footer\n{signature}")
+        self.assertTrue(footer.startswith(C._RLM))
+        self.assertIn(f"{C._LRI}Sam Official{C._PDI}", footer)
+        self.assertIn(f"{C._LRI}#1_sam{C._PDI}", footer)
+        self.assertEqual(C.append_creator_signature(footer), footer)
+        self.assertLessEqual(len(footer), 2048)
+
+        long_footer = C.append_creator_signature("ع" * 2500)
+        self.assertLessEqual(len(long_footer), 2048)
+        self.assertTrue(C._BIDI_CLEAN_RX.sub("", long_footer).endswith(signature))
+
+        showcase = C.format_discord_showcase("Title", "Body", footer="Editor")
+        self.assertTrue(C._BIDI_CLEAN_RX.sub("", showcase.footer.text).endswith(signature))
+        self.assertLessEqual(len(showcase.footer.text), 2048)
 
     def test_unsafe_direction_controls_are_removed(self):
         fixed = C.bidi_fix("abc\u202e123")
@@ -138,6 +226,75 @@ class BidiFormattingTests(unittest.TestCase):
             self.assertEqual(C.bidi_fix(modal.title), modal.title)
             self.assertEqual(C.bidi_fix(modal.name.text), modal.name.text)
         self.assertTrue(getattr(discord.InteractionResponse.send_modal, "_cb_bidi_wrapped", False))
+
+
+class AboutAndPresenceTests(unittest.TestCase):
+    def test_about_command_is_registered_private_and_signed(self):
+        command = bot.bot.tree.get_command("about")
+        self.assertIs(command, bot.about_cmd)
+        interaction = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+        asyncio.run(command.callback(interaction))
+        interaction.response.send_message.assert_awaited_once()
+        sent = interaction.response.send_message.await_args.kwargs
+        self.assertTrue(sent["ephemeral"])
+        self.assertIsInstance(sent["embed"], discord.Embed)
+        self.assertIn("/help", sent["embed"].description)
+        self.assertTrue(C._BIDI_CLEAN_RX.sub("", sent["embed"].footer.text)
+                        .endswith(C.CREATOR_SIGNATURE))
+        self.assertEqual(sent["allowed_mentions"].to_dict(),
+                         discord.AllowedMentions.none().to_dict())
+
+    def test_presence_alert_refresh_is_background_coalesced_and_non_blocking(self):
+        async def exercise():
+            started, release = asyncio.Event(), asyncio.Event()
+            seen = []
+
+            async def slow_apply(*, prefer_kind=None):
+                seen.append(prefer_kind)
+                if len(seen) == 1:
+                    started.set()
+                    await release.wait()
+
+            fake_bot = SimpleNamespace(is_ready=lambda: True, guilds=[])
+            with (patch.object(bot, "bot", fake_bot),
+                  patch.object(bot, "_PRESENCE_ALERTS", {}),
+                  patch.object(bot, "_PRESENCE_UPDATE_TASK", None),
+                  patch.object(bot, "_PRESENCE_PENDING_KIND", None),
+                  patch.object(bot, "_apply_smart_presence", new=slow_apply)):
+                bot.push_presence_alert("live", "بث تجريبي")
+                task = bot._PRESENCE_UPDATE_TASK
+                self.assertIsNotNone(task)
+                self.assertFalse(started.is_set())
+                await started.wait()
+                bot.push_presence_alert("join", "عضو تجريبي")
+                bot.push_presence_alert("mvp", "نجم تجريبي")
+                release.set()
+                await task
+                self.assertEqual(seen, ["live", "mvp"])
+                self.assertIsNone(bot._PRESENCE_UPDATE_TASK)
+
+        asyncio.run(exercise())
+
+    def test_dynamic_presence_uses_cached_counts_and_rotates_about_slide(self):
+        async def exercise():
+            guild = SimpleNamespace(
+                id=321, member_count=17, members=[],
+                voice_channels=[SimpleNamespace(members=[object(), object()])],
+            )
+            fake_bot = SimpleNamespace(
+                is_ready=lambda: True, guilds=[guild], change_presence=AsyncMock())
+            with (patch.object(bot, "bot", fake_bot),
+                  patch.object(bot, "_PRESENCE_ALERTS", {}),
+                  patch.object(bot, "_PRESENCE_TICK", 0),
+                  patch.object(C, "ALLOWED_GUILD_IDS", {guild.id})):
+                await bot._apply_smart_presence()
+                await bot._apply_smart_presence()
+                await bot._apply_smart_presence()
+            activities = [call.kwargs["activity"].name
+                          for call in fake_bot.change_presence.await_args_list]
+            self.assertIn("17 عضو", C._BIDI_CLEAN_RX.sub("", activities[0]))
+            self.assertIn("2", C._BIDI_CLEAN_RX.sub("", activities[1]))
+            self.assertIn("/about", C._BIDI_CLEAN_RX.sub("", activities[2]))
 
 
 class PanelComponentComparisonTests(unittest.TestCase):
@@ -1095,7 +1252,7 @@ class FreeGameMonitorTests(unittest.TestCase):
         sent = self.channel.sends[-1]
         self.assertIn("A new Epic game", sent["embed"].title)
         self.assertEqual(sent["embed"].image.url, second["image"])
-        self.assertIn("GP#102", sent["embed"].footer.text)
+        self.assertIn("GP#102", C._BIDI_CLEAN_RX.sub("", sent["embed"].footer.text))
         self.assertEqual(sent["view"].children[0].url, second["store_url"])
         self.assertIn("Epic Games Store", sent["view"].children[0].label)
         self.assertEqual(sent["view"].children[1].url, second["gamerpower_url"])

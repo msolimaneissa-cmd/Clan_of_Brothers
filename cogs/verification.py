@@ -325,7 +325,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if member.bot or runtime._is_exempt(interaction.guild, member) or runtime.staff_level(member) >= 2:
             return True
         cmd_name = getattr(getattr(interaction, "command", None), "name", "") or ""
-        if cmd_name in ("help",):
+        if cmd_name in ("about", "help"):
             return True
         vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
         if vr is None or vr in member.roles:

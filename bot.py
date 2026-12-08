@@ -7924,6 +7924,38 @@ _build_leaderboard_embed = _profile_subsystem.build_leaderboard
 LeaderboardView = make_leaderboard_view(_SafeView, _build_leaderboard_embed)
 
 
+@bot.tree.command(name="about", description="ℹ️ تعرّف على Sam Official وميزات البوت")
+async def about_cmd(interaction: discord.Interaction):
+    """Public bot information; available in DMs and before server verification."""
+    embed = discord.Embed(
+        title=f"ℹ️ عن {C.SERVER_NAME}",
+        description=(
+            "Sam Official رفيق مجتمع الألعاب في Clan of Brothers.\n"
+            "يوفّر أدوات للغرف الذكية، التفاعل، المستويات والفعاليات، بالعربية والإنجليزية.\n\n"
+            "اكتب `/help` لمعرفة الأوامر المتاحة لك؛ لا تمنح هذه الصفحة صلاحيات إدارية."
+        ),
+        color=0xF1C40F,
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(
+        name="🎮 المجتمع",
+        value="غرف لعب وصوت، مستويات ومهام، دعوات وأنشطة مجتمعية.",
+        inline=False,
+    )
+    embed.add_field(
+        name="🛡️ الاستخدام الآمن",
+        value="الأوامر الحساسة تبقى مقيّدة حسب الرتبة؛ استخدم `/help` لمراجعة المتاح لك.",
+        inline=False,
+    )
+    embed.set_footer(text=C.append_creator_signature())
+    C.bidi_fix_embed(embed)
+    await interaction.response.send_message(
+        embed=embed,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
 @bot.tree.command(name="profile", description="عرض بطاقة الخبرة والبيانات الشخصية لك وحدك")
 @app_commands.guild_only()
 async def profile_cmd(interaction: discord.Interaction):
@@ -9441,25 +9473,70 @@ async def on_app_command_error(interaction: discord.Interaction, error):
 # ══════════════════════ قفل البوت على السيرفر الرسمي + الإشعارات الذكية على اليمين ══════════════════════
 _PRESENCE_ALERTS: dict[str, tuple[str, float, discord.Status]] = {}  # kind -> (text, expires_at, status)
 _PRESENCE_TICK = 0
+_PRESENCE_UPDATE_TASK: asyncio.Task | None = None
+_PRESENCE_PENDING_KIND: str | None = None
+
+
+def _schedule_presence_update(prefer_kind: str | None = None) -> None:
+    """Queue one coalesced background refresh; callers never wait for Discord I/O."""
+    global _PRESENCE_UPDATE_TASK, _PRESENCE_PENDING_KIND
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if not bot.is_ready():
+        return
+    if prefer_kind is not None:
+        _PRESENCE_PENDING_KIND = prefer_kind
+    if _PRESENCE_UPDATE_TASK is None or _PRESENCE_UPDATE_TASK.done():
+        _PRESENCE_UPDATE_TASK = loop.create_task(
+            _drain_presence_updates(), name="smart-presence-refresh")
+
+
+async def _drain_presence_updates() -> None:
+    """Serialize and coalesce queued presence changes outside event handlers."""
+    global _PRESENCE_UPDATE_TASK, _PRESENCE_PENDING_KIND
+    try:
+        while True:
+            prefer_kind = _PRESENCE_PENDING_KIND
+            _PRESENCE_PENDING_KIND = None
+            try:
+                await _apply_smart_presence(prefer_kind=prefer_kind)
+            except Exception:
+                log.exception("Unable to refresh dynamic bot presence")
+            if _PRESENCE_PENDING_KIND is None:
+                return
+    finally:
+        _PRESENCE_UPDATE_TASK = None
 
 
 def push_presence_alert(kind: str, text: str, ttl_seconds: int = 7200,
                         status: discord.Status = discord.Status.online):
-    """يسجّل إشعارًا حيًا فوريًا يظهر تحت اسم البوت في القائمة الجانبية (يمين ديسكورد)."""
+    """Save a short-lived alert and enqueue a non-blocking presence refresh."""
     clean = (text or "").strip()[:110]
     if not clean:
         return
     _PRESENCE_ALERTS[kind] = (clean, time.time() + max(60, int(ttl_seconds)), status)
+    _schedule_presence_update(prefer_kind=kind)
+
+
+async def _set_presence_activity(text: str, status: discord.Status) -> None:
+    """Send a length-bounded, BiDi-safe activity update through the background worker."""
+    activity_text = C.bidi_fit(text, 128)
     try:
-        loop = asyncio.get_running_loop()
-        if bot.is_ready():
-            loop.create_task(_apply_smart_presence(prefer_kind=kind))
+        await bot.change_presence(
+            status=status, activity=discord.CustomActivity(name=activity_text))
     except Exception:
-        pass
+        try:
+            await bot.change_presence(
+                status=status,
+                activity=discord.Activity(type=discord.ActivityType.watching, name=activity_text))
+        except Exception:
+            log.exception("Discord rejected the dynamic presence update")
 
 
 async def _apply_smart_presence(prefer_kind: str | None = None):
-    """يحدّث حالة البوت على اليمين بشكل Pro ديناميكي (بثوث / عروض / إعلانات / إحصائيات حية)."""
+    """Build a short dynamic status from cached guild data; perform no DB/network reads."""
     global _PRESENCE_TICK
     if not bot.is_ready():
         return
@@ -9470,21 +9547,16 @@ async def _apply_smart_presence(prefer_kind: str | None = None):
 
     guild = next((g for g in bot.guilds if g.id in C.ALLOWED_GUILD_IDS), None) or (bot.guilds[0] if bot.guilds else None)
     members_cnt = (guild.member_count or len(guild.members)) if guild else 0
+    # Cache-only O(channel-count) snapshot; no per-member scan, DB access or HTTP work.
     voice_cnt = sum(
-        sum(1 for m in vc.members if not m.bot)
-        for vc in (guild.voice_channels if guild else [])
+        len(getattr(channel, "members", ()) or ())
+        for channel in (guild.voice_channels if guild else ())
     )
 
-    # لو في إشعار عاجل وصل للتو (بث مباشر / إعلان جديد / عرض متجر جديد) نعرضه فورًا
+    # Show a just-arrived alert first; the queue worker keeps the caller non-blocking.
     if prefer_kind and prefer_kind in _PRESENCE_ALERTS:
-        txt, _, st = _PRESENCE_ALERTS[prefer_kind]
-        try:
-            await bot.change_presence(status=st, activity=discord.CustomActivity(name=txt))
-        except Exception:
-            try:
-                await bot.change_presence(status=st, activity=discord.Activity(type=discord.ActivityType.watching, name=txt))
-            except Exception:
-                pass
+        txt, _, status = _PRESENCE_ALERTS[prefer_kind]
+        await _set_presence_activity(txt, status)
         return
 
     # بناء قائمة الإشعارات الدورية الحية (أولوية للإشعارات النشطة ثم الإحصائيات الحية)
@@ -9496,29 +9568,21 @@ async def _apply_smart_presence(prefer_kind: str | None = None):
 
     slides.extend([
         (f"🔥 {C.SERVER_NAME} • {members_cnt} عضو | /help", discord.Status.online),
-        (f"🎙️ في الفويس الآن: {voice_cnt} • /gameroom", discord.Status.online),
+        (f"🎙️ في القنوات الصوتية: {voice_cnt} • /gameroom", discord.Status.online),
+        ("ℹ️ عن البوت • /about | /help", discord.Status.online),
         ("🏆 لوحة الشرف • /leaderboard | /profile", discord.Status.online),
         ("🎁 مكافأتك ومهامك اليومية • /daily", discord.Status.online),
         ("🛡️ محمي بـ Auto-Shield 24/7 • CB Pro", discord.Status.online),
     ])
 
-    txt, st = slides[_PRESENCE_TICK % len(slides)]
+    text, status = slides[_PRESENCE_TICK % len(slides)]
     _PRESENCE_TICK += 1
-    try:
-        await bot.change_presence(status=st, activity=discord.CustomActivity(name=txt))
-    except Exception:
-        try:
-            await bot.change_presence(status=st, activity=discord.Activity(type=discord.ActivityType.watching, name=txt))
-        except Exception:
-            pass
+    await _set_presence_activity(text, status)
 
 
 @tasks.loop(seconds=75)
 async def presence_rotator_task():
-    try:
-        await _apply_smart_presence()
-    except Exception:
-        pass
+    _schedule_presence_update()
 
 
 @presence_rotator_task.before_loop
@@ -9620,7 +9684,7 @@ async def on_ready():
                     log.warning("[Startup sticky sync] guild %s: %s", g.id, error)
             except Exception as ex:
                 log.warning("[Startup sticky sync] guild %s failed safely: %s", g.id, ex)
-    await _apply_smart_presence()
+    _schedule_presence_update()
     await asyncio.to_thread(update_recovery.mark_ready, update_recovery._BASE_DIR)
     await _notify_updater_rollback()
 

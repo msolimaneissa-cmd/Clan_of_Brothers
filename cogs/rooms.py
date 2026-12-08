@@ -53,9 +53,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             detected = runtime._gr_detect_member_game(member)
             if detected:
                 em, gn = detected
-                ch_name = f"{em}・{C.beautify_en(gn)} ｜ {member.display_name}"[:32]
+                ch_name = C.bidi_name(f"{em}・{C.beautify_en(gn)} ｜ {member.display_name}", 32)
             else:
-                ch_name = f"🔊・{member.display_name}"[:32]
+                ch_name = C.bidi_name(f"🔊・{member.display_name}", 32)
             vcat = runtime.find_category(guild, C.CAT_VOICE) or channel.category
             # بدون manage_channels أو move_members الخام — التحكم عبر اللوحة،
             # وكل أعضاء السكواد يقدروا يكتبوا في شات الفويس (مع قفل الإزعاج والتطبيقات الخارجية والـ Polls)
@@ -112,7 +112,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     runtime.profanity_hit(val) is not None or runtime._has_blocked_link(val)):
                 return await interaction.response.send_message(
                     "❌ الاسم ده غير مسموح به.", ephemeral=True)
-            await ch.edit(name=val, reason="rename by owner")
+            safe_name = C.bidi_name(val, 32)
+            await ch.edit(name=safe_name, reason="rename by owner")
             await interaction.response.send_message(f"✅ اتسمّي `{val}`",
                                                     ephemeral=True)
 
@@ -605,6 +606,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                           "— استنى واحدة تفضى.")
 
         cat_name, chat_name, voice_base, title = runtime._sr_names(kind, game_tuple)
+        cat_name = C.bidi_name(cat_name, 100)
+        chat_name = C.bidi_name(chat_name, 100)
+        voice_names = [C.bidi_name(f"🔊・{voice_base} {index}", 100) for index in (1, 2)]
         v_role = runtime.get_role(guild, C.VERIFIED_ROLE)
         ows = {guild.default_role: runtime.ov(view_channel=False)}
         if v_role:
@@ -640,9 +644,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if kind == "game" and game_tuple:
                 limit = C.SMART_GAME_SQUADS.get(game_tuple[1], 0)
             v1 = await cat.create_voice_channel(
-                f"🔊・{voice_base} 1", user_limit=limit or None, reason="روم ذكية")
+                voice_names[0], user_limit=limit or None, reason="روم ذكية")
             v2 = await cat.create_voice_channel(
-                f"🔊・{voice_base} 2", user_limit=limit or None, reason="روم ذكية")
+                voice_names[1], user_limit=limit or None, reason="روم ذكية")
         except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
             for ch in [c for c in (locals().get("chat"), locals().get("v1"),
                                    locals().get("v2")) if c]:
@@ -1289,7 +1293,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if isinstance(cat, discord.CategoryChannel):
                 try:
                     prefix = cat.name.split("│", 1)[0] if "│" in cat.name else "⏳"
-                    await cat.edit(name=f"{prefix}│{value} ⏳",
+                    await cat.edit(name=C.bidi_name(f"{prefix}│{value} ⏳", 100),
                                    reason="تسمية روم ذكية")
                 except Exception:
                     log.exception("Room operation failed")
@@ -1297,7 +1301,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 vc = guild.get_channel(vid)
                 if vc:
                     try:
-                        await vc.edit(name=f"🔊・{value} {i}",
+                        await vc.edit(name=C.bidi_name(f"🔊・{value} {i}", 100),
                                       reason="تسمية روم ذكية")
                     except Exception:
                         log.exception("Room operation failed")
@@ -1527,9 +1531,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         m_ar_short = runtime._GR_MODE_AR_SHORT.get(mode, "عام")
         if game == "General":
             if mode == "general":
-                return f"{m_icon}・لعب عام ｜ {C.beautify_en('General')}"[:100]
-            return f"{m_icon}・عام ｜ {m_ar_short} {C.beautify_en(m_en)}"[:100]
-        return f"{emoji}・{C.beautify_en(game)} ｜ {m_ar_short} {C.beautify_en(m_en)}"[:100]
+                name = f"{m_icon}・لعب عام ｜ {C.beautify_en('General')}"
+            else:
+                name = f"{m_icon}・عام ｜ {m_ar_short} {C.beautify_en(m_en)}"
+        else:
+            name = f"{emoji}・{C.beautify_en(game)} ｜ {m_ar_short} {C.beautify_en(m_en)}"
+        return C.bidi_name(name, 100)
 
 
     def _gr_default_status(game: str, mode: str, limit_n: int) -> str:
@@ -3495,7 +3502,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             try:
-                await vc.edit(name=val[:100], reason="rename game room")
+                await vc.edit(name=C.bidi_name(val, 100), reason="rename game room")
                 runtime._gr_record_rename(vc.id)
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 return await interaction.followup.send(f"❌ {ex}", ephemeral=True)
@@ -3872,8 +3879,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             cat = guild.get_channel(self.category_id)
             if not isinstance(cat, discord.CategoryChannel):
                 cat = None
-            name = C.beautify_channel_name(
-                str(self.room_name.component.value), is_voice=(self.room_kind == "voice"))
+            name = C.bidi_name(C.beautify_channel_name(
+                str(self.room_name.component.value), is_voice=(self.room_kind == "voice")), 100)
             topic = C.proper_english_case(str(self.room_topic.component.value or "").strip())[:250]
             c_title = str(self.content_title.component.value or "").strip()
             c_body = str(self.content_body.component.value or "").strip()
@@ -4012,7 +4019,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             is_v = isinstance(ch, discord.VoiceChannel)
-            edits = {"name": C.beautify_channel_name(str(self.new_name.component.value), is_voice=is_v)}
+            edits = {"name": C.bidi_name(
+                C.beautify_channel_name(str(self.new_name.component.value), is_voice=is_v), 100)}
             if isinstance(ch, discord.TextChannel):
                 edits["topic"] = C.proper_english_case(str(self.new_topic.component.value or "").strip())[:250]
             try:
