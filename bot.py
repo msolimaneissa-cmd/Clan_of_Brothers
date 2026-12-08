@@ -244,7 +244,8 @@ def _create_configured_backup_sync():
     """Create a bounded local snapshot using the validated environment settings."""
     return db_backup.create_rotating_backup(
         C.DB_FILE, C.BACKUP_DIR, keep=C.BACKUP_KEEP,
-        max_bytes=C.BACKUP_MAX_BYTES, encryption_key=C.BACKUP_ENCRYPTION_KEY)
+        max_bytes=C.BACKUP_MAX_BYTES, total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
+        encryption_key=C.BACKUP_ENCRYPTION_KEY)
 
 
 def get_cfg(guild_id: int) -> dict:
@@ -1648,6 +1649,8 @@ class SamBot(commands.Bot):
         voice_xp_task.start()
         if C.BACKUP_ENABLED:
             daily_backup.start()
+        if C.PURGE_EXPIRED_ENABLED:
+            purge_expired_task.start()
         stats_task.start()
         auto_slow_task.start()
         stream_watch_task.start()
@@ -7627,6 +7630,7 @@ async def health_cmd(interaction: discord.Interaction):
         ("Stats", stats_task),
         ("AutoSlow", auto_slow_task),
         ("Backup", daily_backup),
+        ("PurgeExpired", purge_expired_task),
         ("MVP", mvp_spotlight_task),
         ("Janitor", memory_janitor_task),
         ("Presence", presence_rotator_task),
@@ -7637,6 +7641,8 @@ async def health_cmd(interaction: discord.Interaction):
         disabled.add("AutoUpdate")
     if not C.BACKUP_ENABLED:
         disabled.add("Backup")
+    if not C.PURGE_EXPIRED_ENABLED:
+        disabled.add("PurgeExpired")
     if not _AUTO_ROOM_CLEANUP_ENABLED:
         disabled.update(("TempVoice", "SmartRooms", "GameRooms"))
     if not (C.GAME_ROOM_CLEANUP_ENABLED and _GAME_ROOM_RESERVATIONS_ENABLED):
@@ -8157,7 +8163,8 @@ async def backup_cmd(interaction: discord.Interaction):
         encryption = "AES-256-GCM" if C.BACKUP_ENCRYPTION_KEY else "محلي غير مشفر | local plaintext"
         await interaction.followup.send(
             f"✅ أُنشئت نسخة محلية ({encryption}).\n"
-            f"💾 الحجم: {size:,} بايت • الاحتفاظ: {C.BACKUP_KEEP} • الحد: {C.BACKUP_MAX_BYTES:,} بايت\n"
+            f"💾 الحجم: {size:,} بايت • الاحتفاظ: {C.BACKUP_KEEP} • حد الملف: {C.BACKUP_MAX_BYTES:,} "
+            f"• حد المجلد: {C.BACKUP_TOTAL_MAX_BYTES:,} بايت\n"
             f"🕒 {C.discord_ts_full(time.time())}",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
     except Exception:
@@ -8587,18 +8594,30 @@ bot.event(on_invite_delete)
 
 
 
-# ══════════════════════ النسخ الاحتياطي المحلي المحدود ══════════════════════
+# ══════════════════════ صيانة SQLite والنسخ كمهام مستقلة ══════════════════════
 @tasks.loop(hours=24)
-async def daily_backup():
-    """Create one bounded local snapshot off the event loop when explicitly enabled."""
-    if not C.BACKUP_ENABLED:
+async def purge_expired_task():
+    """Delete expired rows only when the independent maintenance flag is enabled."""
+    if not C.PURGE_EXPIRED_ENABLED:
         return
-    now = C.now_cairo()
-    cutoff_day = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+    cutoff_day = (C.now_cairo() - timedelta(days=30)).strftime("%Y-%m-%d")
     try:
         await asyncio.to_thread(maintenance.purge_expired, C.DB_FILE, cutoff_day)
+        log.info("Expired SQLite maintenance completed")
     except Exception:
-        log.warning("Expired SQLite rows could not be purged before backup")
+        log.exception("Expired SQLite maintenance failed")
+
+
+@purge_expired_task.before_loop
+async def _before_purge_expired():
+    await bot.wait_until_ready()
+
+
+@tasks.loop(hours=24)
+async def daily_backup():
+    """Create one bounded local snapshot; it never purges or modifies the source DB."""
+    if not C.BACKUP_ENABLED:
+        return
     try:
         target = await asyncio.to_thread(_create_configured_backup_sync)
         mode = "encrypted" if C.BACKUP_ENCRYPTION_KEY else "plaintext-local"
@@ -9727,11 +9746,16 @@ async def on_ready():
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
           "أوائل الشهر + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
     if not C.BACKUP_ENABLED:
-        print("ℹ️ النسخ الاحتياطي المحلي متوقف؛ فعّله صراحةً بـ BACKUP_ENABLED=1 بعد مراجعة مساحة التخزين.", flush=True)
+        print("ℹ️ النسخ المحلي متوقف؛ فعّله صراحةً بـ BACKUP_ENABLED=1 بعد مراجعة حدود التخزين.", flush=True)
     elif C.BACKUP_ENCRYPTION_KEY:
-        print(f"🔐 النسخ اليومي المشفّر مفعّل (احتفاظ {C.BACKUP_KEEP}، حد {C.BACKUP_MAX_BYTES:,} بايت).", flush=True)
+        print(f"🔐 النسخ المشفّر مفعّل (احتفاظ {C.BACKUP_KEEP}، حد الملف {C.BACKUP_MAX_BYTES:,}، "
+              f"حد المجلد {C.BACKUP_TOTAL_MAX_BYTES:,} بايت).", flush=True)
     else:
-        print("⚠️ النسخ اليومي المحلي مفعّل بلا تشفير؛ خزّن المفتاح في BACKUP_ENCRYPTION_KEY لتشفيره.", flush=True)
+        print("⚠️ النسخ المحلي مفعّل بلا تشفير؛ أضف BACKUP_ENCRYPTION_KEY وتثبيت requirements-backup.txt للتشفير.", flush=True)
+    if C.PURGE_EXPIRED_ENABLED:
+        print("⚠️ صيانة purge_expired مفعّلة بشكل مستقل عبر PURGE_EXPIRED_ENABLED=1.", flush=True)
+    else:
+        print("ℹ️ صيانة purge_expired متوقفة بشكل مستقل؛ النسخ لا يحذف السجلات المنتهية.", flush=True)
     if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)

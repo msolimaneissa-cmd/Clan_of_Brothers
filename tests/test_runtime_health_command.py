@@ -24,7 +24,8 @@ class HealthCommandTests(unittest.IsolatedAsyncioTestCase):
         stopped = SimpleNamespace(is_running=lambda: False)
         names = ('lockdown_watchdog', 'voice_xp_task', 'stream_watch_task', 'stats_task',
                  'auto_slow_task', 'mvp_spotlight_task', 'memory_janitor_task', 'presence_rotator_task')
-        inactive = ('temp_voice_cleanup', 'smart_room_cleanup', 'game_room_cleanup', 'auto_update_task', 'daily_backup')
+        inactive = ('temp_voice_cleanup', 'smart_room_cleanup', 'game_room_cleanup', 'auto_update_task',
+                    'daily_backup', 'purge_expired_task')
         patches = [patch.object(bot, name, loop) for name in names]
         patches += [patch.object(bot, name, stopped) for name in inactive]
         from contextlib import ExitStack
@@ -38,6 +39,8 @@ class HealthCommandTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch.object(bot, '_read_saved_sha', return_value=''))
             stack.enter_context(patch.object(bot.runtime_health, 'cgroup_memory', return_value=(104857600, 268435456)))
             stack.enter_context(patch.object(bot, '_AUTO_UPDATER_ENABLED', False))
+            stack.enter_context(patch.object(bot.C, 'BACKUP_ENABLED', False))
+            stack.enter_context(patch.object(bot.C, 'PURGE_EXPIRED_ENABLED', False))
             stack.enter_context(patch.object(bot, '_AUTO_ROOM_CLEANUP_ENABLED', False))
             stack.enter_context(patch.object(bot, '_LEGACY_PLAINTEXT_BACKUP_ENABLED', False))
             await bot.health_cmd.callback(interaction)
@@ -48,6 +51,7 @@ class HealthCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('50.0 MiB', memory)
         self.assertIn('🟡 `TempVoice`', tasks)
         self.assertIn('🟡 `AutoUpdate`', tasks)
+        self.assertIn('🟡 `PurgeExpired`', tasks)
         self.assertNotIn('🔴', tasks)
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
 

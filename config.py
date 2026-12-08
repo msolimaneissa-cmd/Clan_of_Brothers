@@ -40,6 +40,7 @@ GAME_ROOM_CLEANUP_GRACE_SECONDS = settings.env_int("GAME_ROOM_CLEANUP_GRACE_SECO
 STREAMER_AUTO_ARCHIVE_ENABLED = os.environ.get("STREAMER_AUTO_ARCHIVE_ENABLED", "").strip() == "1"
 LEGACY_CHANNEL_CLEANUP_ENABLED = os.environ.get("LEGACY_CHANNEL_CLEANUP_ENABLED", "").strip() == "1"
 BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "").strip() == "1"
+PURGE_EXPIRED_ENABLED = os.environ.get("PURGE_EXPIRED_ENABLED", "").strip() == "1"
 BACKUP_ENCRYPTION_KEY = settings.env_hex_key("BACKUP_ENCRYPTION_KEY", 32)
 STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")
 ALLOWED_GUILD_IDS = ({PRIMARY_GUILD_ID} if PRIMARY_GUILD_ID else set()) | settings.env_ids("ALLOWED_GUILD_IDS")
@@ -66,8 +67,10 @@ ASSETS_DIR = _project_path("assets")                  # ملفات GIF المح�
 BACKUP_DIR = _project_path(os.environ.get("BACKUP_DIR") or "backups")
 BACKUP_KEEP = settings.env_int("BACKUP_KEEP", 2, minimum=1, maximum=3)
 BACKUP_MAX_BYTES = settings.env_int(
-    "BACKUP_MAX_BYTES", 16 * 1024 * 1024, minimum=1024 * 1024, maximum=16 * 1024 * 1024)
-BACKUP_TOTAL_MAX_BYTES = 64 * 1024 * 1024
+    "BACKUP_MAX_BYTES", 8 * 1024 * 1024, minimum=1024 * 1024, maximum=16 * 1024 * 1024)
+BACKUP_TOTAL_MAX_BYTES = settings.env_int(
+    "BACKUP_TOTAL_MAX_BYTES", 24 * 1024 * 1024,
+    minimum=1024 * 1024, maximum=24 * 1024 * 1024)
 LOG_FILE = _project_path(os.environ.get("LOG_FILE") or os.path.join(".runtime", "bot.log"))
 LOG_MAX_BYTES = settings.env_int(
     "LOG_MAX_BYTES", 2 * 1024 * 1024, minimum=2 * 1024 * 1024, maximum=5 * 1024 * 1024)

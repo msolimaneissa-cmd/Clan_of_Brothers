@@ -239,6 +239,17 @@ def _run_worker():
 
 
 def _run():
+    if os.environ.get("CB_SINGLE_PROCESS", "").strip() == "1":
+        # Small hosts can run one foreground process when the auto-updater is off.
+        # The provider must restart it after exit; updater installs stay disabled
+        # because the supervisor/worker marker is deliberately absent.
+        state = _load_json(os.path.join(_BASE_DIR, _PENDING))
+        if state and state.get("phase") == "installing":
+            restore_update(_BASE_DIR, state)
+        elif state and state.get("phase") == "pending":
+            record_failed_boot(_BASE_DIR)
+        os.environ.pop("CB_UPDATER_WORKER", None)
+        return _run_worker()
     if os.environ.get("CB_UPDATER_WORKER") == "1":
         return _run_worker()
     env = dict(os.environ, CB_UPDATER_WORKER="1")
