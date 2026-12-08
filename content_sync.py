@@ -10,6 +10,7 @@ import re
 import discord
 
 import epic_offers
+import store_offers
 
 import bidi_utils
 import content_outbox
@@ -38,6 +39,16 @@ def _owned_marker(message, expected, bot_user_id):
 def offer_embed(offer, marker_text):
     """Epic free promotion card; the launcher URI can be copied manually."""
     title = bidi_utils.bidi_fix(discord.utils.escape_markdown(offer['title']))
+    if offer.get('store') in ('Steam', 'GOG'):
+        description = bidi_utils.bidi_fix(
+            f"🎁 خصم 100% مجاني حالياً على {offer['store']} | 100% off now\n"
+            f"[🌐 افتح في المتصفح | Open in browser]({offer['store_url']})\n"
+            "موعد الانتهاء غير معروف؛ راجع المتجر والمنطقة | End time unknown; verify the store.")
+        embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
+        embed.set_thumbnail(url=offer['icon_url'])
+        embed.set_image(url=offer['image_url'])
+        embed.set_footer(text=marker_text)
+        return embed
     description = bidi_utils.bidi_fix(
         f"🎁 عرض مجاني على Epic Games | Free Epic Games offer\n"
         f"⏰ ينتهي | Ends: <t:{offer['end_timestamp']}:F> (<t:{offer['end_timestamp']}:R>)\n"
@@ -116,3 +127,10 @@ async def update_recorded_news(path, guild, raw_news, bot_user_id, *, now=None, 
 async def update_recorded_dynamic_news(path, guild, raw_news, bot_user_id, *, now=None, expected_channel=None):
     return await _update_recorded(path, guild, raw_news, bot_user_id, content_validation.validate_dynamic_news,
                                   news_embed, now=now, expected_channel=expected_channel)
+
+
+async def update_recorded_store_offer(path, guild, raw, bot_user_id, validate, *, now=None, expected_channel=None):
+    if validate not in (store_offers.steam_offer, store_offers.gog_offer):
+        raise ValueError('Unsupported store validator')
+    return await _update_recorded(path, guild, raw, bot_user_id, validate, offer_embed, now=now,
+                                  expected_channel=expected_channel)

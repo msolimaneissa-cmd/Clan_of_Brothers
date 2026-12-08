@@ -310,3 +310,52 @@ async def test_channels_tab_fixperms_requires_explicit_confirmation(database):
         i.user.roles = []
         await confirm.confirm.callback(i)
         repair.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_source_destination_confirmation_authorization(database):
+    import guild_content_settings as settings
+
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlDestinationConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        view = cls(102, 1, 500, (None, 0), 'steam-free')
+        i.user.roles = []
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'steam-free') == (None, 0)
+        i.user.roles = [SimpleNamespace(id=42)]
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'steam-free') == (500, 0)
+        await view.confirm.callback(i)
+        assert settings.read(database, 1, 'epic-free') == (None, 0)
+
+
+@pytest.mark.asyncio
+async def test_room_pin_confirm_rechecks_role_and_is_one_shot(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at,name_pinned) '
+                   'VALUES (1,500,3,4.0,0)')
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlRoomPinConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        snapshot = room_control.read_pin(database, 1, 500)
+        view = cls(102, 1, 500, snapshot)
+        i.user.roles = []
+        await view.confirm.callback(i)
+        assert room_control.read_pin(database, 1, 500)[2] == 0
+        i.user.roles = [SimpleNamespace(id=42)]
+        await view.confirm.callback(i)
+        assert room_control.read_pin(database, 1, 500)[2] == 1
+        await view.confirm.callback(i)
+        assert room_control.read_pin(database, 1, 500)[2] == 1

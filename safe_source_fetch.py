@@ -16,6 +16,8 @@ _ENDPOINT = 'https://www.gamerpower.com/api/giveaways'
 _NEWS_HOST = 'api.steampowered.com'
 _EPIC_HOST = 'store-site-backend-static.ak.epicgames.com'
 _STEAM_STORE_HOST = 'store.steampowered.com'
+_STEAM_SEARCH_ENDPOINT = ('https://store.steampowered.com/search/results/?start=0&count=20'
+                          '&maxprice=free&specials=1&category1=998&cc=US&l=english&json=1')
 _GOG_CATALOG_HOST = 'catalog.gog.com'
 _GOG_CATALOG_ENDPOINT = ('https://catalog.gog.com/v1/catalog?limit=48&productType=in%3Agame'
                          '&countryCode=US&locale=en-US&currencyCode=USD&price=between%3A0%2C0')
@@ -212,6 +214,11 @@ async def _fetch_store_object(host, endpoint):
             return await _read_response(response, news=True)
     finally:
         await resolver.close()
+
+
+async def fetch_steam_free_search():
+    """Fetch one bounded Steam specials page; its IDs require app detail checks."""
+    return await _fetch_store_object(_STEAM_STORE_HOST, _STEAM_SEARCH_ENDPOINT)
 
 
 async def fetch_steam_store_app(app_id):

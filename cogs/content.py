@@ -47,6 +47,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     ])
     @app_commands.choices(source=[
         app_commands.Choice(name="🎁 ألعاب Epic المجانية | Epic", value="epic-free"),
+        app_commands.Choice(name="🎁 Steam 100% | Steam", value="steam-free"),
+        app_commands.Choice(name="🎁 GOG 100% | GOG", value="gog-free"),
         app_commands.Choice(name="📰 أخبار CS2 | Steam", value="steamnews-cs2"),
         app_commands.Choice(name="📰 PUBG Battlegrounds | Steam", value="steamnews-pubg-battlegrounds"),
         app_commands.Choice(name="📰 Apex Legends | Steam", value="steamnews-apex-legends"),

@@ -21,7 +21,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import control_access, mvp_audit
+from db import control_access, mvp_audit, room_control
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -501,7 +501,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def apply(self, interaction, enabled):
             if not await control_authorized(interaction, self.requester_id):
                 return await deny_control(interaction)
-            if self.source not in {"epic-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
+            if self.source not in {"epic-free", "steam-free", "gog-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                 return await interaction.response.send_message("❌ مصدر غير مدعوم | Unsupported source.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
@@ -735,9 +735,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class ControlDestinationConfirm(_SafeView):
         """One-shot guild-bound confirmation of an Epic channel change."""
-        def __init__(self, requester_id, guild_id, channel_id, expected):
+        def __init__(self, requester_id, guild_id, channel_id, expected, source='epic-free'):
             super().__init__(timeout=90)
             self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
+            self.source = source
             self._started = False
 
         async def interaction_check(self, interaction):
@@ -766,7 +767,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             try:
                 await asyncio.to_thread(guild_content_settings.configure_disabled_if_unchanged,
-                                        C.DB_FILE, self.guild_id, 'epic-free', self.channel_id, self.expected)
+                                        C.DB_FILE, self.guild_id, self.source, self.channel_id, self.expected)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 self.stop()
                 return await interaction.followup.send(
@@ -787,11 +788,55 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
 
+    class ControlRoomPinConfirm(_SafeView):
+        """Confirm one room's stored name-pinning flag, without changing Discord."""
+        def __init__(self, requester_id, guild_id, channel_id, expected):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
+            self._started = False
+
+        @discord.ui.button(label="✅ تأكيد تغيير تثبيت الاسم", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            if self.is_finished() or self._started:
+                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
+            self._started = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            target = interaction.guild.get_channel(self.channel_id)
+            if (self.is_finished() or not await control_authorized(interaction, self.requester_id)
+                    or not isinstance(target, discord.VoiceChannel)
+                    or getattr(getattr(target, 'guild', None), 'id', None) != self.guild_id):
+                self.stop()
+                return await interaction.followup.send("⚠️ الصلاحية أو الروم غير متاحة | Room unavailable.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await asyncio.to_thread(room_control.set_pin, C.DB_FILE, self.guild_id, self.channel_id,
+                                        self.expected, not bool(self.expected[2]))
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                self.stop()
+                return await interaction.followup.send("⚠️ تعذّر تأكيد التغيير | Change uncertain or stale.",
+                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.followup.send("✅ تم تعديل تثبيت الاسم في السجل فقط؛ لا تعديل Discord مباشر. "
+                                            "قد تتغير الحالة بعملية متزامنة | Saved setting only.", ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, 'id', None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+
     class ControlStructureView(_SafeView):
         """Private channel/room tab; audits are read-only and cached or sampled."""
         def __init__(self, requester_id, guild_id):
             super().__init__(timeout=180)
             self.requester_id, self.guild_id = requester_id, guild_id
+            self.source = 'epic-free'
 
         async def authorized(self, interaction):
             return (getattr(interaction.guild, "id", None) == self.guild_id
@@ -841,7 +886,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 view=ControlFixPermissionsConfirm(self.requester_id, self.guild_id), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
-        @discord.ui.select(cls=discord.ui.ChannelSelect, placeholder="🎁 اختر قناة عروض Epic",
+        @discord.ui.select(cls=discord.ui.ChannelSelect, placeholder="🎁 اختر قناة المصدر المحدد",
                            channel_types=[discord.ChannelType.text], row=1)
         async def choose_destination(self, interaction, select):
             if not await self.authorized(interaction):
@@ -849,17 +894,55 @@ def _make_components(runtime, _SafeView, _SafeModal):
             target = interaction.guild.get_channel(select.values[0].id) if select.values else None
             if not isinstance(target, discord.TextChannel) or not guild_content_settings.can_send_embeds(interaction.guild, target):
                 return await interaction.response.send_message("⚠️ القناة غير متاحة | Destination unavailable.", ephemeral=True)
+            source = self.source
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                expected = await asyncio.to_thread(guild_content_settings.read, C.DB_FILE, self.guild_id, 'epic-free')
+                expected = await asyncio.to_thread(guild_content_settings.read, C.DB_FILE, self.guild_id, source)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 return await interaction.followup.send("⚠️ الإعداد غير متاح | Settings unavailable.", ephemeral=True)
             if not await self.authorized(interaction):
                 return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
             await interaction.followup.send(
-                f"⚠️ تعيين <#{target.id}> لعروض Epic سيوقف المصدر حتى تعيد تفعيله. "
+                f"⚠️ تعيين <#{target.id}> للمصدر `{source}` سيوقفه حتى تعيد تفعيله. "
                 "لا ينتقل سجل الرسائل تلقائيًا؛ تأكيد مطلوب | Confirmation required.",
-                view=ControlDestinationConfirm(self.requester_id, self.guild_id, target.id, expected),
+                view=ControlDestinationConfirm(self.requester_id, self.guild_id, target.id, expected, source),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+        @discord.ui.select(placeholder="📋 اختر مصدر الوجهة | Choose source", row=2,
+            options=[discord.SelectOption(label=source, value=source) for source in
+                     sorted(guild_content_settings._ALLOWED_SOURCES - {'gamerpower'})])
+        async def choose_source(self, interaction, select):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            source = select.values[0] if select.values else None
+            if source not in guild_content_settings._ALLOWED_SOURCES - {'gamerpower'}:
+                return await interaction.response.send_message("❌ مصدر غير صالح | Invalid source.", ephemeral=True)
+            self.source = source
+            await interaction.response.send_message(f"📋 المصدر `{source}`؛ اختر القناة الآن | Select a channel.",
+                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.select(cls=discord.ui.ChannelSelect, placeholder="🎮 اختر روم لتثبيت الاسم",
+                           channel_types=[discord.ChannelType.voice], row=3)
+        async def choose_room(self, interaction, select):
+            if not await self.authorized(interaction):
+                return await deny_control(interaction)
+            target = interaction.guild.get_channel(select.values[0].id) if select.values else None
+            if not isinstance(target, discord.VoiceChannel):
+                return await interaction.response.send_message("⚠️ الروم غير متاحة | Room unavailable.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                snapshot = await asyncio.to_thread(room_control.read_pin, C.DB_FILE, self.guild_id, target.id)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                snapshot = None
+            if not await self.authorized(interaction):
+                return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
+            if snapshot is None:
+                return await interaction.followup.send("⚠️ الروم غير مسجلة | Room not recorded.", ephemeral=True)
+            await interaction.followup.send(
+                f"⚠️ {'إلغاء تثبيت' if snapshot[2] else 'تثبيت'} اسم <#{target.id}> في السجل فقط؛ "
+                "تأكيد مطلوب، وقد تتغير الحالة بالتزامن | Confirm stored setting.",
+                view=ControlRoomPinConfirm(self.requester_id, self.guild_id, target.id, snapshot),
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -885,7 +968,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             games.callback = choose_game
             self.add_item(games)
             sources = discord.ui.Select(placeholder="📰 اختر مصدر محتوى مهيأ", row=2,
-                options=[discord.SelectOption(label="Epic Free Games", value="epic-free")] +
+                options=[discord.SelectOption(label="Epic Free Games", value="epic-free"),
+                         discord.SelectOption(label="Steam 100%", value="steam-free"),
+                         discord.SelectOption(label="GOG 100%", value="gog-free")] +
                         [discord.SelectOption(label=game, value=f"steamnews-{game}")
                          for game in sorted(safe_source_fetch.supported_news_games())])
 
@@ -893,7 +978,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if not await control_authorized(interaction, self.requester_id):
                     return await deny_control(interaction)
                 source = sources.values[0]
-                if source not in {"epic-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
+                if source not in {"epic-free", "steam-free", "gog-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                     return await interaction.response.send_message("❌ مصدر غير صالح | Invalid source.", ephemeral=True)
                 await interaction.response.send_message(f"📰 اختر إجراء للمصدر `{source}` | Choose an action.",
                     view=ControlSourceActions(self.requester_id, source), ephemeral=True,
@@ -1327,6 +1412,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlSourceActions=ControlSourceActions,
         ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
         ControlStructureView=ControlStructureView,
+        ControlRoomPinConfirm=ControlRoomPinConfirm,
         ControlDestinationConfirm=ControlDestinationConfirm,
         ControlNewsGameModal=ControlNewsGameModal,
         ControlDynamicGameActions=ControlDynamicGameActions,

@@ -103,5 +103,5 @@
 - PR #84 revised scope: dynamic guild Steam news games can be added disabled, enabled, disabled or removed from owner control; a manually reviewed phase11 schema is required. Guarded publication retains opt-in, outbox reservations and cross-source alias checks. Remaining Steam/GOG free offers, broader channel/room controls, SQLite work and phase10 settlement are deferred to #85.
 
 ### PR #85 groundwork (incomplete)
-- Added guarded official Steam/GOG JSON fetch primitives; no offer parsing or publishing is wired yet.
-- Added a private channel/room subview with read-only previews, confirmed fixperms and confirmed Epic destination changes. Room settings and remaining requested source support are unfinished.
+- Added conservative opt-in Steam/GOG offer parsers and outbox publishing with bounded store fetches and honest current-discount cards. Schemas remain unverified against live store data; first-page discovery is not exhaustive.
+- Extended the private channel/room tab with fixed content destination selection and a confirmed stored room name-pin setting. Comprehensive system-channel and room settings remain unfinished; PR stays Draft.
