@@ -546,3 +546,30 @@ Validation: network-isolated copied-tree chroot with fresh synthetic SQLite, **9
 - MVP `confirm` records the provided message ID; `fail` records no message. Both close the run without automatically sending or applying a potentially duplicate reward; `legacy_reward_unknown=1` means the reward needs separate manual review, not that payment was absent. Active/future leases and unattempted runs are not eligible. Outbox `confirm` records the provided unique message ID; `fail` leaves a non-retriable `unknown` tombstone. Late publisher transitions are rejected once a decision is recorded. Shop `release` deletes only the reviewed attempt and writes the audit, enabling a **later user-initiated** deal, not automatically sending one. Other unresolved attempts still block it. No Discord request or automatic retry is initiated by the tool.
 - Pending and audit lists are bounded samples; failed outbox tombstones can still appear in pending lists but cannot be settled twice for the same attempt. Do not interpret absent rows, an entered evidence reference or a successful SQLite commit as independent proof of Discord state. An operator must inspect history before retrying an uncertain settlement. No production DB, live Discord, live store or migrations were touched, and feature flags remain unchanged.
 - Validation: isolated copied-tree chroot with network namespace and fresh synthetic SQLite, **919 passed, 124 subtests**; `ruff check .` (0.15.7) and `git diff --check` passed. Tests include transactional rollback, replay, concurrent conflicting decisions, late outbox transitions, active lease rejection, guild isolation, confirmation, and permission revocation. Existing audioop and pytest-asyncio warnings persist.
+
+### PR #88 — SQLite extraction batch
+
+Scope: a textual line count of `rg -n '_db\.(execute|executemany|cursor)|\.cursor\(' bot.py`, not a count of all SQLite operations. It excludes aliases such as `F.db`, shared-connection calls inside cogs and `db/`, and `_db.commit()`; it is not proof of complete isolation. At the PR base the count was **54**:
+
+| System / table or operation | Base lines | Remaining |
+| --- | ---: | ---: |
+| Connection shutdown / WAL checkpoint | 1 | 1 |
+| Legacy streamer channel tracking/cleanup | 4 | 2 |
+| Streamer hub sync, ownership checks and removal | 25 | 9 |
+| Daily streak | 1 | 0 |
+| XP level-role sync | 1 | 0 |
+| Disabled legacy personal-invite card cleanup | 4 | 4 |
+| Runtime health table count | 1 | 0 |
+| Creator listing | 2 | 0 |
+| Streamer rank check | 1 | 0 |
+| Disabled legacy backup cleanup/optimization | 3 | 0 |
+| MVP ranking, run creation/loading and unfinished runs | 7 | 0 |
+| Janitor cache snapshots | 3 | 0 |
+| Ready-time schema count | 1 | 0 |
+| **Total** | **54** | **16** |
+
+**38 textual sites were moved, 16 remain.** `db/mvp_runs.py` retains the existing ranking/fallback behavior and uses a short `BEGIN IMMEDIATE` transaction for first-writer-wins run creation. Streamer reference reads and ownership checks live in `db/streamer_hubs.py`; the final three-table creator-record deletion is atomic and compares a captured snapshot before deleting. Legacy backup cleanup uses one isolated immediate transaction for both deletes and optimization. Read helpers retain caller-owned connections where required by existing bot interfaces; no network calls occur inside any newly introduced SQLite write transaction. Tests exercise concurrent creation/removal, stale snapshots, rollback on trigger failures and guild isolation.
+
+**Not all sensitive legacy writes are isolated.** Eleven direct lines remain in streamer cleanup/sync/removal; several legacy writes may still keep the shared connection in a transaction across Discord awaits. Four are in the disabled invite-card cleanup, where a cache miss, not-found or ambiguous delete must not be treated as conclusive; one is the shutdown checkpoint. These paths need a separately reviewed redesign, including durable state/identity and uncertainty handling, rather than mechanical relocation. Old Discord effects and SQLite are not atomic: streamer roles/channels can have changed before the final snapshot conflict or DB failure; do not retry blindly. The snapshot compare is not a distributed Discord lock, does not prevent ABA or later legacy upserts, and cached references do not prove remote existence. An existing shared write transaction can contend with the new standalone writers. Previously disabled cleanup/backup and other feature flags remain disabled; no production DB, live Discord, live store, migration or deployment was touched.
+
+Validation: **926 passed, 124 subtests** in a network-isolated copied-tree chroot with fresh synthetic SQLite; `ruff check .` (0.15.7) and `git diff --check` passed. Existing audioop and pytest-asyncio warnings remain.

@@ -55,3 +55,9 @@ def claim(path, guild_id, user_id, today, base, step, maximum, interaction_id):
             if conn.in_transaction:
                 conn.rollback()
             raise
+
+
+def read_streak(db, guild_id, user_id):
+    """Read the current streak from a caller-owned connection."""
+    return db.execute('SELECT streak FROM daily_streak WHERE guild_id=? AND user_id=?',
+                      (guild_id, user_id)).fetchone()

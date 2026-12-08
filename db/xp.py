@@ -80,3 +80,8 @@ def read_balance(conn, guild_id, user_id):
     """Read the legacy balance without opening a connection or modifying state."""
     row = conn.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?", (guild_id, user_id)).fetchone()
     return row[0] if row else 0
+
+
+def guild_balances(conn, guild_id):
+    """Read level-sync candidates without changing balances."""
+    return conn.execute('SELECT user_id,xp FROM xp WHERE guild_id=?', (guild_id,)).fetchall()
