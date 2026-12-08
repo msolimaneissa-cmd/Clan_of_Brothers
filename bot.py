@@ -48,7 +48,7 @@ from db import backup as db_backup
 from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
-from db import maintenance, mvp_runs, streamer_accounts, streamer_hubs, streamer_presence, streamer_registry
+from db import invite_cleanup, maintenance, mvp_runs, streamer_accounts, streamer_hubs, streamer_presence, streamer_registry
 from db import streamers as streamer_store
 from db import xp_actions
 
@@ -1615,9 +1615,7 @@ class SamBot(commands.Bot):
 
     async def close(self):
         try:
-            _db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            _db.commit()
-            _db.close()
+            connection.checkpoint_and_close(_db)
         except Exception:
             pass
         await super().close()
@@ -6221,18 +6219,45 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
     if own_id is None:
         return 0, ["تعذّر التحقق من مالك رسائل البوت"]
 
-    rows = _db.execute(
-        "SELECT user_id, message_id, channel_id FROM personal_invites "
-        "WHERE guild_id=? AND (message_id!=0 OR channel_id!=0)",
-        (guild.id,),
-    ).fetchall()
+    try:
+        rows = await asyncio.to_thread(invite_cleanup.candidates, C.DB_FILE, guild.id)
+    except (connection.DatabaseError, OSError, ValueError, TypeError):
+        return 0, ["تعذّر قراءة السجل؛ لم يُحذف شيء | Snapshot unavailable"]
     guild_channels = {getattr(channel, "id", 0): channel
                       for channel in getattr(guild, "text_channels", ())}
     hub = find_text_channel(guild, C.CH_INVITES)
     scan_channels: dict[int, object] = {hub.id: hub} if hub is not None else {}
     errors: list[str] = []
     removed = 0
-    seen: set[tuple[int, int]] = set()
+    seen: set[tuple[int, int]] = {(int(cid), int(mid)) for _, mid, cid in rows if cid and mid}
+
+    async def _delete_confirmed(message, channel_id, message_id, user_id):
+        nonlocal removed
+        try:
+            token = await asyncio.to_thread(invite_cleanup.reserve, C.DB_FILE, guild.id, channel_id, message_id, user_id)
+        except (connection.DatabaseError, OSError, ValueError, TypeError):
+            errors.append(f"تعذّر حجز الرسالة {message_id} أو تحتاج مراجعة | Intent unavailable")
+            return
+        try:
+            await message.delete()
+        except Exception:
+            # A failed or timed-out reply does not prove Discord did nothing.
+            try:
+                await asyncio.to_thread(invite_cleanup.mark_unknown, C.DB_FILE, guild.id, channel_id, message_id, token)
+            except (connection.DatabaseError, OSError, ValueError, TypeError):
+                log.exception("Invite deletion remains reserved for review")
+            errors.append(f"نتيجة حذف الرسالة {message_id} مجهولة؛ لا إعادة تلقائية | Review required")
+            return
+        try:
+            committed = await asyncio.to_thread(invite_cleanup.finish, C.DB_FILE, guild.id, channel_id,
+                                                message_id, user_id, token)
+        except (connection.DatabaseError, OSError, ValueError, TypeError):
+            errors.append(f"حذف الرسالة {message_id} قد حدث؛ تعذّر تأكيد الحفظ | Review required")
+            return
+        if not committed:
+            errors.append(f"تغيّر مرجع الرسالة {message_id} بعد الحذف؛ يحتاج مراجعة | Snapshot conflict")
+            return
+        removed += 1
 
     async def _resolve_channel(channel_id: int):
         channel = scan_channels.get(channel_id) or guild_channels.get(channel_id)
@@ -6257,56 +6282,25 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
     for user_id, raw_message_id, raw_channel_id in rows:
         message_id, channel_id = int(raw_message_id or 0), int(raw_channel_id or 0)
         if not message_id or not channel_id:
-            _db.execute(
-                "UPDATE personal_invites SET message_id=0, channel_id=0 "
-                "WHERE guild_id=? AND user_id=?",
-                (guild.id, user_id),
-            )
+            errors.append(f"مرجع بطاقة العضو {user_id} غير مكتمل؛ أُبقي للمراجعة")
             continue
         try:
             channel = await _resolve_channel(channel_id)
-        except discord.NotFound:
+        except Exception:
             channel = None
-        except Exception as ex:
-            errors.append(f"تعذّر جلب قناة بطاقة العضو {user_id}: {ex}")
-            continue
         if channel is None:
-            # قناة محذوفة: الرسالة لم تعد موجودة، لذا امسح المؤشر القديم فقط.
-            _db.execute(
-                "UPDATE personal_invites SET message_id=0, channel_id=0 "
-                "WHERE guild_id=? AND user_id=?",
-                (guild.id, user_id),
-            )
+            errors.append(f"قناة بطاقة العضو {user_id} غير متاحة؛ أُبقي المرجع للمراجعة")
             continue
         try:
             message = await channel.fetch_message(message_id)
-        except discord.NotFound:
-            message = None
-        except Exception as ex:
-            errors.append(f"تعذّر فحص بطاقة العضو {user_id} ({message_id}): {ex}")
+        except Exception:
+            errors.append(f"تعذّر التحقق من بطاقة العضو {user_id}؛ أُبقي المرجع للمراجعة")
             continue
-        if message is not None:
-            seen.add((channel_id, message_id))
-            author_id = getattr(getattr(message, "author", None), "id", None)
-            if author_id == own_id:
-                try:
-                    await message.delete()
-                    removed += 1
-                except discord.NotFound:
-                    pass
-                except Exception as ex:
-                    errors.append(f"تعذّر حذف بطاقة البوت للعضو {user_id}: {ex}")
-                    continue
-            else:
-                log.warning(
-                    "مرجع بطاقة الدعوة للعضو %s يشير إلى رسالة ليست للبوت؛ تُركت كما هي",
-                    user_id,
-                )
-        _db.execute(
-            "UPDATE personal_invites SET message_id=0, channel_id=0 "
-            "WHERE guild_id=? AND user_id=?",
-            (guild.id, user_id),
-        )
+        if (getattr(getattr(message, "author", None), "id", None) != own_id
+                or getattr(message, "id", None) != message_id):
+            errors.append(f"مرجع بطاقة العضو {user_id} لا يطابق رسالة البوت؛ أُبقي للمراجعة")
+            continue
+        await _delete_confirmed(message, channel_id, message_id, user_id)
 
     def _is_personal_invite_card(message) -> bool:
         filename_match = any(
@@ -6338,13 +6332,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
                 return
             if not _is_personal_invite_card(message):
                 return
-            try:
-                await message.delete()
-                removed += 1
-            except discord.NotFound:
-                pass
-            except Exception as ex:
-                errors.append(f"تعذّر حذف بطاقة الدعوة القديمة {message_id}: {ex}")
+            await _delete_confirmed(message, channel_id, message_id, None)
 
         try:
             async for message in history(limit=None):
@@ -6359,7 +6347,6 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
             except Exception as ex:
                 errors.append(f"تعذّر فحص تثبيتات قناة الدعوات {channel_id}: {ex}")
 
-    _db.commit()
     return removed, errors
 
 
