@@ -14,6 +14,8 @@ import content_outbox as outbox
 import content_publisher as publisher
 import guild_content_settings as settings
 import safe_source_fetch as source
+import epic_offers
+from epic_fixture import offer as epic_offer, payload as epic_payload
 
 
 @pytest.fixture
@@ -114,28 +116,19 @@ def test_missing_or_foreign_message_never_causes_replacement(migrated_db):
     asyncio.run(run())
 
 
-def test_offer_publish_and_formatted_marker_updates_in_place(migrated_db):
+def test_unverified_epic_candidate_never_posts(migrated_db):
     async def run():
-        import bidi_utils
-
         guild = SimpleNamespace(id=1, me=object())
         channel = FakeChannel(guild)
         guild.get_channel = lambda cid: channel if cid == 2 else None
-        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
-        settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
-        offer = {'id': 123, 'title': 'Example', 'type': 'Game', 'status': 'Active',
-                 'end_date': '2099-01-01T00:00:00Z',
-                 'gamerpower_url': 'https://www.gamerpower.com/giveaway/123',
-                 'store_url': 'https://store.steampowered.com/app/123/'}
+        settings.configure_disabled(migrated_db, 1, 'epic-free', 2)
+        settings.set_enabled(migrated_db, 1, 'epic-free', 2, True)
+        row = epic_offer()
         with (patch.object(discord, 'TextChannel', FakeChannel),
-              patch.object(source, 'fetch_gamerpower', new=AsyncMock(return_value=[offer]))):
+              patch.object(source, 'fetch_epic_promotions', new=AsyncMock(return_value=epic_payload(row)))):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
-            message = next(iter(channel.messages.values()))
-            message.embeds[0].set_footer(text=bidi_utils.bidi_fix(message.embeds[0].footer.text))
-            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
-        channel.send.assert_awaited_once()
-        message.edit.assert_awaited_once()
-        assert outbox.get(migrated_db, 1, 'gamerpower', '123')[1] == 'sent'
+        channel.send.assert_not_awaited()
+        assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id']) is None
     asyncio.run(run())
 
 
@@ -251,20 +244,20 @@ def test_content_setting_staff_check_and_explicit_enable_disable(migrated_db):
         interaction = SimpleNamespace(guild=guild, user=Member(),
                                       response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        settings.configure_disabled(migrated_db, 1, 'epic-free', 2)
         command = bot.content_settings_cmd
         with (patch.object(discord, 'Member', Member), patch.object(discord, 'TextChannel', FakeChannel),
               patch.object(bot.C, 'DB_FILE', migrated_db)):
             with patch.object(bot, 'staff_level', return_value=1):
                 assert not await command.checks[0](interaction)
-                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 0)
+                assert settings.read(migrated_db, 1, 'epic-free') == (2, 0)
             with patch.object(bot, 'staff_level', return_value=4):
                 assert await command.checks[0](interaction)
                 await command.callback(interaction, action='enable')
-                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 1)
+                assert settings.read(migrated_db, 1, 'epic-free') == (2, 1)
                 guild.get_channel = lambda _: None
                 await command.callback(interaction, action='disable')
-                assert settings.read(migrated_db, 1, 'gamerpower') == (2, 0)
+                assert settings.read(migrated_db, 1, 'epic-free') == (2, 0)
         assert interaction.followup.send.await_args.kwargs['ephemeral'] is True
     asyncio.run(run())
 
@@ -345,4 +338,23 @@ def test_missing_schema_blocks_fetch_or_send(tmp_path):
             await publisher.publish_guild(path, guild, 7, enabled=lambda: True)
         fetch.assert_not_awaited()
         channel.send.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_epic_is_not_enabled_by_gamerpower(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
+        settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
+        fetch = AsyncMock(return_value=epic_payload(epic_offer()))
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_epic_promotions', fetch),
+              patch.object(source, 'fetch_gamerpower', new=AsyncMock()) as old_fetch):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            fetch.assert_not_awaited()
+            old_fetch.assert_not_awaited()
+            channel.send.assert_not_awaited()
+            assert settings.read(migrated_db, 1, 'epic-free') == (None, 0)
     asyncio.run(run())

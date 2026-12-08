@@ -9,6 +9,8 @@ import re
 
 import discord
 
+import epic_offers
+
 import bidi_utils
 import content_outbox
 import content_validation
@@ -34,10 +36,17 @@ def _owned_marker(message, expected, bot_user_id):
 
 
 def offer_embed(offer, marker_text):
-    embed = discord.Embed(title=offer['title'], url=offer['store_url'],
-                          description='عرض قابل للمراجعة | Offer for review')
-    embed.add_field(name='المصدر | Source', value=offer['source_url'], inline=False)
-    embed.add_field(name='ينتهي | Ends', value=offer['ends_at'], inline=False)
+    """Epic weekly giveaway card. The launcher URI may need copying from Discord."""
+    title = bidi_utils.bidi_fix(discord.utils.escape_markdown(offer['title']))
+    description = bidi_utils.bidi_fix(
+        f"🎁 مرشح عرض | Offer candidate\n"
+        f"⏰ ينتهي | Ends: <t:{offer['end_timestamp']}:F> (<t:{offer['end_timestamp']}:R>)\n"
+        f"[🌐 افتح في المتصفح | Open in browser]({offer['store_url']})\n"
+        f"🖥️ افتح في العميل | Open in client: `{offer['client_url']}`\n"
+        "قد تختلف الإتاحة حسب المنطقة | Availability varies by region.")
+    embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
+    embed.set_thumbnail(url=offer['icon_url'])
+    embed.set_image(url=offer['image_url'])
     embed.set_footer(text=marker_text)
     return embed
 
@@ -94,7 +103,7 @@ async def _update_recorded(path, guild, raw, bot_user_id, validate, make_embed, 
 
 async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None, expected_channel=None):
     """Edit only a verified, recorded offer; races across SQLite/Discord remain possible."""
-    return await _update_recorded(path, guild, raw_offer, bot_user_id, content_validation.validate_offer,
+    return await _update_recorded(path, guild, raw_offer, bot_user_id, epic_offers.verified_offer,
                                   offer_embed, now=now, expected_channel=expected_channel)
 
 

@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, patch
 import discord
 
 import content_sync
+import epic_offers
+from epic_fixture import offer
 
 
 class FakeChannel:
@@ -21,19 +23,19 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.nonce = 'a' * 32
         self.embed = discord.Embed(title='Old')
-        self.embed.set_footer(text=content_sync.marker('gamerpower', '123', self.nonce))
+        self.offer = offer()
+        self.identity = epic_offers.parse_offer(self.offer)['external_id']
+        self.embed.set_footer(text=content_sync.marker('epic-free', self.identity, self.nonce))
         self.message = SimpleNamespace(id=3, channel=SimpleNamespace(id=2), guild=SimpleNamespace(id=1),
                                        author=SimpleNamespace(id=7), embeds=[self.embed],
                                        edit=AsyncMock(), delete=AsyncMock())
         self.channel = FakeChannel(self.message)
         self.guild = SimpleNamespace(id=1, get_channel=lambda _id: self.channel)
         self.ref = (2, 'sent', self.nonce, 3)
-        self.offer = {'source': 'gamerpower', 'external_id': '123', 'title': 'A game',
-                      'kind': 'game_giveaway', 'status': 'active',
-                      'ends_at': '2030-01-02T00:00:00Z',
-                      'source_url': 'https://www.gamerpower.com/giveaway/123',
-                      'store_url': 'https://store.steampowered.com/app/123/'}
         self.now = datetime(2030, 1, 1, tzinfo=UTC)
+        verifier = patch.object(epic_offers, 'verified_offer', side_effect=epic_offers.parse_offer)
+        verifier.start()
+        self.addCleanup(verifier.stop)
 
     async def test_edits_recorded_matching_message_only(self):
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),
@@ -56,7 +58,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
             with (patch.object(content_sync.content_outbox, 'get_unique', return_value=self.ref),
                   self.assertRaises(content_sync.ContentSyncError)):
                 await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
-            self.embed.set_footer(text=content_sync.marker('gamerpower', '123', self.nonce))
+            self.embed.set_footer(text=content_sync.marker('epic-free', self.identity, self.nonce))
             with (patch.object(content_sync.content_outbox, 'get_unique', side_effect=[self.ref, None]),
                   self.assertRaises(content_sync.ContentSyncError)):
                 await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7, now=self.now)
@@ -71,7 +73,7 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(content_sync.content_outbox, 'get_unique') as read,
               self.assertRaises(content_sync.ContentSyncError)):
             await content_sync.update_recorded_offer('synthetic', self.guild, self.offer, 7,
-                                                     now=datetime(2031, 1, 1, tzinfo=UTC))
+                                                     now=datetime(2100, 1, 1, tzinfo=UTC))
         read.assert_not_called()
         self.channel.fetch_message.assert_not_awaited()
         self.channel.send.assert_not_awaited()

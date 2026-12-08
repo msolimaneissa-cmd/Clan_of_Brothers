@@ -12,6 +12,7 @@ import config as C
 import content_game_preferences
 import content_outbox
 import content_publisher
+import epic_offers
 import game_room_identity
 import guild_content_settings
 import safe_source_fetch
@@ -45,7 +46,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="⏸️ إيقاف المصدر | Disable", value="disable"),
     ])
     @app_commands.choices(source=[
-        app_commands.Choice(name="🎁 العروض | GamerPower", value="gamerpower"),
+        app_commands.Choice(name="🎁 ألعاب Epic المجانية | Epic", value="epic-free"),
         app_commands.Choice(name="📰 أخبار CS2 | Steam", value="steamnews-cs2"),
         app_commands.Choice(name="📰 PUBG Battlegrounds | Steam", value="steamnews-pubg-battlegrounds"),
         app_commands.Choice(name="📰 Apex Legends | Steam", value="steamnews-apex-legends"),
@@ -53,7 +54,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
     ])
     @runtime.need_level(4)
     async def content_settings_cmd(interaction: discord.Interaction, action: str = "status",
-                                   channel: discord.TextChannel | None = None, source: str = "gamerpower"):
+                                   channel: discord.TextChannel | None = None, source: str = "epic-free"):
         if interaction.guild is None:
             return await interaction.response.send_message(
                 "❌ الأمر للسيرفرات فقط | Server only.", ephemeral=True,
@@ -161,8 +162,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def content_preview_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            payload = await safe_source_fetch.fetch_gamerpower()
-            candidates, skipped = safe_source_fetch.summarize_candidates(payload)
+            payload = await safe_source_fetch.fetch_epic_promotions()
+            items, skipped = epic_offers.candidates(payload)
+            candidates = len(items)
         except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError):
             log.warning("Content preview source unavailable or rejected")
             return await interaction.followup.send(
@@ -170,7 +172,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
             f"🔎 مرشحات مبدئية: {candidates}، مستبعد أو غير كافٍ: {skipped}.\n"
-            "المصدر لا يثبت السعر أو صلاحية العرض؛ لا نشر أو تخزين | Unverified; nothing published.",
+            "المرشحات غير مثبتة للاحتفاظ الدائم؛ لا نشر أو تخزين | Unverified; nothing published.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
