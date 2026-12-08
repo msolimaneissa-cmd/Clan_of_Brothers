@@ -32,7 +32,7 @@ async def _destination(path, guild, source):
 
 async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
     """Reserve before sending; unresolved outcomes never trigger an automatic retry."""
-    validate = epic_offers.verified_offer if kind == 'offer' else content_validation.validate_news
+    validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
     build = content_sync.offer_embed if kind == 'offer' else content_sync.news_embed
     update = content_sync.update_recorded_offer if kind == 'offer' else content_sync.update_recorded_news
     item = validate(raw)
@@ -98,7 +98,7 @@ async def publish_guild(path, guild, bot_id, *, enabled):
                 kind = 'news'
             seen = set()
             for raw in raw_items:
-                validate = epic_offers.verified_offer if kind == 'offer' else content_validation.validate_news
+                validate = epic_offers.parse_offer if kind == 'offer' else content_validation.validate_news
                 item = validate(raw)
                 if item is None or item['external_id'] in seen:
                     continue

@@ -1,8 +1,8 @@
-"""Conservative parsing of the official Epic weekly free-games feed.
+"""Conservative parsing of the official Epic free-games promotions feed.
 
 The endpoint also contains upcoming sales, DLC and permanent F2P products. Only
-active, zero-price base-game promotions are accepted; this is an inference from
-Epic's weekly giveaway program, not an entitlement check against an account.
+active, zero-price base-game promotions are accepted, not a guarantee of
+permanent entitlement or a check against an account.
 Store availability and terms can vary by country and change after the fetch.
 """
 import hashlib
@@ -120,13 +120,3 @@ def candidates(payload, *, now=None):
         seen.add(item['external_id'])
         result.append(row)
     return result, skipped
-
-
-def verified_offer(row, *, now=None):
-    """Fail closed until the specific offer's permanent entitlement is verified.
-
-    A zero-price BASE_GAME in freeGamesPromotions is a useful candidate, but
-    the response fields used above do not distinguish every trial or timed
-    access grant. Never infer permanence from title or description alone.
-    """
-    return None

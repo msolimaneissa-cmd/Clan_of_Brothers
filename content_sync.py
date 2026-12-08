@@ -36,13 +36,13 @@ def _owned_marker(message, expected, bot_user_id):
 
 
 def offer_embed(offer, marker_text):
-    """Epic weekly giveaway card. The launcher URI may need copying from Discord."""
+    """Epic free promotion card; the launcher URI can be copied manually."""
     title = bidi_utils.bidi_fix(discord.utils.escape_markdown(offer['title']))
     description = bidi_utils.bidi_fix(
-        f"🎁 مرشح عرض | Offer candidate\n"
+        f"🎁 عرض مجاني على Epic Games | Free Epic Games offer\n"
         f"⏰ ينتهي | Ends: <t:{offer['end_timestamp']}:F> (<t:{offer['end_timestamp']}:R>)\n"
         f"[🌐 افتح في المتصفح | Open in browser]({offer['store_url']})\n"
-        f"🖥️ افتح في العميل | Open in client: `{offer['client_url']}`\n"
+        f"🖥️ انسخ إلى العميل | Copy to client: `{offer['client_url']}`\n"
         "قد تختلف الإتاحة حسب المنطقة | Availability varies by region.")
     embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
     embed.set_thumbnail(url=offer['icon_url'])
@@ -103,7 +103,7 @@ async def _update_recorded(path, guild, raw, bot_user_id, validate, make_embed, 
 
 async def update_recorded_offer(path, guild, raw_offer, bot_user_id, *, now=None, expected_channel=None):
     """Edit only a verified, recorded offer; races across SQLite/Discord remain possible."""
-    return await _update_recorded(path, guild, raw_offer, bot_user_id, epic_offers.verified_offer,
+    return await _update_recorded(path, guild, raw_offer, bot_user_id, epic_offers.parse_offer,
                                   offer_embed, now=now, expected_channel=expected_channel)
 
 

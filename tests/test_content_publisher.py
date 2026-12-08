@@ -116,7 +116,7 @@ def test_missing_or_foreign_message_never_causes_replacement(migrated_db):
     asyncio.run(run())
 
 
-def test_unverified_epic_candidate_never_posts(migrated_db):
+def test_epic_valid_offer_posts_and_updates_with_marker(migrated_db):
     async def run():
         guild = SimpleNamespace(id=1, me=object())
         channel = FakeChannel(guild)
@@ -127,8 +127,32 @@ def test_unverified_epic_candidate_never_posts(migrated_db):
         with (patch.object(discord, 'TextChannel', FakeChannel),
               patch.object(source, 'fetch_epic_promotions', new=AsyncMock(return_value=epic_payload(row)))):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
-        channel.send.assert_not_awaited()
-        assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id']) is None
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_awaited_once()
+        message = next(iter(channel.messages.values()))
+        message.edit.assert_awaited_once()
+        assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        assert message.edit.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
+        assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id'])[1] == 'sent'
+        assert 'Free Epic Games offer' in message.embeds[0].description
+    asyncio.run(run())
+
+
+def test_epic_uncertain_send_is_never_retried(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'epic-free', 2)
+        settings.set_enabled(migrated_db, 1, 'epic-free', 2, True)
+        row = epic_offer()
+        channel.send.side_effect = TimeoutError('unknown')
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_epic_promotions', new=AsyncMock(return_value=epic_payload(row)))):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_awaited_once()
+        assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id'])[1] == 'unknown'
     asyncio.run(run())
 
 
@@ -357,4 +381,26 @@ def test_epic_is_not_enabled_by_gamerpower(migrated_db):
             old_fetch.assert_not_awaited()
             channel.send.assert_not_awaited()
             assert settings.read(migrated_db, 1, 'epic-free') == (None, 0)
+    asyncio.run(run())
+
+
+def test_epic_rejects_inactive_and_free_to_play_without_reservation(migrated_db):
+    async def run():
+        guild = SimpleNamespace(id=1, me=object())
+        channel = FakeChannel(guild)
+        guild.get_channel = lambda cid: channel if cid == 2 else None
+        settings.configure_disabled(migrated_db, 1, 'epic-free', 2)
+        settings.set_enabled(migrated_db, 1, 'epic-free', 2, True)
+        inactive, free_to_play = epic_offer(), epic_offer()
+        inactive['promotions']['promotionalOffers'][0]['promotionalOffers'][0]['endDate'] = '2021-01-01T00:00:00Z'
+        free_to_play['price']['totalPrice']['originalPrice'] = 0
+        fetch = AsyncMock(return_value=epic_payload(inactive, free_to_play))
+        with (patch.object(discord, 'TextChannel', FakeChannel),
+              patch.object(source, 'fetch_epic_promotions', fetch),
+              patch.object(outbox, 'reserve') as reserve):
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: False)
+            fetch.assert_not_awaited()
+            await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
+        channel.send.assert_not_awaited()
+        reserve.assert_not_called()
     asyncio.run(run())

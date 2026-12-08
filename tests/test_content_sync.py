@@ -33,9 +33,6 @@ class ContentSyncTests(unittest.IsolatedAsyncioTestCase):
         self.guild = SimpleNamespace(id=1, get_channel=lambda _id: self.channel)
         self.ref = (2, 'sent', self.nonce, 3)
         self.now = datetime(2030, 1, 1, tzinfo=UTC)
-        verifier = patch.object(epic_offers, 'verified_offer', side_effect=epic_offers.parse_offer)
-        verifier.start()
-        self.addCleanup(verifier.stop)
 
     async def test_edits_recorded_matching_message_only(self):
         with (patch.object(content_sync.discord, 'TextChannel', FakeChannel),

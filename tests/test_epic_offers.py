@@ -21,9 +21,11 @@ def test_active_paid_base_game_is_normalized_and_card_has_expected_fields():
     assert embed.thumbnail.url == item['icon_url']
     assert embed.image.url == item['image_url']
     assert f"<t:{item['end_timestamp']}:F>" in embed.description
-    assert 'Open in browser' in embed.description and 'Open in client' in embed.description
+    assert 'Open in browser' in embed.description and 'Copy to client' in embed.description
     assert item['client_url'] in embed.description
     assert embed.footer.text == 'marker'
+    assert 'Free to keep' not in embed.description
+    assert '](com.epicgames.launcher:' not in embed.description
 
 
 @pytest.mark.parametrize('mutate', [
@@ -58,7 +60,7 @@ def test_duplicates_and_unexpected_payload():
         epic_offers.candidates({'data': {}})
 
 
-def test_candidate_is_not_treated_as_verified_permanent_entitlement():
+def test_active_window_boundaries():
     row = offer()
-    assert epic_offers.parse_offer(row, now=NOW) is not None
-    assert epic_offers.verified_offer(row, now=NOW) is None
+    assert epic_offers.parse_offer(row, now=datetime(2020, 1, 1, tzinfo=UTC)) is not None
+    assert epic_offers.parse_offer(row, now=datetime(2099, 1, 2, tzinfo=UTC)) is None
