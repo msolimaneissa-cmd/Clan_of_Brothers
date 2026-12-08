@@ -430,3 +430,95 @@ async def test_structure_confirmed_audits_bind_guild(database):
         audit.callback.assert_not_awaited()
         await confirm.confirm.callback(i)
         audit.callback.assert_awaited_once_with(i)
+
+
+@pytest.mark.asyncio
+async def test_room_controls_confirm_success_stale_role_and_ambiguous_discord(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = 500
+    channel.edit = AsyncMock()
+    channel.permissions_for.return_value.manage_channels = True
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlRoomSettingsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, '_gr_build_overwrites', return_value={}) as build):
+        snapshot = room_control.read_controls(database, 1, 500)
+        confirm = cls(102, 1, 500, snapshot, True, 4)
+        i.user.roles = []
+        await confirm.confirm.callback(i)
+        channel.edit.assert_not_awaited()
+        i.user.roles = [SimpleNamespace(id=42)]
+        await confirm.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        assert room_control.read_controls(database, 1, 500)[3:5] == (1, 4)
+        await confirm.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        stale = cls(102, 1, 500, snapshot, False, 2)
+        await stale.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+        assert build.call_count == 1
+        snapshot = room_control.read_controls(database, 1, 500)
+        channel.edit.side_effect = TimeoutError('ambiguous')
+        uncertain = cls(102, 1, 500, snapshot, False, 2)
+        await uncertain.confirm.callback(i)
+        assert room_control.read_controls(database, 1, 500) == snapshot
+        assert 'غير مؤكدة' in i.followup.send.await_args.args[0]
+        await uncertain.confirm.callback(i)
+        assert channel.edit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_room_controls_race_after_discord_edit_reports_uncertainty(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    channel = MagicMock(spec=discord.VoiceChannel)
+    channel.id = 500
+    channel.permissions_for.return_value.manage_channels = True
+    guild = SimpleNamespace(id=1, me=object(), get_channel=lambda cid: channel if cid == 500 else None)
+    channel.guild = guild
+
+    async def race(**kwargs):
+        with sqlite3.connect(database) as db:
+            db.execute('UPDATE game_rooms SET limit_n=8 WHERE channel_id=500')
+
+    channel.edit = AsyncMock(side_effect=race)
+    i = interaction(member(102, [42]), guild)
+    cls = bot._admin_subsystem.components.ControlRoomSettingsConfirm
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, '_gr_build_overwrites', return_value={})):
+        snapshot = room_control.read_controls(database, 1, 500)
+        view = cls(102, 1, 500, snapshot, True, 4)
+        await view.confirm.callback(i)
+        assert room_control.read_controls(database, 1, 500)[3:5] == (0, 8)
+        assert 'غير مؤكدة' in i.followup.send.await_args.args[0]
+        await view.confirm.callback(i)
+        channel.edit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_room_settings_modal_requires_confirmation(database):
+    from db import room_control
+
+    with sqlite3.connect(database) as db:
+        db.execute('INSERT INTO game_rooms (guild_id,channel_id,owner_id,created_at) VALUES (1,500,3,4.0)')
+    i = interaction(member(102, [42]))
+    cls = bot._admin_subsystem.components.ControlRoomSettingsModal
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        modal = cls(102, 1, 500)
+        modal.locked._value = '1'
+        modal.limit._value = '5'
+        await modal.on_submit(i)
+        assert isinstance(i.followup.send.await_args.kwargs['view'],
+                          bot._admin_subsystem.components.ControlRoomSettingsConfirm)
+        assert room_control.read_controls(database, 1, 500)[3:5] == (0, 0)
+        i.user.roles = []
+        await modal.on_submit(i)
+        assert 'Owner only' in i.response.send_message.await_args.args[0]
