@@ -20,6 +20,7 @@ BOT_TIMEZONE=Africa/Cairo
 CB_SINGLE_PROCESS=0
 BACKUP_ENABLED=0
 PURGE_EXPIRED_ENABLED=0
+AUTO_MIGRATIONS_ENABLED=0
 BACKUP_DIR=/srv/clan-staging/backups
 BACKUP_KEEP=2
 BACKUP_MAX_BYTES=8388608
@@ -37,7 +38,7 @@ GAME_ROOM_CLEANUP_ENABLED=0
 GAME_ROOM_CLEANUP_GRACE_SECONDS=300
 ```
 
-`DISCORD_TOKEN` هو توكن بوت الاختبار، و`OWNER_IDS` قائمة IDs موجبة مفصولة بفواصل. يجب أن يطابق `PRIMARY_GUILD_ID` و`GUILD_ID` سيرفر الاختبار؛ القفل الصارم مطلوب. `DB_FILE` مسار مطلق منفصل عن أي قاعدة أخرى. لا تضبط `AUTO_UPDATE_TOKEN` أو `GH_TOKEN` أو `GIT_TOKEN` في هذا الاختبار؛ مبدّل التحديث الذاتي `_AUTO_UPDATER_ENABLED` مغلق في الكود أيضًا. مفاتيح `STREAMER_AUTO_ARCHIVE_ENABLED` و`LEGACY_CHANNEL_CLEANUP_ENABLED` موجودة لكنها تبقى `0` هنا لأنهما قد ينقلان/يحذفان موارد Discord. نشر الألعاب المجانية القديم يبقى مغلقًا برمجيًا.
+`DISCORD_TOKEN` هو توكن بوت الاختبار، و`OWNER_IDS` قائمة IDs موجبة مفصولة بفواصل. يجب أن يطابق `PRIMARY_GUILD_ID` و`GUILD_ID` سيرفر الاختبار؛ القفل الصارم مطلوب. `DB_FILE` مسار مطلق منفصل عن أي قاعدة أخرى. لا تضبط `AUTO_UPDATE_TOKEN` أو `GH_TOKEN` أو `GIT_TOKEN` في هذا الاختبار؛ مبدّل التحديث الذاتي `_AUTO_UPDATER_ENABLED` مغلق في الكود أيضًا. `AUTO_MIGRATIONS_ENABLED=0` افتراضيًا ولا يُفتح على Staging أو الإنتاج ضمن هذا الدليل. في تجربة SQLite صناعية مستقلة فقط، يختبر `AUTO_MIGRATIONS_ENABLED=1` المسار الكامل بعد snapshot؛ الملف الموجود يُنسخ سريعًا إلى `BACKUP_DIR` قبل أي bootstrap أو migration، وأي فشل/كائن غير مسجل/انحراف checksum يوقف الإقلاع. مفاتيح `STREAMER_AUTO_ARCHIVE_ENABLED` و`LEGACY_CHANNEL_CLEANUP_ENABLED` موجودة لكنها تبقى `0` هنا لأنهما قد ينقلان/يحذفان موارد Discord. نشر الألعاب المجانية القديم يبقى مغلقًا برمجيًا.
 
 ## 2. تحقق الإقلاع والإصدارات
 
@@ -60,7 +61,7 @@ python -W default -c "import discord; print('discord.py', discord.__version__)"
 ```bash
 TEST_DIR="$(mktemp -d /tmp/clan-staging-tests.XXXXXX)"
 env DISCORD_TOKEN= BOT_TOKEN= AUTO_UPDATE_TOKEN= GH_TOKEN= GIT_TOKEN= \
-  OWNER_IDS= PRIMARY_GUILD_ID= GUILD_ID= STRICT_GUILD_LOCK=1 \
+  AUTO_MIGRATIONS_ENABLED=0 OWNER_IDS= PRIMARY_GUILD_ID= GUILD_ID= STRICT_GUILD_LOCK=1 \
   CONTENT_AUTOPUBLISH_ENABLED=0 GAME_ROOM_RESERVATIONS_ENABLED=0 \
   LFG_NOTIFICATIONS_ENABLED=0 GAME_ROOM_CLEANUP_ENABLED=0 \
   DB_FILE="$TEST_DIR/import.sqlite" \
@@ -113,7 +114,7 @@ PY
 
 المخرجات لا تتضمن بيانات صفوف. أوقف الاختبار واطلب مراجعة يدوية إذا ظهر `review`, أو فشل integrity/rehearsal، أو كانت جداول `streamers` أو `streamer_channels` أو `streamer_platform_state` الأساسية غائبة/ناقصة. الـrehearsal يطبّق المقترحات على snapshot داخل الذاكرة فقط، ويتحقق من اكتمال الملفات والكائنات ثم `integrity_check`؛ لا يغيّر ملف النسخة ولا يوافق على تطبيق شيء.
 
-اختبارات SQLite في المستودع تغطي أيضًا تطبيق جميع الملفات على مخطط تطبيق صناعي جديد، ثم إنشاء checkpoint بعد phase9 وتجربة phase11–phase16 بالتتابع مع `integrity_check` بعد كل ملف. لا يوجد phase10 في `migrations/` حاليًا؛ الفهرس يضم كل ملفات SQL الموجودة ولا يخترع phase10. لا تطبق ملفات SQL يدويًا على قاعدة Staging أصلية كجزء من smoke test. أي تطبيق فعلي لمقترح على Staging يحتاج نسخة ثانية جديدة مستعادة، مراجعة للمخطط والبيانات وخطة تراجع وموافقة منفصلة؛ المرحلة 1 غير قابلة لإعادة التطبيق عشوائيًا، وphase15 يعتمد على جداول التطبيق الأساسية، وphase16 اقتراح يدوي للملخص التشغيلي وقياس التحقق ودورة حياة التذاكر والتقييم الخاص.
+اختبارات SQLite في المستودع تغطي تطبيق كل ملفات phase الموجودة (1–9 و11–18) على مخطط تطبيق صناعي جديد، وتطبيقًا متدرجًا بعد phase9، مع `integrity_check` بعد كل ملف. اختبار startup يتحقق من سجل `schema_migrations` والـchecksums وidempotency والنسخة الاحتياطية السابقة لكل bootstrap/migration على ملف مؤقت فقط. لا يوجد phase10 في `migrations/`؛ الفهرس لا يخترع ملفًا مفقودًا. لا تطبق ملفات SQL يدويًا على قاعدة Staging أصلية كجزء من smoke test. مبدّل startup migration يبقى `0`؛ تفعيل المسار على قاعدة قائمة يحتاج مراجعة مستقلة للنسخة الاحتياطية وسجل الترحيلات وخطة الرجوع وموافقة منفصلة، والقاعدة ذات كائنات migration بلا ledger تتوقف للمراجعة بدل التخمين.
 
 ## 4. اختبارات Discord الحية — على سيرفر الاختبار فقط وبالترتيب
 
@@ -134,4 +135,4 @@ PY
 
 أوقف بوت Staging، أعد المفاتيح الاختيارية إلى `0`، واحفظ سجل الاختبار وسجل الأخطاء ونسخة Staging المشفرة ومفتاح استعادتها منفصلًا. افحص عدم وجود intents `reserved` أو `unknown` بلا مراجعة، وعدم وجود duplicate/مورد أو صلاحيات خرجت عن المتوقع. إذا حدث timeout بعد طلب Discord أو فشل حفظ SQLite، **لا تعاود الإجراء** قبل فحص Discord والنسخة المستعادة يدويًا.
 
-لا تُوصَ بالإنتاج إلا بعد نجاح كامل للاختبارات المحددة، مراجعة بشرية مستقلة للنتائج/النسخة وخطة رجوع، ومعرفة نسخة Python الفعلية على المضيف. هذا الدليل لا يطبّق phase1–phase16، ولا يفعّل ميزة معطلة في الإنتاج، ولا يشكل موافقة نشر.
+لا تُوصَ بالإنتاج إلا بعد نجاح كامل للاختبارات المحددة، مراجعة بشرية مستقلة للنتائج/النسخة وخطة رجوع، ومعرفة نسخة Python الفعلية على المضيف. هذا الدليل لا يفعّل `AUTO_MIGRATIONS_ENABLED` ولا يطبق phase SQL على Staging/الإنتاج، ولا يفعّل ميزة معطلة أو يشكل موافقة نشر.

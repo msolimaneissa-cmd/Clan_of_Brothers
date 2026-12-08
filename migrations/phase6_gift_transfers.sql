@@ -1,4 +1,4 @@
--- MANUAL PROPOSAL ONLY. Back up and rehearse before applying to any real data.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 -- Receipt makes one Discord interaction idempotent, not distinct retries.
 CREATE TABLE IF NOT EXISTS gift_transfers (
     guild_id INTEGER NOT NULL,

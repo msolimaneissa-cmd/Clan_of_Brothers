@@ -1,5 +1,5 @@
--- MANUAL ONLY. Never run automatically at import, startup, or command invocation.
--- Back up and test restoration, review, and obtain production migration approval first.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Direct execution is unsupported; test restoration and obtain migration approval first.
 -- Successful/adopted rows are retained to prevent an automatic second publication.
 CREATE TABLE panel_publish_attempts (
     guild_id INTEGER NOT NULL,

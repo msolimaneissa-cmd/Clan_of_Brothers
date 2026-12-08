@@ -57,7 +57,8 @@ Python · discord.py · SQLite
 
 | المسار | دوره |
 | --- | --- |
-| [`db/schema.py`](db/schema.py) | تهيئة مخطط SQLite على اتصال يمرره المستدعي؛ ما زال `bot.py` يفتح القاعدة عند الاستيراد. |
+| [`db/schema.py`](db/schema.py) | تهيئة مخطط SQLite الأساسي على اتصال يمرره المستدعي؛ ما زال `bot.py` يفتح القاعدة عند الاستيراد. |
+| [`db/migration_runner.py`](db/migration_runner.py) | مشغّل migrations اختياري عند الإقلاع، مع backup-first وسجل checksums ومعاملات لكل ملف؛ مغلق افتراضيًا. |
 | [`db/config_store.py`](db/config_store.py), [`db/staff_roles.py`](db/staff_roles.py), [`db/update_store.py`](db/update_store.py) | خدمات قاعدة البيانات للإعدادات، رتب الإدارة الموثوقة وسجل التحديثات. |
 | [`db/backup.py`](db/backup.py) | إنشاء نسخ SQLite محلية محدودة ومدارة مع تدوير وحصة؛ المهمة الدورية opt-in وليست اعتمادًا إنتاجيًا. |
 | [`db/receipts.py`](db/receipts.py) | قراءة محدودة لإيصالات صاحب الطلب فقط؛ لا تُنشئ الجداول أو تطبق ترحيلات. |
@@ -76,7 +77,7 @@ Python · discord.py · SQLite
 | `migration_rehearsal.py` | تجربة ترحيل منفصلة على نسخة معزولة؛ ليست ترحيل إنتاج. |
 | `backup_cli.py`, `encrypted_backup.py` | CLI محلي منفصل، ومكوّن تشفير للمسار الدوري/اليدوي عند تثبيت الاعتمادات الاختيارية؛ كلاهما غير معتمد للإنتاج. |
 | `requirements-backup.txt` | اعتماد اختياري يضم `requirements.txt` و`cryptography`; لا يُثبّت مع متطلبات التشغيل الأساسية. |
-| [`migrations/`](migrations/) | SQL مقترح للمراجعة، لا يُطبّق تلقائيًا. |
+| [`migrations/`](migrations/) | 16 ملف SQL للمراحل 1–9 و11–16 و18؛ تُطبّق فقط عبر المشغّل الاختياري بعد تفعيله صراحةً، وليس عند الإعداد الافتراضي. |
 | [`tests/`](tests/) | اختبارات ومحاكاة للتطوير، وليست نقطة تشغيل البوت. |
 | [`docs/`](docs/) | الخطط والتقارير وأدلة التشغيل والقيود. |
 | `.agents/skills/` | إرشادات مساعدة للتطوير؛ تحميلها تلقائيًا يعتمد على الأداة. |
@@ -104,6 +105,7 @@ Python · discord.py · SQLite
 | `CB_SINGLE_PROCESS` | اختياري: `1` يشغّل البوت في العملية الأمامية دون مشرف فرعي؛ استخدمه فقط مع إيقاف auto-updater واعتماد الاستضافة لإعادة التشغيل بعد الخروج. الافتراضي `0`. |
 | `BACKUP_ENABLED` | النسخ المحلي اليومي opt-in؛ الافتراضي متوقف. لا يغيّر سجلات قاعدة المصدر ولا يشغّل الصيانة. لا يرفع النسخ إلى Discord أو تخزين خارجي. |
 | `PURGE_EXPIRED_ENABLED` | صيانة يومية منفصلة لحذف بعض السجلات المنتهية؛ الافتراضي متوقف. لا تُفعّلها بمجرد الرغبة في النسخ الاحتياطي. |
+| `AUTO_MIGRATIONS_ENABLED` | تطبيق ملفات `migrations/phase*.sql` عند بدء التشغيل؛ الافتراضي `0`. هذا المفتاح لا يعطل تهيئة المخطط الأساسي عبر `db/schema.py`. إذا فُعّل على قاعدة موجودة، تُنشأ نسخة موثقة قبل bootstrap وتطبيق SQL، ويتوقف الإقلاع عند فشل النسخ أو اختلاف المخطط/الـchecksum. لا تفعّله على قاعدة فعلية دون مراجعة وموافقة وخطة استعادة مستقلة. |
 | `BACKUP_DIR`, `BACKUP_KEEP`, `BACKUP_MAX_BYTES`, `BACKUP_TOTAL_MAX_BYTES` | مسار النسخ، عدد النسخ المدارة (1–2، الافتراضي 2)، حد لكل قاعدة (الافتراضي 8 MiB، والحد الأعلى 16 MiB)، وحصة المجلد (الافتراضي والحد الأعلى 20 MiB). الملفات غير المُدارة لا تُحذف وتدخل في الحصة. |
 | `BACKUP_ENCRYPTION_KEY` | اختياري: مفتاح AES-GCM بطول 32 بايت ممثل بـ64 خانة hex. دون مفتاح تكون النسخة محلية plaintext؛ عند ضبطه يحتاج المسار المشفّر تثبيت `requirements-backup.txt`، ويفشل بأمان إذا غابت الاعتمادات ولا يخفض التشفير تلقائيًا. راجع التخزين وخطة الاستعادة قبل التفعيل. |
 | `LOG_FILE`, `LOG_MAX_BYTES` | سجل دوّار افتراضيًا في `.runtime/bot.log`؛ 2–5 MiB ونسختان محفوظتان، مع متابعة التسجيل على console إذا تعذر الملف. |
@@ -131,9 +133,9 @@ python main.py
 
 ### الترحيلات والاختبارات
 
-كل ملفات `migrations/*.sql` مقترحات يدوية فقط؛ لا تُطبق عند التشغيل. يوجد حاليًا 15 ملفًا: `phase1` إلى `phase9` ثم `phase11` إلى `phase16`؛ لا يوجد ملف `phase10`. يتحقق `migration_readiness.py` و`migration_rehearsal.py` من تطابق قائمة الملفات مع الفهرس ومن اكتمال 43 كائنًا مقترحًا. يبني اختبار الصفر مخطط التطبيق الأساسي الصناعي المطلوب (بما فيه جداول الستريمر الموجودة أصلًا)، ثم يطبق المقترحات بالترتيب الرقمي. المرحلة 1 ليست قابلة لإعادة التطبيق على مخطط يحتويها.
+ملفات `migrations/*.sql` تغييرات SQL مقترحة لمخطط قاعدة البيانات. يوجد حاليًا **16 ملفًا**: المراحل 1–9 و11–16 و18؛ لا يوجد ملف phase10. يتحقق `migration_readiness.py` و`migration_rehearsal.py` و`db/migration_runner.py` من الفهرس والكائنات المقترحة وعددها **46**. يطبق مشغّل بدء التشغيل الملفات بالترتيب الرقمي، بمعاملة مستقلة وسجل اسم/مرحلة/checksum لكل ملف؛ لكنه **اختياري ومغلق افتراضيًا** عبر `AUTO_MIGRATIONS_ENABLED=0`. إيقاف هذا المفتاح يعطل ملفات phase فقط، ولا يعطل تهيئة المخطط الأساسي عبر `db/schema.py`. عند تفعيله على قاعدة موجودة، يُنشئ backup متحققًا منه قبل bootstrap ومقترحات SQL، ويتوقف عند فشل النسخ أو وجود كائنات migration غير مسجلة أو اختلاف checksum/المخطط. لا يشخّص تلقائيًا قاعدة قديمة ولا يوافق على تشغيل فعلي.
 
-`migration_rehearsal.rehearse(path)` ينسخ قاعدة موجودة للذاكرة، ويرفض غياب جداول الستريمر الأساسية أو اختلاف الكائنات المقترحة، ثم يفحص `PRAGMA integrity_check`؛ لا يكتب مخططًا مرحليًا إلى المصدر، ولا يثبت توافق بيانات الإنتاج أو يوافق على migration. اختبر الترقية المتدرجة من checkpoint بعد phase9 إلى phase16 على **نسخة مستعادة منفصلة فقط**؛ راجع [دليل Staging](docs/STAGING_RUNBOOK.md) للأوامر وتسلسل الاستعادة. لا تطبق migration على قاعدة فعلية من دون مراجعة البيانات والنسخة القابلة للاستعادة وموافقة مستقلة. `phase6` مطلوب لإيصالات `/gift`، لكنه لا يهاجر البيانات القديمة ولا يجعل Discord وSQLite معاملة واحدة.
+`migration_rehearsal.rehearse(path)` ينسخ قاعدة موجودة إلى الذاكرة، ويرفض غياب جداول الستريمر الأساسية أو اختلاف الكائنات المقترحة، ثم يفحص `PRAGMA integrity_check`؛ لا يكتب مخططًا مرحليًا إلى المصدر، ولا يثبت توافق بيانات الإنتاج أو يوافق على migration. اختبر الترقية المتدرجة عبر المراحل الموجودة حتى phase18 على **نسخة مستعادة منفصلة فقط**؛ راجع [دليل Staging](docs/STAGING_RUNBOOK.md) للأوامر وتسلسل الاستعادة. لا تفعّل المشغّل أو تطبق migration على قاعدة فعلية دون مراجعة البيانات والنسخة القابلة للاستعادة وموافقة مستقلة. `phase6` مطلوب لإيصالات `/gift`، لكنه لا يهاجر البيانات القديمة ولا يجعل Discord وSQLite معاملة واحدة.
 
 للاختبارات استخدم نسخة مشروع مؤقتة داخل حاوية أو chroot بلا شبكة ولا ملفات إنتاج؛ **استيراد `bot.py` يهيئ قاعدة البيانات** وبعض الاختبارات تستعمل عمليات مستقلة. بيئة التطوير المنفصلة موصوفة في `requirements-dev.txt`؛ لا تثبّت أدوات الاختبار في بيئة الإنتاج. شغّل:
 
@@ -160,14 +162,14 @@ ruff check .
 | --- | --- |
 | محدّث البوت الداخلي | **معطّل**؛ لا يكفي ضبط متغير أو توكن لتشغيله. نشر GitHub بواسطة الاستضافة نظام منفصل وغير متحقق منه. |
 | مشرف التشغيل | `CB_SINGLE_PROCESS=1` اختياري لتشغيل عملية واحدة مع تعطيل auto-updater؛ يعتمد الاسترجاع بعد الخروج على إعادة تشغيل المضيف. لم يُختبر على Bothosting حيًا. |
-| حذف الغرف تلقائيًا | **معطّل** لحين اختبارات السلامة المطلوبة؛ الحذف اليدوي وبعض العمليات الأخرى قد تغيّر Discord. |
+| حذف الغرف تلقائيًا | **معطّل**؛ تنظيف الصوت المؤقت يترك intent دائمًا يمنع إعادة المحاولة العمياء عند الغموض، لكن التشغيل الحي والتسوية اليدوية لم يُختبرا. الحذف اليدوي وبعض العمليات الأخرى قد تغيّر Discord. |
 | النسخ اليومي المحدود | **متوقف افتراضيًا** عبر `BACKUP_ENABLED`; عند التفعيل يحفظ محليًا مع تدوير حتى نسختين وحصة قصوى 20 MiB، ولا يشغّل `purge_expired`. التشفير يتطلب `requirements-backup.txt` ومفتاحًا صالحًا؛ دونه plaintext محلي. لا يوجد رفع خارجي أو اعتماد إنتاجي. |
 | صيانة `purge_expired` | **متوقفة افتراضيًا** خلف `PURGE_EXPIRED_ENABLED=1` المستقل؛ قد تحذف سجلات منتهية ولا ترتبط بالنسخ. |
 | نشر لوحات جديدة / نشر العروض القديم | **معطّل افتراضيًا**؛ مراجعة اللوحات المسجلة قد تعدّلها عند الطلب أو بدء التشغيل. |
-| حجز الغرف المحمي | قيد العمل وغير مفعّل افتراضيًا؛ يتطلب `GAME_ROOM_RESERVATIONS_ENABLED=1` ومراجعة وترحيلات يدوية. عند وجود مخطط الحجز يرفض الوضع القديم إنشاء الروم بدل تجاوز السجل. |
+| حجز الغرف المحمي | غير مفعّل افتراضيًا؛ يتطلب `GAME_ROOM_RESERVATIONS_ENABLED=1` ووجود مخطط phase2/8/9 حسب المسار. مشغّل migrations الاختياري مغلق افتراضيًا، وأي تفعيل يحتاج مراجعة backup والمخطط ونسخ البوت القديمة. عند وجود مخطط الحجز يرفض الوضع القديم إنشاء الروم بدل تجاوز السجل. |
 | نشر المحتوى المحروس | **متوقف افتراضيًا** ويتطلب تفعيلًا عامًا ولكل مصدر، ومخططات SQLite مقترحة؛ اختبار محلي فقط. |
 
-آخر تحقق محلي في هذا الفرع: pytest **1006 passed** و**124 subtests** على Python 3.11.2 مع `DB_FILE` مؤقتة وبيانات صناعية؛ بقي تحذير إهمال `audioop` من discord.py. نجح `ruff check .` و`compileall` و`pip check` و`git diff --check`. كما نجح CI على Python 3.12 في PR #95 للاختبارات وRuff و`compileall`. لم يحدث اختبار مباشر لـ Discord أو Bothosting أو تحقق من نشر النسخة أو استهلاكها تحت ضغط. لا ضمان لانعدام الأعطال أو اكتمال الأزرار. حالة التفاصيل قابلة للتغير؛ راجع [حالة التسليم](docs/DELIVERY_STATUS.md).
+آخر تحقق لهذا التغيير محليًا على Python 3.11.2، مع قاعدة مؤقتة وهويات Discord فارغة: pytest **1049 passed** و**129 subtests**، مع تحذير `audioop` deprecation واحد معروف؛ نجح `ruff check .` و`compileall` و`pip check` و`git diff --check`. لم تُشغّل CI لهذا التعديل بعد. لم يحدث اختبار مباشر لـDiscord أو Bothosting أو تحقق من نشر النسخة أو استهلاكها تحت ضغط. لا ضمان لانعدام الأعطال أو اكتمال الأزرار. حالة التفاصيل قابلة للتغير؛ راجع [حالة التسليم](docs/DELIVERY_STATUS.md).
 
 ### نشر المحتوى المحروس | Guarded content
 
@@ -175,7 +177,7 @@ ruff check .
 
 المهمة كل 30 دقيقة وتنشر بحد أقصى 3 رسائل جديدة لكل سيرفر في الدورة، وتراجع الرسائل المسجّلة وتعدّلها في مكانها فقط إذا تطابق المعرّف والقناة والمؤلف والعلامة. الحجوزات قبل الإرسال؛ نتيجة الإرسال المجهولة أو فشل تسجيلها تبقى معلّقة للمراجعة، بلا إعادة إرسال أو حذف تلقائي. لا توجد أداة تلقائية لتسوية الحالات المجهولة؛ مراجعة Discord والسجل يدويًا لازمة. فحص القناة والصلاحيات يعتمد على cache، وSQLite وDiscord ليسا معاملة واحدة. السجلات والرسائل القديمة غير المسجلة في outbox لا تُكتشف تلقائيًا وقد تتكرر؛ راجعها قبل التفعيل. محتوى المصادر والروابط وأسعار العروض غير متحقق منها مستقلاً، ولا ضمان لصلاحية العرض أو خلوه من رسوم. الإشارات معطّلة. هذا المسار اختُبر بمحاكاة فقط ولم يُتحقق منه على Discord حيًا.
 
-يعتمد المسار على phase 3 و4 و5 من `migrations/`؛ لا يطبق أي ترحيل تلقائيًا. راجع توافق المخطط وخذ نسخة قابلة للاستعادة وجرّب خطة الترحيل قبل الإنتاج. راجع قسم غرف الألعاب أدناه للتغييرات اللاحقة.
+يعتمد المسار على مخططات phase 3 و4 و5 من `migrations/`. يمكن لمشغّل بدء التشغيل الاختياري تثبيتها فقط عند ضبط `AUTO_MIGRATIONS_ENABLED=1`؛ الافتراضي `0`، والنشر نفسه لا يثبت أي مخطط. راجع توافق المخطط وخذ نسخة قابلة للاستعادة وجرّب خطة الترحيل قبل الإنتاج. راجع قسم غرف الألعاب أدناه للتغييرات اللاحقة.
 
 ### حجز غرف الألعاب
 
@@ -196,7 +198,7 @@ ruff check .
 
 `/receipts` خاص بصاحب الطلب وفي السيرفر فقط، ويعرض آخر 10 إيصالات هدايا وزينة مرتبة بمعرّف التفاعل. سعر الزينة المعروض هو المسجّل وليس بالضرورة المبلغ المخصوم؛ السجل ليس كشف حساب كاملًا، وقد يُمسح مع `/wipe`. يعتمد على `phase6` و`phase7` ويفشل بأمان عند غيابهما؛ لا يطبّق أي ترحيل. اختبار محلي فقط.
 
-**تنبيه:** مسار `/gift` الجديد يتطلب جدول `gift_transfers` من الترحيل اليدوي `phase6_gift_transfers.sql`؛ بدونه يفشل مغلقًا ولا يُنقل XP. الإيصال يمنع تكرار نفس معرف التفاعل فقط، لا طلبًا جديدًا بعد رد مفقود. تحديث رتب Discord بعد تثبيت المعاملة منفصل وقد يفشل. لم يختبر المسار حيًا؛ راجع [سجل العمل](docs/AGENT_WORKBOARD.md) قبل أي نشر أو ترحيل.
+**تنبيه:** مسار `/gift` الجديد يتطلب جدول `gift_transfers` من `phase6_gift_transfers.sql`؛ بدونه يفشل مغلقًا ولا يُنقل XP. الملف لا يطبقه الأمر نفسه؛ في هذا الفرع يستطيع مشغّل بدء التشغيل تطبيقه فقط عند تفعيل `AUTO_MIGRATIONS_ENABLED=1`، وبعد backup عند وجود قاعدة. الإيصال يمنع تكرار نفس معرف التفاعل فقط، لا طلبًا جديدًا بعد رد مفقود. تحديث رتب Discord بعد تثبيت المعاملة منفصل وقد يفشل. لم يختبر المسار حيًا؛ راجع [سجل العمل](docs/AGENT_WORKBOARD.md) قبل أي نشر أو ترحيل.
 
 ## للمساهمين
 
@@ -204,12 +206,12 @@ ruff check .
 
 تستخدم مسارات XP المشمولة معاملات SQLite متسلسلة، وتربط مشتريات الزينة إيصالاتها بمعرف التفاعل. `/salute` لا يمنح XP مباشرة، ومكافأة MVP الحالية ليست XP. تحديد الدعوة من Discord قد يظل غير مؤكد؛ استعادة حجز الرومات الآمنة مؤجلة.
 
-### حالة ترحيل إيصالات XP (مقترح يدوي)
-`migrations/phase7_xp_receipts_and_epoch.sql` ضروري لإيصالات الزينة وعلامة المسح، بالإضافة إلى phase 6 للهدية. بدونه تتوقف معاملات الهدية والزينة و`/daily` والمهام والترحيب والتعريف ومكافأة wildcard عن العمل بأمان؛ لا يُطبّق تلقائيًا. أوقف النسخ القديمة، وراجع خطة الترحيل وخذ نسخة احتياطية قابلة للاستعادة وجرّبها قبل أي موافقة على الإنتاج. علامة المسح تعتمد على دقة ساعة المضيف مقارنةً بـDiscord ولا تمنع كل أحداث الخبرة الخلفية؛ حذف Discord وقاعدة البيانات ليس معاملة واحدة. التفاصيل والاختبارات في `docs/AGENT_WORKBOARD.md`.
+### متطلبات مخطط إيصالات XP
+`migrations/phase7_xp_receipts_and_epoch.sql` ضروري لإيصالات الزينة وعلامة المسح، بالإضافة إلى phase6 للهدية. بدونه تتوقف معاملات الهدية والزينة و`/daily` والمهام والترحيب والتعريف ومكافأة wildcard عن العمل بأمان. لا يُطبّق تلقائيًا افتراضيًا؛ مشغّل migrations الاختياري مغلق ما لم يُضبط `AUTO_MIGRATIONS_ENABLED=1`. أوقف النسخ القديمة، وراجع خطة الترحيل وخذ نسخة قابلة للاستعادة وجرّبها قبل أي موافقة على الإنتاج. علامة المسح تعتمد على دقة ساعة المضيف مقارنةً بـDiscord ولا تمنع كل أحداث الخبرة الخلفية؛ حذف Discord وقاعدة البيانات ليس معاملة واحدة. التفاصيل والاختبارات في `docs/AGENT_WORKBOARD.md`.
 
 تحديث علامة المسح: تُستخدم القيمة الأكبر من ساعة المضيف وتوقيتَي أمر `/wipe` وتأكيده من Discord. هذا يحمي حتى توقيت التأكيد، لكنه لا يثبت منع التفاعلات التي تبدأ بعد التأكيد وقبل إتمام المسح إذا كانت ساعة المضيف متأخرة.
 
-> **استعادة حجز الغرف:** `/game_room_recover` أداة طوارئ للمالك أو الأدمن المعتمد، مع فحص Discord حي وتأكيد وتدقيق داخل SQLite. لا تعمل إلا في وضع الحجز المحمي (المعطّل افتراضيًا) وبعد مراجعة الترحيل اليدوي `phase8_room_recovery.sql`. ترفض الحجز الحديث أو غير المحمي، وأي إنشاء بدأ إرساله أو نتيجته مجهولة؛ لا يكفي مرور الوقت أو غياب الروم من الكاش. فحص الأسماء لا يثبت غياب غرفة أُعيدت تسميتها، وDiscord وSQLite ليسا معاملة واحدة.
+> **استعادة حجز الغرف:** `/game_room_recover` أداة طوارئ للمالك أو الأدمن المعتمد، مع فحص Discord حي وتأكيد وتدقيق داخل SQLite. لا تعمل إلا في وضع الحجز المحمي (المعطّل افتراضيًا) وبعد وجود مخطط phase8؛ يمكن للمشغّل تطبيقه فقط إذا فُعّل `AUTO_MIGRATIONS_ENABLED=1` صراحةً، وليس افتراضيًا. ترفض الحجز الحديث أو غير المحمي، وأي إنشاء بدأ إرساله أو نتيجته مجهولة؛ لا يكفي مرور الوقت أو غياب الروم من الكاش. فحص الأسماء لا يثبت غياب غرفة أُعيدت تسميتها، وDiscord وSQLite ليسا معاملة واحدة.
 
 ### Panels implementation
 
@@ -217,7 +219,7 @@ Panel role-selection views, synchronization, bounded audit/recovery and gated pu
 
 ### Rooms implementation
 
-Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, opt-in LFG notifications, reservation-backed creation and backfill remain disabled by default. Temporary-voice cleanup now keeps its ledger on cache misses, mismatched channels and failed/uncertain Discord deletes; it removes only the exact unchanged row after an acknowledged delete. Smart-room reconciliation no longer deletes partial/orphaned resources or clears their records: unavailable, foreign, extra or mismatched resources are left for review, and a valid occupied room is preserved while its card is refreshed. Temporary voices still lack a durable deletion-attempt claim, so an ambiguous delete can be retried on a later pass if cleanup is enabled; do not enable cleanup until that state/recovery path and migrations are separately reviewed. No schema change or migration was made for this fix. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
+Smart rooms, temporary voices, game rooms and admin room controls are implemented in [`cogs/rooms.py`](cogs/rooms.py), with the optional transactional game-room reservation primitives in [`game_room_reservations.py`](game_room_reservations.py). Automatic cleanup, opt-in LFG notifications, reservation-backed creation and backfill remain disabled by default. Temporary-voice cleanup keeps its ledger on cache misses and mismatched channels; phase18 adds a durable delete-intent fence so uncertain Discord outcomes and post-delete SQLite failures do not trigger blind retries. Only a provably unsent `prepared` intent is automatically recoverable. Smart-room reconciliation leaves unavailable, foreign, extra or mismatched resources for review and preserves valid occupied rooms while refreshing their cards. The deletion-intent table is installed only by the opt-in migration runner; cleanup itself remains hard-disabled, and live Discord behavior has not been tested. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before considering rollout.
 
 ### Streamers and content
 
@@ -233,7 +235,7 @@ Welcome and invite cards/tracking, greeting rewards, suggestion views and quick 
 
 ### تنظيف غرف اللعب وLFG
 
-إعداد `GAME_ROOM_CLEANUP_ENABLED=1` موجود لكنه **معطّل افتراضيًا**؛ فترة السماح `GAME_ROOM_CLEANUP_GRACE_SECONDS` افتراضيًا 300 ثانية (60–86400)، ويتطلب وضع حجز الغرف. اختُبر محليًا فقط؛ لا تفعّله في الإنتاج قبل اختبار تكامل وموافقة صريحة. الـmigration `migrations/phase9_room_cleanup_lfg.sql` اقتراح يدوي فقط ولم يطبّق على الإنتاج.
+إعداد `GAME_ROOM_CLEANUP_ENABLED=1` موجود لكنه **معطّل افتراضيًا**؛ فترة السماح `GAME_ROOM_CLEANUP_GRACE_SECONDS` افتراضيًا 300 ثانية (60–86400)، ويتطلب وضع حجز الغرف. اختُبر محليًا فقط؛ لا تفعّله في الإنتاج قبل اختبار تكامل وموافقة صريحة. الـmigration `migrations/phase9_room_cleanup_lfg.sql` ضمن inventory المشغّل الاختياري، لكنه لا يُطبّق عند الإعداد الافتراضي ولم يُطبّق على الإنتاج.
 
 الإشعارات معطلة افتراضيًا، وتُتاح بـ `LFG_NOTIFICATIONS_ENABLED=1`؛ الأمر `/lfg_interest` يضبط اشتراك المستخدم لكل لعبة، وزر اللوحة يرسل رسائل خاصة للمشتركين المؤهلين بدون mass-ping وبحد أقصى 20 مرشحًا لكل طلب وحد ساعة بين المطالبات. الرسائل غير مؤكدة التسليم ولا يعاد إرسال المطالبة تلقائيًا؛ تغيّر حالة Discord وSQLite ليس ذريًا. فشل الإرسال أو انقطاع الاتصال يبقي المطالبة، وقد تحتاج مراجعة يدوية؛ الاختبارات محلية فقط ولم يُتحقق منها على Discord حيًا.
 
@@ -267,4 +269,4 @@ Welcome and invite cards/tracking, greeting rewards, suggestion views and quick 
 
 ### Dynamic Steam news (PR #84)
 
-Owners or the trusted founder can use `/control` to add up to 25 Steam App IDs per guild, with a name and a uniquely identified `GAM_NEWS` destination. New entries are disabled until explicitly enabled. This requires the manually reviewed `phase11_dynamic_news.sql` schema and the existing outbox/settings migrations; no migration or publisher is enabled automatically. Existing static sources remain separate. Steam feed entries are not verified official patch notes, availability varies, and an already-dispatched message can race a disable/delete. Deleting an entry preserves outbox history and existing Discord messages. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before deployment.
+Owners or the trusted founder can use `/control` to add up to 25 Steam App IDs per guild, with a name and a uniquely identified `GAM_NEWS` destination. New entries are disabled until explicitly enabled. This requires the phase11 dynamic-news schema and the existing outbox/settings migrations; the startup runner can install reviewed phase SQL only when explicitly enabled, and remains off by default. Existing static sources remain separate. Steam feed entries are not verified official patch notes, availability varies, and an already-dispatched message can race a disable/delete. Deleting an entry preserves outbox history and existing Discord messages. See [`docs/AGENT_WORKBOARD.md`](docs/AGENT_WORKBOARD.md) before deployment.

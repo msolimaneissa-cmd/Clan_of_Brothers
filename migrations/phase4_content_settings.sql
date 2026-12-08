@@ -1,4 +1,4 @@
--- Proposal only: no automatic production migration.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 -- Publishing is disabled unless a later reviewed implementation supports it.
 CREATE TABLE IF NOT EXISTS guild_content_settings (
     guild_id INTEGER NOT NULL,

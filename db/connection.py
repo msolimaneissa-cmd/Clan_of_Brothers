@@ -1,5 +1,6 @@
 """Shared legacy SQLite connection with bounded cache and serialized access."""
 import asyncio
+import os
 import sqlite3
 import threading
 
@@ -168,13 +169,39 @@ def open_shared(path):
     return db
 
 
-def open_runtime(path, platform_meta):
-    """Open the shared runtime handle and apply the application bootstrap schema."""
+def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
+                 backup_keep=2, backup_max_bytes=8 * 1024 * 1024,
+                 backup_total_max_bytes=20 * 1024 * 1024, backup_encryption_key=None):
+    """Open the runtime DB, optionally backing up before the opt-in SQL runner.
+
+    ``auto_migrate`` is deliberately explicit and defaults off. If enabled, an
+    existing non-empty database must be snapshotted before even the application
+    bootstrap runs; a backup failure prevents startup and all schema changes.
+    """
     from db import schema
 
+    if type(auto_migrate) is not bool:
+        raise TypeError("auto_migrate must be a bool")
+    path = os.fspath(path)
+    existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
     db = open_shared(path)
     try:
+        if auto_migrate and existed:
+            if not backup_dir:
+                raise ValueError("An explicit migration backup directory is required")
+            from db import backup as db_backup
+
+            db_backup.create_rotating_backup(
+                path, backup_dir, keep=backup_keep, max_bytes=backup_max_bytes,
+                total_max_bytes=backup_total_max_bytes,
+                encryption_key=backup_encryption_key,
+            )
+
         schema.initialize_schema(db, platform_meta)
+        if auto_migrate:
+            from db import migration_runner
+
+            migration_runner.apply_pending(db)
     except BaseException:
         db.close()
         raise

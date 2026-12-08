@@ -1,4 +1,4 @@
--- Manual proposal only: review and rehearse on an isolated copy. Never auto-apply.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
 CREATE TABLE IF NOT EXISTS admin_reconciliation_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
