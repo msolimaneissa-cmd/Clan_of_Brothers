@@ -5,6 +5,7 @@ or contact Discord. Reservation and cleanup feature flags remain with the host.
 """
 import asyncio
 import logging
+import math
 import sqlite3
 from types import SimpleNamespace
 
@@ -1402,40 +1403,71 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     async def smart_reconcile(guild: discord.Guild):
-        """إصلاح ذاتي بعد أي restart: تنظيف اليتيمة + حذف الفاضي + تحديث الكارت."""
+        """Reconcile only fully verified rooms; inconsistent records stay for review."""
         rows = runtime._db.execute("SELECT category_id FROM smart_rooms WHERE guild_id=?",
                            (guild.id,)).fetchall()
         for (cat_id,) in rows:
             room = runtime._sr_row(cat_id)
             if room is None:
                 continue
-            voices = runtime._sr_voices(room)
-            chat = guild.get_channel(room["chat_id"])
-            cat = guild.get_channel(room["category_id"])
-            if cat is None or not voices or \
-                    not isinstance(chat, discord.TextChannel):
-                if not runtime._AUTO_ROOM_CLEANUP_ENABLED:
-                    continue
-                for ch in voices:
-                    try:
-                        await ch.delete(reason="تنظيف روم ذكية يتيمة")
-                    except Exception:
-                        log.exception("Room operation failed")
-                if isinstance(chat, discord.TextChannel):
-                    try:
-                        await chat.delete(reason="تنظيف روم ذكية يتيمة")
-                    except Exception:
-                        log.exception("Room operation failed")
-                if isinstance(cat, discord.CategoryChannel):
-                    try:
-                        await cat.delete(reason="تنظيف روم ذكية يتيمة")
-                    except Exception:
-                        log.exception("Room operation failed")
-                runtime._sr_delete(cat_id)
+            try:
+                if type(room.get("guild_id")) is not int or room["guild_id"] != guild.id:
+                    raise ValueError("Room guild does not match reconciliation guild")
+                category_id = room.get("category_id")
+                chat_id = room.get("chat_id")
+                voice_ids = room.get("voice_ids")
+                if (type(category_id) is not int or category_id <= 0
+                        or type(chat_id) is not int or chat_id <= 0
+                        or not isinstance(voice_ids, list) or not voice_ids
+                        or any(type(channel_id) is not int or channel_id <= 0
+                               for channel_id in voice_ids)
+                        or len(set(voice_ids + [chat_id])) != len(voice_ids) + 1):
+                    raise ValueError("Room channel identifiers are invalid or duplicated")
+
+                cat = guild.get_channel(category_id)
+                chat = guild.get_channel(chat_id)
+                voices = [guild.get_channel(channel_id) for channel_id in voice_ids]
+                if (not isinstance(cat, discord.CategoryChannel)
+                        or getattr(cat, "id", None) != category_id
+                        or getattr(getattr(cat, "guild", None), "id", None) != guild.id
+                        or not isinstance(chat, discord.TextChannel)
+                        or getattr(chat, "id", None) != chat_id
+                        or not isinstance(getattr(cat, "channels", None), list)
+                        or len(cat.channels) != len(voice_ids) + 1
+                        or {getattr(channel, "id", None) for channel in cat.channels}
+                           != set(voice_ids + [chat_id])
+                        or any(not isinstance(voice, discord.VoiceChannel)
+                               or getattr(voice, "id", None) != voice_id
+                               for voice, voice_id in zip(voices, voice_ids))
+                        or any(getattr(getattr(channel, "guild", None), "id", None) != guild.id
+                               or getattr(channel, "category_id", None) != category_id
+                               for channel in [*voices, chat])):
+                    raise ValueError("Recorded channels do not exactly match their Discord category")
+
+                # Cache membership is only used when voice-state intent and the
+                # channel member lists are available. Missing data is not empty.
+                if (getattr(guild, "unavailable", True) is not False
+                        or not runtime.bot.is_ready()
+                        or not runtime.bot.intents.voice_states
+                        or any(not isinstance(getattr(voice, "members", None), list)
+                               for voice in voices)):
+                    raise ValueError("Guild or voice membership is unavailable")
+                has_humans = any(
+                    getattr(member, "bot", None) is not True
+                    for voice in voices for member in voice.members)
+                created_at = room.get("created_at")
+                if (type(created_at) not in (int, float)
+                        or not math.isfinite(created_at)):
+                    raise ValueError("Room creation time is invalid")
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+                log.warning("Smart room reconciliation skipped an inconsistent or unavailable record")
                 continue
-            if not runtime._sr_in_voice(room):
-                if runtime._AUTO_ROOM_CLEANUP_ENABLED and runtime.time.time() - room["created_at"] >= C.SMART_MIN_LIFE:
-                    await runtime.delete_smart_room(room, reason="اتلقت فاضية بعد إعادة التشغيل")
+
+            if not has_humans:
+                if (runtime._AUTO_ROOM_CLEANUP_ENABLED
+                        and runtime.time.time() - created_at >= C.SMART_MIN_LIFE):
+                    await runtime.delete_smart_room(
+                        room, reason="اتلقت فاضية بعد إعادة التشغيل")
             else:
                 await runtime.sr_update_card(room, force=True)
 
@@ -4364,38 +4396,77 @@ def _make_components(runtime, _SafeView, _SafeModal):
             embed=runtime.admin_rooms_panel_embed(), view=runtime.AdminRoomManagerView(), ephemeral=True)
 
 
+    def _delete_temp_voice_ledger(db, guild_id, channel_id, owner_id, created_at):
+        """Compare and delete one ledger snapshot in its own short transaction."""
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = db.execute(
+                "DELETE FROM temp_voices WHERE guild_id=? AND channel_id=? "
+                "AND owner_id=? AND created_at=?",
+                (guild_id, channel_id, owner_id, created_at))
+            if cursor.rowcount != 1:
+                db.rollback()
+                return False
+            db.commit()
+            return True
+        except BaseException:
+            db.rollback()
+            raise
+
+
     @tasks.loop(seconds=30)
     async def temp_voice_cleanup():
-        """بيمسح الروم المؤقت أول ما يفضى."""
+        """Delete empty temporary voices only from a ready, trustworthy cache snapshot."""
         if not runtime._AUTO_ROOM_CLEANUP_ENABLED:
             return
         try:
+            if not runtime.bot.is_ready() or not runtime.bot.intents.voice_states:
+                return
             now = runtime.time.time()
-            rows = runtime._db.execute("SELECT guild_id, channel_id, created_at FROM temp_voices").fetchall()
-            for gid, cid, created in rows:
+            if type(now) not in (int, float) or not math.isfinite(now):
+                return
+            rows = runtime._db.execute(
+                "SELECT guild_id, channel_id, owner_id, created_at FROM temp_voices").fetchall()
+            for gid, cid, owner_id, created in rows:
                 try:
-                    if now - created < 10:      # تأخير أمان بعد الإنشاء
-                        continue
+                    if (type(gid) is not int or gid <= 0 or type(cid) is not int or cid <= 0
+                            or type(owner_id) is not int or owner_id <= 0
+                            or type(created) not in (int, float) or not math.isfinite(created)
+                            or now - created < 10):
+                        continue  # Delay after creation; malformed/future rows are not empty proof.
                     guild = runtime.bot.get_guild(gid)
-                    if guild is None:
+                    if guild is None or getattr(guild, "unavailable", True) is not False:
                         continue
                     ch = guild.get_channel(cid)
-                    if ch is None:
-                        runtime._db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
-                        runtime._db.commit()
+                    if (not isinstance(ch, discord.VoiceChannel)
+                            or getattr(ch, "id", None) != cid
+                            or getattr(getattr(ch, "guild", None), "id", None) != gid
+                            or guild.get_channel(cid) is not ch):
+                        # A cache miss or wrong resource is not proof of deletion.
                         continue
-                    humans = [m for m in ch.members if not m.bot]
-                    if not humans:
-                        try:
-                            await ch.delete(reason="فويس مؤقت فاضي")
-                        except Exception:
-                            log.exception("Temporary voice cleanup delete failed")
-                        runtime._db.execute("DELETE FROM temp_voices WHERE channel_id=?", (cid,))
-                        runtime._db.commit()
-                except Exception as ex:  # noqa: BLE001 - preserve cleanup failure boundary
-                    print(f"[temp-voice-cleanup] {cid}: {ex}")
-        except Exception as ex:  # noqa: BLE001 - preserve cleanup failure boundary
-            print(f"[temp-voice-cleanup] {ex}")
+                    members = getattr(ch, "members", None)
+                    if not isinstance(members, list) or any(
+                            getattr(member, "bot", None) is not True for member in members):
+                        # Missing membership data and humans both block cleanup.
+                        continue
+                    try:
+                        await ch.delete(reason="فويس مؤقت فاضي")
+                    except Exception:
+                        log.exception("Temporary voice cleanup delete outcome is uncertain")
+                        continue
+
+                    try:
+                        removed = await runtime.connection.run_serialized_async(
+                            runtime._db, _delete_temp_voice_ledger,
+                            gid, cid, owner_id, created)
+                        if not removed:
+                            log.warning("Temporary voice ledger changed after confirmed Discord deletion")
+                    except (sqlite3.Error, TypeError):
+                        log.exception("Temporary voice ledger deletion requires review")
+                except Exception:
+                    log.exception("Temporary voice cleanup skipped an uncertain room")
+        except Exception:
+            log.exception("Temporary voice cleanup could not read its ledger")
 
 
     @temp_voice_cleanup.before_loop

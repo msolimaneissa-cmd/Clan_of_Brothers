@@ -19,8 +19,8 @@ from urllib.parse import quote
 
 _DEFAULT_MAX_DB_BYTES = 8 * 1024 * 1024
 _MAX_DB_BYTES = 16 * 1024 * 1024
-_MAX_KEEP = 3
-_MAX_DIRECTORY_BYTES = 24 * 1024 * 1024
+_MAX_KEEP = 2
+_MAX_DIRECTORY_BYTES = 20 * 1024 * 1024
 _BACKUP_LOCK = threading.RLock()
 _ENCRYPTED_OVERHEAD = 128
 _BACKUP_NAME = re.compile(
@@ -156,7 +156,7 @@ def _create_plain_snapshot(source, dest, max_bytes):
 
 def create_rotating_backup(source, directory, *, keep=2, max_bytes=_DEFAULT_MAX_DB_BYTES,
                            total_max_bytes=_MAX_DIRECTORY_BYTES, encryption_key=None, when=None):
-    """Create a verified SQLite snapshot within a bounded 24 MiB folder budget.
+    """Create a verified SQLite snapshot within a bounded 20 MiB folder budget.
 
     ``encryption_key`` is an optional 32-byte AES-GCM key. Encrypted snapshots
     require the optional ``requirements-backup.txt`` dependencies and are
@@ -176,7 +176,7 @@ def _create_rotating_backup_locked(source, directory, *, keep, max_bytes, total_
     _validate_limits(keep, max_bytes)
     if (type(total_max_bytes) is not int
             or not 1024 * 1024 <= total_max_bytes <= _MAX_DIRECTORY_BYTES):
-        raise ValueError("BACKUP_TOTAL_MAX_BYTES must be between 1 and 24 MiB")
+        raise ValueError("BACKUP_TOTAL_MAX_BYTES must be between 1 and 20 MiB")
     if encryption_key is not None and (not isinstance(encryption_key, bytes) or len(encryption_key) != 32):
         raise ValueError("Backup encryption key must be 32 bytes")
     directory = _ensure_backup_dir(directory)
