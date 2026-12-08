@@ -51,9 +51,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                   (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
                    C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
         specs += [(C.CAT_GAMING, "voice", name) for name in (C.CH_VOICE_MAIN, C.CH_AFK)]
+        # /setup ensures the free-games channel in either layout.
+        specs.append((C.CAT_GAMING, "text", C.GAM_FREE_GAMES))
         if not C.GAME_SECTIONS_SEPARATE:
             specs += [(C.CAT_GAMING, "text", name) for name in
-                      (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
+                      (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
             specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
         specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
         specs += [(C.CAT_OPS, "text", name) for name in
