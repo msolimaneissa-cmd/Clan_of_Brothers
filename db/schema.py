@@ -32,7 +32,7 @@ def initialize_schema(db, platform_meta):
     db.execute("PRAGMA synchronous=NORMAL")
     db.execute("PRAGMA busy_timeout=15000")
     db.execute("PRAGMA temp_store=MEMORY")
-    db.execute("PRAGMA cache_size=-16000")
+    db.execute("PRAGMA cache_size=-2000")
     db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
         guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}')""")
 

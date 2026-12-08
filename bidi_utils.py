@@ -126,17 +126,6 @@ def bidi_fix(text: str | None, force_dir: str | None = None) -> str:
     return "\n".join(out_lines)
 
 
-def _bidi_fit(text: str, limit: int) -> str:
-    """يضيف علامات الاتجاه ما دام ذلك لا يقطع نصًا صالحًا تحت حد Discord."""
-    fixed = bidi_fix(text)
-    if len(fixed) <= limit:
-        return fixed
-    if len(text) <= limit:
-        return text
-    # إذا كان النص الأصلي أطول من الحد أصلًا، نقصّه قبل أي عزل لتجنّب قطع علامة اتجاه.
-    return _BIDI_CLEAN_RX.sub("", text[:limit])
-
-
 def bidi_fit(text: str | None, limit: int) -> str:
     """Keep the BiDi controls intact while fitting formatted text to a platform limit."""
     if type(limit) is not int or limit < 0:
@@ -163,6 +152,10 @@ def bidi_fit(text: str | None, limit: int) -> str:
     return best or _BIDI_CLEAN_RX.sub("", clean[:limit])
 
 
+# Preserve the previous private entry point for config.py and downstream imports.
+_bidi_fit = bidi_fit
+
+
 def bidi_name(text: str | None, limit: int = 100) -> str:
     """Fit a Discord channel name, adding BiDi controls only when Arabic is present."""
     if type(limit) is not int or limit < 0:
@@ -181,13 +174,12 @@ def append_creator_signature(footer_text: str | None = "", limit: int = 2048) ->
     if type(limit) is not int or limit < 1:
         raise ValueError("Invalid footer limit")
     visible = _BIDI_CLEAN_RX.sub("", str(footer_text or "")).rstrip()
+    # Normalize an existing signature into one stable suffix before fitting. The
+    # previous implementation passed an already-signed long footer to bidi_fit,
+    # which could truncate the final signature instead of the preceding text.
+    prefix = visible
     if CREATOR_SIGNATURE in visible:
-        fixed = bidi_fix(visible)
-        if len(fixed) <= limit:
-            return fixed
-        # A previously signed footer is already complete; let the fitting helper
-        # preserve its visible prefix without duplicating or splitting controls.
-        return bidi_fit(visible, limit)
+        prefix = visible.replace(CREATOR_SIGNATURE, "").rstrip()
 
     def _candidate(prefix: str) -> str:
         source = f"{prefix.rstrip()}\n{CREATOR_SIGNATURE}" if prefix.strip() else CREATOR_SIGNATURE
@@ -196,15 +188,15 @@ def append_creator_signature(footer_text: str | None = "", limit: int = 2048) ->
     minimum = _candidate("")
     if len(minimum) > limit:
         raise ValueError("Footer limit is too small for the creator signature")
-    fixed = _candidate(visible)
+    fixed = _candidate(prefix)
     if len(fixed) <= limit:
         return fixed
 
-    low, high = 0, len(visible)
+    low, high = 0, len(prefix)
     best = minimum
     while low <= high:
         middle = (low + high) // 2
-        candidate = _candidate(visible[:middle])
+        candidate = _candidate(prefix[:middle])
         if len(candidate) <= limit:
             best = candidate
             low = middle + 1
@@ -219,22 +211,22 @@ def bidi_fix_embed(embed):
         return embed
     try:
         if embed.title:
-            embed.title = _bidi_fit(embed.title, 256)
+            embed.title = bidi_fit(embed.title, 256)
         if embed.description:
-            embed.description = _bidi_fit(embed.description, 4096)
+            embed.description = bidi_fit(embed.description, 4096)
         if getattr(embed, "author", None) and embed.author.name:
             embed.set_author(
-                name=_bidi_fit(embed.author.name, 256),
+                name=bidi_fit(embed.author.name, 256),
                 url=embed.author.url or None,
                 icon_url=embed.author.icon_url or None,
             )
         if getattr(embed, "footer", None) and embed.footer.text:
-            embed.set_footer(text=_bidi_fit(embed.footer.text, 2048), icon_url=embed.footer.icon_url)
+            embed.set_footer(text=bidi_fit(embed.footer.text, 2048), icon_url=embed.footer.icon_url)
         for idx, f in enumerate(list(embed.fields)):
             embed.set_field_at(
                 idx,
-                name=_bidi_fit(f.name, 256),
-                value=_bidi_fit(f.value, 1024),
+                name=bidi_fit(f.name, 256),
+                value=bidi_fit(f.value, 1024),
                 inline=f.inline,
             )
     except Exception:  # noqa: BLE001, S110 — preserve formatter fallback

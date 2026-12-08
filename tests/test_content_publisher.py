@@ -425,12 +425,16 @@ def test_epic_is_not_enabled_by_gamerpower(migrated_db):
         settings.configure_disabled(migrated_db, 1, 'gamerpower', 2)
         settings.set_enabled(migrated_db, 1, 'gamerpower', 2, True)
         fetch = AsyncMock(return_value=epic_payload(epic_offer()))
+        gamerpower_fetch = AsyncMock(return_value=[])
+        gamerpower_candidates = AsyncMock(return_value=[])
         with (patch.object(discord, 'TextChannel', FakeChannel),
               patch.object(source, 'fetch_epic_promotions', fetch),
-              patch.object(source, 'gamerpower_candidates', new=AsyncMock()) as old_fetch):
+              patch.object(source, 'fetch_gamerpower', gamerpower_fetch),
+              patch.object(source, 'gamerpower_candidates', gamerpower_candidates)):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
             fetch.assert_not_awaited()
-            old_fetch.assert_not_awaited()
+            gamerpower_fetch.assert_awaited_once_with()
+            gamerpower_candidates.assert_awaited_once_with([])
             channel.send.assert_not_awaited()
             assert settings.read(migrated_db, 1, 'epic-free') == (None, 0)
     asyncio.run(run())

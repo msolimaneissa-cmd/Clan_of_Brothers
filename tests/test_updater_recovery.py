@@ -13,7 +13,10 @@ import main
 
 class UpdateRecoveryTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {"CB_UPDATER_WORKER": "1", "CB_UPDATER_BOOT_ID": "original-boot"})
+        env = patch.dict(os.environ, {
+            "CB_UPDATER_WORKER": "1", "CB_UPDATER_BOOT_ID": "original-boot",
+            "CB_SINGLE_PROCESS": "0",
+        })
         env.start()
         self.addCleanup(env.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix="cb-recovery-")
@@ -32,6 +35,18 @@ class UpdateRecoveryTests(unittest.TestCase):
 
     def read_state(self):
         return json.loads((self.base / main._PENDING).read_text(encoding="utf-8"))
+
+    def test_single_process_flag_skips_supervisor_and_clears_worker_marker(self):
+        def run_worker_without_supervisor_marker():
+            self.assertNotIn("CB_UPDATER_WORKER", os.environ)
+            return 23
+
+        with (patch.dict(os.environ, {"CB_SINGLE_PROCESS": "1", "CB_UPDATER_WORKER": "1"}),
+              patch.object(main, "_load_json", return_value=None),
+              patch.object(main, "_run_worker", side_effect=run_worker_without_supervisor_marker),
+              patch.object(main.subprocess, "Popen", side_effect=AssertionError("spawned child")) as popen):
+            self.assertEqual(main._run(), 23)
+        popen.assert_not_called()
 
     def install_runtime_logging_fixture(self):
         source = Path(main.__file__).resolve().with_name("runtime_logging.py")

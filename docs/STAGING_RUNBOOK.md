@@ -17,10 +17,13 @@ STRICT_GUILD_LOCK=1
 ALLOWED_GUILD_IDS=<STAGING_GUILD_ID>
 DB_FILE=/srv/clan-staging/data/staging.sqlite
 BOT_TIMEZONE=Africa/Cairo
+CB_SINGLE_PROCESS=0
 BACKUP_ENABLED=0
+PURGE_EXPIRED_ENABLED=0
 BACKUP_DIR=/srv/clan-staging/backups
 BACKUP_KEEP=2
-BACKUP_MAX_BYTES=16777216
+BACKUP_MAX_BYTES=8388608
+BACKUP_TOTAL_MAX_BYTES=25165824
 LOG_FILE=/srv/clan-staging/.runtime/bot.log
 LOG_MAX_BYTES=2097152
 STREAMER_AUTO_ARCHIVE_ENABLED=0
@@ -69,7 +72,9 @@ ruff check .
 
 ## 3. النسخة الاحتياطية وتجربة الترحيلات
 
-ملف الإعداد أعلاه يترك `BACKUP_ENABLED=0`؛ لذلك لا تبدأ المهمة الدورية. تفعيلها في اختبار منفصل يحتاج مراجعة أثر `purge_expired` الذي يسبق النسخ، وتحديد هل التخزين سيحتوي plaintext أم مفتاحًا مشفرًا، والتحقق من استعادة نسخة جديدة. عند ضبط `BACKUP_ENABLED=1` بلا `BACKUP_ENCRYPTION_KEY` تكون النسخة غير مشفّرة ومحلية فقط؛ المفتاح الاختياري 64 خانة hex. لا يوجد رفع خارجي أو إثبات استعادة تلقائي. لا تفعّلها بهذا الـrunbook الأساسي.
+ملف الإعداد أعلاه يترك `BACKUP_ENABLED=0` و`PURGE_EXPIRED_ENABLED=0`؛ لذلك لا تبدأ أي من المهمتين. النسخ لا يشغّل `purge_expired` ولا يحذف سجلات المصدر. تفعيل النسخ في اختبار منفصل يحتاج تحديد هل التخزين سيحتوي plaintext أم مفتاحًا مشفرًا والتحقق من استعادة ملف جديد؛ عند غياب `BACKUP_ENCRYPTION_KEY` تكون النسخة محلية غير مشفّرة. التشفير يحتاج `requirements-backup.txt` ومفتاحًا صالحًا بطول 64 خانة hex. لا يوجد رفع خارجي أو إثبات استعادة تلقائي. لا تفعّلها بهذا الـrunbook الأساسي.
+
+`PURGE_EXPIRED_ENABLED=1` مهمة منفصلة قد تحذف سجلات منتهية؛ لا تضبطها لاختبار النسخ ولا تفعّلها دون مراجعة مستقلة لما ستُحذفه. `CB_SINGLE_PROCESS=1` يشغّل البوت مباشرة دون مشرف فرعي، بشرط بقاء auto-updater معطّلًا والاعتماد على إعادة تشغيل المضيف بعد الخروج. قد يناسب حدود الذاكرة الضيقة، لكنه لا يضمن بقاء كامل البوت تحت 256 MiB ولم يُختبر على Bothosting حيًا.
 
 نفّذ بقية الخطوات على قاعدة Staging فقط، وبعد إيقاف نسخة Staging التي تكتب إليها. لا تحذف القاعدة الأصلية أو أي نسخة احتياطية. أداة النسخ المشفرة للـCLI اختيارية/تجريبية ومحدودة بقاعدة حجمها 64 MiB؛ إذا تجاوزتها أو أخفقت، توقف واستخدم إجراء نسخ احتياطي معتمدًا بدل التجاوز.
 

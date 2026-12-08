@@ -157,6 +157,16 @@ class BidiFormattingTests(unittest.TestCase):
         self.assertLessEqual(len(long_footer), 2048)
         self.assertTrue(C._BIDI_CLEAN_RX.sub("", long_footer).endswith(signature))
 
+        # Re-fitting an already signed but oversized footer must keep the exact
+        # signature as the suffix instead of truncating it with the old prefix.
+        signed_source = f"{'ع' * 2500}\n{signature}"
+        refitted = C.append_creator_signature(signed_source)
+        visible_refitted = C._BIDI_CLEAN_RX.sub("", refitted)
+        self.assertLessEqual(len(refitted), 2048)
+        self.assertTrue(visible_refitted.endswith(signature))
+        self.assertEqual(visible_refitted.count(signature), 1)
+        self.assertEqual(C.append_creator_signature(refitted), refitted)
+
         showcase = C.format_discord_showcase("Title", "Body", footer="Editor")
         self.assertTrue(C._BIDI_CLEAN_RX.sub("", showcase.footer.text).endswith(signature))
         self.assertLessEqual(len(showcase.footer.text), 2048)

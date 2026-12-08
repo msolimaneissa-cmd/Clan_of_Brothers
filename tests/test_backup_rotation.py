@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
+import sys
 
 import pytest
 
@@ -28,6 +29,29 @@ def _create(source, directory, timestamp, *, keep=2):
 def _managed_files(directory):
     return sorted(path for path in directory.iterdir()
                   if backup._BACKUP_NAME.fullmatch(path.name))
+
+
+def test_plaintext_backup_does_not_require_optional_encryption_dependencies(tmp_path, monkeypatch):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    monkeypatch.setitem(sys.modules, "encrypted_backup", None)
+
+    created = backup.create_rotating_backup(
+        source, destination, keep=1, max_bytes=_MAX_BYTES)
+
+    assert Path(created).is_file()
+
+
+def test_encrypted_backup_reports_missing_optional_dependencies(tmp_path, monkeypatch):
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    monkeypatch.setitem(sys.modules, "encrypted_backup", None)
+
+    with pytest.raises(backup.BackupError, match="requirements-backup.txt"):
+        backup.create_rotating_backup(
+            source, destination, keep=1, max_bytes=_MAX_BYTES, encryption_key=b"k" * 32)
 
 
 def test_create_rotating_backup_writes_verified_snapshot_and_preserves_unknown_files(tmp_path):
@@ -88,12 +112,12 @@ def test_quota_counts_unknown_files_and_never_removes_them(tmp_path):
     destination.mkdir(mode=0o700)
     unknown = destination / "unmanaged.bin"
     with unknown.open("wb") as handle:
-        handle.truncate(64 * 1024 * 1024)
+        handle.truncate(24 * 1024 * 1024 + 1)
 
-    with pytest.raises(backup.BackupError, match="64 MiB"):
+    with pytest.raises(backup.BackupError, match="24 MiB"):
         backup.create_rotating_backup(source, destination, keep=1, max_bytes=1024)
 
-    assert unknown.stat().st_size == 64 * 1024 * 1024
+    assert unknown.stat().st_size == 24 * 1024 * 1024 + 1
     assert _managed_files(destination) == []
 
 

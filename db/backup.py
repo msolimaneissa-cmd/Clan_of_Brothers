@@ -17,10 +17,10 @@ from contextlib import closing
 from datetime import UTC, datetime
 from urllib.parse import quote
 
-_DEFAULT_MAX_DB_BYTES = 16 * 1024 * 1024
+_DEFAULT_MAX_DB_BYTES = 8 * 1024 * 1024
 _MAX_DB_BYTES = 16 * 1024 * 1024
 _MAX_KEEP = 3
-_MAX_DIRECTORY_BYTES = 64 * 1024 * 1024
+_MAX_DIRECTORY_BYTES = 24 * 1024 * 1024
 _BACKUP_LOCK = threading.RLock()
 _ENCRYPTED_OVERHEAD = 128
 _BACKUP_NAME = re.compile(
@@ -155,24 +155,28 @@ def _create_plain_snapshot(source, dest, max_bytes):
 
 
 def create_rotating_backup(source, directory, *, keep=2, max_bytes=_DEFAULT_MAX_DB_BYTES,
-                           encryption_key=None, when=None):
-    """Create a verified SQLite snapshot and rotate it within a 64 MiB budget.
+                           total_max_bytes=_MAX_DIRECTORY_BYTES, encryption_key=None, when=None):
+    """Create a verified SQLite snapshot within a bounded 24 MiB folder budget.
 
     ``encryption_key`` is an optional 32-byte AES-GCM key. Encrypted snapshots
-    are produced by ``encrypted_backup`` without writing a plaintext staging DB.
-    Plaintext mode is private local storage, not an off-site backup. The quota
-    check accounts for managed backups that will be rotated before rejecting
-    a new snapshot, while preserving unknown files.
+    require the optional ``requirements-backup.txt`` dependencies and are
+    produced without writing a plaintext staging DB. Plaintext mode is private
+    local storage, not an off-site backup. The quota check accounts for managed
+    backups that will be rotated before rejecting a new snapshot, while
+    preserving unknown files.
     """
     with _BACKUP_LOCK:
         return _create_rotating_backup_locked(
             source, directory, keep=keep, max_bytes=max_bytes,
-            encryption_key=encryption_key, when=when)
+            total_max_bytes=total_max_bytes, encryption_key=encryption_key, when=when)
 
 
-def _create_rotating_backup_locked(source, directory, *, keep, max_bytes,
+def _create_rotating_backup_locked(source, directory, *, keep, max_bytes, total_max_bytes,
                                    encryption_key, when):
     _validate_limits(keep, max_bytes)
+    if (type(total_max_bytes) is not int
+            or not 1024 * 1024 <= total_max_bytes <= _MAX_DIRECTORY_BYTES):
+        raise ValueError("BACKUP_TOTAL_MAX_BYTES must be between 1 and 24 MiB")
     if encryption_key is not None and (not isinstance(encryption_key, bytes) or len(encryption_key) != 32):
         raise ValueError("Backup encryption key must be 32 bytes")
     directory = _ensure_backup_dir(directory)
@@ -207,12 +211,18 @@ def _create_rotating_backup_locked(source, directory, *, keep, max_bytes,
     sizes = {path: size for path, size in entries}
     reclaimable = sum(sizes[path] for path in planned_remove)
     projected_total = existing_bytes - reclaimable + incoming_cap
-    if projected_total > _MAX_DIRECTORY_BYTES:
-        raise BackupError("Backup directory would exceed the 64 MiB storage budget after rotation")
+    if projected_total > total_max_bytes:
+        limit_mib = total_max_bytes / (1024 * 1024)
+        raise BackupError(
+            f"Backup directory would exceed the {limit_mib:g} MiB storage budget after rotation")
 
     try:
         if encryption_key is not None:
-            import encrypted_backup
+            try:
+                import encrypted_backup
+            except ImportError as exc:
+                raise BackupError(
+                    "Encrypted backups require the optional requirements-backup.txt dependencies") from exc
 
             encrypted_backup.create_backup(
                 os.fspath(source), stage, encryption_key, max_db_size=max_bytes)

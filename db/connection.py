@@ -1,13 +1,171 @@
-"""Shared legacy database connection and SQLite exception types."""
+"""Shared legacy SQLite connection with bounded cache and serialized access."""
+import asyncio
 import sqlite3
+import threading
+
 
 DatabaseError = sqlite3.Error
 IntegrityError = sqlite3.IntegrityError
 
 
+class _SerializedCursor(sqlite3.Cursor):
+    """Route cursor statements and result reads through the connection lock."""
+
+    def execute(self, sql, parameters=()):
+        return self.connection._run_serialized(super().execute, sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self.connection._run_serialized(super().executemany, sql, parameters)
+
+    def executescript(self, sql_script):
+        return self.connection._run_serialized(super().executescript, sql_script)
+
+    def fetchone(self):
+        return self.connection._run_serialized(super().fetchone)
+
+    def fetchmany(self, size=None):
+        if size is None:
+            return self.connection._run_serialized(super().fetchmany)
+        return self.connection._run_serialized(super().fetchmany, size)
+
+    def fetchall(self):
+        return self.connection._run_serialized(super().fetchall)
+
+    def __next__(self):
+        return self.connection._run_serialized(super().__next__)
+
+    def close(self):
+        return self.connection._run_serialized(super().close)
+
+
+class SharedConnection(sqlite3.Connection):
+    """Serialize operations and hold the lock for each write transaction.
+
+    The bot's legacy connection is synchronous on the event loop. The lock also
+    protects it if a bounded synchronous callback is run with ``asyncio.to_thread``:
+    after a transaction starts, the worker that opened it retains the lock until
+    commit/rollback, so a second thread cannot issue a nested ``BEGIN`` or commit
+    someone else's transaction. Offloaded callbacks must finish their transaction
+    on the same worker thread; use ``run_serialized_async`` for that contract.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._operation_lock = threading.RLock()
+        self._transaction_owner = None
+
+    def _transaction_open(self):
+        try:
+            return self.in_transaction
+        except sqlite3.Error:
+            return False
+
+    def _run_serialized(self, operation, *args):
+        owner = threading.get_ident()
+        acquired = self._transaction_owner != owner
+        if acquired:
+            self._operation_lock.acquire()
+        try:
+            return operation(*args)
+        finally:
+            transaction_open = self._transaction_open()
+            if transaction_open:
+                if self._transaction_owner is None:
+                    self._transaction_owner = owner
+                elif self._transaction_owner != owner:
+                    # This should be impossible while the lock is held. Keep the
+                    # invariant explicit rather than releasing another thread's lock.
+                    if acquired:
+                        self._operation_lock.release()
+                    raise sqlite3.ProgrammingError("Shared SQLite transaction owner changed")
+            else:
+                if self._transaction_owner == owner:
+                    self._transaction_owner = None
+                    self._operation_lock.release()
+                if acquired:
+                    self._operation_lock.release()
+
+    def cursor(self, factory=None):
+        if factory not in (None, _SerializedCursor):
+            raise TypeError("SharedConnection requires its serialized cursor factory")
+        return self._run_serialized(super().cursor, _SerializedCursor)
+
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, sql_script):
+        return self.cursor().executescript(sql_script)
+
+    def commit(self):
+        return self._run_serialized(super().commit)
+
+    def rollback(self):
+        return self._run_serialized(super().rollback)
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if exc_type is None:
+            self.commit()
+        else:
+            self.rollback()
+        return False
+
+    def close(self):
+        owner = threading.get_ident()
+        with self._operation_lock:
+            if self._transaction_owner == owner:
+                self.rollback()
+            return super().close()
+
+
+def run_serialized(db, operation, *args, **kwargs):
+    """Run a complete shared-connection callback under one process-local lock.
+
+    A callback may use explicit transactions but must close them before returning.
+    Exceptions roll back a transaction opened by the callback before the lock is
+    released. This helper is intended for synchronous database work only.
+    """
+    if not isinstance(db, SharedConnection):
+        raise TypeError("A SharedConnection is required for serialized access")
+    with db._operation_lock:
+        owner = threading.get_ident()
+        if db._transaction_owner == owner:
+            raise sqlite3.ProgrammingError(
+                "Finish the current SQLite transaction before starting a serialized callback")
+        try:
+            result = operation(db, *args, **kwargs)
+        except BaseException:
+            if db._transaction_owner == owner and db._transaction_open():
+                db.rollback()
+            raise
+        if db._transaction_owner == owner and db._transaction_open():
+            db.rollback()
+            raise sqlite3.ProgrammingError("Shared DB callback left a transaction open")
+        return result
+
+
+async def run_serialized_async(db, operation, *args, **kwargs):
+    """Offload one complete callback without splitting its transaction across threads."""
+    if not isinstance(db, SharedConnection):
+        raise TypeError("A SharedConnection is required for serialized access")
+    if db._transaction_owner == threading.get_ident():
+        raise sqlite3.ProgrammingError(
+            "Do not offload the shared DB while the event-loop thread owns a transaction")
+    return await asyncio.to_thread(run_serialized, db, operation, *args, **kwargs)
+
+
 def open_shared(path):
-    """Open the legacy shared connection; schema setup remains a caller decision."""
-    return sqlite3.connect(path, timeout=15.0, check_same_thread=False)
+    """Open the legacy shared connection with a 2 MiB SQLite page-cache limit."""
+    db = sqlite3.connect(
+        path, timeout=15.0, check_same_thread=False, factory=SharedConnection)
+    try:
+        db.execute("PRAGMA cache_size=-2000")
+    except BaseException:
+        db.close()
+        raise
+    return db
 
 
 def open_runtime(path, platform_meta):
@@ -25,6 +183,12 @@ def open_runtime(path, platform_meta):
 
 def checkpoint_and_close(db):
     """Preserve shutdown ordering; checkpoint must not run inside a write transaction."""
-    db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    if isinstance(db, SharedConnection):
+        with db._operation_lock:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            db.commit()
+            db.close()
+        return
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.commit()
     db.close()
