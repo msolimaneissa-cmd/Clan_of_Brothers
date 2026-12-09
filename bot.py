@@ -7415,6 +7415,10 @@ content_games_cmd = _content_subsystem.components.content_games_cmd
 bot.tree.add_command(content_games_cmd)
 
 
+content_interest_cmd = _content_subsystem.components.content_interest_cmd
+bot.tree.add_command(content_interest_cmd)
+
+
 content_preview_cmd = _content_subsystem.components.content_preview_cmd
 bot.tree.add_command(content_preview_cmd)
 

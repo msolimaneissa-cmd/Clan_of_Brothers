@@ -109,6 +109,7 @@ def test_service_catalog_covers_six_categories_and_every_scheduled_loop():
         "mvp_spotlight_task", "memory_janitor_task", "presence_rotator_task",
         "_admin_subsystem.components.daily_operations_task",
         "_content_subsystem.components.guarded_content_task",
+        "_content_subsystem.components.member_content_notifications_task",
     }
     assert registered_tasks == expected_tasks
     assert all(item["mode"] in {
@@ -333,6 +334,39 @@ async def test_schema_failure_blocks_enable_but_keeps_active_service_disableable
         assert bot.C.CONTENT_AUTOPUBLISH_ENABLED is False
         assert task.cancelled == 1
         assert "إيقاف" in interaction.followup.send.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_member_content_dm_service_is_schema_gated_and_separately_confirmed(database):
+    components = bot._admin_subsystem.components
+    user = _member()
+    interaction = _interaction(user)
+    task = FakeLoop()
+    spec = _service("operations.member_content_notifications")
+    content = SimpleNamespace(components=SimpleNamespace(member_content_notifications_task=task))
+    with _ready_dashboard(
+            database,
+            patch.object(bot.C, "MEMBER_CONTENT_NOTIFICATIONS_ENABLED", False),
+            patch.object(bot, "_content_subsystem", content)):
+        initial = components.service_snapshot(spec, interaction.guild, _schema())
+        assert initial["state"] == "OFF"
+        detail = components.ControlServiceDetailView(user.id, 1, spec["key"], initial)
+        await detail.enable.callback(interaction)
+        confirmation = interaction.response.send_message.await_args.kwargs["view"]
+        assert isinstance(confirmation, components.ControlServiceActionConfirm)
+        assert task.started == 0
+        assert bot.C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED is False
+        await confirmation.confirm.callback(interaction)
+        assert bot.C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED is True
+        assert task.started == 1
+
+        running = components.service_snapshot(spec, interaction.guild, _schema())
+        detail = components.ControlServiceDetailView(user.id, 1, spec["key"], running)
+        await detail.disable.callback(interaction)
+        stop_confirmation = interaction.response.send_message.await_args.kwargs["view"]
+        await stop_confirmation.confirm.callback(interaction)
+        assert bot.C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED is False
+        assert task.cancelled == 1
 
 
 @pytest.mark.asyncio

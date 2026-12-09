@@ -9,7 +9,7 @@ from db import connection, migration_runner
 import migration_readiness
 
 
-_EXPECTED_PHASES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18]
+_EXPECTED_PHASES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19]
 
 
 def test_opt_in_startup_migrates_the_complete_ordered_inventory_idempotently():
@@ -24,10 +24,10 @@ def test_opt_in_startup_migrates_the_complete_ordered_inventory_idempotently():
         assert not any(name.startswith("phase10_") for name in names)
         assert not (Path(migration_readiness.__file__).parent / "migrations" /
                     "phase10_missing.sql").exists()
-        assert len(migration_readiness._proposed_schema()) == 46
+        assert len(migration_readiness._proposed_schema()) == 51
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert migration_runner.apply_pending(db) == ()
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (16,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (17,)
     finally:
         db.close()
 
@@ -57,10 +57,12 @@ def test_existing_database_is_backed_up_before_startup_bootstrap_and_migrations(
             assert snapshot.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='temp_voice_delete_intents'").fetchone() is None
             assert snapshot.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='member_content_subscriptions'").fetchone() is None
+            assert snapshot.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='guild_cfg'").fetchone() is None
         assert db.execute("SELECT value FROM startup_sentinel").fetchall() == [("before-migration",)]
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='guild_cfg'").fetchone() is not None
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (16,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (17,)
     finally:
         db.close()
 
@@ -72,6 +74,8 @@ def test_explicit_startup_opt_out_does_not_create_the_migration_ledger():
             "SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() is None
         assert db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='temp_voice_delete_intents'").fetchone() is None
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='member_content_subscriptions'").fetchone() is None
     finally:
         db.close()
 

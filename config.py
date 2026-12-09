@@ -30,6 +30,7 @@ GUILD_ID = settings.env_int("GUILD_ID")
 PRIMARY_GUILD_ID = settings.env_int("PRIMARY_GUILD_ID")
 # Explicit opt-in; changing this does not configure a guild destination.
 CONTENT_AUTOPUBLISH_ENABLED = os.environ.get("CONTENT_AUTOPUBLISH_ENABLED", "").strip() == "1"
+MEMBER_CONTENT_NOTIFICATIONS_ENABLED = os.environ.get("MEMBER_CONTENT_NOTIFICATIONS_ENABLED", "").strip() == "1"
 TICKET_FEEDBACK_ENABLED = os.environ.get("TICKET_FEEDBACK_ENABLED", "").strip() == "1"
 OPERATIONS_DAILY_SUMMARY_ENABLED = os.environ.get("OPERATIONS_DAILY_SUMMARY_ENABLED", "").strip() == "1"
 OPERATIONS_DAILY_SUMMARY_HOUR = settings.env_int("OPERATIONS_DAILY_SUMMARY_HOUR", 9, minimum=0, maximum=23)
