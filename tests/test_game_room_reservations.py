@@ -14,9 +14,11 @@ class GameRoomReservationsTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='cb-room-reservation-')
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, 'fixture.db')
-        migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
+        migrations = Path(__file__).resolve().parents[1] / 'migrations'
         with sqlite3.connect(self.path) as conn:
-            conn.executescript(migration.read_text(encoding='utf-8'))
+            # إصلاح M32: المخطط الفعلي يشمل إعادة بناء phase21 (مفتاح متعدد الفرق)
+            for name in ('phase2_room_reservations.sql', 'phase21_room_reservations_multi_team.sql'):
+                conn.executescript((migrations / name).read_text(encoding='utf-8'))
             conn.execute('CREATE TABLE game_rooms (guild_id INTEGER, channel_id INTEGER, game TEXT)')
 
     def test_parallel_one_intent_per_guild_and_game(self):
