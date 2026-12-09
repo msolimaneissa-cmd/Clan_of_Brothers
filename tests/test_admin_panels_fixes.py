@@ -119,6 +119,7 @@ async def test_panel_audit_budget_stops_early_and_counts_skipped_honestly():
     guild = SimpleNamespace(text_channels=channels, threads=[],
                             active_threads=AsyncMock(return_value=[]))
     signatures = {"gate": ({"gate:verify"}, "gate")}
+    components = bot._panels_subsystem.components
     budget = components._PanelScanBudget(max_channels=2, deadline_seconds=60)
     with (patch.object(bot, 'bot', SimpleNamespace(user=SimpleNamespace(id=42))),
           patch.object(bot, '_panel_audit_signatures', return_value=signatures),
@@ -189,6 +190,7 @@ async def test_recover_approval_reuses_preview_scan_and_revalidates_target_only(
 # ══════════════════════ M33: مقياس صادق + الحفاظ على المرفق القديم ══════════════════════
 
 def test_dedup_metric_is_structurally_truthful():
+    components = bot._panels_subsystem.components
 
     # إصلاح M33: لا يوجد dedup في الموديول — المقياس ثابت صفر ومُوثّق، وليس عدّادًا ميتًا.
     assert components._PANELS_DEDUP_ACTIONS == 0
