@@ -1,5 +1,6 @@
 """Dynamic news: isolated SQLite and mocked Discord/Steam only."""
 import asyncio
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from test_owner_control import interaction, member
 def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
-        for file in sorted(Path('migrations').glob('phase*.sql')):
+        for file in sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if file.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(file.read_text())
@@ -68,28 +69,40 @@ async def test_modal_add_and_actions_recheck_founder(database):
     i = interaction(member(102, [42]), guild)
     components = bot._admin_subsystem.components
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        # إصلاح L23: معرّف اللعبة لازم يكون ضمن خريطة ألعاب الأخبار المعتمدة —
+        # استخدمنا 730 (CS2) بدل رقم اعتباطي، مع اختبار رفض المعرفات المجهولة.
         modal = components.ControlNewsGameModal(102, 1)
         modal.game_name._value = 'Synthetic game'
-        modal.app_id._value = '42'
+        modal.app_id._value = '730'
         await modal.on_submit(i)
-        assert games.read(database, 1, 42) == ('Synthetic game', 2, False)
-        view = components.ControlDynamicGameActions(102, 1, 42)
+        assert games.read(database, 1, 730) == ('Synthetic game', 2, False)
+        unknown = components.ControlNewsGameModal(102, 1)
+        unknown.game_name._value = 'Unknown game'
+        unknown.app_id._value = '42'
+        unknown_response = SimpleNamespace(send_message=AsyncMock())
+        unknown_i = SimpleNamespace(guild=guild, user=member(102, [42]),
+                                    response=unknown_response,
+                                    followup=SimpleNamespace(send=AsyncMock()))
+        await unknown.on_submit(unknown_i)
+        assert 'مش ضمن ألعاب الأخبار المعتمدة' in unknown_response.send_message.await_args.args[0]
+        assert games.read(database, 1, 42) is None
+        view = components.ControlDynamicGameActions(102, 1, 730)
         await view.apply(i, 'enable')
-        assert not games.read(database, 1, 42)[2]
+        assert not games.read(database, 1, 730)[2]
         enable_confirmation = i.followup.send.await_args.kwargs['view']
         await enable_confirmation.confirm.callback(i)
-        assert games.read(database, 1, 42)[2]
+        assert games.read(database, 1, 730)[2]
         i.user.roles = []
         await view.apply(i, 'delete')
-        assert games.read(database, 1, 42)[2]
+        assert games.read(database, 1, 730)[2]
         i.user.roles = [SimpleNamespace(id=42)]
         await view.apply(i, 'disable')
-        assert not games.read(database, 1, 42)[2]
+        assert not games.read(database, 1, 730)[2]
         await view.apply(i, 'delete')
-        assert games.read(database, 1, 42) is not None
+        assert games.read(database, 1, 730) is not None
         delete_confirmation = i.followup.send.await_args.kwargs['view']
         await delete_confirmation.confirm.callback(i)
-        assert games.read(database, 1, 42) is None
+        assert games.read(database, 1, 730) is None
 
 
 def test_publisher_opt_in_dedup_and_disable_delete(database):
@@ -110,7 +123,8 @@ def test_publisher_opt_in_dedup_and_disable_delete(database):
             await content_publisher.publish_guild(database, guild, 7, enabled=lambda: True)
             assert content_outbox.get(database, 1, 'steamapp-42', '321')[1] == 'sent'
             channel.send.assert_awaited_once()
-            next(iter(channel.messages.values())).edit.assert_awaited_once()
+            # M17: المحتوى متطابق في الدورة الثانية؛ يُتحقّق بالجلب دون إعادة تعديل.
+            next(iter(channel.messages.values())).edit.assert_not_awaited()
             games.set_enabled(database, 1, 42, False, 2)
             await content_publisher.publish_guild(database, guild, 7, enabled=lambda: True)
             games.delete(database, 1, 42, 2)

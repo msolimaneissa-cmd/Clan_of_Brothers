@@ -1,6 +1,8 @@
 """Streamers subsystem; shared services are injected without opening a DB."""
 import asyncio
 import logging
+import os
+import re
 import sqlite3
 import ssl
 import urllib.request
@@ -15,6 +17,69 @@ import runtime_cache
 
 log = logging.getLogger(__name__)
 _TLS = ssl.create_default_context()
+
+# ── L16: معرّف عميل GQL العام بتاع موقع تويتش (مش سر) — المشغّل يقدر يحدّد نسخته
+# الخاصة من متغير البيئة TWITCH_GQL_CLIENT_ID بدل الافتراضي بتاع موقعهم. ──
+TWITCH_GQL_CLIENT_ID = os.environ.get(
+    "TWITCH_GQL_CLIENT_ID", "kimne78kx3ncx6brgo4mv6wki5h1ko")
+
+# ── M14: سقف الفحوصات المتزامنة داخل كل دورة + سقف كاش المواعيد/الفشل.
+# كاش 1024 كان بيكسر جدولة الفحص لما يكتمل بصمت، فبرفعناه لـ 8192 مع إزالة
+# الأقدم تلقائيًا عبر runtime_cache.bounded_store. ──
+STREAM_POLL_CONCURRENCY = 8
+STREAM_CACHE_MAX = 8192
+
+# ── M15: منشن رتبة المتابعين مسموح بس لو حجم الرتبة صغير أو الاسم متطابق
+# مع نمط رتب المتابعين اللي بينشئها البوت (bot.py: 💖・محبي-…-0000｜Fans). ──
+FOLLOW_MENTION_MAX_MEMBERS = 30
+_FOLLOW_ROLE_NAME_RX = re.compile(r"^💖・محبي-.+-\d{4}｜Fans$")
+
+# ── H17: معرّف فيديو يوتيوب سليم فقط (يحمي روابط الصور المصغّرة من قيم غريبة). ──
+_YT_VIDEO_ID_RX = re.compile(r"^[A-Za-z0-9_\-]{6,20}$")
+
+# ── H20: علم «البث واقف على مهلة منتهية» في الذاكرة فقط (بدون تعديل مخطط القاعدة).
+# بيتصفّر بس بعد تأكيد أوفلاين حقيقي من فحص المنصة أو بعد إعلان جديد ناجح. ──
+_STALE_LIVE: dict[tuple[int, int, str], bool] = {}
+
+
+def _safe_external_text(value, *, limit: int, collapse: bool = True) -> str:
+    """تنظيف نص خارجي (عنوان بث/اسم صانع) قبل دخوله إيمبد: طي الأسطر الجديدة
+    كي ما تكسرش بنية الرسالة + تهريب الماركداون + قص الطول على الحد المطلوب (H17)."""
+    text = str(value or "").strip()
+    if collapse:
+        text = " ".join(text.splitlines()).strip()
+    text = discord.utils.escape_markdown(text)
+    if limit and limit > 0:
+        text = text[:limit]
+    return text.strip()
+
+
+def _yt_video_id_ok(video_id) -> bool:
+    """قبول معرّفات فيديو يوتيوب السليمة فقط قبل بناء أي رابط صورة/تشغيل (H17)."""
+    return bool(_YT_VIDEO_ID_RX.match(str(video_id or "")))
+
+
+def _mark_stale_live(due_key: tuple[int, int, str]) -> bool:
+    """H20: تعليم صف البث stale بعد انتهاء المهلة وهو مازال لايف — الحالة في القاعدة
+    تفضل is_live=1 وما بنعيدش الإعلان، والتصفير بيحصل بس بعد تأكيد أوفلاين حقيقي."""
+    if _STALE_LIVE.get(due_key):
+        return False
+    runtime_cache.bounded_store(_STALE_LIVE, due_key, True, max_entries=STREAM_CACHE_MAX)
+    return True
+
+
+def _follow_role_mention_ok(guild, role) -> bool:
+    """M15: التحقق من رتبة المتابعين قبل المنشن — لازم تكون موجودة فعلًا في السيرفر،
+    وحجمها ≤ الحد الآمن أو مطابقة لنمط رتب المتابعين المعروفة؛ غير كده بنمنع المنشن."""
+    if role is None:
+        return False
+    getter = getattr(guild, "get_role", None)
+    resolved = getter(getattr(role, "id", None)) if callable(getter) else None
+    if resolved is None:
+        return False
+    size = len(getattr(resolved, "members", ()) or ())
+    name = getattr(resolved, "name", "") or ""
+    return size <= FOLLOW_MENTION_MAX_MEMBERS or bool(_FOLLOW_ROLE_NAME_RX.match(name))
 
 
 class _Runtime:
@@ -90,12 +155,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
         theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
         p_col = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
         sname = member.display_name if member is not None else f"{p_nm} Streamer"
-        headline = (stream_title or "").strip()[:200] or f"{sname} دخل لايف على {p_nm}!"
+        # M15: منشن رتبة المتابعين بس بعد التحقق من وجودها وحجمها؛ غير كده ننشر بدون منشن.
+        if fr is not None and not _follow_role_mention_ok(guild, fr):
+            log.warning("رتبة المتابعين %s (%s) غير مؤكدة في السيرفر أو حجمها كبير — النشر بدون منشن",
+                        getattr(fr, "name", "?"), getattr(fr, "id", "?"))
+            fr = None
+        # H17: عنوان البث واسم الصانع نصوص خارجية — تهريب الماركداون + طي الأسطر + قص الطول
+        safe_sname = _safe_external_text(sname, limit=32)
+        safe_title = _safe_external_text(stream_title, limit=200)
+        headline = safe_title or f"{safe_sname} دخل لايف على {p_nm}!"
         desc_lines = [f"### 🎬 **{headline}**"]
         if fr is not None and not auto_detected:
             desc_lines.append(f"> {fr.mention}")
         if isinstance(viewers, int) and viewers > 0:
             desc_lines.append(f"> 👥 المشاهدون الآن: **`{viewers:,}`**")
+        # H17/M14: كل رابط بث بيمر بحارس الروابط الآمنة قبل دخول الإيمبد أو الزر
+        if safe_url:
+            safe_url = runtime._safe_live_url(plat, str(safe_url))
         if safe_url:
             desc_lines.append(f"> ▶️ [**اضغط هنا لمشاهدة البث على {p_nm}**]({safe_url})")
         desc_lines.append(f"-# ✦ {p_nm} Live • {'Auto-Detected Free Alert' if auto_detected else 'Come Hang Out!'}")
@@ -105,10 +181,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             description="\n".join(desc_lines),
             color=p_col, timestamp=discord.utils.utcnow())
         if member is not None:
-            e.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+            e.set_author(name=safe_sname, icon_url=member.display_avatar.url)
         if extra_thumb:
             e.set_thumbnail(url=extra_thumb)
-        elif plat == "youtube" and video_id:
+        elif plat == "youtube" and _yt_video_id_ok(video_id):
             e.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
         elif member is not None:
             e.set_thumbnail(url=member.display_avatar.url)
@@ -292,6 +368,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 )
                 runtime._refresh_streamer_live_summary(guild.id, member.id)
                 runtime._db.commit()
+                # H20: إعلان يدوي جديد ناجح = أي علم stale قديم للمنصة دي بقى ملوش لازمة
+                _STALE_LIVE.pop((guild.id, member.id, self.platform_key), None)
                 await interaction.followup.send(
                     f"🚀 نُشر إعلان **{platform_name}** في قناته المخصصة لك: {ch.mention}.",
                     ephemeral=True,
@@ -462,7 +540,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         body = runtime.json.dumps([{"query": q, "variables": {"login": login}}]).encode()
         txt = await runtime._fetch_text(
             "https://gql.twitch.tv/gql", data=body,
-            headers={"Client-ID": runtime._TWT_WEB_CID,
+            # L16: معرّف العميل قابل للتخصيص عبر TWITCH_GQL_CLIENT_ID — المشغّل لازم يحط ID بتاعه
+            headers={"Client-ID": TWITCH_GQL_CLIENT_ID,
                      "Content-Type": "application/json"})
         return runtime._twitch_parse(runtime.json.loads(txt), login)
 
@@ -559,8 +638,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return False
         member = guild.get_member(uid)
         followers_role = guild.get_role(fr_id) if fr_id else None
-        thumb = (f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
-                 if (plat == "youtube" and probe.get("video_id")) else None)
+        thumb = None
+        if plat == "youtube" and _yt_video_id_ok(probe.get("video_id")):
+            thumb = f"https://i.ytimg.com/vi/{probe['video_id']}/hqdefault.jpg"
         safe_url = runtime._safe_live_url(plat, str(probe.get("url") or ""))
         ok, _ = await runtime._publish_live_alert(
             guild, member, channel, followers_role, plat,
@@ -593,11 +673,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             timestamp=discord.utils.utcnow(),
         )
         desc = "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\nلو فاتك — شوف الفيديو هنا 👇"
-        if last_video_id and plat == "youtube":
-            desc += f"\n📼 [مشاهدة الـ VOD](https://www.youtube.com/watch?v={last_video_id})"
+        # H17/M14: رابط الـ VOD بيمر بحارس الروابط الآمنة ومعرّف الفيديو بيتحقق قبل بناء الرابط
+        if last_video_id and plat == "youtube" and _yt_video_id_ok(last_video_id):
+            vod_url = runtime._safe_live_url(
+                "youtube", f"https://www.youtube.com/watch?v={last_video_id}")
+            if vod_url:
+                desc += f"\n📼 [مشاهدة الـ VOD]({vod_url})"
         embed.description = desc
         if member:
-            embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
+            embed.set_author(name=_safe_external_text(member.display_name, limit=32),
+                             icon_url=member.display_avatar.url)
         embed.set_footer(text=f"كشف تلقائي • {theme['label']} • Auto-detected")
         try:
             await channel.send(
@@ -629,13 +714,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
             color=color,
             timestamp=discord.utils.utcnow(),
         )
+        # H17: عنوان الفيديو جاي من المنصة (RSS) — تهريب + طي الأسطر + قص الطول
+        safe_title = _safe_external_text(probe.get("title") or "فيديو جديد", limit=200)
+        # M14/H17: رابط الفيديو كمان بيمر بحارس الروابط الآمنة قبل دخول الإيمبد
+        safe_url = runtime._safe_live_url(plat, str(probe.get("url") or ""))
         embed.description = (
-            f"🎬 **{(probe.get('title') or 'فيديو جديد')[:200]}**\n"
-            f"▶️ [شوفه دلوقتي]({probe.get('url') or ''})"
+            f"🎬 **{safe_title or 'فيديو جديد'}**\n"
+            + (f"▶️ [شوفه دلوقتي]({safe_url})" if safe_url else "▶️ الرابط غير متاح حاليًا")
         )
         if member:
-            embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
-        if video_id:
+            embed.set_author(name=_safe_external_text(member.display_name, limit=32),
+                             icon_url=member.display_avatar.url)
+        if video_id and _yt_video_id_ok(video_id):
             embed.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
         embed.set_footer(text=f"فيديوهات {name} • {theme['label']} • Auto-Posted")
         try:
@@ -650,16 +740,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     @tasks.loop(seconds=C.STREAM_TICK)
     async def stream_watch_task():
-        """يراقب كل حساب على حدة؛ البث المتزامن في منصتين يُنشر في قناتيهما المستقلتين."""
+        """يراقب كل حساب على حدة؛ البث المتزامن في منصتين يُنشر في قناتيهما المستقلتين.
+        M14: الفحوصات المستحقة تُجمع أولًا وتنفّذ متزامنة بسقف ثابت عشان مهلة 12 ثانية
+        لكل فحص ما تعديش دورة الـ 60 ثانية وتكسر جدولة الفحص."""
         try:
             rows = runtime._db.execute(
                 "SELECT guild_id,user_id,platforms,followers_role_id "
                 "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
             ).fetchall()
         except Exception as ex:  # noqa: BLE001 - preserve existing behavior
-            print(f"[stream-watch] db: {ex}")
+            log.error("stream-watch: تعذر قراءة جدول الصنّاع: %s", ex)
             return
         now = runtime.time.time()
+        # ── المرحلة 1: تجميع الفحوصات المستحقة (حالة القاعدة + المواعيد + حد الفشل) ──
+        checks = []
         for guild_id, user_id, platforms_json, followers_role_id in rows:
             try:
                 platforms = runtime.json.loads(platforms_json or "{}")
@@ -675,105 +769,134 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 is_live, auto_live, live_until, last_video_id = runtime._streamer_platform_state(
                     guild_id, user_id, platform,
                 )
-                if auto_live and is_live and live_until and now > live_until:
-                    runtime._db.execute(
-                        "UPDATE streamer_platform_state SET is_live=0,auto_live=0,live_until=0 "
-                        "WHERE guild_id=? AND user_id=? AND platform=?",
-                        (guild_id, user_id, platform),
-                    )
-                    runtime._refresh_streamer_live_summary(guild_id, user_id)
-                    runtime._db.commit()
-                    is_live, auto_live, live_until = 0, 0, 0
-
-                every = C.POLL_EVERY.get(platform, 120)
                 due_key = (guild_id, user_id, platform)
+                if auto_live and is_live and live_until and now > live_until:
+                    # H20: المهلة انتهت وهو مازال متعلم لايف — ما نصفّرش الحالة فورًا!
+                    # التصفير الفوري كان بيخلي الفحص الجاي يعلن نفس البث من الأول.
+                    # بنعلّم الصف stale وفضلنا is_live=1: الفحص الطبيعي الجاي هياخد
+                    # القرار من المنصة نفسها — لو مازال لايف مفيش إعلان تاني، ولو
+                    # اتأكد الأوفلاين مسار live_off العادي بينشر «انتهى البث» ويصفّر
+                    # الحالة ويسقط العلم.
+                    if _mark_stale_live(due_key):
+                        log.info(
+                            "stream-watch: مهلة البث انتهت لـ %s/%s/%s — انتظار تأكيد "
+                            "الانتهاء من المنصة قبل تصفير الحالة", guild_id, user_id, platform)
+                every = C.POLL_EVERY.get(platform, 120)
                 if now < runtime.STREAM_DUE.get(due_key, 0):
                     continue
                 fails = runtime.STREAM_FAILS.get(due_key, 0)
                 if fails >= C.STREAM_FAIL_LIMIT:
                     runtime_cache.bounded_store(
-                        runtime.STREAM_DUE, due_key, now + C.STREAM_FAIL_COOLDOWN, max_entries=1024)
+                        runtime.STREAM_DUE, due_key, now + C.STREAM_FAIL_COOLDOWN, max_entries=STREAM_CACHE_MAX)
                     continue
-                try:
-                    probe = await runtime._probe_platform(platform, key)
-                    if probe is None:
-                        raise ValueError("مش متأكد — الجدار الحماية مانع")
-                    runtime_cache.bounded_store(
-                        runtime.STREAM_FAILS, due_key, 0, max_entries=1024)
-                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
-                    runtime_cache.bounded_store(
-                        runtime.STREAM_FAILS, due_key, fails + 1, max_entries=1024)
-                    runtime_cache.bounded_store(
-                        runtime.STREAM_DUE, due_key, now + every * 2, max_entries=1024)
-                    if runtime.STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
-                        print(
-                            f"⚠️ stream-watch {platform}:{key} — {ex} "
-                            f"(هدوء {C.STREAM_FAIL_COOLDOWN // 60} دقايق)"
-                        )
-                    continue
+                checks.append((guild, guild_id, user_id, followers_role_id, platform,
+                               key, bool(is_live), bool(auto_live), last_video_id, due_key, every))
+        if not checks:
+            return
+
+        # ── المرحلة 2: فحص المنصات متزامنًا بسقف ثابت (M14) ──
+        semaphore = asyncio.Semaphore(STREAM_POLL_CONCURRENCY)
+
+        async def _guarded_probe(plat: str, handle: str):
+            async with semaphore:
+                return await runtime._probe_platform(plat, handle)
+
+        results = await asyncio.gather(
+            *(_guarded_probe(check[4], check[5]) for check in checks),
+            return_exceptions=True,
+        )
+
+        # ── المرحلة 3: معالجة النتائج بالترتيب مع تسجيل أخطاء كل صانع على حدة ──
+        for check, result in zip(checks, results):
+            guild, guild_id, user_id, followers_role_id, platform, key, \
+                is_live, auto_live, last_video_id, due_key, every = check
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                # إلغاء/إيقاف — ما نبتلعوش ونعيد رفعه
+                raise result
+            probe = result if not isinstance(result, Exception) else None
+            if probe is None:
+                # فشل الفحص (خطأ أو جدار حماية) — نفس معاملة الفشل القديمة
+                failure = result if isinstance(result, Exception) else ValueError(
+                    "مش متأكد — الجدار الحماية مانع")
+                fails = runtime.STREAM_FAILS.get(due_key, 0)
                 runtime_cache.bounded_store(
-                    runtime.STREAM_DUE, due_key, now + every, max_entries=1024)
-                actions = runtime._stream_decide(bool(is_live), last_video_id, probe, platform)
-                flight_key = (guild_id, user_id, platform)
-                if not actions or not runtime_cache.bounded_add(
-                        runtime._STREAM_PLATFORM_IN_FLIGHT, flight_key, max_entries=4096):
-                    continue
-                try:
-                    for action in actions:
-                        if action == "live_on":
-                            if runtime._streamer_channel_id(guild_id, user_id, platform, "live") is None:
-                                print(f"⚠️ قناة {platform} للصانع {user_id} غير مهيأة؛ شغّل /update")
-                                continue
-                            ok = await runtime._post_live(
-                                guild, user_id, followers_role_id, platform, probe,
-                            )
-                            if ok:
-                                runtime._db.execute(
-                                    "INSERT INTO streamer_platform_state "
-                                    "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
-                                    "VALUES(?,?,?,1,1,?,?) "
-                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                    "is_live=1,auto_live=1,live_until=excluded.live_until, "
-                                    "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
-                                    (guild_id, user_id, platform, now + 12 * 3600,
-                                     probe.get("video_id")),
-                                )
-                                runtime._refresh_streamer_live_summary(guild_id, user_id)
-                                runtime._db.commit()
-                                is_live, auto_live = 1, 1
-                        elif action == "live_off":
-                            if auto_live:
-                                await runtime._post_off(guild, user_id, platform, last_video_id)
-                            # manual announcements have no end notice, but stale status is cleared too.
+                    runtime.STREAM_FAILS, due_key, fails + 1, max_entries=STREAM_CACHE_MAX)
+                runtime_cache.bounded_store(
+                    runtime.STREAM_DUE, due_key, now + every * 2, max_entries=STREAM_CACHE_MAX)
+                if runtime.STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
+                    log.warning(
+                        "stream-watch %s:%s — %s (هدوء %s دقايق)",
+                        platform, key, failure, C.STREAM_FAIL_COOLDOWN // 60,
+                    )
+                continue
+            runtime_cache.bounded_store(
+                runtime.STREAM_DUE, due_key, now + every, max_entries=STREAM_CACHE_MAX)
+            actions = runtime._stream_decide(is_live, last_video_id, probe, platform)
+            flight_key = due_key
+            if not actions or not runtime_cache.bounded_add(
+                    runtime._STREAM_PLATFORM_IN_FLIGHT, flight_key, max_entries=4096):
+                continue
+            try:
+                for action in actions:
+                    if action == "live_on":
+                        if runtime._streamer_channel_id(guild_id, user_id, platform, "live") is None:
+                            log.warning("قناة %s للصانع %s غير مهيأة؛ شغّل /update", platform, user_id)
+                            continue
+                        ok = await runtime._post_live(
+                            guild, user_id, followers_role_id, platform, probe,
+                        )
+                        if ok:
                             runtime._db.execute(
-                                "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
-                                "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
-                                "WHERE guild_id=? AND user_id=? AND platform=?",
-                                (guild_id, user_id, platform),
+                                "INSERT INTO streamer_platform_state "
+                                "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+                                "VALUES(?,?,?,1,1,?,?) "
+                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                "is_live=1,auto_live=1,live_until=excluded.live_until, "
+                                "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
+                                (guild_id, user_id, platform, now + 12 * 3600,
+                                 probe.get("video_id")),
                             )
                             runtime._refresh_streamer_live_summary(guild_id, user_id)
                             runtime._db.commit()
-                            is_live, auto_live = 0, 0
-                        elif action == "video" and platform == "youtube":
-                            if runtime._streamer_channel_id(guild_id, user_id, platform, "videos") is None:
-                                print(f"⚠️ قناة فيديوهات YouTube للصانع {user_id} غير مهيأة؛ شغّل /update")
-                                continue
-                            ok = await runtime._post_video(guild, user_id, platform, probe)
-                            if ok:
-                                runtime._db.execute(
-                                    "INSERT INTO streamer_platform_state "
-                                    "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
-                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                    "last_video_id=excluded.last_video_id",
-                                    (guild_id, user_id, platform, probe.get("video_id")),
-                                )
-                                runtime._refresh_streamer_live_summary(guild_id, user_id)
-                                runtime._db.commit()
-                                last_video_id = probe.get("video_id")
-                except Exception as ex:  # noqa: BLE001 - preserve existing behavior
-                    print(f"[stream-watch] action {guild_id}/{user_id}/{platform}: {ex}")
-                finally:
-                    runtime._STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
+                            is_live, auto_live = 1, 1
+                            # H20: إعلان جديد ناجح يسقط أي علم stale قديم
+                            _STALE_LIVE.pop(due_key, None)
+                    elif action == "live_off":
+                        if auto_live:
+                            await runtime._post_off(guild, user_id, platform, last_video_id)
+                        # manual announcements have no end notice, but stale status is cleared too.
+                        runtime._db.execute(
+                            "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
+                            "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
+                            "WHERE guild_id=? AND user_id=? AND platform=?",
+                            (guild_id, user_id, platform),
+                        )
+                        runtime._refresh_streamer_live_summary(guild_id, user_id)
+                        runtime._db.commit()
+                        is_live, auto_live = 0, 0
+                        # H20: تأكيد الأوفلاين الحقيقي من المنصة = تصفير علم stale
+                        _STALE_LIVE.pop(due_key, None)
+                    elif action == "video" and platform == "youtube":
+                        if runtime._streamer_channel_id(guild_id, user_id, platform, "videos") is None:
+                            log.warning("قناة فيديوهات YouTube للصانع %s غير مهيأة؛ شغّل /update", user_id)
+                            continue
+                        ok = await runtime._post_video(guild, user_id, platform, probe)
+                        if ok:
+                            runtime._db.execute(
+                                "INSERT INTO streamer_platform_state "
+                                "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
+                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                "last_video_id=excluded.last_video_id",
+                                (guild_id, user_id, platform, probe.get("video_id")),
+                            )
+                            runtime._refresh_streamer_live_summary(guild_id, user_id)
+                            runtime._db.commit()
+                            last_video_id = probe.get("video_id")
+            except Exception as ex:  # noqa: BLE001 - preserve existing behavior
+                log.exception("stream-watch: فشل تنفيذ إجراء لـ %s/%s/%s: %s",
+                              guild_id, user_id, platform, ex)
+            finally:
+                runtime._STREAM_PLATFORM_IN_FLIGHT.discard(flight_key)
 
 
     @stream_watch_task.before_loop

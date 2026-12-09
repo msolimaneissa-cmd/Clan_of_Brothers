@@ -14,9 +14,11 @@ class GameRoomReservationsTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix='cb-room-reservation-')
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, 'fixture.db')
-        migration = Path(__file__).resolve().parents[1] / 'migrations/phase2_room_reservations.sql'
+        migrations = Path(__file__).resolve().parents[1] / 'migrations'
         with sqlite3.connect(self.path) as conn:
-            conn.executescript(migration.read_text(encoding='utf-8'))
+            # إصلاح M32: المخطط الفعلي يشمل إعادة بناء phase21 (مفتاح متعدد الفرق)
+            for name in ('phase2_room_reservations.sql', 'phase21_room_reservations_multi_team.sql'):
+                conn.executescript((migrations / name).read_text(encoding='utf-8'))
             conn.execute('CREATE TABLE game_rooms (guild_id INTEGER, channel_id INTEGER, game TEXT)')
 
     def test_parallel_one_intent_per_guild_and_game(self):
@@ -190,15 +192,19 @@ class GameRoomReservationsTests(unittest.TestCase):
         reservations.record(self.path, 1, 'cs2', stale, 14)
         reservations.reserve(self.path, 2, 'valorant')
         with sqlite3.connect(self.path) as conn:
+            # إصلاح M32: فريقان مسجلان لنفس اللعبة أصبحا ممكنين بالمفتاح الجديد —
+            # «المكرر» يُحتسب من نوايا recorded لا من تجميع الغرف (كان مكررًا وهميًا).
+            conn.execute("INSERT INTO game_room_reservations VALUES (1,'valorant','recorded',?,11,1)",
+                         ('c' * 32,))
             conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
                              [(1, 10, 'Valorant'), (1, 11, 'valorant'), (1, 12, 'Unknown')])
             before_rooms = conn.execute('SELECT * FROM game_rooms').fetchall()
             before_intents = conn.execute('SELECT * FROM game_room_reservations').fetchall()
         counts, truncated = reservations.audit_ledger(self.path, 1)
         self.assertFalse(truncated)
-        self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 2,
+        self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 3,
                                   'invalid_intents': 0, 'unresolved_rooms': 1, 'duplicate_games': 1,
-                                  'untracked_rooms': 1, 'stale_recorded': 1, 'owner_locks': 0,
+                                  'untracked_rooms': 0, 'stale_recorded': 1, 'owner_locks': 0,
                                   'unpaired_pending': 2, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0})
         self.assertNotIn(first, str(counts))
         self.assertNotIn('Unknown', str(counts))

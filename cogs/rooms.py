@@ -25,6 +25,29 @@ from db import room_cleanup, room_instances, temp_voice_deletion
 
 log = logging.getLogger(__name__)
 
+# إصلاح L9: المراجع الحية للمهام الخلفية — بدونها قد يُلغي جامع المهام coroutine قبل اكتماله
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+# إصلاح H8: عمر اعتبار نية إنشاء/حذف غرفة عالقة (10 دقائق) قبل السماح بتحريرها يدويًا
+ROOM_STUCK_INTENT_AGE_SECONDS = 600
+
+# إصلاح L11: الحد الأقصى للروومات المعروضة في قائمة الاستئذان (حد ديسكورد للقوائم)
+ROOM_KNOCK_LIST_LIMIT = 25
+
+# إصلاح M31: هل جدول temp_voices يملك صفوفًا؟ نبدأ متشائمًا (نستعلم) ونكشف الواقع
+# كل 60 ثانية — لا يوجد مسار إنتاجي يملأ الجدول، فالقيمة ستستقر على False ويُتخطى
+# الاستعلام لكل حدث صوتي.
+_TEMP_VOICE_ROWS_CHECKED_AT = 0.0
+_TEMP_VOICE_HAS_ROWS = True
+
+
+def _spawn_background(coroutine):
+    """تشغيل مهمة خلفية مع الاحتفاظ بمرجع حي لها حتى انتهائها (إصلاح L9)."""
+    task = asyncio.create_task(coroutine)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
 
 class _Runtime:
     def __init__(self, bindings):
@@ -41,6 +64,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     """Bind existing Safe UI bases and bot services."""
     cleanup_observations = {}
     smart_deletions = set()
+    # إصلاح H10: تسجيل مرة واحدة لكل تصنيف تُتخطى كتابته لأن سجله حُذف أو قيد الحذف
+    smart_save_skip_logged = set()
 
     def _remember_game_room_join(channel_id: int, member_id: int, joined_at: float,
                                 *, preserve_existing: bool = False):
@@ -67,21 +92,31 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.channel_id = channel_id
 
         async def on_submit(self, interaction: discord.Interaction):
-            ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
-            if ch is None:
-                return await interaction.response.send_message("❌ الروم مش موجود.",
-                                                               ephemeral=True)
-            val = str(self.new_name.component.value).strip()
-            if not val:
-                return await interaction.response.send_message("❌ الاسم فاضي.", ephemeral=True)
-            if runtime.staff_level(interaction.user) < 3 and (
-                    runtime.profanity_hit(val) is not None or runtime._has_blocked_link(val)):
-                return await interaction.response.send_message(
-                    "❌ الاسم ده غير مسموح به.", ephemeral=True)
-            safe_name = C.bidi_name(val, 32)
-            await ch.edit(name=safe_name, reason="rename by owner")
-            await interaction.response.send_message(f"✅ اتسمّي `{val}`",
-                                                    ephemeral=True)
+            try:
+                ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
+                if ch is None:
+                    return await interaction.response.send_message("❌ الروم مش موجود.",
+                                                                   ephemeral=True)
+                val = str(self.new_name.component.value).strip()
+                if not val:
+                    return await interaction.response.send_message("❌ الاسم فاضي.", ephemeral=True)
+                if runtime.staff_level(interaction.user) < 3 and (
+                        runtime.profanity_hit(val) is not None or runtime._has_blocked_link(val)):
+                    return await interaction.response.send_message(
+                        "❌ الاسم ده غير مسموح به.", ephemeral=True)
+                safe_name = C.bidi_name(val, 32)
+                await ch.edit(name=safe_name, reason="rename by owner")
+                await interaction.response.send_message(f"✅ اتسمّي `{val}`",
+                                                        ephemeral=True)
+            except Exception:
+                # إصلاح L8: فشل النموذج لا يترك الرسالة معلقة بدون رد
+                log.exception("Temp voice rename modal failed")
+                try:
+                    await interaction.followup.send(
+                        "❌ حصل خطأ غير متوقع أثناء تغيير الاسم؛ جرّب تاني.",
+                        ephemeral=True)
+                except Exception:
+                    log.exception("Room operation failed")
 
 
     def _tv_build_overwrites(guild: discord.Guild, ch: discord.VoiceChannel,
@@ -122,6 +157,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def _tv_sync_overwrites(ch: discord.VoiceChannel, *, locked: bool | None = None,
                                   reason: str = "temp voice sync"):
         """مزامنة صلاحيات شات الفويس المؤقت عند القفل/الفتح/تغيير العدد/الدخول/الخروج."""
+        # إصلاح M31: النظام القديم للفويس المؤقت لم يعد يُملأ من أي مسار إنتاجي،
+        # وكان الاستعلام يتنفذ مرتين لكل حدث صوتي بلا فائدة. نتحقق من وجود صفوف
+        # في temp_voices كل 60 ثانية فقط؛ بلا صفوف → نتخطى الاستعلام تمامًا.
+        global _TEMP_VOICE_ROWS_CHECKED_AT, _TEMP_VOICE_HAS_ROWS
+        _now = runtime.time.time()
+        if _now - _TEMP_VOICE_ROWS_CHECKED_AT > 60.0:
+            _TEMP_VOICE_ROWS_CHECKED_AT = _now
+            try:
+                _TEMP_VOICE_HAS_ROWS = runtime._db.execute(
+                    "SELECT 1 FROM temp_voices LIMIT 1").fetchone() is not None
+            except sqlite3.Error:
+                _TEMP_VOICE_HAS_ROWS = True  # فشل مغلق: نكمل بالسلوك القديم
+        if not _TEMP_VOICE_HAS_ROWS:
+            return
         row = runtime._db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
                           (ch.id,)).fetchone()
         if not row:
@@ -316,7 +365,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self._target_sel = vs
             self.add_item(vs)
 
+        def _actor_owns_room(self, interaction: discord.Interaction) -> bool:
+            """إصلاح L8: إعادة فحص الملكية وقت التنفيذ — المالك من سجل temp_voices."""
+            row = runtime._db.execute(
+                "SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                (getattr(self.ch, "id", 0) or 0,)).fetchone()
+            owner_id = row[0] if row else 0
+            return (interaction.user.id == owner_id
+                    or runtime.staff_level(interaction.user) >= 3)
+
+        def _refuse_not_owner(self, interaction: discord.Interaction):
+            return interaction.response.send_message(
+                "❌ النقل لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+
         async def _pick_member(self, interaction: discord.Interaction):
+            if not self._actor_owns_room(interaction):
+                return await self._refuse_not_owner(interaction)
             val = int((self._member_sel.values[0] if self._member_sel.values else "0") or 0)
             if not val:
                 return await interaction.response.send_message("مفيش أعضاء في الروم دلوقتي.",
@@ -328,6 +392,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True)
 
         async def _pick_target(self, interaction: discord.Interaction):
+            if not self._actor_owns_room(interaction):
+                return await self._refuse_not_owner(interaction)
             val = int((self._target_sel.values[0] if self._target_sel.values else "0") or 0)
             if not val:
                 return await interaction.response.send_message("اختار روم صوتي صحيح.",
@@ -341,6 +407,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="↔️ انقله دلوقتي", style=discord.ButtonStyle.primary,
                            custom_id="tvm_go", row=2)
         async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if not self._actor_owns_room(interaction):
+                return await self._refuse_not_owner(interaction)
             if not self.member_id or not self.target_id:
                 return await interaction.response.send_message(
                     "اختار العضو الأول والوجهة الأول.", ephemeral=True)
@@ -355,8 +423,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 await member.move_to(target, reason=f"نقل بواسطة {interaction.user}")
             except Exception as e:  # noqa: BLE001 - preserve legacy Discord failure handling
-                return await interaction.response.send_message(f"❌ مقدرتش أنقله: {e}",
-                                                               ephemeral=True)
+                # إصلاح L21: نص استثناء Discord الخام لا يُعرض للمستخدم؛ التفاصيل في السجل فقط.
+                log.warning("Voice move failed (guild=%s, member=%s, target=%s): %s",
+                            getattr(self.ch.guild, "id", "?"), getattr(member, "id", "?"),
+                            getattr(target, "id", "?"), e)
+                return await interaction.response.send_message(
+                    "❌ تعذّر النقل — غالبًا صلاحيات البوت أقل من الروم المستهدف | Move failed.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             await interaction.response.send_message(
                 f"✅ {member.mention} اتنقل لـ {target.mention} بنجاح!", ephemeral=True)
             self.stop()
@@ -384,10 +457,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await self._set(i, 10)
 
         async def _set(self, interaction, n):
-            ch = interaction.guild.get_channel(self.channel_id)
+            ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
             if ch is None:
                 return await interaction.response.send_message("❌ مش موجود.", ephemeral=True)
-            await ch.edit(user_limit=n, reason="temp voice limit")
+            # إصلاح L8: إعادة فحص الملكية وقت التنفيذ — أزرار العدد لصاحب الروم أو الإدارة
+            row = runtime._db.execute(
+                "SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                (self.channel_id,)).fetchone()
+            owner_id = row[0] if row else 0
+            if interaction.user.id != owner_id and runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message(
+                    "❌ تحديد العدد لصاحب الروم أو الإدارة فقط.", ephemeral=True)
+            try:
+                await ch.edit(user_limit=n, reason="temp voice limit")
+            except Exception:
+                log.exception("Room operation failed")
+                return await interaction.response.send_message(
+                    "❌ مقدرتش أغيّر العدد؛ جرّب تاني.", ephemeral=True)
             await runtime._tv_sync_overwrites(ch, reason="temp voice limit chat sync")
             await interaction.response.send_message(f"👥 العدد: {n}", ephemeral=True)
             self.stop()
@@ -437,6 +523,42 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _sr_save(room: dict):
+        """حفظ لقطة الروم الذكية مع حارس حالة — نفس روح حارس _gr_save (إصلاح H10).
+
+        إذا كان سجل الروم حُذف فعليًا أو وُجد سجل نية غير 'recorded' لنفس التصنيف
+        (قيد الحذف / حذف غير محسوم / مالك آخر) فإن الكتابة تُخطى: INSERT OR REPLACE
+        هنا كان سيُحيي صفًا حذفه مسار الحذف الموثّق. يُسجّل التحذير مرة واحدة لكل
+        تصنيف داخل بنية محدودة الحجم.
+        """
+        category_id = room.get("category_id")
+        guild_id = room.get("guild_id")
+        owner_id = room.get("owner_id")
+        if (type(category_id) is not int or category_id <= 0
+                or type(guild_id) is not int or guild_id <= 0
+                or type(owner_id) is not int or owner_id <= 0):
+            return
+        has_instances = bool(runtime._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='room_instance_intents'").fetchone())
+        if has_instances:
+            intent = runtime._db.execute(
+                "SELECT owner_id,state FROM room_instance_intents "
+                "WHERE guild_id=? AND channel_id=?", (guild_id, category_id)).fetchone()
+            if intent is not None and (intent[0] != owner_id or intent[1] != "recorded"):
+                if runtime_cache.bounded_add(smart_save_skip_logged, category_id,
+                                             max_entries=512):
+                    log.warning(
+                        "Skipped smart-room snapshot save for a deleting or "
+                        "re-owned room (category_id=%s)", category_id)
+                return
+        if runtime._db.execute(
+                "SELECT 1 FROM smart_rooms WHERE category_id=?", (category_id,)).fetchone() is None:
+            if runtime_cache.bounded_add(smart_save_skip_logged, category_id,
+                                         max_entries=512):
+                log.warning(
+                    "Skipped smart-room snapshot save for a deleted room "
+                    "(category_id=%s)", category_id)
+            return
         runtime._db.execute(
             "INSERT OR REPLACE INTO smart_rooms (guild_id, category_id, chat_id, "
             "voice_ids, owner_id, kind, game, limit_n, locked, peak, card_id, "
@@ -817,7 +939,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     async def sr_update_card(room: dict, force: bool = False):
-        """تحديث الكارت الحي — مع debounce عشان موجة الانضمامات ما تضغطش الرسايل."""
+        """تحديث الكارت الحي — مع debounce عشان موجة الانضمامات ما تضغطش الرسايل.
+
+        إصلاح L10: الطابع الزمني للـ debounce يُسجَّل بعد نجاح التعديل فقط؛
+        عند الفشل يُسجّل الخطأ ولا يتحدث الطابع حتى تعيد الدورة التالية المحاولة.
+        """
         key = (room["guild_id"], room["category_id"])
         now = runtime.time.time()
         if not force and now - runtime.SR_CARD_DEBOUNCE.get(key, 0) < 2:
@@ -831,9 +957,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         if fresh:
                             await runtime.sr_update_card(fresh, force=True)
 
-                asyncio.create_task(_later())
+                _spawn_background(_later())
             return
-        runtime_cache.bounded_store(runtime.SR_CARD_DEBOUNCE, key, now, max_entries=512)
         guild = runtime.bot.get_guild(room["guild_id"])
         if guild is None or not room["card_id"]:
             return
@@ -848,6 +973,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await msg.edit(embed=runtime._sr_card_embed(room))
         except Exception:
             log.exception("Room operation failed")
+            return  # لا نسجّل الطابع الزمني — المحاولة القادمة تعيد التحديث
+        runtime_cache.bounded_store(runtime.SR_CARD_DEBOUNCE, key, now, max_entries=512)
 
 
     async def _sr_transfer(guild: discord.Guild, room: dict,
@@ -927,7 +1054,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class SmartWizardView(_SafeView):
-        """معالج الإنشاء: نوع → (لعبة) → إنشاء فوري + لوحة تحكم."""
+        """معالج الإنشاء القديم: نوع → (لعبة) → إنشاء فوري + لوحة تحكم.
+
+        إصلاح L7: المعالج لا يُثبَّت في أي لوحة — إنشاء الغرف موحّد في زر
+        `ghub_create` فقط. الكلاس محفوظ لأن bot.py يربط اسمه من مكوّنات
+        الروومات (ملف خارج نطاق التعديل)؛ لو استُخدم فسينتهي برسالة
+        الرفض الموحّدة من create_smart_room بدل إنشاء غرفة.
+        """
         def __init__(self):
             super().__init__(timeout=180)
             self._add_type_select()
@@ -1508,7 +1641,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             log.exception("Room operation failed")
             # الحذف الفوري عند الفراغ — بجدولة قصيرة بدل انتظار الدورة
             if runtime._AUTO_ROOM_CLEANUP_ENABLED and not runtime._sr_in_voice(left_room):
-                asyncio.create_task(runtime._sr_sweep_empty(left_room["category_id"]))
+                _spawn_background(runtime._sr_sweep_empty(left_room["category_id"]))
 
 
     async def _sr_sweep_empty(cat_id: int):
@@ -1824,7 +1957,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _gr_find_active_game_room(guild: discord.Guild, canonical_game: str):
-        """Do not erase records or choose among ambiguous or invisible rooms."""
+        """Locate the single active room of one game, or fail closed on ambiguity.
+
+        إصلاح L7: كانت دالة ميتة (لا مستدعي). الحذف غير ممكن لأن bot.py
+        يربط الاسم من مكوّنات الروومات (ملف خارج نطاق التعديل)، فُمنحت عقدًا واضحًا:
+        لا تحذف سجلات ولا تختار بين رومات ملتبسة — ترفع RuntimeError للمراجعة.
+        """
         target = canonical_game.casefold()
         rows = runtime._db.execute(
             "SELECT channel_id, game, emoji FROM game_rooms "
@@ -1870,22 +2008,28 @@ def _make_components(runtime, _SafeView, _SafeModal):
         lines = ["🎮 **مرشحات تكرار في السجل فقط | Read-only room candidates**",
                  "الأسماء الدقيقة قرائن؛ لا نفحص إشغالًا حيًا ولا نحذف أو ننقل."]
         omitted = False
+        # إصلاح L11: مجموع طول الأسطر يُحسب تزايديًا بدل إعادة جمع O(n²) داخل الحلقة
+        lines_len = sum(len(item) + 1 for item in lines)
         for (_guild_id, game_id), rooms in groups.items():
             rendered = ", ".join(f"<#{channel_id}>" for channel_id, _ in rooms[:6])
             line = f"• `{game_id}`: {rendered}" + (" …" if len(rooms) > 6 else "")
-            if sum(len(item) + 1 for item in lines) + len(line) > 1500:
+            if lines_len + len(line) > 1500:
                 omitted = True
                 break
             lines.append(line)
+            lines_len += len(line) + 1
             omitted |= len(rooms) > 6
         if not groups:
-            lines.append("لا مرشح تكرار معروف في السجل المفحوص | No known duplicate in scanned records.")
+            line = "لا مرشح تكرار معروف في السجل المفحوص | No known duplicate in scanned records."
+            lines.append(line)
+            lines_len += len(line) + 1
         for channel_id, names in shared.items():
             line = f"• ⚠️ <#{channel_id}>: {len(names)} سجلات لنفس القناة | Shared channel records"
-            if sum(len(item) + 1 for item in lines) + len(line) > 1500:
+            if lines_len + len(line) > 1500:
                 omitted = True
                 break
             lines.append(line)
+            lines_len += len(line) + 1
         lines.append(f"⚠️ غير مصنف: {len(unresolved)}؛ {'السجل مقطوع' if truncated else 'ضمن حد الفحص'}؛ "
                      f"{'بعض النتائج غير معروضة' if omitted else 'لا نتائج معروفة مخفية'}. لا إثبات للشمول.")
         if intent_counts is None:
@@ -1895,8 +2039,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 f"{state}={intent_counts[state]}" for state in
                 ("recorded", "reserved", "dispatching", "unknown", "deleting", "delete_unknown"))
             lines.append(
-                f"🗃️ عينة نوايا حتى 200 صف: {intent_summary}"
-                f"{' (truncated)' if intent_truncated else ''}.")
+                f"🗃️ إحصاء كامل لنوايا السيرفر: {intent_summary}"
+                f"{' (الصفوف المعروضة عينة مقطوعة)' if intent_truncated else ''}.")
             for item in intent_rows[:3]:
                 game_label = discord.utils.escape_markdown(
                     discord.utils.escape_mentions(str(item["game"])))[:36]
@@ -2058,12 +2202,111 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return True
 
 
+    async def _channel_exists_live(guild, channel_id):
+        """القناة موجودة؟ True موجودة / False غياب مؤكد (fetch → 404) / None غير مؤكد.
+
+        نفس نمط resolve_channel في delete_smart_room: الكاش يثبت الوجود فقط،
+        والغياب يثبته ديسكورد نفسه عبر discord.NotFound لا غياب الكاش.
+        """
+        if type(channel_id) is not int or channel_id <= 0:
+            return None
+        cached = guild.get_channel(channel_id)
+        if cached is not None:
+            return True
+        fetch = getattr(guild, "fetch_channel", None)
+        if not callable(fetch):
+            return None
+        try:
+            await fetch(channel_id)
+        except discord.NotFound:
+            return False
+        except (discord.HTTPException, OSError, AttributeError, TypeError):
+            return None
+        return True
+
+
+    async def _room_recovery_candidates(guild, game):
+        """مرشحات الاستعادة من الوضع الفعلي الحي (إصلاح H7).
+
+        (أ) نوايا المالك العالقة (dispatching/unknown) لهذه اللعبة في room_instance_intents،
+        و(ب) مرجع legacy بحالة 'recorded' قناتُه لم تعد موجودة (تأكيد 404 حي لكل قناة مرصودة).
+        يُفترض أن فحص _room_recovery_live_check قد مرّ قبلها؛ أي قناة مرصودة ما زالت حية
+        أو نتيجة غير مؤكدة تُستبعد من المرشحات ولا تُحرر.
+        """
+        candidates = []
+        try:
+            pending = await asyncio.to_thread(
+                room_instances.pending_intents, C.DB_FILE, guild.id,
+                states=("dispatching", "unknown"), limit=25)
+        except (room_instances.RoomInstanceConflict, sqlite3.Error, OSError,
+                ValueError, TypeError):
+            log.warning("Room-instance pending intents unavailable for recovery preview")
+            pending = []
+        for row in pending:
+            if game_room_identity.identify(row["game"]) != game:
+                continue
+            if row["channel_id"] is not None:
+                exists = await _channel_exists_live(guild, row["channel_id"])
+                if exists is not False:
+                    continue
+            candidates.append({"kind": "intent", "owner_id": row["owner_id"],
+                               "nonce": row["attempt_nonce"],
+                               "channel_id": row["channel_id"], "state": row["state"]})
+        try:
+            reservation = await asyncio.to_thread(
+                game_room_reservations.lookup, C.DB_FILE, guild.id, game)
+        except (ValueError, TypeError, sqlite3.Error, OSError):
+            log.warning("Legacy reservation lookup unavailable for recovery preview")
+            reservation = None
+        if (reservation is not None and reservation[0] == "recorded"
+                and type(reservation[2]) is int and reservation[2] > 0
+                and await _channel_exists_live(guild, reservation[2]) is False):
+            # مالك المرجع من صف الغرفة المسجل؛ صف غائب = مرجع stale_recorded يتيم
+            owner_row = runtime._db.execute(
+                "SELECT owner_id FROM game_rooms WHERE guild_id=? AND channel_id=?",
+                (guild.id, reservation[2])).fetchone()
+            candidates.append({"kind": "recorded",
+                               "owner_id": owner_row[0] if owner_row else None,
+                               "nonce": reservation[1],
+                               "channel_id": reservation[2], "state": "recorded"})
+        return candidates
+
+
     class RoomRecoveryConfirmView(_SafeView):
-        def __init__(self, guild_id, user_id, game_id, owner_id, nonce, timestamp, reason):
+        """تأكيد استعادة واحد لكل طلب: إما نية محمية قديمة أو مرشحات من الوضع الفعلي."""
+
+        def __init__(self, guild_id, user_id, game_id, owner_id, nonce, timestamp, reason,
+                     candidates=()):
             super().__init__(timeout=120)
             self.guild_id, self.user_id, self.game_id = guild_id, user_id, game_id
             self.owner_id, self.nonce, self.timestamp, self.reason = owner_id, nonce, timestamp, reason
+            self.candidates = tuple(candidates or ())
             self.used = False
+
+        async def _release_candidate(self, interaction, candidate):
+            kind = candidate["kind"]
+            if kind == "guarded":
+                await asyncio.to_thread(
+                    game_room_reservations.recover_guarded, C.DB_FILE, self.guild_id,
+                    self.game_id, candidate["owner_id"], candidate["nonce"],
+                    candidate["timestamp"], interaction.user.id, self.reason)
+            elif kind == "intent":
+                await asyncio.to_thread(
+                    room_instances.release_stuck_intent, C.DB_FILE, self.guild_id,
+                    candidate["owner_id"], candidate["nonce"])
+            elif kind == "recorded":
+                if candidate["owner_id"] is not None:
+                    await asyncio.to_thread(
+                        game_room_reservations.record_confirmed_deletion, C.DB_FILE,
+                        self.guild_id, self.game_id, candidate["channel_id"],
+                        candidate["owner_id"], candidate["nonce"])
+                else:
+                    await asyncio.to_thread(
+                        game_room_reservations.release_stale_recorded, C.DB_FILE,
+                        self.guild_id, self.game_id, candidate["channel_id"],
+                        candidate["nonce"])
+            else:
+                raise ValueError("Unknown recovery candidate")
 
         @discord.ui.button(label="تأكيد الاستعادة | Confirm", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2085,9 +2328,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         or interaction.guild.id != self.guild_id or interaction.user.id != self.user_id):
                     return await interaction.followup.send("❌ صلاحيتك أو التأكيد تغيّر | Authorization changed.",
                                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-                await asyncio.to_thread(game_room_reservations.recover_guarded, C.DB_FILE, self.guild_id,
-                                        self.game_id, self.owner_id, self.nonce, self.timestamp,
-                                        interaction.user.id, self.reason)
+                if self.candidates:
+                    for candidate in self.candidates:
+                        await self._release_candidate(interaction, candidate)
+                else:
+                    await asyncio.to_thread(game_room_reservations.recover_guarded, C.DB_FILE, self.guild_id,
+                                            self.game_id, self.owner_id, self.nonce, self.timestamp,
+                                            interaction.user.id, self.reason)
             except (discord.HTTPException, discord.ClientException, RuntimeError, ValueError, TypeError,
                     sqlite3.Error, OSError):
                 log.exception("Room recovery refused or outcome uncertain")
@@ -2118,25 +2365,196 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message("❌ معرّف أو سبب غير صالح | Invalid game or reason.",
                                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
+        guarded = None
         try:
             reservation = await asyncio.to_thread(game_room_reservations.lookup, C.DB_FILE, interaction.guild.id, game)
-            if reservation is None:
-                raise game_room_reservations.RoomReservationConflict("Reservation missing")
-            if not await runtime._room_recovery_live_check(interaction.guild, game, reservation[2]):
+            reservation_channel = reservation[2] if reservation is not None else None
+            if not await runtime._room_recovery_live_check(interaction.guild, game, reservation_channel):
                 return await interaction.followup.send("❌ روم مطابقة موجودة | Matching channel exists.", ephemeral=True,
                                                        allowed_mentions=discord.AllowedMentions.none())
-            owner_id, nonce, timestamp = await asyncio.to_thread(game_room_reservations.recovery_preview,
-                                                                 C.DB_FILE, interaction.guild.id, game)
-        except (discord.HTTPException, discord.ClientException, RuntimeError, ValueError, TypeError, sqlite3.Error, OSError):
+            try:
+                owner_id, nonce, timestamp = await asyncio.to_thread(
+                    game_room_reservations.recovery_preview, C.DB_FILE, interaction.guild.id, game)
+                guarded = {"kind": "guarded", "owner_id": owner_id,
+                           "nonce": nonce, "timestamp": timestamp, "state": "prepared"}
+            except game_room_reservations.RoomReservationConflict:
+                # إصلاح H7: لا حارس 'prepared' مكتوب في الإنتاج — المرشحات تُشتق من الوضع الفعلي
+                guarded = None
+            candidates = await _room_recovery_candidates(interaction.guild, game)
+        except (discord.HTTPException, discord.ClientException, RuntimeError, ValueError, TypeError,
+                sqlite3.Error, OSError):
             return await interaction.followup.send(
                 "⚠️ الحجز حديث أو نتيجته غير مؤكدة أو الفحص غير متاح | Review required; no release.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        view = runtime.RoomRecoveryConfirmView(interaction.guild.id, interaction.user.id, game, owner_id, nonce, timestamp, reason)
-        await interaction.followup.send(
-            f"⚠️ استعادة حجز لم يبدأ إرساله | Confirm emergency recovery.\n"
-            f"اللعبة | Game: `{game}`\nالسبب | Reason: {discord.utils.escape_markdown(reason)}\n"
-            "راجع الرومات قبل التأكيد | Review channels before confirming.",
-            ephemeral=True, view=view, allowed_mentions=discord.AllowedMentions.none())
+        if guarded is not None:
+            candidates = [guarded, *candidates]
+        if not candidates:
+            return await interaction.followup.send(
+                "⚠️ لا توجد حالة قابلة للاستعادة لهذه اللعبة أو نتيجتها غير مؤكدة | Review required; no release.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        lines = ["⚠️ استعادة حجز لم يبدأ إرساله | Confirm emergency recovery.",
+                 f"اللعبة | Game: `{game}`",
+                 f"السبب | Reason: {discord.utils.escape_markdown(reason)}",
+                 "المرشحات من الوضع الفعلي | Live-state candidates:"]
+        for candidate in candidates[:25]:
+            if candidate["kind"] == "guarded":
+                lines.append(f"• نية محمية قديمة `prepared` — owner `{candidate['owner_id']}`")
+            else:
+                channel_part = (f"<#{candidate['channel_id']}>" if candidate["channel_id"]
+                                else "بلا قناة مرصودة")
+                lines.append(f"• `{candidate['state']}` — owner `{candidate['owner_id']}` — {channel_part}")
+        lines.append("راجع الرومات قبل التأكيد | Review channels before confirming.")
+        view = RoomRecoveryConfirmView(interaction.guild.id, interaction.user.id, game,
+                                       owner_id=None, nonce=None, timestamp=None,
+                                       reason=reason, candidates=candidates)
+        await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
+                                        allowed_mentions=discord.AllowedMentions.none())
+
+
+    class RoomReleaseConfirmView(_SafeView):
+        """إصلاح H8/H9: تحرير النوايا والمطالبات العالقة فقط بعد فحص حي مؤكد.
+
+        discord.NotFound على القناة المستهدفة = غياب مؤكد ⇒ تحرير آمن؛
+        قناة لا تزال حية ⇒ رفض برسالة عربية؛ نتيجة غير مؤكدة (شبكة/HTTP) ⇒
+        البقاء في حالة السجل دون تغيير.
+        """
+
+        def __init__(self, guild_id: int, user_id: int, stuck_intents, stale_claims):
+            super().__init__(timeout=120)
+            self.guild_id, self.user_id = guild_id, user_id
+            self.stuck_intents = tuple(stuck_intents or ())
+            self.stale_claims = tuple(stale_claims or ())
+            self.used = False
+
+        async def _resolve_channel_state(self, guild, channel_id):
+            """True موجودة / False غياب مؤكد / None غير مؤكد (يستخدم فحص الاستعادة بالاسم)."""
+            if type(channel_id) is not int or channel_id <= 0:
+                return None
+            return await _channel_exists_live(guild, channel_id)
+
+        async def _release_intents(self, interaction, released, refused, uncertain):
+            guild = interaction.guild
+            for row in self.stuck_intents:
+                try:
+                    if row["channel_id"] is not None:
+                        exists = await self._resolve_channel_state(guild, row["channel_id"])
+                        if exists is None:
+                            uncertain.append(row)
+                            continue
+                        if exists:
+                            refused.append(row)
+                            continue
+                    else:
+                        game_id = game_room_identity.identify(row["game"])
+                        if game_id is None:
+                            uncertain.append(row)
+                            continue
+                        absent = await runtime._room_recovery_live_check(guild, game_id)
+                        if not absent:
+                            refused.append(row)
+                            continue
+                    await asyncio.to_thread(
+                        room_instances.release_stuck_intent, C.DB_FILE, self.guild_id,
+                        row["owner_id"], row["attempt_nonce"])
+                except (discord.HTTPException, OSError, RuntimeError, ValueError,
+                        TypeError, sqlite3.Error,
+                        room_instances.RoomInstanceConflict):
+                    log.exception("Stuck intent release failed; record retained")
+                    uncertain.append(row)
+                    continue
+                released.append(row)
+
+        async def _release_claims(self, interaction, released, refused, uncertain):
+            guild = interaction.guild
+            for claim in self.stale_claims:
+                try:
+                    exists = await self._resolve_channel_state(guild, claim["channel_id"])
+                    if exists is None:
+                        uncertain.append(claim)
+                        continue
+                    if exists:
+                        refused.append(claim)
+                        continue
+                    await asyncio.to_thread(
+                        room_cleanup.release_claim, C.DB_FILE, self.guild_id,
+                        claim["game_id"], claim["channel_id"], claim["owner_id"],
+                        claim["reservation_nonce"], claim["attempt_nonce"])
+                except (discord.HTTPException, OSError, ValueError, TypeError,
+                        sqlite3.Error,
+                        game_room_reservations.RoomReservationConflict):
+                    log.exception("Stale cleanup claim release failed; record retained")
+                    uncertain.append(claim)
+                    continue
+                released.append(claim)
+
+        @discord.ui.button(label="🔓 تحرير العالق | Release stuck", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if (interaction.guild is None or interaction.guild.id != self.guild_id
+                    or interaction.user.id != self.user_id
+                    or runtime.staff_level(interaction.user) < 5):
+                return await interaction.response.send_message("❌ غير مصرح | Not authorized.",
+                                                               ephemeral=True,
+                                                               allowed_mentions=discord.AllowedMentions.none())
+            if self.used:
+                return await interaction.response.send_message("⚠️ التأكيد استُخدم | Already used.",
+                                                               ephemeral=True,
+                                                               allowed_mentions=discord.AllowedMentions.none())
+            self.used = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            released, refused, uncertain = [], [], []
+            await self._release_intents(interaction, released, refused, uncertain)
+            await self._release_claims(interaction, released, refused, uncertain)
+            self.stop()
+            lines = [f"🔓 تم تحرير {len(released)} سجل عالق بعد تأكيد الغياب | Released: {len(released)}."]
+            if refused:
+                lines.append(f"🚫 رُفض تحرير {len(refused)} سجلًا — القناة ما زالت موجودة حيًا.")
+            if uncertain:
+                lines.append(f"⚠️ تُرك {len(uncertain)} سجلًا كما هو — الفحص غير مؤكد؛ لم نغيّر شيئًا فيها.")
+            log.info("room_release operator_id=%s guild_id=%s released=%d refused=%d uncertain=%d",
+                     interaction.user.id, self.guild_id, len(released), len(refused), len(uncertain))
+            return await interaction.followup.send("\n".join(lines), ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+
+
+    @app_commands.command(name="room_release", description="تحرير نوايا إنشاء/حذف الغرف العالقة")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @runtime.need_level(5)
+    async def room_release_cmd(interaction: discord.Interaction):
+        """إصلاح H8: سرد النوايا العالقة (أقدم من 10 دقائق) وتحريرها بعد فحص حي فقط."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        try:
+            stuck = await asyncio.to_thread(
+                room_instances.pending_intents, C.DB_FILE, guild.id,
+                states=("reserved", "dispatching", "unknown"),
+                older_than=ROOM_STUCK_INTENT_AGE_SECONDS, limit=25)
+        except (room_instances.RoomInstanceConflict, sqlite3.Error, OSError,
+                ValueError, TypeError):
+            log.warning("Stuck room intents unavailable for /room_release")
+            stuck = []
+        try:
+            claims = await asyncio.to_thread(
+                room_cleanup.stale_claims, C.DB_FILE, guild.id,
+                older_than=ROOM_STUCK_INTENT_AGE_SECONDS, limit=25)
+        except (game_room_reservations.RoomReservationConflict, sqlite3.Error, OSError,
+                ValueError, TypeError):
+            log.warning("Stale cleanup claims unavailable for /room_release")
+            claims = []
+        if not stuck and not claims:
+            return await interaction.followup.send(
+                "✅ مفيش نوايا إنشاء/حذف عالقة أقدم من 10 دقائق في السيرفر | Nothing stuck.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        lines = ["🗃️ **النوايا العالقة (أقدم من 10 دقائق) | Stuck intents**",
+                 "التحرير يتم فقط بعد فحص حي يؤكد غياب القناة المستهدفة (404)."]
+        for row in stuck[:25]:
+            channel_part = f"<#{row['channel_id']}>" if row["channel_id"] else "بلا قناة مرصودة"
+            lines.append(f"• نية مالك `{row['owner_id']}` — `{row['state']}` — {channel_part} — `{row['game'][:36]}`")
+        for claim in claims[:25]:
+            lines.append(f"• مطالبة تنظيف — `dispatching` — <#{claim['channel_id']}> — `{claim['game_id'][:36]}`")
+        view = RoomReleaseConfirmView(guild.id, interaction.user.id, stuck, claims)
+        await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
+                                        allowed_mentions=discord.AllowedMentions.none())
 
 
     def _gr_detect_member_game(member: discord.Member) -> tuple[str, str] | None:
@@ -2567,7 +2985,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     async def delete_game_room(room: dict, reason: str = "انتهت مهلة 10 ثوانٍ", *, cleanup_claim=None):
-        """Delete only after a durable fence; release the owner lock on Discord success."""
+        """Delete only after a durable fence; release the owner lock on Discord success.
+
+        إصلاح H6: دقة الكاش ليست دليلًا — الغياب يُثبت بـ fetch_channel؛
+        عند تأكيد discord.NotFound تُكمل السجلات تحريرها تمامًا كمسار النجاح
+        (القناة محذوفة فعلًا من ديسكورد)، والأخطاء غير المؤكدة (شبكة/HTTP)
+        تحفظ حالة السجل كما هي وتعيد False.
+        """
         cid = room.get("channel_id")
         guild_id = room.get("guild_id")
         owner_id = room.get("owner_id")
@@ -2580,10 +3004,33 @@ def _make_components(runtime, _SafeView, _SafeModal):
             guild = runtime.bot.get_guild(guild_id)
             if guild is None or getattr(guild, "unavailable", False):
                 return False
-            vc = guild.get_channel(cid)
-            if (not isinstance(vc, discord.VoiceChannel)
-                    or getattr(getattr(vc, "guild", None), "id", None) != guild.id):
+
+            async def resolve_room_channel(channel_id):
+                """نفس نمط delete_smart_room: كاش ثم fetch — فقط 404 دليل غياب مؤكد."""
+                cached = guild.get_channel(channel_id)
+                if (isinstance(cached, discord.VoiceChannel)
+                        and getattr(getattr(cached, "guild", None), "id", None) == guild.id):
+                    return cached, False
+                fetch = getattr(guild, "fetch_channel", None)
+                if not callable(fetch):
+                    return None, False
+                try:
+                    fetched = await fetch(channel_id)
+                except discord.NotFound:
+                    return None, True
+                except (discord.HTTPException, OSError, AttributeError, TypeError):
+                    return None, False
+                if (isinstance(fetched, discord.VoiceChannel)
+                        and getattr(getattr(fetched, "guild", None), "id", None) == guild.id):
+                    return fetched, False
+                return None, False
+
+            vc, absence_confirmed = await resolve_room_channel(cid)
+            if vc is None and not absence_confirmed:
                 # A cache miss is not proof that Discord deleted the room.
+                return False
+            if vc is not None and (not isinstance(vc, discord.VoiceChannel)
+                    or getattr(getattr(vc, "guild", None), "id", None) != guild.id):
                 return False
 
             has_instance_table = bool(runtime._db.execute(
@@ -2654,6 +3101,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if (tracked or not runtime._GAME_ROOM_RESERVATIONS_ENABLED
                         or not C.GAME_ROOM_CLEANUP_ENABLED):
                     return False
+                if absence_confirmed and not C.GAME_ROOM_CLEANUP_ENABLED:
+                    log.warning("Confirmed-absent cleanup release requires the guarded cleanup mode")
+                    return False
                 try:
                     await asyncio.to_thread(
                         room_cleanup.dispatch, C.DB_FILE, guild.id, reservation_game,
@@ -2662,12 +3112,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         OSError, ValueError, TypeError):
                     log.warning("Cleanup dispatch is uncertain; claim retained")
                     return False
-                if (not runtime.bot.is_ready() or not runtime.bot.intents.voice_states
+                if (not absence_confirmed and (
+                        not runtime.bot.is_ready() or not runtime.bot.intents.voice_states
                         or getattr(guild, "unavailable", True) is not False
                         or guild.get_channel(cid) is not vc
                         or not isinstance(getattr(vc, "members", None), list) or vc.members
                         or cleanup_observations.get(cid) != observed_at
-                        or not C.GAME_ROOM_CLEANUP_ENABLED):
+                        or not C.GAME_ROOM_CLEANUP_ENABLED)):
                     log.warning("Cleanup room state changed; claim retained for review")
                     return False
             elif not tracked and runtime._GAME_ROOM_RESERVATIONS_ENABLED:
@@ -2692,19 +3143,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
             participants = list(dict.fromkeys(
                 [owner_id] + list(runtime._GR_JOIN_ORDER.get(cid, {}))))
-            try:
-                await vc.delete(reason=f"Game team room: {reason}")
-            except Exception:
-                if tracked:
-                    try:
-                        await asyncio.to_thread(
-                            room_instances.mark_delete_unknown, C.DB_FILE, guild.id,
-                            owner_id, cid, instance_attempt)
-                    except (room_instances.RoomInstanceConflict, sqlite3.Error,
-                            OSError, ValueError, TypeError):
-                        log.exception("Could not mark the uncertain room deletion")
-                log.warning("Game room deletion is uncertain; owner lock retained")
-                return False
+            if vc is not None:
+                try:
+                    await vc.delete(reason=f"Game team room: {reason}")
+                except Exception:
+                    if tracked:
+                        try:
+                            await asyncio.to_thread(
+                                room_instances.mark_delete_unknown, C.DB_FILE, guild.id,
+                                owner_id, cid, instance_attempt)
+                        except (room_instances.RoomInstanceConflict, sqlite3.Error,
+                                OSError, ValueError, TypeError):
+                            log.exception("Could not mark the uncertain room deletion")
+                    log.warning("Game room deletion is uncertain; owner lock retained")
+                    return False
+            # إصلاح H6: غياب مؤكد (fetch → 404) = القناة محذوفة بالفعل؛ نكمل تحرير السجلات
+            # بنفس خطوات مسار النجاح بدون محاولة حذف ديسكورد ثانية.
 
             try:
                 if tracked:
@@ -3137,7 +3591,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "SELECT channel_id FROM game_rooms WHERE guild_id=?",
                 (interaction.guild.id,)).fetchall()
             opts = []
+            truncated_knock_list = False
+            # إصلاح L11: نوقف الفحص عند حد العرض (25) — استعلام كل روم يبقى للروومات المعروضة فقط
             for (cid,) in rows:
+                if len(opts) >= ROOM_KNOCK_LIST_LIMIT:
+                    truncated_knock_list = True
+                    break
                 room = runtime._gr_row(cid)
                 if not room:
                     continue
@@ -3165,9 +3624,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "🔓 مفيش روومات مقفولة حاليًا — كل الروومات الموجودة مفتوحة تقدر تدخلها مباشرة!",
                     ephemeral=True)
+            # إصلاح L8: عند اقتطاع القائمة عند 25 خيارًا نُظهر ذلك بوضوح
+            truncation_note = " (تم عرض أول 25 طلب)" if truncated_knock_list else ""
             await interaction.response.send_message(
-                "🔔 اختار الروم اللي عايز تستأذن تدخلها:",
-                view=runtime.GameKnockPickView(opts[:25]), ephemeral=True)
+                f"🔔 اختار الروم اللي عايز تستأذن تدخلها:{truncation_note}",
+                view=runtime.GameKnockPickView(opts[:ROOM_KNOCK_LIST_LIMIT]), ephemeral=True)
 
 
     class GameNameInputModal(_SafeModal, title="Choose another game"):
@@ -3250,9 +3711,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 game_emoji, game_name = selected
             else:
                 game_emoji, game_name = "🎮", "Gamer"
+            # إصلاح L7: الإعدادات المحفوظة من آخر إنشاء (_gr_save_preset) بقت بتتقري فعلًا —
+            # نفس اللعبة بتعيد استخدام حالة الفويس اللي ضبطها المالك آخر مرة؛
+            # أي فشل قراءة يرجع للحالة الافتراضية بدون تعطيل الإنشاء.
+            try:
+                preset = runtime._gr_get_preset(interaction.guild.id, member.id) or {}
+            except sqlite3.Error:
+                log.warning("Room preset lookup unavailable; default status will be used")
+                preset = {}
+            custom_status = str(preset.get("status_text") or "") \
+                if preset.get("game") == game_name else ""
             room, error = await runtime.create_game_room(
                 interaction.guild, member, game_name, game_emoji, mode,
-                auto_move=True, name_style=self.name_style)
+                custom_status=custom_status, auto_move=True, name_style=self.name_style)
             if error:
                 self.stop()
                 return await interaction.followup.send(error, ephemeral=True)
@@ -3378,11 +3849,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if req_id in room["blocked_ids"]:
                     room["blocked_ids"].remove(req_id)
                 # لو الروم Solo أو ممتلئة: نرفع user_limit تلقائيًا +1 عشان المقبول يقدر يدخل بدون خطأ Channel is full
+                # إصلاح H11: التوسيع فقط لو الطلب لسه معلق، وبسقف حد الوضع نفسه — لا تجاوز الحد أبدًا
+                request_pending = True
+                try:
+                    request_pending = not str(
+                        getattr(interaction.message, "content", "") or "").startswith(("✅", "❌"))
+                except Exception:  # noqa: BLE001 - preserve legacy Discord failure handling
+                    request_pending = True
                 humans_now = runtime._gr_humans(vc)
                 expanded_note = ""
-                if room["limit_n"] > 0 and len(humans_now) >= room["limit_n"]:
-                    room["limit_n"] = min(room["limit_n"] + 1, 99)
-                    expanded_note = f" (تم توسيع السعة تلقائيًا إلى `{room['limit_n']}`)"
+                cap_note = ""
+                if (room["limit_n"] > 0 and len(humans_now) >= room["limit_n"]
+                        and request_pending):
+                    mode_cap = runtime._gr_mode_limit(room.get("game", ""), room["mode"])
+                    if room["limit_n"] >= mode_cap:
+                        cap_note = " — الحد الأقصى للوضع ده وصل"
+                    else:
+                        room["limit_n"] = min(room["limit_n"] + 1, mode_cap)
+                        expanded_note = f" (تم توسيع السعة تلقائيًا إلى `{room['limit_n']}`)"
                 runtime._gr_save(room)
                 try:
                     ows = runtime._gr_build_overwrites(
@@ -3408,7 +3892,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Room operation failed")
                 await interaction.followup.send(
-                    f"✅ تم السماح لـ <@{req_id}> بالدخول{expanded_note}.", ephemeral=True)
+                    f"✅ تم السماح لـ <@{req_id}> بالدخول{expanded_note}{cap_note}.", ephemeral=True)
             else:
                 try:
                     await interaction.message.edit(
@@ -3671,50 +4155,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "⚠️ الروم مقفولة أو ممتلئة أو حالتها غير مؤكدة | Room unavailable.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
+            # إصلاح L19: مسار إشعار واحد — نفس دالة الإنشاء التلقائي مع هوية الفاعل
             try:
-                interested = await asyncio.to_thread(content_game_preferences.list_lfg_interested,
-                                                     C.DB_FILE, guild.id, game_id, vc.id)
-            except (sqlite3.Error, OSError, ValueError, TypeError):
-                return await interaction.followup.send("⚠️ الاشتراكات غير متاحة | Preferences unavailable.",
-                                                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            notified = 0
-            for uid in interested:
-                if (not C.LFG_NOTIFICATIONS_ENABLED or not runtime.bot.is_ready()
-                        or getattr(guild, "unavailable", True) is not False or guild.get_channel(vc.id) is not vc
-                        or not isinstance(getattr(vc, "members", None), list)
-                        or (cap > 0 and len(vc.members) >= cap)):
-                    break
-                member = guild.get_member(uid)
-                if member is None or getattr(member, "bot", True) or any(m.id == uid for m in vc.members):
-                    continue
-                try:
-                    perms = vc.permissions_for(member)
-                    if not perms.view_channel or not perms.connect:
-                        continue
-                    if not await asyncio.to_thread(content_game_preferences.claim_lfg_notification,
-                                                   C.DB_FILE, guild.id, vc.id, uid, game_id):
-                        continue
-                    if not await asyncio.to_thread(content_game_preferences.read_lfg_interest, C.DB_FILE,
-                                                   guild.id, uid, game_id):
-                        continue
-                    latest = await asyncio.to_thread(room_cleanup.read_room, C.DB_FILE, guild.id, vc.id)
-                    if (latest is None or latest["locked"] or latest["mode"] == "solo"
-                            or game_room_identity.identify(latest["game"]) != game_id
-                            or (interaction.user.id != latest["owner_id"] and runtime.staff_level(interaction.user) < 3)
-                            or await asyncio.to_thread(room_cleanup.has_pending, C.DB_FILE, guild.id, vc.id)):
-                        break
-                    cap = int(latest["limit_n"] or 0)
-                    if (not C.LFG_NOTIFICATIONS_ENABLED or not runtime.bot.is_ready()
-                            or getattr(guild, "unavailable", True) is not False or guild.get_channel(vc.id) is not vc
-                            or not isinstance(getattr(vc, "members", None), list)
-                            or (cap > 0 and len(vc.members) >= cap)
-                            or not vc.permissions_for(member).view_channel or not vc.permissions_for(member).connect):
-                        break
-                    await member.send(f"🎮 لعبة {game_id}: في مكان متاح في {vc.mention} | An open room is available.",
-                                      allowed_mentions=discord.AllowedMentions.none())
-                    notified += 1
-                except (sqlite3.Error, OSError, ValueError, TypeError, discord.DiscordException, aiohttp.ClientError):
-                    log.warning("LFG delivery unavailable or uncertain; claim will not be retried")
+                notified = await _notify_lfg_interested(guild, vc, dict(room), actor=interaction.user)
+            except Exception:
+                log.exception("Automatic LFG notifications failed; unresolved claims are not retried")
+                notified = 0
             await interaction.followup.send(f"✅ تم إرسال {notified} إشعار خاص | Private notices sent: {notified}.",
                                             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -4182,6 +4628,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             item = next((x for x in C.VOICE_ACTIVITIES if x[0] == key), None)
             if item is None or interaction.guild is None:
                 return await interaction.response.send_message("❌ نشاط غير معروف.", ephemeral=True)
+            # إصلاح M34: إطلاق نشاط جماعي لصاحب الروم أو الإدارة فقط — نفس بوابة
+            # لوحة التحكم، كحماية إضافية لو وصلت الضغطة من خارج مسار الفتح.
+            room = runtime._gr_row(self.channel_id)
+            if room is None or (interaction.user.id != room["owner_id"] and runtime.staff_level(interaction.user) < 3):
+                return await interaction.response.send_message("❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
             vc = interaction.guild.get_channel(self.channel_id)
             if not isinstance(vc, discord.VoiceChannel):
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
@@ -4350,11 +4801,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Room operation failed")
 
-            await runtime._send_server_log(
-                guild, "🛠️ إنشاء روم إدارية | Room Created",
-                f"بواسطة {interaction.user.mention}\n"
-                f"📌 الروم: {ch.mention} (`{self.room_kind}`)\n"
-                f"📂 القسم: `{cat.name if cat else 'بدون قسم'}`", 0x2ECC71)
+            try:
+                # إصلاح L20: سجل السيرفر لا يُسقط on_submit بعد إنشاء ناجح
+                await runtime._send_server_log(
+                    guild, "🛠️ إنشاء روم إدارية | Room Created",
+                    f"بواسطة {interaction.user.mention}\n"
+                    f"📌 الروم: {ch.mention} (`{self.room_kind}`)\n"
+                    f"📂 القسم: `{cat.name if cat else 'بدون قسم'}`", 0x2ECC71)
+            except Exception:
+                log.exception("Room was created but its audit log could not be sent")
             await interaction.followup.send(
                 f"✅ تم إنشاء الروم {ch.mention} بنجاح!{posted_note}", ephemeral=True)
 
@@ -4489,6 +4944,41 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.followup.send(f"❌ {ex}", ephemeral=True)
 
 
+    def _arm_critical_channel_names() -> set[str]:
+        """أسماء قنوات الأمان/السجلات المحمية من الحذف — بمطابِقة التطبيع القياسية.
+
+        إصلاح M34: المقارنة بالاسم الخام كانت تتفوّت أسماء مكتوبة بخط مضلّع أو
+        بفروق أحرف/مسافات؛ استخدمنا C.normalize_discord_name المستخدمة في كل
+        الكود للمطابقة القياسية (Bold Unicode ↔ ASCII، مسافات، حالة الأحرف).
+        """
+        return {C.normalize_discord_name(name) for name in
+                (C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_TRAP)}
+
+
+    def _arm_room_owner_id(channel_id: int):
+        """معرّف مالك الروم المسجّلة (غرفة ألعاب أو فويس مؤقت) — None لو غير مسجّلة.
+
+        إصلاح M34: يسمح لمالك الروم بإدارة رومه هو نفسه (قفل/فتح) دون مستوى
+        إداري كامل، مع الحفاظ على عتبة الإدارة للقنوات غير المملوكة.
+        """
+        try:
+            row = runtime._gr_row(channel_id)
+            if row:
+                owner = row.get("owner_id")
+                if type(owner) is int and owner > 0:
+                    return owner
+        except (sqlite3.Error, OSError, AttributeError, TypeError, ValueError, KeyError):
+            return None
+        try:
+            row = runtime._db.execute(
+                "SELECT owner_id FROM temp_voices WHERE channel_id=?", (channel_id,)).fetchone()
+            if row and type(row[0]) is int and row[0] > 0:
+                return row[0]
+        except (sqlite3.Error, OSError, AttributeError, TypeError, ValueError):
+            return None
+        return None
+
+
     class AdminEditRoomActionsView(_SafeView):
         """أزرار التحكم السريعة في الروم المختارة للتعديل."""
         def __init__(self, channel_id: int):
@@ -4498,6 +4988,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="📝 الاسم والوصف", style=discord.ButtonStyle.primary,
                            custom_id="arm_act_meta", row=0)
         async def edit_meta(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # إصلاح M34: بوابة مستوى إدارة قبل فتح نافذة التعديل (النافذة تعيد الفحص أيضًا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
             if ch is None:
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
@@ -4506,12 +4999,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🎨 نشر محتوى منسّق ومثبت", style=discord.ButtonStyle.success,
                            custom_id="arm_act_post", row=0)
         async def post_content(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # إصلاح M34: بوابة مستوى إدارة قبل فتح نافذة النشر (النافذة تعيد الفحص أيضًا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             await interaction.response.send_modal(runtime.AdminPostContentModal(self.channel_id))
 
         @discord.ui.button(label="🔒 قفل / فتح الكتابة", style=discord.ButtonStyle.secondary,
                            custom_id="arm_act_lock", row=1)
         async def toggle_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
+            # إصلاح M34: القفل/الفتح لمستوى إدارة ≥3 للقنوات غير المملوكة،
+            # ومالك الروم المسجّلة يُسمح له بقفل/فتح رومه هو نفسه — رفض صريح غير ذلك.
+            if runtime.staff_level(interaction.user) < 3 and interaction.user.id != _arm_room_owner_id(self.channel_id):
+                return await interaction.response.send_message(
+                    "❌ القفل/الفتح للمشرف (مستوى 3+) أو مالك الروم نفسها فقط.", ephemeral=True)
             ch = guild.get_channel(self.channel_id) if guild else None
             if not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
@@ -4532,6 +5033,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                            custom_id="arm_act_media", row=1)
         async def toggle_media(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
+            # إصلاح M34: وسم الميديا لمستوى إدارة ≥2 — رفض صريح غير ذلك.
+            if runtime.staff_level(interaction.user) < 2:
+                return await interaction.response.send_message(
+                    "❌ وسم وضع الميديا لمستوى إدارة 2+ فقط.", ephemeral=True)
             ch = guild.get_channel(self.channel_id) if guild else None
             if not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
@@ -4568,6 +5073,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.add_item(csel)
 
         async def _pick(self, interaction: discord.Interaction):
+            # إصلاح M34: بوابة مستوى إدارة عند الاختيار نفسه (ما كانتش موجودة هنا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             cid = int((interaction.data or {}).get("values", ["0"])[0])
             ch = interaction.guild.get_channel(cid) if interaction.guild else None
             if ch is None:
@@ -4578,10 +5086,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class AdminDeleteConfirmView(_SafeView):
-        def __init__(self, channel_id: int, channel_name: str):
+        def __init__(self, channel_id: int, channel_name: str, requester_id: int):
             super().__init__(timeout=60)
             self.channel_id = channel_id
             self.channel_name = channel_name
+            # إصلاح M34: التأكيد مرتبط بمَن فتحه — الضغطة من عضو آخر (حتى لو إدارة)
+            # تُرفض، وإعادة فحص الحماية بالاسم المطابِق القياسي تجري عند التأكيد أيضًا.
+            self.requester_id = requester_id
 
         @discord.ui.button(label="⚠️ تأكيد الحذف النهائي", style=discord.ButtonStyle.danger,
                            custom_id="arm_del_yes")
@@ -4589,9 +5100,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             guild = interaction.guild
             if guild is None or runtime.staff_level(interaction.user) < 3:
                 return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+            if interaction.user.id != self.requester_id:
+                return await interaction.response.send_message(
+                    "❌ التأكيد مرتبط بالعضو اللي فتحه بس — افتح الحذف من جديد بنفسك.", ephemeral=True)
             ch = guild.get_channel(self.channel_id)
             if ch is None:
                 return await interaction.response.send_message("❌ الروم محذوفة بالفعل.", ephemeral=True)
+            # إصلاح M34: إعادة فحص حماية القنوات الحرجة وقت التأكيد (الاسم ممكن يكون اتغير).
+            if C.normalize_discord_name(getattr(ch, "name", "")) in _arm_critical_channel_names():
+                return await interaction.response.send_message(
+                    "🛡️ القناة دي من قنوات الأمان/السجلات الأساسية ومحمية من الحذف.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             try:
                 await ch.delete(reason=f"AdminRoomManager delete by {interaction.user}")
@@ -4615,16 +5133,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.add_item(csel)
 
         async def _pick(self, interaction: discord.Interaction):
+            # إصلاح M34: بوابة مستوى إدارة عند الاختيار نفسه (ما كانتش موجودة هنا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             cid = int((interaction.data or {}).get("values", ["0"])[0])
             ch = interaction.guild.get_channel(cid) if interaction.guild else None
             if ch is None:
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
-            if ch.name in (C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_TRAP):
+            # إصلاح M34: حماية القنوات الحرجة بالمطابِقة القياسية (تطبيع Bold/مسافات/أحرف).
+            if C.normalize_discord_name(getattr(ch, "name", "")) in _arm_critical_channel_names():
                 return await interaction.response.send_message(
                     "🛡️ القناة دي من قنوات الأمان/السجلات الأساسية ومحمية من الحذف.", ephemeral=True)
             await interaction.response.send_message(
                 f"⚠️ متأكد إنك عايز تحذف {ch.mention} نهائيًا؟",
-                view=runtime.AdminDeleteConfirmView(ch.id, ch.name), ephemeral=True)
+                view=runtime.AdminDeleteConfirmView(ch.id, ch.name, interaction.user.id), ephemeral=True)
 
 
     class AdminRoomManagerView(_SafeView):
@@ -4820,12 +5342,33 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 or not runtime.bot.is_ready() or not runtime.bot.intents.voice_states):
             cleanup_observations.clear()
             return
+        # إصلاح H9: إعادة المطالبة بمطالبات التنظيف العالقة (dispatching أقدم من 10 دقائق)
+        # قبل المطالبة بجديدة، عشان انقطاع أثناء الحذف ما يسدّش تنظيف الروومات للأبد.
         try:
             records = await asyncio.to_thread(room_cleanup.candidates, C.DB_FILE)
         except (sqlite3.Error, OSError, ValueError, game_room_reservations.RoomReservationConflict):
-            cleanup_observations.clear()
-            log.warning("Cleanup records unavailable or truncated; no deletion attempted")
-            return
+            # إصلاح M27: أكثر من 500 روم ما بيسقطش الدورة — نصفّح على صفحات محدودة العدد
+            records = []
+            try:
+                for _page in range(8):  # 8 × 500 = 4000 روم كحد أقصى لكل دورة
+                    batch = await asyncio.to_thread(
+                        room_cleanup.candidates, C.DB_FILE, 500, _page * 500, False)
+                    records.extend(batch)
+                    if len(batch) < 500:
+                        break
+            except (sqlite3.Error, OSError, ValueError,
+                    game_room_reservations.RoomReservationConflict):
+                cleanup_observations.clear()
+                log.warning("Cleanup records unavailable or truncated; no deletion attempted")
+                return
+        if records:
+            stale_guild_ids = {row[0] for row in records}
+            for stale_guild_id in list(stale_guild_ids)[:64]:
+                try:
+                    await asyncio.to_thread(room_cleanup.reclaim_stale, C.DB_FILE, stale_guild_id)
+                except (sqlite3.Error, OSError, ValueError,
+                        game_room_reservations.RoomReservationConflict):
+                    log.exception("Stale cleanup claim reclaim failed for guild %s", stale_guild_id)
         now = runtime.time.monotonic()
         present = set()
         for guild_id, channel_id, owner_id, game in records:
@@ -5042,8 +5585,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         game_room_prepare_cmd=game_room_prepare_cmd,
         _room_recovery_admin=_room_recovery_admin,
         _room_recovery_live_check=_room_recovery_live_check,
+        _channel_exists_live=_channel_exists_live,
+        _room_recovery_candidates=_room_recovery_candidates,
         RoomRecoveryConfirmView=RoomRecoveryConfirmView,
         game_room_recover_cmd=game_room_recover_cmd,
+        room_release_cmd=room_release_cmd,
+        RoomReleaseConfirmView=RoomReleaseConfirmView,
         _gr_detect_member_game=_gr_detect_member_game,
         _gr_majority_game=_gr_majority_game,
         _gr_humans=_gr_humans,
@@ -5092,6 +5639,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         AdminDeleteConfirmView=AdminDeleteConfirmView,
         AdminDeleteChannelPickView=AdminDeleteChannelPickView,
         AdminRoomManagerView=AdminRoomManagerView,
+        # إصلاح M34: مساعدات الصلاحيات والحماية مكشوفة للاختبارات.
+        _arm_critical_channel_names=_arm_critical_channel_names,
+        _arm_room_owner_id=_arm_room_owner_id,
         manage_rooms_cmd=manage_rooms_cmd,
     )
 

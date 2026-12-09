@@ -20,6 +20,12 @@ import safe_source_fetch
 
 log = logging.getLogger(__name__)
 
+# ثوابت محلية بدل تعديل bot.py/config.py (خارج نطاق الإصلاحات):
+# المضيف الثابت المطابق لسياسة safe_source_fetch (بدون نطاقات فرعية إطلاقًا).
+_GAMERPOWER_FETCH_HOST = "www.gamerpower.com"
+# حد قراءة صفحات GamerPower أثناء تحويل روابط المطالبة؛ القراءة نفسها مقطوعة عند الحد.
+_GAMERPOWER_MAX_HTML_BYTES = 200_000
+
 
 class _Runtime:
     def __init__(self, bindings):
@@ -105,9 +111,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
         destination = f"<#{channel_id}>" if channel_id else "غير محددة | Not set"
         # Both the process-level opt-in and a per-source setting are required.
         note = "مفعّل" if enabled else "متوقف"
+        # يوصف الرد فعل الإجراء نفسه بدقة بدل عبارة عامة مضللة عن النشر.
+        action_note = {
+            "status": "عرض الإعداد الحالي دون أي تغيير | Status view only",
+            "set_channel": "تم حفظ القناة والنشر متوقف | Channel saved, publishing stays disabled",
+            "clear_channel": "تم إزالة الوجهة دون تغيير حالة التفعيل | Destination cleared",
+            "enable": "تم تفعيل النشر لهذا المصدر | Publishing enabled for this source",
+            "disable": "تم إيقاف النشر لهذا المصدر | Publishing disabled for this source",
+        }[action]
         return await interaction.followup.send(
             f"⚙️ المصدر: {source} | القناة: {destination}\n"
-            f"النشر الجديد: {note}؛ المفتاح العام: {'مفعّل' if C.CONTENT_AUTOPUBLISH_ENABLED else 'متوقف'}. | No publication performed.",
+            f"{action_note}.\n"
+            f"النشر الجديد: {note}؛ المفتاح العام: {'مفعّل' if C.CONTENT_AUTOPUBLISH_ENABLED else 'متوقف'}.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -254,7 +269,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     @app_commands.command(name="news_preview", description="🔎 معاينة أخبار لعبة مدعومة من Steam بدون نشر")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(selected_only="افحص فقط لو اللعبة مختارة للسيرفر", game="معرّف لعبة مدعومة مثل cs2 أو apex-legends")
+    @app_commands.describe(selected_only="محفوظ للتوافق: الفحص دائمًا يتطلب اختيار السيرفر أولاً",
+                           game="معرّف لعبة مدعومة مثل cs2 أو apex-legends")
     @runtime.need_level(4)
     async def news_preview_cmd(interaction: discord.Interaction, selected_only: bool = False, game: str = "cs2"):
         if game not in safe_source_fetch.supported_news_games():
@@ -262,25 +278,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "⚠️ اللعبة غير مدعومة للأخبار | Unsupported news game.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
-        # New feeds require explicit guild selection; preserve the legacy CS2 preview.
-        if selected_only or game != "cs2":
-            try:
-                selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
-            except (sqlite3.Error, OSError, ValueError, TypeError):
-                return await interaction.followup.send(
-                    "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            if not selected:
-                return await interaction.followup.send(
-                    "⏸️ اللعبة غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        # كل المصادر — بما فيها CS2 — تتطلب اختيار السيرفر الصريح قبل أي اتصال بالمصدر.
         try:
-            if game == "cs2":
-                payload = await safe_source_fetch.fetch_steam_news()
-                candidates, skipped = safe_source_fetch.summarize_steam_news(payload)
-            else:
-                payload = await safe_source_fetch.fetch_steam_news(game)
-                candidates, skipped = safe_source_fetch.summarize_steam_news(payload, game_id=game)
+            selected = await asyncio.to_thread(content_game_preferences.read, C.DB_FILE, interaction.guild.id, game)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return await interaction.followup.send(
+                "⚠️ تعذّر فحص التفضيل؛ لم نتصل بالمصدر | Preference unavailable; no fetch.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if not selected:
+            return await interaction.followup.send(
+                "⏸️ اللعبة غير مختارة للسيرفر؛ لم نتصل بالمصدر | Not selected; no fetch.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            payload = await safe_source_fetch.fetch_steam_news(game)
+            candidates, skipped = safe_source_fetch.summarize_steam_news(payload, game_id=game)
         except (safe_source_fetch.SourceFetchError, runtime.aiohttp.ClientError, TimeoutError, OSError, ValueError):
             log.warning("News preview source unavailable or rejected")
             return await interaction.followup.send(
@@ -316,7 +327,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _gamerpower_link(value: object) -> str | None:
-        """يقبل روابط HTTPS التابعة لـGamerPower فقط كمصدر اكتشاف/تحويل."""
+        """يقبل رابط HTTPS على مضيف GamerPower الثابت حصرًا (نفس سياسة safe_source_fetch).
+
+        سياسة L28: مضيف واحد مطابق تمامًا (`www.gamerpower.com`) دون أي نطاق فرعي —
+        سياسة النطاقات الفرعية القديمة (_GAMERPOWER_HOSTS) لم تعد مستخدمة هنا.
+        """
         if not isinstance(value, str) or len(value) > 2048:
             return None
         try:
@@ -324,11 +339,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             host = (parsed.hostname or "").casefold().rstrip(".")
             if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
                 return None
-            if host not in runtime._GAMERPOWER_HOSTS and not host.endswith(".gamerpower.com"):
+            if host != _GAMERPOWER_FETCH_HOST:
                 return None
-            if parsed.port not in (None, 443):
+            if parsed.port not in (None, 443) or parsed.fragment or "\\" in value:
                 return None
-            if not parsed.path or parsed.path.rstrip("/").casefold().endswith("/n-a"):
+            if not parsed.path.startswith("/") or not parsed.path.strip("/"):
+                return None
+            if parsed.path.rstrip("/").casefold().endswith("/n-a"):
                 return None
             return parsed.geturl()
         except (TypeError, ValueError):
@@ -336,7 +353,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _storefront_link(value: object) -> str | None:
-        """يقبل HTTPS لمتجر رسمي معروف، ويتحقق من مسار صفحة اللعبة للمتاجر ذات المسارات المعروفة."""
+        """يقبل HTTPS لمتجر رسمي معروف، ويتحقق من مسار صفحة المنتج للمتاجر ذات الأنماط المعروفة.
+
+        M18: الأنماط مقيّدة بصفحة المنتج نفسها؛ المطابقة تعتمد على المسار فقط —
+        أي query/fragment مستبعد من المطابقة لأن urlsplit يفصل المسار عنها.
+        التنازل المتبقي الموثّق: المتاجر العامة (amazon/itch/battle.net/...) تقبل أي
+        مسار غير فارغ — لا يوجد نمط منتج موثوق يمكن فرضه عليها؛ google play
+        غير موجود في قائمة المضيفين (_STORE_HOSTS في bot.py، خارج نطاق الإصلاح).
+        """
         if not isinstance(value, str) or len(value) > 2048:
             return None
         try:
@@ -350,11 +374,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not path.strip("/"):
                 return None
             if host == "store.steampowered.com" and not runtime.re.match(
-                r"^/(?:agecheck/)?(?:app|sub|bundle)/[0-9]+(?:/|$)", path, flags=runtime.re.IGNORECASE
+                r"^/(?:agecheck/)?app/[0-9]+(?:/|$)", path, flags=runtime.re.IGNORECASE
             ):
                 return None
             if host in {"store.epicgames.com", "www.epicgames.com"} and not runtime.re.match(
-                r"^/(?:store/)?(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:p|b)/[^/?#]+(?:/|$)",
+                r"^/(?:store/)?(?:[a-z]{2}(?:-[a-z]{2})?/)?p/[^/?#]+(?:/|$)",
                 path,
                 flags=runtime.re.IGNORECASE,
             ):
@@ -425,14 +449,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         return None
                     if response.status != 200:
                         return None
-                    body = (await response.text(errors="ignore"))[:200_000]
+                    if (response.headers.get("Content-Encoding", "identity").casefold() != "identity"
+                            or response.content_type not in ("text/html", "application/xhtml+xml")):
+                        return None
+                    # قراءة محدودة الحجم أثناء التحميل نفسه (لا قراءة كاملة ثم قصّ).
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(8192):
+                        body.extend(chunk)
+                        if len(body) > _GAMERPOWER_MAX_HTML_BYTES:
+                            return None
+                    page_text = bytes(body).decode("utf-8", errors="replace")
                     candidates = runtime.re.findall(
                         r"""(?:href|url)\s*=\s*["']([^"']+)["']""",
-                        body,
+                        page_text,
                         flags=runtime.re.IGNORECASE,
                     )
                     candidates.extend(
-                        runtime.re.findall(r"""https?://[^\s<>'"`]+""", body, flags=runtime.re.IGNORECASE)
+                        runtime.re.findall(r"""https?://[^\s<>'"`]+""", page_text, flags=runtime.re.IGNORECASE)
                     )
                     for candidate in candidates:
                         candidate = runtime.urllib.parse.urljoin(current, candidate.strip().rstrip(".,;:!?)]}"))
@@ -535,23 +568,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     async def _fetch_free_game_offers() -> list[dict]:
-        """يستخدم GamerPower للاكتشاف فقط، ثم يحل روابط المتاجر الرسمية ويرفض غير القابل للتحقق."""
-        timeout = runtime.aiohttp.ClientTimeout(total=25)
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": "ClanOfBrothers-FreeGames/1.0 (+https://www.gamerpower.com)",
-        }
-        async with runtime.aiohttp.ClientSession(timeout=timeout, headers=headers) as session:  # noqa: SIM117 - preserve existing behavior
-            async with session.get(
-                C.FREE_GAMES_API_URL,
-                params={"type": "game", "sort-by": "date"},
-            ) as response:
-                if response.status == 201:  # بحسب توثيق GamerPower: لا توجد عروض نشطة حاليًا.
-                    return []
-                if response.status != 200:
-                    body = (await response.text())[:300]
-                    raise RuntimeError(f"GamerPower returned HTTP {response.status}: {body}")
-                payload = await response.json(content_type=None)
+        """يكتشف عروض GamerPower عبر safe_source_fetch المقيّد فقط، ثم يحل روابط المتاجر الرسمية ويرفض غير القابل للتحقق.
+
+        H29: الجلب الأساسي يمرّ حصريًا عبر safe_source_fetch.fetch_gamerpower — مضيف
+        مثبّت عبر PublicAddressResolver، بدون اتباع أي تحويلات (redirects)، وقراءة
+        JSON محدودة الحجم — فلا يتبقّى أي جلسة خام للاتصال بواجهة GamerPower.
+        """
+        payload = await safe_source_fetch.fetch_gamerpower()
         if payload is None:
             return []
         if not isinstance(payload, list):
@@ -597,14 +620,31 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return enriched
             return raw
 
-        resolver_timeout = runtime.aiohttp.ClientTimeout(total=12)
-        async with runtime.aiohttp.ClientSession(timeout=resolver_timeout, headers=headers) as resolver_session:
-            return await asyncio.gather(
-                *(
-                    _enrich_with_store_url(index, raw, resolver_session)
-                    for index, raw in enumerate(payload)
+        if not resolve_indices:
+            return list(payload)
+        headers = {
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Encoding": "identity",
+            "User-Agent": "ClanOfBrothers-FreeGames/1.0 (+https://www.gamerpower.com)",
+        }
+        # جلسة تحويل الروابط مثبّتة على نفس مضيف safe_source_fetch؛ بدون بروكسي أو ضغط،
+        # والطلبات تُرسل دائمًا بـallow_redirects=False داخل _resolve_gamerpower_store_url.
+        resolver = safe_source_fetch.PublicAddressResolver(host=_GAMERPOWER_FETCH_HOST)
+        connector = runtime.aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=5)
+        resolver_timeout = runtime.aiohttp.ClientTimeout(total=12, connect=5, sock_read=8)
+        try:
+            async with runtime.aiohttp.ClientSession(
+                connector=connector, timeout=resolver_timeout, trust_env=False,
+                auto_decompress=False, headers=headers,
+            ) as resolver_session:
+                return await asyncio.gather(
+                    *(
+                        _enrich_with_store_url(index, raw, resolver_session)
+                        for index, raw in enumerate(payload)
+                    )
                 )
-            )
+        finally:
+            await resolver.close()
 
 
     def _free_game_embed(offer: dict) -> discord.Embed:
@@ -743,6 +783,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 result["errors"].append(f"حالة غير معروفة للعرض {offer['id']}: {state}")
                 continue
 
+            # L18: فحص حد الدفعة قبل أي قراءة لسجل القناة — العرض المتجاوز للحد
+            # لا يستحق مسح 100 رسالة تاريخية؛ يُعاد تقييمه في الدورة التالية.
+            if result["posted"] >= max_posts:
+                continue
             try:
                 existing = await runtime._find_posted_free_game(channel, offer["id"])
             except Exception as ex:  # noqa: BLE001 - preserve existing behavior
@@ -756,8 +800,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 )
                 runtime._db.commit()
                 result["recovered"] += 1
-                continue
-            if result["posted"] >= max_posts:
                 continue
 
             try:
@@ -831,6 +873,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await runtime.bot.wait_until_ready()
 
     member_notification_cursor = None
+    _MEMBER_NOTIFY_CONCURRENCY = 5  # L29: سقف التزامن بين السيرفرات داخل الدورة الواحدة.
 
     @tasks.loop(minutes=30)
     async def member_content_notifications_task():
@@ -844,22 +887,38 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if member_notification_cursor in guild_ids:
                 start = (guild_ids.index(member_notification_cursor) + 1) % len(guilds)
                 guilds = guilds[start:] + guilds[:start]
+        # L29: تُوزّع ميزانية الدورة العامة على السيرفرات بالترتيب قبل الإطلاق المتزامن،
+        # حتى يبقى الحد الإجمالي (MAX_MEMBER_DMS_GLOBAL_PER_PASS) محترمًا رغم التزامن.
         remaining = content_publisher.MAX_MEMBER_DMS_GLOBAL_PER_PASS
-        sent_total = 0
+        planned = []
         for guild in guilds[:content_publisher.MAX_MEMBER_GUILDS_PER_PASS]:
-            if not C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED:
-                return
-            if remaining <= 0:
+            budget = min(content_publisher.MAX_MEMBER_DMS_PER_GUILD_PASS, remaining)
+            if budget <= 0:
                 break
-            member_notification_cursor = getattr(guild, "id", member_notification_cursor)
+            remaining -= budget
+            planned.append((guild, budget))
+        if not planned:
+            return
+        member_notification_cursor = getattr(planned[-1][0], "id", member_notification_cursor)
+        semaphore = asyncio.Semaphore(_MEMBER_NOTIFY_CONCURRENCY)
+
+        async def _notify_guild(guild, budget):
+            if not C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED:
+                return 0
             try:
-                result = await content_publisher.notify_guild_members(
-                    C.DB_FILE, guild, bot_id, enabled=lambda: C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED,
-                    max_notifications=min(content_publisher.MAX_MEMBER_DMS_PER_GUILD_PASS, remaining))
-                remaining -= result["attempted"]
-                sent_total += result["sent"]
+                async with semaphore:
+                    result = await content_publisher.notify_guild_members(
+                        C.DB_FILE, guild, bot_id, enabled=lambda: C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED,
+                        max_notifications=budget)
             except Exception:
-                log.exception("Member content notification pass failed; uncertain DMs are not retried")
+                log.exception("Member content notification pass failed for guild %s; uncertain DMs are not retried",
+                              getattr(guild, "id", None))
+                return 0
+            return result["sent"]
+
+        results = await asyncio.gather(*(_notify_guild(guild, budget) for guild, budget in planned),
+                                       return_exceptions=True)
+        sent_total = sum(count for count in results if isinstance(count, int))
         if sent_total:
             log.info("Member content notifications sent across guilds: %d", sent_total)
 

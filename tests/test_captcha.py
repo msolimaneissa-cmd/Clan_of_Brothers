@@ -41,17 +41,23 @@ class CaptchaStateTests(unittest.TestCase):
         self.assertEqual(bot._captcha_check(42, 7, challenge, "ééééé", 101), "wrong")
         self.assertEqual(bot._CAPTCHA_STATES[(7, 42)]["failures"], 1)
 
-    def test_three_failures_lock_and_refresh_cannot_reset_counter(self):
+    def test_refresh_resets_failure_counter_and_old_challenge_never_counts(self):
+        # إصلاح H5: محاولات الكود القديم المنتهي ما تحسبش ضد الكود الجديد.
         challenge, _ = self.issue()
         self.assertEqual(bot._captcha_check(42, 7, challenge, "00000", 101), "wrong")
         self.assertEqual(bot._captcha_issue(42, 7, 104)[0], "cooldown")
         status, next_challenge = bot._captcha_issue(42, 7, 105)
         self.assertEqual(status, "ok")
+        self.assertEqual(bot._CAPTCHA_STATES[(7, 42)]["failures"], 0)  # اتصفّرت مع الكود الجديد
         self.assertEqual(bot._captcha_check(42, 7, challenge, "00000", 106), "expired")
+        self.assertEqual(bot._CAPTCHA_STATES[(7, 42)]["failures"], 0)  # الكود القديم ما زادش العدّاد
         self.assertEqual(bot._captcha_check(42, 7, next_challenge, "00000", 106), "wrong")
-        self.assertEqual(bot._captcha_check(42, 7, next_challenge, "00000", 107), "timeout")
-        self.assertEqual(bot._captcha_issue(42, 7, 706)[0], "locked")
-        self.assertEqual(bot._captcha_issue(42, 7, 707)[0], "ok")
+        self.assertEqual(bot._captcha_check(42, 7, next_challenge, "00000", 107), "wrong")
+        self.assertEqual(bot._CAPTCHA_STATES[(7, 42)]["failures"], 2)
+        # الكود الجديد محتاج 3 غلطات جديدة كاملة للقفل — مش محسوبة من القديم
+        self.assertEqual(bot._captcha_check(42, 7, next_challenge, "00000", 108), "timeout")
+        self.assertEqual(bot._captcha_issue(42, 7, 707)[0], "locked")
+        self.assertEqual(bot._captcha_issue(42, 7, 708)[0], "ok")
 
     def test_expiry_and_user_guild_binding(self):
         challenge, code = self.issue()

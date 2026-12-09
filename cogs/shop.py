@@ -21,6 +21,34 @@ from db import shop_control, ticket_lifecycle
 
 log = logging.getLogger(__name__)
 
+# [M23] سجل الصفقات يجلب أحدث الرسائل فقط (وليست الأقدم) كي لا يضيع أحدث دليل،
+# ثم يُعاد ترتيبها زمنيًا قبل الحفظ. الحد قابل للاستبدال في الاختبارات.
+TRANSCRIPT_MESSAGE_LIMIT = 500
+
+
+def _format_transcript_lines(messages):
+    """يبني سطور السجل من رسائل مرتبة زمنيًا تصاعديًا مع روابط المرفقات.
+
+    موحّد مع سجل التذاكر في cogs/tickets.py — روابط المرفقات تُحفظ نصيًا
+    (حتى 10 روابط للرسالة) قبل حذف القناة.
+    """
+    lines = []
+    for m in messages:
+        ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
+        urls = [a.url for a in (getattr(m, "attachments", None) or ())][:10]
+        att = " " + " ".join(urls) if urls else ""
+        lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+    return lines
+
+
+async def _latest_transcript_messages(channel, limit=None):
+    """يجلب أحدث الرسائل من القناة ثم يعيدها بترتيب زمني تصاعدي."""
+    if limit is None:
+        limit = TRANSCRIPT_MESSAGE_LIMIT
+    messages = [message async for message in channel.history(limit=limit, oldest_first=False)]
+    messages.reverse()
+    return messages
+
 
 def shop_panel_embed():
     return discord.Embed(
@@ -57,7 +85,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
-        need_xp = C.LEVEL_XP_FACTOR * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
+        # إصلاح L4: عتبة المستوى من الدالة المركزية بدل إعادة كتابة المنحنى يدويًا
+        need_xp = runtime.next_level_xp(C.SHOP_MIN_LEVEL - 1)
         remain = max(need_xp - xp, 0)
         return discord.Embed(
             title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",
@@ -100,25 +129,52 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if runtime._has_blocked_link(combined):
                     return await interaction.response.send_message(
                         "❌ ممنوع وضع روابط دعوات أو روابط احتيالية في المتجر.", ephemeral=True)
-            count = runtime.connection.run_serialized(
-                runtime._db,
-                lambda db: db.execute(
-                    "SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
-                    (guild.id, member.id),
-                ).fetchone()[0],
-            )
-            if count >= C.MAX_SERVICES_PER_SELLER:
+            count_limit = C.MAX_SERVICES_PER_SELLER
+            title, desc = str(self.title_f.component.value), str(self.desc_f.component.value)
+            price, contact = str(self.price_f.component.value), str(self.contact_f.component.value)
+
+            # [M22] إنشاء الخدمة في معاملة واحدة (فحص الحد + الإدراج) على اتصال المشترك
+            # حتى لا يتجاوز حد الخدمات في سباق متزامن. الرسالة تُنشر فقط بعد نجاح
+            # الإدراج، ومسار التحكم المركزي (صف shop_service_controls المفعّل مثل
+            # db/shop_control.create) يُكتب داخل نفس المعاملة عند توفّر مخطط phase12.
+            def create_service(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    count = db.execute(
+                        "SELECT COUNT(*) FROM services WHERE guild_id=? AND seller_id=?",
+                        (guild.id, member.id),
+                    ).fetchone()[0]
+                    if count >= count_limit:
+                        db.rollback()
+                        return None
+                    cursor = db.execute(
+                        "INSERT INTO services (guild_id, seller_id, title, description, price, "
+                        "contact, created_at) VALUES (?,?,?,?,?,?,?)",
+                        (guild.id, member.id, title, desc, price, contact, time.time()))
+                    service_id = cursor.lastrowid
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='shop_service_controls'").fetchone():
+                        db.execute(
+                            "INSERT INTO shop_service_controls (guild_id,service_id,enabled,revision) "
+                            "VALUES (?,?,1,1)", (guild.id, service_id))
+                    db.commit()
+                    return service_id
+                except BaseException:
+                    db.rollback()
+                    raise
+
+            service_id = runtime.connection.run_serialized(runtime._db, create_service)
+            if service_id is None:
                 return await interaction.response.send_message(
                     f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
                     ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             ch = discord.utils.get(guild.text_channels, name=C.CH_SHOP) or interaction.channel
-            now = time.time()
-            e = discord.Embed(title=f"🛒 {self.title_f.component.value}",
-                              description=str(self.desc_f.component.value), color=0x2ECC71,
+            e = discord.Embed(title=f"🛒 {title}",
+                              description=desc, color=0x2ECC71,
                               timestamp=discord.utils.utcnow())
-            e.add_field(name="💰 السعر", value=str(self.price_f.component.value), inline=True)
-            e.add_field(name="📞 التواصل", value=str(self.contact_f.component.value), inline=True)
+            e.add_field(name="💰 السعر", value=price, inline=True)
+            e.add_field(name="📞 التواصل", value=contact, inline=True)
             e.add_field(name="👤 البائع", value=f"{member.mention} (⭐ لفل {lvl})", inline=True)
             e.add_field(name="🛡️ أمان الصفقة",
                         value="اضغط **🤝 تذكرة صفقة** لفتح روم محمية بإشراف الإدارة", inline=False)
@@ -126,21 +182,39 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 m = await ch.send(embed=e, view=ServiceActionsView())
             except Exception:
-                log.exception("Service publication failed or outcome uncertain")
+                log.exception("Service publication failed; removing unlisted record")
+                def remove_unlisted(db):
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        db.execute("DELETE FROM services WHERE id=? AND message_id IS NULL",
+                                   (service_id,))
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='shop_service_controls'").fetchone():
+                            db.execute("DELETE FROM shop_service_controls WHERE guild_id=? AND service_id=?",
+                                       (guild.id, service_id))
+                        db.commit()
+                    except BaseException:
+                        db.rollback()
+                        raise
+
+                runtime.connection.run_serialized(runtime._db, remove_unlisted)
                 return await interaction.followup.send(
                     "❌ تعذّر نشر الخدمة؛ تحقّق من السجل قبل إعادة المحاولة.", ephemeral=True)
-            def insert_service(db):
-                db.execute("INSERT INTO services (guild_id, seller_id, title, description, price, "
-                           "contact, message_id, channel_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                           (guild.id, member.id, str(self.title_f.component.value),
-                            str(self.desc_f.component.value), str(self.price_f.component.value),
-                            str(self.contact_f.component.value), m.id, ch.id, now))
+
+            def attach_listing(db):
+                db.execute("UPDATE services SET message_id=?, channel_id=? WHERE id=?",
+                           (m.id, ch.id, service_id))
                 db.commit()
 
-            runtime.connection.run_serialized(runtime._db, insert_service)
+            try:
+                runtime.connection.run_serialized(runtime._db, attach_listing)
+            except Exception:
+                log.exception("Service record could not be linked to its published card")
+                return await interaction.followup.send(
+                    "⚠️ خدمتك مسجلة لكن تعذّر ربط كارتها؛ راجع الإدارة.", ephemeral=True)
             runtime.push_presence_alert(
                 "shop",
-                f"🛒 عرض جديد في المتجر: {str(self.title_f.component.value)[:40]}",
+                f"🛒 عرض جديد في المتجر: {title[:40]}",
                 ttl_seconds=2 * 3600,
             )
             await interaction.followup.send(
@@ -219,19 +293,41 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
                            custom_id="svc_delete")
         async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = runtime._db.execute("SELECT seller_id FROM services WHERE message_id=?",
+            row = runtime._db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
                               (interaction.message.id,)).fetchone()
             if not row:
                 return await interaction.response.send_message("❌ غير موجودة.", ephemeral=True)
-            is_seller = row[0] == interaction.user.id
+            service_id, seller_id = row
+            is_seller = seller_id == interaction.user.id
             if not is_seller and runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ دي مش خدمتك.",
                                                                ephemeral=True)
-            def delete_service(db):
-                db.execute("DELETE FROM services WHERE message_id=?", (interaction.message.id,))
-                db.commit()
 
-            runtime.connection.run_serialized(runtime._db, delete_service)
+            # [M22] الحذف يرفض أي خدمة عليها صفقات مفتوحة أو في نزاع، والفحص والحذف
+            # في معاملة واحدة (BEGIN IMMEDIATE) حتى لا تتسرب صفقة بين الفحص والحذف.
+            def delete_service(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    open_count = db.execute(
+                        "SELECT COUNT(*) FROM shop_deals WHERE service_id=? "
+                        "AND status IN ('open', 'disputed')",
+                        (service_id,),
+                    ).fetchone()[0]
+                    if open_count:
+                        db.rollback()
+                        return open_count
+                    db.execute("DELETE FROM services WHERE id=?", (service_id,))
+                    db.commit()
+                    return 0
+                except BaseException:
+                    db.rollback()
+                    raise
+
+            open_count = runtime.connection.run_serialized(runtime._db, delete_service)
+            if open_count:
+                return await interaction.response.send_message(
+                    f"⚠️ مينفعش تحذف الخدمة دي — عليها {open_count} صفقة مفتوحة أو في نزاع "
+                    "لسه شغالة. اقفل الصفقات الأول وبعدين احذف.", ephemeral=True)
             await interaction.response.send_message("🗑️ اتحذفت.", ephemeral=True)
             try:
                 await interaction.message.delete()
@@ -328,6 +424,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                        select: discord.ui.Select):
             if interaction.guild is None:
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            # [H13] التقييم موثّق فقط بعد صفقة فعلية مكتملة على الخدمة دي (من shop_deals)؛
+            # زر التقييم مفتوح للجميع لكن الحفظ محجوز لأطراف صفقة حقيقية مكتملة.
+            completed_deal = runtime._db.execute(
+                "SELECT 1 FROM shop_deals WHERE guild_id=? AND service_id=? AND buyer_id=? "
+                "AND status='completed' LIMIT 1",
+                (interaction.guild_id, self.service_id, interaction.user.id),
+            ).fetchone()
+            if completed_deal is None:
+                return await interaction.response.send_message(
+                    "🔒 التقييم متاح فقط للي خلّص صفقة فعلية على الخدمة دي من تذكرة صفقة موثقة.",
+                    ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             try:
                 stars = int(select.values[0])
@@ -391,24 +498,27 @@ def _make_components(runtime, _SafeView, _SafeModal):
             guild = interaction.guild
             if guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-            # محاولة العثور على البائع بالـ ID أو الاسم
+            # [M22] حل البائع بالمعرّف الرقمي (ID أو منشن) فقط — مطابقة الأسماء المعروضة
+            # بتوصل لعضو غلط، فصفقة العمر بتبقى موثقة بمعرّف لا يمكن تزويره بالتشابه.
             ref = str(self.seller_ref.component.value).strip()
             seller = None
             m_id = re.search(r"(\d{15,22})", ref)
             if m_id:
                 seller = guild.get_member(int(m_id.group(1)))
             if seller is None:
-                low = ref.lower().lstrip("@")
-                seller = next((m for m in guild.members
-                               if not m.bot and (m.name.lower() == low
-                                                 or m.display_name.lower() == low)), None)
-            if seller and seller.id == interaction.user.id:
+                return await interaction.response.send_message(
+                    "❌ اكتب **معرّف البائع الرقمي (ID)** أو اعمل له منشن — مطابقة الأسماء مش آمنة "
+                    "وبتوصل لعضو غلط.", ephemeral=True)
+            if seller.id == interaction.user.id:
                 return await interaction.response.send_message(
                     "😂 مينفعش تفتح تذكرة صفقة مع نفسك!", ephemeral=True)
+            if getattr(seller, "bot", False):
+                return await interaction.response.send_message(
+                    "🤖 مينفعش تفتح تذكرة صفقة مع بوت.", ephemeral=True)
             await runtime._create_deal_ticket(
                 interaction,
                 seller=seller,
-                seller_label=seller.mention if seller else f"`{ref}` (غير محدد بالـ ID)",
+                seller_label=seller.mention,
                 service_id=0,
                 service_title="صفقة مخصصة | Custom Deal",
                 details=str(self.details.component.value),
@@ -636,10 +746,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "✅ الصفقة مؤكدة ومكتملة بالفعل.", ephemeral=True)
             uid = interaction.user.id
-            is_staff = isinstance(interaction.user, discord.Member) and runtime.staff_level(interaction.user) >= 2
+            staff_lvl = runtime.staff_level(interaction.user) if isinstance(interaction.user, discord.Member) else 0
+            is_staff = staff_lvl >= 2
             if uid not in (buyer_id, seller_id) and not is_staff:
                 return await interaction.response.send_message(
                     "❌ التأكيد للمشتري أو البائع أو الإدارة فقط.", ephemeral=True)
+            # [H12] صفقة في نزاع: الإكمال محجوز لإدارة المستوى 4+ بعد مراجعة الأدلة؛
+            # لا يمكن لأي طرف إتمام صفقة متنازع عليها (كانت تُكتمل بثنائي المشتري/البائع).
+            if status == "disputed" and staff_lvl < 4:
+                return await interaction.response.send_message(
+                    "🚨 الصفقة في حالة نزاع — الإكمال متاح فقط لإدارة المستوى 4+ بعد مراجعة الأدلة.",
+                    ephemeral=True)
             if uid == buyer_id:
                 b_ok = 1
             elif uid == seller_id:
@@ -647,7 +764,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
             elif is_staff:
                 b_ok, s_ok = 1, 1
             done = bool(b_ok and (s_ok or not seller_id))
+            # [M22] صفقة بدون بائع محدد (seller_id=0): إتمامها المنفرد بواسطة المشتري
+            # كان ثغرة — التأكيد يُسجَّل لكن الإكمال يتطلب إدارة بمستوى 3 فأعلى.
+            if done and not seller_id and staff_lvl < 3:
+                if uid == buyer_id:
+                    done = False
+                else:
+                    return await interaction.response.send_message(
+                        "🔒 الصفقات بدون بائع محدد بتُؤكد بإشراف إدارة المستوى 3+ فقط.",
+                        ephemeral=True)
             new_status = "completed" if done else status
+
             def record_confirmation(db):
                 db.execute(
                     "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
@@ -656,15 +783,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
             runtime.connection.run_serialized(runtime._db, record_confirmation)
             if done:
+                seller_txt = f"<@{seller_id}>" if seller_id else "بدون بائع محدد"
                 await interaction.response.send_message(
                     f"🎉 **تم تأكيد إتمام الصفقة #{did} بنجاح!**\n"
                     f"🕒 {C.discord_ts_full(time.time())}\n"
                     "⭐ المشتري يقدر يقيّم البائع من كارت الخدمة في المتجر، وتقدروا تقفلوا التذكرة دلوقتي.")
                 await runtime.log_action(
                     interaction.guild, f"✅ اكتمال صفقة #{did}",
-                    f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                    f"المشتري: <@{buyer_id}> • البائع: {seller_txt}\n"
                     f"بواسطة: {interaction.user.mention} • {C.discord_ts_full(time.time())}",
                     0x2ECC71, C.CH_SERVER_LOG)
+                # [H12] توثيق تجاوز حماية النزاع في سجل السيرفر عند إتمام صفقة متنازع عليها.
+                if status == "disputed":
+                    await runtime.log_action(
+                        interaction.guild, f"⚖️ إتمام صفقة في نزاع #{did} بإشراف المستوى 4+",
+                        f"تم تجاوز حماية النزاع بواسطة {interaction.user.mention} "
+                        f"(مستوى إداري {staff_lvl})\n"
+                        f"المشتري: <@{buyer_id}> • البائع: {seller_txt}\n"
+                        f"🕒 {C.discord_ts_full(time.time())}",
+                        0xE67E22, C.CH_SERVER_LOG)
+            elif not seller_id and uid == buyer_id:
+                await interaction.response.send_message(
+                    "✅ تم تسجيل تأكيدك يا مشتري — الصفقات بدون بائع محدد بتكتمل "
+                    "بتأكيد إدارة المستوى 3+.")
             else:
                 who = "المشتري" if uid == buyer_id else "البائع"
                 waiting = f"<@{seller_id}>" if uid == buyer_id else f"<@{buyer_id}>"
@@ -710,10 +851,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             buyer_id = row[2] if row else 0
             seller_id = row[3] if row else 0
             status = row[4] if row else "open"
-            is_staff = isinstance(member, discord.Member) and runtime.staff_level(member) >= 2
-            if status == "disputed" and not is_staff:
+            staff_lvl = runtime.staff_level(member) if isinstance(member, discord.Member) else 0
+            is_staff = staff_lvl >= 2
+            # [H12] صفقة في نزاع: الإغلاق محجوز لإدارة المستوى 4+ (كان يكفي مستوى 2)،
+            # حتى لا يُمحى دليل النزاع قبل مراجعة إدارة عليا.
+            if status == "disputed" and staff_lvl < 4:
                 return await interaction.response.send_message(
-                    "🚨 الصفقة في حالة نزاع — الإدارة فقط تقدر تقفلها بعد المراجعة.",
+                    "🚨 الصفقة في حالة نزاع — الإغلاق متاح فقط لإدارة المستوى 4+ بعد مراجعة الأدلة.",
                     ephemeral=True)
             if not is_staff and member.id not in (buyer_id, seller_id):
                 return await interaction.response.send_message(
@@ -744,19 +888,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
-                if did:
-                    def mark_deal_closed(db):
-                        db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
-                        db.commit()
-
-                    runtime.connection.run_serialized(runtime._db, mark_deal_closed)
+                if status == "disputed":
+                    # [H12] توثيق تجاوز حماية النزاع في سجل العقوبات قبل تنفيذ الإغلاق.
+                    await runtime.log_action(
+                        interaction.guild, f"⚖️ إغلاق صفقة في نزاع #{did} بإشراف المستوى 4+",
+                        f"تم تجاوز حماية النزاع للإغلاق بواسطة {member.mention} "
+                        f"(مستوى إداري {staff_lvl})\n"
+                        f"المشتري: <@{buyer_id}> • البائع: "
+                        f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
+                        f"🕒 {C.discord_ts_full(time.time())}",
+                        0xE67E22, C.CH_PUNISH_LOG)
                 await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
+                # [M22] نسخ السجل (النسخة الاحتياطية للأدلة) يحدث قبل تسجيل إغلاق الصفقة —
+                # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
                 try:
-                    lines = []
-                    async for m in ch.history(limit=500, oldest_first=True):
-                        ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
-                        att = " " + " ".join(a.url for a in m.attachments) if m.attachments else ""
-                        lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
                     transcript = "\n".join(lines) or "(فارغة)"
                     log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
                     if log_ch:
@@ -766,7 +912,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
                             e = discord.Embed(
                                 title=f"📄 سجل صفقة #{did} — {ch.name}",
-                                description=(f"المشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
+                                description=(f"المشتري: <@{buyer_id}> • البائع: "
+                                             f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
                                              f"اتقفلت بواسطة {member.mention}\n"
                                              f"🕒 {C.discord_ts_full(time.time())}"),
                                 color=0x95A5A6, timestamp=discord.utils.utcnow())
@@ -777,6 +924,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             buf.close()
                 except Exception:
                     log.exception("Unable to save deal transcript")
+                if did:
+                    def mark_deal_closed(db):
+                        db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+                        db.commit()
+
+                    runtime.connection.run_serialized(runtime._db, mark_deal_closed)
                 await asyncio.sleep(3)
                 deleted = False
                 try:

@@ -197,9 +197,11 @@ def list_recipients(path, guild_id, game_id, source, external_id, *, published_a
     reference = _timestamp(time.time() if now is None else now, "reference timestamp")
     freshness = None if published_at is None else _timestamp(published_at, "publication timestamp")
     with closing(_connect(path)) as conn:
+        # إصلاح M16: ميزانية الساعة تَعُدّ الإيصالات المُسلّمة (sent) فقط؛
+        # أسوار reserved/unknown ليست رسائل وصلت فلا تُحتسب ضد الحد الساعي.
         guild_count = conn.execute(
             "SELECT COUNT(*) FROM member_content_notification_receipts "
-            "WHERE guild_id=? AND created_at>?", (guild_id, reference - 3600),
+            "WHERE guild_id=? AND state='sent' AND created_at>?", (guild_id, reference - 3600),
         ).fetchone()[0]
         if type(guild_count) is not int or guild_count >= MAX_PER_GUILD_PER_HOUR:
             return []
@@ -269,7 +271,7 @@ def claim_notification(path, guild_id, user_id, game_id, source, external_id, *,
                 return None
             count = conn.execute(
                 "SELECT COUNT(*) FROM member_content_notification_receipts "
-                "WHERE guild_id=? AND created_at>?", (guild_id, reference - 3600),
+                "WHERE guild_id=? AND state='sent' AND created_at>?", (guild_id, reference - 3600),
             ).fetchone()[0]
             if type(count) is not int or count >= MAX_PER_GUILD_PER_HOUR:
                 conn.rollback()

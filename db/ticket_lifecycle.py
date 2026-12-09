@@ -1,4 +1,23 @@
-"""Durable ticket lifecycle counters; Discord effects stay outside SQLite locks."""
+"""Durable ticket lifecycle counters; Discord effects stay outside SQLite locks.
+
+Manual stuck-state resolution (H14): a close interrupted between begin_close and
+finish_close leaves state 'closing'/'unknown' forever and blocks every later
+close. Admins resolve it with ``settle_stuck`` after verifying the real channel
+out-of-band (this module never performs Discord I/O itself):
+
+    python -c "from db import ticket_lifecycle as t; \
+        t.settle_stuck('clan.sqlite', GUILD_ID, CHANNEL_ID, ADMIN_ID, 'closed')"
+
+- ``action='closed'``: the admin verified the channel is really gone → the
+  record becomes terminal ('closed') so future flows start clean.
+- ``action='open'``: the admin verified the channel still exists → the record
+  returns to 'open' so the members can close it normally again.
+
+Guards: the stuck state must be older than ``min_age`` (default 15 minutes) so
+an in-flight close is never raced, the resolution is idempotent (a second call
+on a non-stuck record raises TicketLifecycleConflict), and every write runs in
+one BEGIN IMMEDIATE transaction that rolls back on failure.
+"""
 import math
 import os
 import sqlite3
@@ -7,6 +26,9 @@ from contextlib import closing
 from urllib.parse import quote
 
 _KINDS = frozenset({"support", "streamer", "princess", "appeal", "deal"})
+
+# الحد الأدنى لعمر الحالة العالقة قبل السماح بالتسوية اليدوية (15 دقيقة).
+STUCK_MIN_AGE = 15 * 60
 
 
 class TicketLifecycleConflict(RuntimeError):
@@ -174,6 +196,72 @@ def finish_close(path, guild_id, channel_id, *, deleted, closed_at=None):
             ).rowcount
             if changed != 1:
                 raise TicketLifecycleConflict("Ticket close attempt is no longer current")
+            conn.commit()
+            return True
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def settle_stuck(path, guild_id, ticket_channel_id, actor_id, action, *,
+                 now=None, min_age=STUCK_MIN_AGE):
+    """Resolve one stuck lifecycle record ('closing'/'unknown') after review.
+
+    [H14] يدوي بالكامل وبدون أي تأثير Discord: المتصل يجب أن يتحقق بنفسه من
+    حالة القناة الحقيقية خارج هذه الوحدة قبل الاستدعاء. ``actor_id`` يُتحقق من
+    شكله فقط — جدول lifecycle لا يحتوي عمود تدقيق، فالتوثيق مسؤولية أداة
+    التشغيل (راجع db/admin_reconciliation.py).
+
+    - ``action='closed'``: القناة مؤكدة المحذوفة → 'closed' بـ ``closed_at``.
+    - ``action='open'``: القناة ما زالت موجودة → رجوع إلى 'open' (يُصفَّر
+      ``close_attempted_at``) ويمكن للأعضاء إغلاقها طبيعيًا.
+
+    Guards: min-age (``close_attempted_at`` أقدم من ``min_age``)، حالة عالقة
+    فعلية ('closing'/'unknown' بدون ``closed_at``)، وidempotency (الاستدعاء
+    الثاني على سجل غير عالق يرفض). كل شيء في معاملة BEGIN IMMEDIATE واحدة
+    مع rollback عند أي فشل.
+    """
+    _id(guild_id)
+    _id(ticket_channel_id)
+    _id(actor_id)
+    if action not in ("closed", "open"):
+        raise ValueError("Invalid settle action")
+    if type(min_age) is not int or min_age < 0:
+        raise ValueError("Invalid minimum age")
+    stamp = _stamp(time.time() if now is None else now)
+    with closing(_connect(path)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT state,close_attempted_at,closed_at FROM ticket_lifecycle "
+                "WHERE guild_id=? AND channel_id=?",
+                (guild_id, ticket_channel_id),
+            ).fetchone()
+            if (row is None or row[2] is not None
+                    or row[0] not in ("closing", "unknown")):
+                raise TicketLifecycleConflict("Ticket is not stuck in an interrupted close")
+            attempted = row[1]
+            if (type(attempted) not in (int, float) or isinstance(attempted, bool)
+                    or not math.isfinite(attempted) or not 0 < attempted < 2**40
+                    or stamp - attempted < min_age):
+                raise TicketLifecycleConflict(
+                    "Close attempt is too recent; wait before settling the stuck state")
+            if action == "closed":
+                changed = conn.execute(
+                    "UPDATE ticket_lifecycle SET state='closed',closed_at=? "
+                    "WHERE guild_id=? AND channel_id=? AND state IN ('closing','unknown') "
+                    "AND closed_at IS NULL",
+                    (stamp, guild_id, ticket_channel_id),
+                ).rowcount
+            else:
+                changed = conn.execute(
+                    "UPDATE ticket_lifecycle SET state='open',close_attempted_at=NULL,"
+                    "closed_at=NULL WHERE guild_id=? AND channel_id=? "
+                    "AND state IN ('closing','unknown') AND closed_at IS NULL",
+                    (guild_id, ticket_channel_id),
+                ).rowcount
+            if changed != 1:
+                raise TicketLifecycleConflict("Stuck state changed during settle")
             conn.commit()
             return True
         except BaseException:

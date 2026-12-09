@@ -25,7 +25,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import admin_reconciliation, control_access, mvp_audit, operations, room_control, shop_control
+from db import admin_reconciliation, control_access, mvp_audit, operations, room_control, shop_control, ticket_lifecycle
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -83,10 +83,9 @@ _CONTROL_SERVICES = (
      "mode": "flag", "flag_scope": "config", "flag": "LFG_NOTIFICATIONS_ENABLED",
      "required_schema": ("lfg_interests", "lfg_notification_receipts"), "action": "flag",
      "confirm_enable": True, "risk": "قد يرسل رسائل خاصة للمشتركين المؤهلين."},
-    {"key": "gaming_rooms.free_games", "category": "gaming_rooms", "title": "Free-games publisher",
-     "description": "مسار النشر القديم معطّل في الكود لحين مراجعة التكامل؛ لا توجد أزرار تشغيل.",
-     "mode": "policy", "task_paths": ("free_games_task",),
-     "policy_reason": "الناشر القديم مغلق للمراجعة؛ لا يمكن للوحة تجاوزه."},
+    # إصلاح L40: الناشر القديم للعروض المجانية أُزيل من قائمة اللوحة تمامًا؛
+    # مساره متوقف نهائيًا في الاستضافة (_LEGACY_FREE_GAME_PUBLISH_ENABLED=False) — عرضه
+    # كعنصر "محجوب" كان يوحي بأنه خدمة حية قابلة للفتح، وهو ما لم يعد صحيحًا.
     {"key": "gaming_rooms.room_backfill", "category": "gaming_rooms", "title": "Legacy room backfill",
      "description": "استيراد الغرف القديمة متوقف إلى حين اعتماد Staging؛ ليس تشغيلًا آمنًا من اللوحة.",
      "mode": "policy", "policy_path": "_GAME_ROOM_BACKFILL_ENABLED",
@@ -216,7 +215,8 @@ _CONTROL_SERVICES = (
 
 _CONTROL_SERVICE_BY_KEY = {item["key"]: item for item in _CONTROL_SERVICES}
 _CONTROL_CATEGORY_BY_KEY = {item[0]: item for item in _CONTROL_CATEGORIES}
-_CONTROL_STATES = {"ON", "OFF", "BLOCKED", "NEEDS MIGRATION", "UNKNOWN"}
+# إصلاح L3: ثابت _CONTROL_STATES أُزيل — لا مستهلك حقيقي له في الكود (الحالات تُشتق
+# داخل _service_snapshot نفسها) وكان مستخدمًا في الاختبارات فقط.
 
 
 class _Runtime:
@@ -667,6 +667,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return "sent"
 
 
+    # إصلاح L26: جدول الملخص اليومي مرة واحدة في اليوم لكل سيرفر — بدل إعادة المحاولة
+    # كل ربع ساعة بعد الموعد. حالة محدودة في الذاكرة: (اليوم، عدد المحاولات المستهلكة).
+    _DAILY_SUMMARY_MAX_ATTEMPTS_PER_DAY = 4   # ≈ ساعة محاولات لليوم الواحد (كل 15 دقيقة)
+    _DAILY_SUMMARY_GUILD_CACHE_MAX = 64       # حد هيكلي لعدد السيرفرات المتتبّعة
+    _daily_summary_day_state: dict[int, tuple[str, int]] = {}
+
     @tasks.loop(minutes=15)
     async def daily_operations_task():
         if not C.OPERATIONS_DAILY_SUMMARY_ENABLED:
@@ -675,13 +681,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if now.hour < C.OPERATIONS_DAILY_SUMMARY_HOUR:
             return
         target_day = now.date() - timedelta(days=1)
+        day_iso = target_day.isoformat()
         for guild in list(runtime.bot.guilds):
+            ran_day, attempts = _daily_summary_day_state.get(guild.id, ("", 0))
+            if ran_day == day_iso and attempts >= _DAILY_SUMMARY_MAX_ATTEMPTS_PER_DAY:
+                continue   # اكتملت محاولات اليوم للسيرفر ده — ما نكررش الفحص كل ربع ساعة
             try:
                 result = await post_daily_operations_summary(guild, target_day)
-                if result in ("review", "unavailable"):
-                    log.warning("Daily operations report for guild %s needs review or is unavailable", guild.id)
             except (discord.DiscordException, sqlite3.Error, OSError, ValueError, TypeError):
                 log.exception("Daily operations report task failed")
+                continue
+            if result in ("sent", "review"):
+                # نتيجة نهائية محفوظة بالإيصال — لا إعادة إطلاقًا في نفس اليوم أبدًا.
+                attempts = _DAILY_SUMMARY_MAX_ATTEMPTS_PER_DAY
+            else:
+                attempts += 1
+            _daily_summary_day_state[guild.id] = (day_iso, attempts)
+            if result in ("review", "unavailable"):
+                log.warning("Daily operations report for guild %s needs review or is unavailable", guild.id)
+            if len(_daily_summary_day_state) > _DAILY_SUMMARY_GUILD_CACHE_MAX:
+                # هيكل محدود: نحذف أنظمة أيام قديمة أولًا (الترتيب = الترتيب الزمني للإضافة).
+                for stale_guild in [gid for gid, (day, _n) in _daily_summary_day_state.items() if day != day_iso]:
+                    _daily_summary_day_state.pop(stale_guild, None)
+                while len(_daily_summary_day_state) > _DAILY_SUMMARY_GUILD_CACHE_MAX:
+                    _daily_summary_day_state.pop(next(iter(_daily_summary_day_state)))
 
 
     @daily_operations_task.before_loop
@@ -1135,7 +1158,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
     @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(scope="الافتراضي معاينة فقط؛ اختر نطاقًا آخر للتنفيذ")
     @app_commands.choices(scope=[
-        app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="pending"),
+        # إصلاح L25: خيارا "pending" و"full_repair" كانا ينفّذان نفس المسار تمامًا —
+        # دمجناهما في خيار واحد بالقيمة الكانونية "full_repair"، و"pending" يبقى alias
+        # مقبولًا في مسارات التنفيذ/المعاينة أدناه للتوافق مع أي مستند أو سكربت قديم.
+        app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="full_repair"),
         app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
         app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
         app_commands.Choice(name="🔄 حالة التحديث التلقائي", value="updater_status"),
@@ -1146,7 +1172,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="⭐ مراجعة محاولات MVP المعلقة", value="preview_mvp"),
         app_commands.Choice(name="🖼️ تحديث اللوحات المتغيّرة فقط (حسب البصمة)", value="panels_diff"),
         app_commands.Choice(name="🔒 فحص وتحصين الصلاحيات فقط", value="perms"),
-        app_commands.Choice(name="🔁 إعادة تشغيل الإصلاح الشامل", value="full_repair"),
     ])
     @runtime.need_level(4)
     async def update_cmd(interaction: discord.Interaction, scope: str = "status"):
@@ -1225,7 +1250,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⚠️ مراجعة MVP غير متاحة؛ لم نغيّر شيئًا | Review unavailable.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             lines = ["⭐ **محاولات MVP للمراجعة | Read-only review**"]
-            for kind, key, status, channel_id, attempted_at, lease in cases:
+            # إصلاح L3: الحقلان attempted_at/lease من تقرير MVP غير مستهلكين هنا —
+            # يُفكّ الاهتمام بالحقول المعروضة فقط بدل تسمية قيم مهملة.
+            for kind, key, status, channel_id, *_ignored in cases:
                 safe_kind = discord.utils.escape_markdown(discord.utils.escape_mentions(str(kind)))[:20]
                 safe_key = discord.utils.escape_markdown(discord.utils.escape_mentions(str(key)))[:30]
                 channel = "قناة محفوظة" if type(channel_id) is int and channel_id > 0 else "القناة غير معروفة"
@@ -1366,18 +1393,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class ControlGameActions(_SafeView):
         """Explicit game selection, reauthorized at the write boundary."""
-        def __init__(self, requester_id, game_id):
+        def __init__(self, requester_id, guild_id, game_id):
             super().__init__(timeout=120)
-            self.requester_id, self.game_id = requester_id, game_id
+            # إصلاح L24: الربط بالسيرفر + الطالب معًا — الضغطة من سيرفر آخر تُرفض.
+            self.requester_id, self.guild_id, self.game_id = requester_id, guild_id, game_id
+
+        def _bound(self, interaction):
+            return (getattr(interaction.guild, "id", None) == self.guild_id)
 
         async def interaction_check(self, interaction):
-            if not await control_authorized(interaction, self.requester_id):
+            if (not self._bound(interaction) or not await control_authorized(interaction, self.requester_id)):
                 await deny_control(interaction)
                 return False
             return await super().interaction_check(interaction)
 
         async def apply(self, interaction, selected):
-            if not await control_authorized(interaction, self.requester_id):
+            if (not self._bound(interaction) or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
@@ -1429,7 +1460,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⚠️ استُخدم التأكيد بالفعل | Confirmation used.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             self.stop()
-            await ControlSourceActions(self.requester_id, self.source).apply(
+            await ControlSourceActions(self.requester_id, self.guild_id, self.source).apply(
                 interaction, True, confirmed=True, expected=self.expected)
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
@@ -1450,18 +1481,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class ControlSourceActions(_SafeView):
         """Toggle only a configured destination; enabling publication is confirmed."""
-        def __init__(self, requester_id, source):
+        def __init__(self, requester_id, guild_id, source):
             super().__init__(timeout=120)
-            self.requester_id, self.source = requester_id, source
+            # إصلاح L24: الربط بالسيرفر + الطالب معًا — الضغطة من سيرفر آخر تُرفض.
+            self.requester_id, self.guild_id, self.source = requester_id, guild_id, source
+
+        def _bound(self, interaction):
+            return (getattr(interaction.guild, "id", None) == self.guild_id)
 
         async def interaction_check(self, interaction):
-            if not await control_authorized(interaction, self.requester_id):
+            if (not self._bound(interaction) or not await control_authorized(interaction, self.requester_id)):
                 await deny_control(interaction)
                 return False
             return await super().interaction_check(interaction)
 
         async def apply(self, interaction, enabled, *, confirmed=False, expected=None):
-            if not await control_authorized(interaction, self.requester_id):
+            if (not self._bound(interaction) or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
             if self.source not in {"epic-free", "steam-free", "gog-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                 return await interaction.response.send_message("❌ مصدر غير مدعوم | Unsupported source.", ephemeral=True)
@@ -1595,6 +1630,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not text.isascii() or not text.isdigit() or text.startswith('0') or not 1 <= int(text) <= 2**32 - 1:
                 return await interaction.response.send_message("❌ App ID غير صالح | Invalid app ID.", ephemeral=True,
                                                                allowed_mentions=discord.AllowedMentions.none())
+            # إصلاح L23: التحقق من معرّف اللعبة ضد خريطة ألعاب الأخبار المعتمدة
+            # (safe_source_fetch._NEWS_APPS عبر news_aliases_for_app) — أي رقم
+            # غير معروف يُرفض برسالة عربية بدل قبوله ثم الفشل لاحقًا عند الجلب.
+            if not safe_source_fetch.news_aliases_for_app(int(text)):
+                return await interaction.response.send_message(
+                    "❌ معرّف اللعبة مش ضمن ألعاب الأخبار المعتمدة | Unknown game id — الإدارة تضيف الألعاب المدعومة فقط.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             matches = [ch for ch in interaction.guild.text_channels
                        if C.normalize_discord_name(ch.name) == C.normalize_discord_name(C.GAM_NEWS)]
             if (len(matches) != 1 or not isinstance(matches[0], discord.TextChannel)
@@ -1954,6 +1996,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
             self._started = False
             self._confirmation_lock = asyncio.Lock()
+            # إصلاح L23: رمز تفاعل يمنع الضغط المزدوج المتزامن على زر الإعدادات
+            # أثناء فتح نافذة التعديل (interaction-token guard).
+            self._settings_open_token = None
 
         @discord.ui.button(label="✅ تأكيد تغيير تثبيت الاسم", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
@@ -1985,14 +2030,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="🔒 القفل والحد | Lock and limit", style=discord.ButtonStyle.primary)
         async def settings(self, interaction, button):
+            if (self._settings_open_token is not None
+                    or self.is_finished() or self._started):
+                return await interaction.response.send_message(
+                    "⚠️ في نافذة إعداد مفتوحة بالفعل أو انتهت الصلاحية | Settings already in flight or expired.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             async with self._confirmation_lock:
-                if (self.is_finished() or self._started):
+                if (self._settings_open_token is not None or self.is_finished() or self._started):
                     return await interaction.response.send_message(
-                        "⚠️ انتهت العملية | Expired.", ephemeral=True,
-                        allowed_mentions=discord.AllowedMentions.none())
+                        "⚠️ في نافذة إعداد مفتوحة بالفعل أو انتهت الصلاحية | Settings already in flight or expired.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 if (getattr(interaction.guild, 'id', None) != self.guild_id
                         or not await control_authorized(interaction, self.requester_id)):
                     return await deny_control(interaction)
+                # نسجّل رمز التفاعل قبل الفتح؛ أي ضغطة تانية أثناء الجلسة تُتجاهل بأمان.
+                self._settings_open_token = getattr(interaction, "token", None)
                 await interaction.response.send_modal(ControlRoomSettingsModal(
                     self.requester_id, self.guild_id, self.channel_id))
 
@@ -2487,18 +2539,38 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 self.stop()
                 return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
             try:
-                await asyncio.to_thread(admin_reconciliation.settle, C.DB_FILE, self.guild_id, self.requester_id,
-                                        self.kind, self.key, self.snapshot, self.action, self.reason, self.evidence,
-                                        message_id=self.message_id)
+                if self.kind == 'ticket_lifecycle':
+                    # إصلاح I11: المسار المدعوم للسكيما غير المعدّلة — جدول التدقيق الموسّع
+                    # لا يقبل ticket_lifecycle (CHECK في phase13)، والتوثيق عبر رسالة النجاح أدناه
+                    # حسب تصميم db/admin_reconciliation.py نفسه.
+                    await asyncio.to_thread(ticket_lifecycle.settle_stuck, C.DB_FILE, self.guild_id,
+                                            self.key[0], self.requester_id, self.action)
+                else:
+                    await asyncio.to_thread(admin_reconciliation.settle, C.DB_FILE, self.guild_id, self.requester_id,
+                                            self.kind, self.key, self.snapshot, self.action, self.reason, self.evidence,
+                                            message_id=self.message_id)
+            except ticket_lifecycle.TicketLifecycleConflict:
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ تسوية التذكرة مرفوضة — السجل غير عالق فعلاً أو محاولة الإغلاق أحدث من 15 دقيقة؛ "
+                    "افحص القناة الحقيقية قبل إعادة المحاولة | Ticket not eligible yet.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 self.stop()
                 return await interaction.followup.send(
                     "⚠️ لم تتأكد التسوية أو تغيّر السجل؛ افحص التدقيق قبل إعادة المحاولة | Uncertain or stale.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.stop()
-            await interaction.followup.send("✅ سُجل القرار والتدقيق ذريًا في SQLite؛ لم يُرسل Discord شيئًا. "
-                                            "لا يثبت ذلك صحة الدليل أو عدم وجود عملية جارية.", ephemeral=True,
-                                            allowed_mentions=discord.AllowedMentions.none())
+            if self.kind == 'ticket_lifecycle':
+                await interaction.followup.send(
+                    "✅ قُرر حل التذكرة ذريًا (BEGIN IMMEDIATE) عبر مسار تسوية التذاكر؛ لم يُرسل Discord شيئًا. "
+                    "جدول التدقيق الموسّع لا يقبل نوع ticket_lifecycle في سكيما phase13 الحالية — سجّل القرار "
+                    "والسبب والدليل في قناة العمليات | Ticket settled atomically.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await interaction.followup.send("✅ سُجل القرار والتدقيق ذريًا في SQLite؛ لم يُرسل Discord شيئًا. "
+                                                "لا يثبت ذلك صحة الدليل أو عدم وجود عملية جارية.", ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
@@ -2523,6 +2595,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self, requester_id, guild_id, kind):
             super().__init__(timeout=180)
             self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
+            # إصلاح I11: مسار التذاكر العالقة — تلميحات إدخال خاصة بالنوع.
+            if kind == 'ticket_lifecycle':
+                self.identity.placeholder = "channel_id|support أو streamer أو princess أو appeal أو deal"
+                self.action.placeholder = "closed / open"
 
         async def on_submit(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -2538,10 +2614,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     if not parts[0].isascii() or not parts[0].isdigit():
                         raise ValueError('Invalid ID')
                     key = (int(parts[0]), parts[1])
+                elif self.kind == 'ticket_lifecycle':
+                    if not parts[0].isascii() or not parts[0].isdigit():
+                        raise ValueError('Invalid ID')
+                    if parts[1] not in admin_reconciliation._TICKET_KINDS:
+                        raise ValueError('Invalid ticket kind')
+                    key = (int(parts[0]), parts[1])
                 else:
                     key = (parts[0], parts[1])
                 action = command[0]
-                if action == 'confirm':
+                if self.kind == 'ticket_lifecycle':
+                    # إصلاح I11: أكشنات مسار التذاكر عبر settle_stuck (إغلاق مؤكد / إعادة فتح).
+                    if len(command) != 1 or action not in ('closed', 'open'):
+                        raise ValueError('Invalid action')
+                    message_id = None
+                elif action == 'confirm':
                     if len(command) != 2 or not command[1].isascii() or not command[1].isdigit():
                         raise ValueError('Message ID required')
                     message_id = int(command[1])
@@ -2549,7 +2636,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     message_id = None
                 else:
                     raise ValueError('Invalid action')
-                if action not in ({'confirm', 'fail'} if self.kind in ('mvp', 'outbox') else {'release'}):
+                if self.kind != 'ticket_lifecycle' and action not in (
+                        {'confirm', 'fail'} if self.kind in ('mvp', 'outbox') else {'release'}):
                     raise ValueError('Action mismatch')
                 admin_reconciliation._key(self.kind, key)
                 admin_reconciliation._text(reason, 500)
@@ -2571,12 +2659,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
             safe_evidence = discord.utils.escape_markdown(discord.utils.escape_mentions(evidence))[:300]
             safe_reason = discord.utils.escape_markdown(discord.utils.escape_mentions(reason))[:500]
             safe_snapshot = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot)))[:450]
+            msg_part = "" if message_id is None else f" — رسالة `{message_id}`"
+            semantics = ("MVP يغلق دون مكافأة تلقائية؛ فشل المحتوى يبقى محجوزًا؛ تحرير المتجر يسمح بطلب جديد لاحقًا."
+                         if self.kind != 'ticket_lifecycle' else
+                         "تذكرة: `closed` تؤكد أن قناة التذكرة حُذفت فعلاً (لا يتحقق من ذلك بنفسه)؛ "
+                         "`open` يرجعها مفتوحة إذا ما زالت موجودة. السجل العالق قابل للتسوية بعد 15 دقيقة من محاولة الإغلاق.")
             await interaction.followup.send(
-                f"⚠️ `{self.kind}` {safe_key} — `{action}` — رسالة `{message_id}`\n"
+                f"⚠️ `{self.kind}` {safe_key} — `{action}`{msg_part}\n"
                 f"الحالة: {safe_snapshot}\nالسبب: {safe_reason}\nالدليل: {safe_evidence}.\n"
                 "أنت تؤكد توقف كل العمال وعدم وجود طلب شبكة جارٍ وأن الدليل مستقل وكافٍ. "
                 "انتهاء المهلة أو غياب الكاش ليس دليلاً؛ القرار لا يتحقق من Discord. "
-                "MVP يغلق دون مكافأة تلقائية؛ فشل المحتوى يبقى محجوزًا؛ تحرير المتجر يسمح بطلب جديد لاحقًا.",
+                f"{semantics}",
                 view=ControlReconcileConfirm(self.requester_id, self.guild_id, self.kind, key, snapshot,
                                              action, message_id, reason, evidence), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
@@ -2613,6 +2706,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def shop(self, interaction, button):
             await self.open_modal(interaction, 'shop')
 
+        @discord.ui.button(label="🎫 التذاكر", style=discord.ButtonStyle.danger)
+        async def tickets(self, interaction, button):
+            # إصلاح I11: تسوية سجلات التذاكر العالقة ('closing'/'unknown') عبر المسار المدعوم.
+            await self.open_modal(interaction, 'ticket_lifecycle')
+
         @discord.ui.button(label="📋 قائمة محدودة", style=discord.ButtonStyle.secondary)
         async def pending(self, interaction, button):
             if not await self.authorized(interaction):
@@ -2630,6 +2728,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             lines.append("⚠️ باقي العينة غير معروض.")
                             break
                         lines.append(f"• `{safe}`")
+                # إصلاح I11: إظهار سجلات التذاكر العالقة في العينة (قراءة فقط).
+                t_rows, t_truncated = await asyncio.to_thread(
+                    admin_reconciliation.pending_tickets, C.DB_FILE, self.guild_id, 5)
+                lines.append(f"**tickets** {'(مقطوعة)' if t_truncated else ''}")
+                for row in t_rows:
+                    safe = discord.utils.escape_markdown(discord.utils.escape_mentions(
+                        f"{row[0]}|{row[1]} — {row[2]}"))
+                    if len('\n'.join(lines)) + len(safe) > 1600:
+                        lines.append("⚠️ باقي العينة غير معروض.")
+                        break
+                    lines.append(f"• `{safe}`")
                 text = '\n'.join(lines)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 text = "⚠️ السجل غير متاح | Review unavailable."
@@ -2828,16 +2937,41 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return embed
 
 
-    def _control_category_embed(category, specs, snapshots):
+    # إصلاح H26: حدود ديسكورد الصارمة للصفحة الواحدة — قيمة الحقل 1024، عدد الحقول 25،
+    # ومجموع المحتوى 6000 حرف. فئة Operations بها 14 خدمة فتُقسَّم لعدة صفحات followup.
+    _CONTROL_EMBED_FIELD_VALUE_LIMIT = 1024
+    _CONTROL_EMBED_FIELD_COUNT_LIMIT = 25
+    _CONTROL_EMBED_TOTAL_LIMIT = 6000
+    _CONTROL_EMBED_PAGE_OVERHEAD = 220   # هامش للعنوان والوصف والفوتر والمفاتيح
+
+    def _control_category_pages(category, specs, snapshots):
+        """يبني صفحات embed محدودة بحدود ديسكورد (≤25 حقلًا و≤6000 حرف للصفحة)."""
         _key, title, description = category
-        embed = discord.Embed(title=f"🧭 {title}", description=description, color=0x34495E)
+        pages = []
+        embed = None
+        total = 0
+        fields = 0
         for spec, snapshot in zip(specs, snapshots, strict=True):
             value = (f"**Status:** `{snapshot['state']}`\n{spec['description']}\n"
                      f"{snapshot['reason'][:360]}\n**Last result:** {snapshot['last_result'][:220]}")
-            embed.add_field(name=f"{_control_state_icon(snapshot['state'])} {spec['title']}",
-                            value=value[:1024], inline=False)
-        embed.set_footer(text="اختر خدمة لعرض التفاصيل والتحكم المتاح. الحالة تخص العملية الحالية؛ لا تُعرض أسرار.")
-        return embed
+            name = f"{_control_state_icon(snapshot['state'])} {spec['title']}"
+            value = value[:_CONTROL_EMBED_FIELD_VALUE_LIMIT]
+            if (embed is None or fields >= _CONTROL_EMBED_FIELD_COUNT_LIMIT
+                    or total + len(name) + len(value) > _CONTROL_EMBED_TOTAL_LIMIT):
+                if embed is not None:
+                    pages.append(embed)
+                embed = discord.Embed(title=f"🧭 {title}", description=description, color=0x34495E)
+                total = len(f"🧭 {title}") + len(description) + _CONTROL_EMBED_PAGE_OVERHEAD
+                fields = 0
+            embed.add_field(name=name, value=value, inline=False)
+            total += len(name) + len(value)
+            fields += 1
+        if embed is not None:
+            pages.append(embed)
+        for index, page in enumerate(pages, start=1):
+            page.set_footer(text=(f"📄 صفحة {index}/{len(pages)} — اختر خدمة لعرض التفاصيل والتحكم المتاح. "
+                                  "الحالة تخص العملية الحالية؛ لا تُعرض أسرار."))
+        return pages
 
 
     async def _send_control_category(interaction, requester_id, guild_id, category_key):
@@ -2851,9 +2985,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
         specs = [spec for spec in _CONTROL_SERVICES if spec["category"] == category_key]
         snapshots = [_service_snapshot(spec, interaction.guild, schema) for spec in specs]
         view = ControlServiceCategoryView(requester_id, guild_id, category_key, specs, snapshots)
+        pages = _control_category_pages(category, specs, snapshots)
         await interaction.response.send_message(
-            embed=_control_category_embed(category, specs, snapshots), view=view, ephemeral=True,
+            embed=pages[0], view=view, ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
+        # إصلاح H26: الصفحات التالية تُرسل كـ followup — أول صفحة فقط عبر المسار العادي.
+        for extra_page in pages[1:]:
+            try:
+                await interaction.followup.send(embed=extra_page, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+            except (discord.HTTPException, OSError, ValueError) as exc:
+                log.exception("Failed to send control category extra page for %s", category_key)
+                try:
+                    await interaction.followup.send(
+                        f"⚠️ تعذّر إرسال صفحة إضافية من لوحة الخدمات: {exc}",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                except (discord.HTTPException, OSError, ValueError):
+                    log.exception("Control category pagination notice also failed")
+                break
 
 
     async def _send_control_detail(interaction, requester_id, guild_id, service_key):
@@ -3074,23 +3223,39 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return False
             return True
 
+        async def _act(self, interaction, enabled):
+            """إصلاح L23: إعادة قراءة حالة الخدمة الفعلية وقت الضغطة من المخزن،
+            بدل الاعتماد على اللقطة وقت بناء الصفحة (قد تكون قديمة)."""
+            if not await self.authorized(interaction):
+                return
+            spec = _CONTROL_SERVICE_BY_KEY[self.service_key]
+            try:
+                schema = await _read_control_schema()
+                fresh = _service_snapshot(spec, interaction.guild, schema)
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+                log.exception("Service click-time snapshot failed for %s", self.service_key)
+                return await interaction.response.send_message(
+                    "⚠️ تعذّرت قراءة حالة الخدمة الآن؛ لم نغيّر شيئًا. حدّث الصفحة.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            error = _control_action_error(spec, fresh, enabled)
+            if error:
+                return await interaction.response.send_message(
+                    f"⛔ لم يتغير شيء | No change.\n{error}", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.expected = _control_signature(fresh)
+            await _request_control_action(
+                interaction, self.requester_id, self.guild_id, self.service_key, enabled,
+                expected=self.expected)
+
         @discord.ui.button(label="▶️ تشغيل | Enable", style=discord.ButtonStyle.success,
                            custom_id="control_service_enable", row=0)
         async def enable(self, interaction, button):
-            if not await self.authorized(interaction):
-                return
-            await _request_control_action(
-                interaction, self.requester_id, self.guild_id, self.service_key, True,
-                expected=self.expected)
+            await self._act(interaction, True)
 
         @discord.ui.button(label="⏸️ إيقاف | Disable", style=discord.ButtonStyle.danger,
                            custom_id="control_service_disable", row=0)
         async def disable(self, interaction, button):
-            if not await self.authorized(interaction):
-                return
-            await _request_control_action(
-                interaction, self.requester_id, self.guild_id, self.service_key, False,
-                expected=self.expected)
+            await self._act(interaction, False)
 
         @discord.ui.button(label="🧰 أدوات الخدمة | Tools", style=discord.ButtonStyle.primary,
                            custom_id="control_service_tools", row=1)
@@ -3150,7 +3315,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if game not in game_room_identity.known_ids():
                     return await interaction.response.send_message("❌ لعبة غير صالحة | Invalid game.", ephemeral=True)
                 await interaction.response.send_message(f"🎮 اختر إجراء للعبة `{game}` | Choose an action.",
-                    view=ControlGameActions(self.requester_id, game), ephemeral=True,
+                    view=ControlGameActions(self.requester_id, interaction.guild.id, game), ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
 
             games.callback = choose_game
@@ -3169,7 +3334,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if source not in {"epic-free", "steam-free", "gog-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                     return await interaction.response.send_message("❌ مصدر غير صالح | Invalid source.", ephemeral=True)
                 await interaction.response.send_message(f"📰 اختر إجراء للمصدر `{source}` | Choose an action.",
-                    view=ControlSourceActions(self.requester_id, source), ephemeral=True,
+                    view=ControlSourceActions(self.requester_id, interaction.guild.id, source), ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
 
             sources.callback = choose_source
@@ -3343,6 +3508,44 @@ def _make_components(runtime, _SafeView, _SafeModal):
             allowed_mentions=discord.AllowedMentions.none())
 
 
+    def _wipe_preserved_channel(guild, interaction):
+        """إصلاح L27: اختيار قناة الإبقاء المستقرة أثناء المسح.
+        الأولوية: قناة نظام/سجل مسجّلة في guild_cfg (سجل اللوحات المحفوظة مثل
+        trap_warn / admin_rooms) — وإلا روم الأمر الحالي كبديل موثّق في الرد."""
+        try:
+            panels = runtime.get_cfg(guild.id).get("panels", {})
+        except Exception:  # noqa: BLE001 — قراءة الإعداد لا توقف المسح
+            log.exception("تعذّرت قراءة guild_cfg لاختيار قناة الإبقاء في السيرفر %s", getattr(guild, "id", "?"))
+            panels = {}
+        if isinstance(panels, dict):
+            for key in ("trap_warn", "admin_rooms"):
+                entry = panels.get(key)
+                recorded = entry.get("ch") if isinstance(entry, dict) else None
+                if type(recorded) is not int or recorded <= 0:
+                    continue
+                channel = guild.get_channel(recorded)
+                if isinstance(channel, discord.TextChannel):
+                    return channel, "recorded"
+        command_channel = getattr(interaction, "channel", None)
+        if isinstance(command_channel, discord.TextChannel):
+            return command_channel, "command"
+        return None, "unavailable"
+
+
+    async def _wipe_channel_webhooks(channel):
+        """إصلاح L27: حذف ويبهوكس القناة قبل مسحها — يعيد عدد المحذوف.
+        يُستدعى داخل try/except عند الاستدعاء؛ الفشل لا يمنع حذف القناة."""
+        webhooks = await channel.webhooks()
+        count = 0
+        for webhook in webhooks:
+            try:
+                await webhook.delete(reason="wipe")
+                count += 1
+            except (discord.HTTPException, OSError):
+                log.exception("تعذر حذف ويبهوك أثناء المسح في القناة %s", getattr(channel, "id", "?"))
+        return count
+
+
     def _wipe_requester_authorized(interaction, requester_id: int, guild_id: int) -> bool:
         guild = getattr(interaction, "guild", None)
         member = getattr(interaction, "user", None)
@@ -3400,13 +3603,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return
                 self._cancelled = True
                 self.stop()
+            # إصلاح L23: نعطّل المكونات وننهي العرض بوضوح — بدون إعادة ربط نفس الـ view
+            # المنتهي على الرسالة (كان بيسجّل الـ view المنتهي من جديد).
             for c in self.children:
                 c.disabled = True
             try:
                 if self.parent is not None:
                     await self.parent.edit_original_response(
-                        content="⏳ انتهت مدة التأكيد — اكتب `/wipe` تاني لو لسه عايز تمسح.",
-                        view=self)
+                        content="⏳ انتهت صلاحية التأكيد — اكتب `/wipe` تاني لو لسه عايز تمسح.",
+                        view=None)
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass
 
@@ -3455,14 +3660,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
             # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
-            kept = (interaction.channel
-                    if isinstance(interaction.channel, discord.TextChannel) else None)
+            # إصلاح L27: قناة الإبقاء المستقرة — نفضّل قناة نظام/سجل مسجّلة في guild_cfg
+            # (لوحة trap_warn / لوحة إدارة الرومات المسجّلة)، وإلا روم الأمر نفسها كبديل
+            # موثّق في الرد، بدل الاعتماد على روم الأمر فقط.
+            kept, preserved_source = _wipe_preserved_channel(guild, interaction)
             if kept is None:
                 kept = discord.utils.get(guild.text_channels, name=C.SETUP_CHANNEL)
+                if kept is not None:
+                    preserved_source = "named"
             if kept is None:
                 try:
                     kept = await guild.create_text_channel(C.SETUP_CHANNEL,
                                                            reason="wipe: setup channel")
+                    preserved_source = "created"
                 except Exception:  # noqa: BLE001 — preserved legacy behavior
                     kept = None
             if kept is None:
@@ -3482,27 +3692,50 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "❌ مقدرتش أجهّز روم الإبقاء — اتأكد من صلاحيات البوت وجرّب تاني. "
                     "**(ممسحتش حاجة)**")
             kept_id = kept.id
+            preserved_note = {
+                "recorded": "🛡️ روم الإبقاء: قناة نظام/سجل مسجّلة في إعدادات السيرفر (guild_cfg).",
+                "command": "🛡️ روم الإبقاء: روم الأمر نفسها — مفيش قناة نظام مسجّلة في guild_cfg.",
+                "named": "🛡️ روم الإبقاء: قناة الإعداد القياسية `" + C.SETUP_CHANNEL + "`.",
+                "created": "🛡️ روم الإبقاء: اتنشأت جديدة لأن مفيش قناة متاحة.",
+            }.get(preserved_source, "🛡️ روم الإبقاء متاحة للكتابة.")
             try:
                 await kept.send(
                     f"🧨 **السيرفر اتمسح بالكامل.**\n"
                     f"{interaction.user.mention} اكتب `/setup` هنا وأنا أبنيه من جديد "
                     f"من الصفر: رتب + رومات + ألواح + حماية.\n"
+                    f"{preserved_note}\n"
                     "───────────────\n"
                     "Everything is wiped — type **/setup** here to rebuild from scratch.")
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass
 
             # ── 2) مسح كل الرومات بكل الأنواع ما عدا روم الإبقاء ──
-            for ch in list(guild.channels):
-                if ch.id == kept_id:
-                    continue
+            # إصلاح H28: حذف قسم بيحذف أولاده معاه؛ بنعد الولاد اللي قسمهم اتحذف من
+            # القائمة قبل محاولة حذفهم — بدل ما يفشلوا ويُحسبوا "عناصر محفوظة" كذبًا.
+            deleted_category_ids: set[int] = set()
+            deleted_channel_ids: set[int] = set()
+            webhooks_deleted = 0
+            for ch in [item for item in list(guild.channels) if item.id != kept_id]:
+                parent_id = getattr(ch, "category_id", None)
+                if parent_id is not None and parent_id in deleted_category_ids:
+                    continue   # اتحذف مع قسمه — لا فشل ولا "حفظ"
+                # إصلاح L27: ويبهوكس القناة تتشال صراحةً قبل حذف القناة نفسها.
+                try:
+                    webhooks_deleted += await _wipe_channel_webhooks(ch)
+                except (discord.HTTPException, OSError, AttributeError, TypeError, ValueError):
+                    log.exception("تعذر حصر/حذف ويبهوكس القناة %s أثناء المسح", getattr(ch, "id", "?"))
                 try:
                     await ch.delete(reason="wipe")
                     deleted += 1
+                    deleted_channel_ids.add(ch.id)
+                    if isinstance(ch, discord.CategoryChannel):
+                        deleted_category_ids.add(ch.id)
                 except Exception:  # noqa: BLE001 — preserved legacy behavior
                     skipped += 1
             # الثريدز النشطة كمان (القديمة بتموت مع روماتها — دي اللي فاضلة)
             for th in list(getattr(guild, "threads", [])):
+                if getattr(th, "parent_id", None) in deleted_channel_ids:
+                    continue   # الثريد بيموت مع رومه — ما نحاولش حذفه ولا نحسبه
                 try:
                     await th.delete(reason="wipe")
                     deleted += 1
@@ -3552,6 +3785,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     skipped += 1
 
             # Database reset and receipt fence commit together, without Discord I/O.
+            # إصلاح H28: لو مفيش أي عنصر اتحذف فعلًا من Discord (مثلاً البوت ملوش صلاحيات)
+            # ممنوع مسح قاعدة البيانات — عشان البيانات متتضيعش من غير مسح حقيقي.
+            if deleted == 0 and skipped > 0:
+                return await interaction.followup.send(
+                    f"🛑 **ممسحتش حاجة من Discord فعلًا** — كل المحاولات ({skipped}) فشلت "
+                    "بدون صلاحيات كافية، وبالتالي **ممسحناش قاعدة البيانات** حماية للبيانات. "
+                    "اضبط صلاحيات البوت وجرّب `/wipe` تاني؛ أو اعمل مسح بيانات فقط بتأكيد صريح منفصل.")
             try:
                 await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
             except (sqlite3.Error, OSError, ValueError):
@@ -3565,8 +3805,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     f"🧨 اتمسح **{deleted}** عنصر — فاضل روم واحد بس: "
                     f"{kept.mention}\n"
                     f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
+                    f"🕸️ ويبهوكس اتمسح صراحةً: **{webhooks_deleted}**.\n"
                     f"🛡️ اتحافظ على **{skipped}** (رتبتك + رتبة المالك + رتب البوت "
-                    f"+ أي حاجة فوق صلاحيات البوت).")
+                    f"+ أي حاجة فوق صلاحيات البوت).\n"
+                    "ℹ️ الإيموجي والستيكرز والتكاملات (integrations) متحافظ عليهم عمدًا — "
+                    "المسح مايمسحهمش؛ أدِرها يدويًا من إعدادات السيرفر بعد البناء من جديد.")
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
             try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا
@@ -3674,7 +3917,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlServiceActionConfirm=ControlServiceActionConfirm,
         UpdateExecutionConfirm=UpdateExecutionConfirm,
         service_snapshot=_service_snapshot,
-        service_schema_state=_control_schema_state,
+        # إصلاح L3: إزالة تصدير service_schema_state — الدالة الداخلية _control_schema_state
+        # تُستهلك داخل _service_snapshot فقط، وكان التصدير بلا أي مستهلك حقيقي في الكود.
         ControlGameActions=ControlGameActions,
         ControlSourceActions=ControlSourceActions,
         ControlSourceConfirm=ControlSourceConfirm,

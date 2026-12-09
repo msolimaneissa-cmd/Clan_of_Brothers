@@ -341,8 +341,9 @@ def test_ticket_close_uses_durable_identity_when_topic_is_missing_or_changed(tmp
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('topic', [None, 'ticket|999|support'])
-def test_legacy_ticket_close_uses_unique_private_member_overwrite(application_db, tmp_path, topic):
+@pytest.mark.parametrize('topic,owner_id', [(None, 2), ('ticket|999|support', 999)])
+def test_legacy_ticket_close_recorded_owner_beats_overwrite_inference(application_db, tmp_path, topic, owner_id):
+    """[L30] المالك المسجّل في topic هو المرجع، واستدلال الـ overwrites آخر الحلول."""
     async def run():
         path = tmp_path / 'legacy-ticket.sqlite'
         sqlite3.connect(path).close()
@@ -377,8 +378,14 @@ def test_legacy_ticket_close_uses_unique_private_member_overwrite(application_db
               patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             await close_button.callback(i)
-        channel.delete.assert_awaited_once()
-        assert i.response.send_message.await_args.args[0].startswith('🔒')
+        if owner_id == 2:
+            # بلا topic مسجّل: استدلال الـ overwrites (آخر الحلول) يحدد المالك.
+            channel.delete.assert_awaited_once()
+            assert i.response.send_message.await_args.args[0].startswith('🔒')
+        else:
+            # topic مسجّل لعضو آخر: المالك المسجّل يسبق الاستدلال من الصلاحيات.
+            channel.delete.assert_not_awaited()
+            assert 'مش تذكرة ليك' in i.response.send_message.await_args.args[0]
     asyncio.run(run())
 
 
@@ -485,6 +492,9 @@ def test_deal_creation_and_buyer_confirmation(tmp_path):
         display_name = 'Buyer'
         mention = '<@2>'
 
+    class Staff(Member):
+        id = 8
+
     async def run():
         path = tmp_path / 'deal.sqlite'
         with sqlite3.connect(path) as setup_db:
@@ -512,8 +522,22 @@ def test_deal_creation_and_buyer_confirmation(tmp_path):
                 assert conn.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
                 confirm = SimpleNamespace(channel_id=4, user=Member(), guild=guild,
                                           response=SimpleNamespace(send_message=AsyncMock()))
+                # [M22] صفقة بدون بائع: تأكيد المشتري المنفرد لا يُتمّ الصفقة.
                 await next(x for x in view.children if x.custom_id == 'deal_confirm').callback(confirm)
-                assert conn.execute('SELECT status,buyer_ok FROM shop_deals').fetchone() == ('completed', 1)
+                assert conn.execute('SELECT status,buyer_ok,seller_ok FROM shop_deals').fetchone() == ('open', 1, 0)
+                # مشرف بمستوى 2 لا يُتمّ الصفقات بدون بائع محدد.
+                staff_view = bot.DealTicketView()
+                with patch.object(bot, 'staff_level', return_value=2):
+                    await next(x for x in staff_view.children if x.custom_id == 'deal_confirm').callback(
+                        SimpleNamespace(channel_id=4, user=Staff(), guild=guild,
+                                        response=SimpleNamespace(send_message=AsyncMock())))
+                assert conn.execute('SELECT status,buyer_ok,seller_ok FROM shop_deals').fetchone() == ('open', 1, 0)
+                # إدارة مستوى 3+ تُتمّ الصفقة.
+                with patch.object(bot, 'staff_level', return_value=3):
+                    await next(x for x in staff_view.children if x.custom_id == 'deal_confirm').callback(
+                        SimpleNamespace(channel_id=4, user=Staff(), guild=guild,
+                                        response=SimpleNamespace(send_message=AsyncMock())))
+                assert conn.execute('SELECT status,buyer_ok,seller_ok FROM shop_deals').fetchone() == ('completed', 1, 1)
         finally:
             conn.close()
     asyncio.run(run())

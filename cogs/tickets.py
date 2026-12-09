@@ -24,6 +24,34 @@ log = logging.getLogger(__name__)
 
 _TICKET_KINDS = frozenset({"support", "streamer", "princess", "appeal"})
 
+# [M23] سجل التذاكر يجلب أحدث الرسائل فقط (وليست الأقدم) كي لا يضيع أحدث دليل،
+# ثم يُعاد ترتيبها زمنيًا قبل الحفظ. موحّد مع سجل الصفقات في cogs/shop.py.
+TRANSCRIPT_MESSAGE_LIMIT = 500
+
+
+def _format_transcript_lines(messages):
+    """يبني سطور السجل من رسائل مرتبة زمنيًا تصاعديًا مع روابط المرفقات.
+
+    [I14] روابط المرفقات تُحفظ نصيًا (حتى 10 روابط للرسالة) قبل حذف القناة —
+    نفس أسلوب سجل الصفقات.
+    """
+    lines = []
+    for m in messages:
+        ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
+        urls = [a.url for a in (getattr(m, "attachments", None) or ())][:10]
+        att = " " + " ".join(urls) if urls else ""
+        lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+    return lines
+
+
+async def _latest_transcript_messages(channel, limit=None):
+    """يجلب أحدث الرسائل من القناة ثم يعيدها بترتيب زمني تصاعدي."""
+    if limit is None:
+        limit = TRANSCRIPT_MESSAGE_LIMIT
+    messages = [message async for message in channel.history(limit=limit, oldest_first=False)]
+    messages.reverse()
+    return messages
+
 
 def _parse_ticket_topic(topic):
     """Parse only the exact legacy topic format; malformed or ambiguous data fails closed."""
@@ -48,7 +76,12 @@ def _streamer_applications_for_channel(db, guild_id, channel_id):
 
 
 def _permission_ticket_owner(guild, channel):
-    """Infer a legacy owner from exactly one explicit private-member overwrite."""
+    """Last-resort ownership fallback: infer a legacy owner from exactly one
+    explicit private-member overwrite.
+
+    [L30] الاستدلال من الـ overwrites هو آخر الحلول فقط، ولا يُستخدم أبدًا
+    إذا وُجد مالك مسجّل (سجل lifecycle، طلب ستريمر، أو topic الفتح).
+    """
     if not hasattr(channel, "overwrites"):
         return None, False
     try:
@@ -208,19 +241,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.warning("Ticket topic differs from streamer application for channel %s", channel_id)
             return opener_id, "streamer", None, application
 
+        # [L30] المالك المسجّل هو المرجع الأعلى: topic الفتح (`ticket|owner|kind`)
+        # مكتوب من البوت وقت الإنشاء ويسبق أي استدلال من الصلاحيات.
+        if topic_identity is not None:
+            return topic_identity[0], topic_identity[1], None, None
+        # Fallback (last resort): no durable record, no streamer application and no
+        # readable topic — a single explicit private-member overwrite is the only
+        # ownership hint left, and it never overrules a recorded owner above.
         permission_owner, has_overwrites = _permission_ticket_owner(guild, channel)
         if has_overwrites:
             if permission_owner is None:
                 return None
-            if topic_identity is not None and topic_identity[0] == permission_owner:
-                return permission_owner, topic_identity[1], None, None
-            if topic_identity is not None:
-                log.warning("Ticket topic owner differs from channel overwrites for channel %s", channel_id)
-            # Type is deliberately unknown: close authorization remains owner-bound, while
-            # lifecycle/rating side effects are skipped rather than trusting a changed topic.
             return permission_owner, None, None, None
-        if topic_identity is not None:
-            return topic_identity[0], topic_identity[1], None, None
         return None
 
 
@@ -646,7 +678,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if identity is None:
                 category_name = getattr(getattr(ch, "category", None), "name", None)
                 ticket_categories = {
-                    name for name in (getattr(C, "CAT_SHOP", None), getattr(C, "CAT_TICKETS", None))
+                    # إصلاح L5: كان فيها getattr(C, "CAT_TICKETS", None) — اسم غير موجود في الإعدادات
+                    # إطلاقًا (دائمًا None)؛ كل التذاكر في قسم Market حتى تُضاف فئة مخصصة للإعدادات.
+                    name for name in (getattr(C, "CAT_SHOP", None),)
                     if isinstance(name, str) and name
                 }
                 if not is_staff or category_name not in ticket_categories:
@@ -721,12 +755,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
-                # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر)
+                # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
+                # [M23+I14] يجلب أحدث الرسائل ثم يرتّبها زمنيًا (كان يجلب الأقدم 500
+                # فيفقد أحدث الأدلة) ويحفظ روابط المرفقات نصيًا مثل سجل الصفقات.
                 try:
-                    lines = []
-                    async for m in ch.history(limit=500, oldest_first=True):
-                        ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
-                        lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed/attachment>'}")
+                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
                     transcript = "\n".join(lines) or "(فارغة)"
                     log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
                     if log_ch:
@@ -791,8 +824,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if guild is None or not isinstance(member, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
-        if cat is None and hasattr(C, "CAT_TICKETS"):
-            cat = discord.utils.get(guild.categories, name=C.CAT_TICKETS)
+        # إصلاح L5: hasattr(C, "CAT_TICKETS") كان False دائمًا — الفرع ميت أُزيل.
         if cat is None:
             return await interaction.response.send_message(
                 "⚠️ متجهزش — شغّل `/setup`", ephemeral=True)

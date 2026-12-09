@@ -107,7 +107,8 @@ def test_publisher_opt_in_send_update_and_unknown_suppression(request, source):
             await content_publisher.publish_guild(db_path, guild, 7, enabled=lambda: True)
             await content_publisher.publish_guild(db_path, guild, 7, enabled=lambda: True)
             channel.send.assert_awaited_once()
-            next(iter(channel.messages.values())).edit.assert_awaited_once()
+            # M17: المحتوى متطابق في الدورة الثانية؛ يُتحقّق بالجلب دون إعادة تعديل.
+            next(iter(channel.messages.values())).edit.assert_not_awaited()
             assert content_outbox.get(db_path, 1, source, '123')[1] == 'sent'
             assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
     asyncio.run(run())

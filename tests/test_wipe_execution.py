@@ -63,7 +63,9 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
             await view._execute_wipe(interaction)
 
         other.delete.assert_not_awaited()
-        fake_db.execute.assert_not_called()
+        # إصلاح L27: القراءة الوحيدة المسموحة قبل الإحباط هي اختيار قناة الإبقاء من guild_cfg؛
+        # لا كتابة ولا commit ولا مسح.
+        fake_db.execute.assert_called_once_with("SELECT data FROM guild_cfg WHERE guild_id=?", (7,))
         fake_db.commit.assert_not_called()
         interaction.followup.send.assert_awaited_once()
         self.assertIn("ممسحتش حاجة", interaction.followup.send.await_args.args[0])

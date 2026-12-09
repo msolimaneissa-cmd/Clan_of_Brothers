@@ -42,6 +42,9 @@ STREAMER_AUTO_ARCHIVE_ENABLED = os.environ.get("STREAMER_AUTO_ARCHIVE_ENABLED", 
 LEGACY_CHANNEL_CLEANUP_ENABLED = os.environ.get("LEGACY_CHANNEL_CLEANUP_ENABLED", "").strip() == "1"
 BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "").strip() == "1"
 AUTO_MIGRATIONS_ENABLED = os.environ.get("AUTO_MIGRATIONS_ENABLED", "").strip() == "1"
+# إصلاح C3/C4: التثبيت الجديد يحصل على المخطط الكامل (جداول الاقتصاد والمحتوى و phase*) تلقائيًا،
+# عشان /daily و/gift والأوامر المعلنة كلها تشتغل من أول تشغيل. القيمة 0 تعيد السلوك القديم.
+PHASE_SCHEMA_BOOTSTRAP = os.environ.get("PHASE_SCHEMA_BOOTSTRAP", "1").strip().lower() not in ("0", "false", "no")
 PURGE_EXPIRED_ENABLED = os.environ.get("PURGE_EXPIRED_ENABLED", "").strip() == "1"
 BACKUP_ENCRYPTION_KEY = settings.env_hex_key("BACKUP_ENCRYPTION_KEY", 32)
 STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")
@@ -67,12 +70,14 @@ def _project_path(path: str) -> str:
 DB_FILE = _project_path(os.environ.get("DB_FILE") or "clan_brothers.db")
 ASSETS_DIR = _project_path("assets")                  # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
 BACKUP_DIR = _project_path(os.environ.get("BACKUP_DIR") or "backups")
-BACKUP_KEEP = settings.env_int("BACKUP_KEEP", 2, minimum=1, maximum=2)
+# إصلاح C5: السقوف القديمة (8MiB/16MiB/20MiB) كانت توقف النسخ اليومي بصمت وتمنع الإقلاع
+# مع النمو الطبيعي للقاعدة. السقوف الجديدة وافرة، والقيم الافتراضية متسقة (3 × 256MiB < 1GiB).
+BACKUP_KEEP = settings.env_int("BACKUP_KEEP", 3, minimum=1, maximum=7)
 BACKUP_MAX_BYTES = settings.env_int(
-    "BACKUP_MAX_BYTES", 8 * 1024 * 1024, minimum=1024 * 1024, maximum=16 * 1024 * 1024)
+    "BACKUP_MAX_BYTES", 256 * 1024 * 1024, minimum=1024 * 1024, maximum=512 * 1024 * 1024)
 BACKUP_TOTAL_MAX_BYTES = settings.env_int(
-    "BACKUP_TOTAL_MAX_BYTES", 20 * 1024 * 1024,
-    minimum=1024 * 1024, maximum=20 * 1024 * 1024)
+    "BACKUP_TOTAL_MAX_BYTES", 600 * 1024 * 1024,
+    minimum=1024 * 1024, maximum=1024 * 1024 * 1024)
 LOG_FILE = _project_path(os.environ.get("LOG_FILE") or os.path.join(".runtime", "bot.log"))
 LOG_MAX_BYTES = settings.env_int(
     "LOG_MAX_BYTES", 2 * 1024 * 1024, minimum=2 * 1024 * 1024, maximum=5 * 1024 * 1024)
@@ -278,7 +283,10 @@ ROLE_HIERARCHY = [
 
 # رتب التنبيهات — mentionable=False لحماية السيرفر من Mass-Ping الأعضاء العاديين؛
 # البوت (Administrator) والإدارة العليا (mention_everyone) يعملوا لها منشن حقيقي بأمان
-MENTIONABLE_ROLES = []
+# إصلاح L2: القائمة البيضاء لأسماء الرتب المسموح إبقاؤها mentionable — كانت فارغة ميتة؛
+# الآن تُقرأ من البيئة (أسماء مفصولة بفواصل). الافتراضي فارغ = منع المنشن لكل الرتب (السلوك الحالي).
+MENTIONABLE_ROLES = tuple(
+    name.strip() for name in os.environ.get("MENTIONABLE_ROLES", "").split(",") if name.strip())
 
 # رتب الإدارة: (الاسم، اللون، hoist، صلاحيات مفتاحية)
 # 🔒 تحصين كامل ضد الخيانة والغدر (Zero-Betrayal):
@@ -360,7 +368,9 @@ LEVEL_ROLE_PERMS = {
     BROTHER_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links"],
     LEGEND_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links", "create_public_threads"],
 }
-REQUIRE_2FA = True        # أي حد عنده صلاحيات إشراف لازم يفعّل التحقق بخطوتين
+# إصلاح L1: حُذف REQUIRE_2FA — كان إعدادًا ميتًا؛ Discord API يرفض إلزام 2FA من البوت
+# (mfa_level يرفض 403). إلزام 2FA للطاقم يُفعّل يدويًا من إعدادات السيرفر، والفحص الدوري
+# للرتب الطاقم بلا 2FA (I12) يجري في الفحص النصي للرتب في harden_guild لا عبر هذا الإعداد.
 VERIFY_LEVEL = "medium"   # عضو جديد: إيميل مؤكد + حساب قديم شوية (ضد الحسابات الوهمية)
 CONTENT_FILTER = "all_members"  # فحص المحتوى لكل الرسايل
 
@@ -423,11 +433,9 @@ GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 CAT_GATEWAY = "🚪 ┇ Gateway"
 CAT_NEWS = "📣 ┇ News & Achievements"
 CAT_STREAMS = "📺 ┇ Creators"
-CAT_CLAN = CAT_STREAMS   # موضع أقسام مستقلة لكل صانع محتوى معتمد
 CAT_GENERAL = "💬 ┇ General"
 CAT_COMMUNITY = "🌐 ┇ Community"
 CAT_GAMING = "🎮 ┇ Gaming"
-CAT_VOICE = CAT_GAMING   # توافق داخلي؛ قناة الصوت العامة أصبحت في General
 CAT_SHOP = "🛒 ┇ Market & Support"
 CAT_OPS = "🔐 ┇ Staff Ops"
 
@@ -481,7 +489,6 @@ CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway
 CH_ANNOUNCE = "📢・announcements"
 CH_LEVELUP = "⭐・level-ups"
 CH_CHAT = "💬・general-chat"
-CH_ENGLISH_CHAT = CH_CHAT
 CH_COMMANDS = "⌨️・commands"
 CH_INVITES = "🎟️・invites"
 CH_INTRO = "👋・introductions"
@@ -494,7 +501,6 @@ CH_STREAM_TWITCH   = "🟣・twitch-live"
 CH_STREAM_KICK     = "🟢・kick-live"
 CH_STREAM_TIKTOK   = "⚫・tiktok-live"
 CH_STREAM_FACEBOOK = "🔵・facebook-live"
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE
 LEGACY_STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
@@ -567,7 +573,8 @@ CH_SERVER_LOG = "👁️・server-log"
 CH_ADMIN_VOICE = "🔊・staff-voice"
 SETUP_CHANNEL = "🔧・setup"
 CH_STATS = "👥・member-count"
-STATS_INTERVAL = 360           # تحديث كل 6 دقايق — مضمون تحت حد ديسكورد (تعديلان/10د) حتى مع الريستارت
+STATS_INTERVAL = 900           # إصلاح M11: كل 15 دقيقة بدل 6 — المسح الكامل للأعضاء أثقل من اللازم،
+                                   # ولا يزال تحت حد ديسكورد (تعديلان/10د) وبعيدًا عنه
 
 # ══════════════════════ أنظمة التنشيط ══════════════════════
 LEVEL_XP_FACTOR = 100         # إجمالي XP للمستوى n = 100 × n²
@@ -979,8 +986,10 @@ MASS_SPAM_WINDOW = 15.0      # خلال 15 ثانية → وضع طوارئ
 LOCKDOWN_RELEASE_SECONDS = 900   # مراقب الطوارئ: 15 دقيقة هدوء تام = فك تلقائي
 
 JOIN_RAID_COUNT = 6          # 6 حسابات
-JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + حظر المشبوهين
+JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + كتم المشبوهين مؤقتًا
 MIN_ACCOUNT_AGE_DAYS = 7     # حساب أقل من 7 أيام = مشبوه أثناء الطوارئ
+# إصلاح C1/H2: كتم مؤقت بدل الحظر الدائم — الحساب الجديد قد يكون عضوًا شرعيًا خلال فترة إعلان
+JOIN_RAID_TIMEOUT_HOURS = 24     # كتم مؤقت للحسابات الجديدة داخل الموجة وأثناء الطوارئ (مراجعة بشرية)
 
 ANTINUKE_OPS = 2             # عمليتان تدميريتان للبنية (حذف قناة/رتبة/ويب هوك/إضافة بوت)
 ANTINUKE_WINDOW = 30         # خلال 30 ثانية → سحب كل الرتب فورًا + تايم آوت 7 أيام + DM للمالك
@@ -990,6 +999,10 @@ NUKE_TIMEOUT_DAYS = 7        # مدة تايم آوت الـ Anti-Nuke
 
 INVITE_REPEAT_WINDOW = 3600  # تكرار رابط دعوة خلال ساعة → تايم آوت 24 ساعة
 INVITE_TIMEOUT_HOURS = 24
+
+# إصلاح H3: استجابة متدرجة لروابط الاحتيال (حذف+تحذير → كتم → حظر) بدل حظر دائم فوري
+SCAM_REPEAT_WINDOW = 7 * 86400   # ذاكرة المخالفات أسبوع كامل لتصعيد الاستجابة
+SCAM_TIMEOUT_HOURS = 24          # كتم المخالفة الثانية
 
 LIVE_COOLDOWN_SECONDS = 4 * 3600     # إعلان يدوي مستقل لكل منصة عبر لوحة /creator
 

@@ -1,5 +1,6 @@
 """Durable publication state with migrated synthetic SQLite and Discord doubles."""
 import asyncio
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ from epic_fixture import offer as epic_offer, payload as epic_payload
 @pytest.fixture
 def migrated_db(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
-    migrations = sorted(Path('migrations').glob('phase*.sql'))
+    migrations = sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1)))
     assert {p.name.split('_')[0] for p in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as db:
         for migration in migrations:
@@ -85,9 +86,9 @@ def test_news_publish_then_update_one_marked_message(migrated_db):
         offers.assert_not_awaited()
         channel.send.assert_awaited_once()
         message = next(iter(channel.messages.values()))
-        message.edit.assert_awaited_once()
+        # M17: الرسالة المُرسلة مطابقة تمامًا للمحتوى المطلوب؛ يُتحقّق بالجلب دون إعادة تعديل.
+        message.edit.assert_not_awaited()
         assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
-        assert message.edit.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
         assert message.embeds[0].footer.text.startswith('CB-CONTENT-V1|')
     asyncio.run(run())
 
@@ -142,7 +143,8 @@ def test_gamerpower_offer_posts_and_updates_with_marker(migrated_db):
         assert candidates.await_count == 2
         channel.send.assert_awaited_once()
         message = next(iter(channel.messages.values()))
-        message.edit.assert_awaited_once()
+        # M17: المحتوى المطلوب مطابق للرسالة الحالية؛ لا إعادة تعديل في كل دورة.
+        message.edit.assert_not_awaited()
         assert outbox.get(migrated_db, 1, 'gamerpower', 'offer-123')[1] == 'sent'
         assert 'Availability is not independently verified' in message.embeds[0].description
         assert message.embeds[0].url == row['store_url']
@@ -182,9 +184,9 @@ def test_epic_valid_offer_posts_and_updates_with_marker(migrated_db):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
         channel.send.assert_awaited_once()
         message = next(iter(channel.messages.values()))
-        message.edit.assert_awaited_once()
+        # M17: لا تعديل مكرر لمحتوى متطابق؛ الإيمبد المُرسل يحمل الماركر والصلاحيات الصحيحة.
+        message.edit.assert_not_awaited()
         assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
-        assert message.edit.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
         assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id'])[1] == 'sent'
         assert 'Free Epic Games offer' in message.embeds[0].description
     asyncio.run(run())
@@ -271,7 +273,8 @@ def test_two_selected_games_publish_independently(migrated_db):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
         assert channel.send.await_count == 2
-        assert all(message.edit.await_count == 1 for message in channel.messages.values())
+        # M17: كل رسالة مطابقة لمحتواها المطلوب؛ لا إعادة تعديل في الدورة الثانية.
+        assert all(message.edit.await_count == 0 for message in channel.messages.values())
         assert outbox.get(migrated_db, 1, 'steamnews-cs2', '123')[1] == 'sent'
         assert outbox.get(migrated_db, 1, 'steamnews-apex-legends', '123')[1] == 'sent'
     asyncio.run(run())
@@ -475,6 +478,7 @@ def test_gta_news_requires_separate_opt_in_and_deduplicates(migrated_db):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
         assert outbox.get(migrated_db, 1, 'steamnews-gta-v', '123')[1] == 'sent'
         channel.send.assert_awaited_once()
-        next(iter(channel.messages.values())).edit.assert_awaited_once()
+        # M17: المحتوى متطابق في الدورة الثانية؛ لا إعادة تعديل.
+        next(iter(channel.messages.values())).edit.assert_not_awaited()
         assert fetch.await_count == 2
     asyncio.run(run())

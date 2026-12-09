@@ -2,6 +2,10 @@
 
 Never runs automatically. Backups and restores are sensitive, require separate
 key custody, and are not approved for production without operational review.
+
+إصلاح L38: تصنيف أخطاء برموز خروج مميزة بدل رسالة عامة واحدة —
+0 نجاح، 1 خطأ غير معروف، 2 خطأ نسخة احتياطية (BackupError)،
+3 خطأ قيم/تحقق (ValueError)، 4 خطأ SQLite، 5 خطأ نظام ملفات (OSError).
 """
 import argparse
 import sqlite3
@@ -46,8 +50,25 @@ def main(argv=None):
             elif args.command == 'restore':
                 encrypted_backup.restore_backup(args.backup, args.output, key)
                 print('Restored to a new plaintext file; protect and inspect it offline.')
-    except (encrypted_backup.BackupError, sqlite3.Error, OSError, ValueError):
-        # Do not disclose sensitive paths, keys, source data or internal errors.
+    except encrypted_backup.BackupError as exc:
+        # رسالة BackupError ثابتة من كودنا ولا تكشف مسارات/مفاتيح.
+        print(f'Backup operation failed ({exc}); no existing file was intentionally '
+              'replaced. A new partial file may require manual review.', file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f'Invalid input or configuration ({exc}); nothing was written.', file=sys.stderr)
+        return 3
+    except sqlite3.Error:
+        # نص خطأ SQLite قد يتضمن مسارات حساسة؛ نطبع وصف الفئة فقط.
+        print('SQLite error; no existing file was intentionally replaced. '
+              'A new partial file may require manual review.', file=sys.stderr)
+        return 4
+    except OSError:
+        print('Filesystem error; no existing file was intentionally replaced. '
+              'A new partial file may require manual review.', file=sys.stderr)
+        return 5
+    except Exception:
+        # خطأ غير معروف: الرمز العام 1 مع الرسالة الآمنة الأصلية.
         print('Operation failed; no existing file was intentionally replaced. '
               'A new partial file may require manual review.', file=sys.stderr)
         return 1

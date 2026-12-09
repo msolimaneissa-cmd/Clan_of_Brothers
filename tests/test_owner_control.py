@@ -1,4 +1,5 @@
 """Owner control: synthetic identities, no Discord or production DB."""
+import re
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from db import control_access, schema
 def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
-        for migration in sorted(Path('migrations').glob('*.sql')):
+        for migration in sorted(Path('migrations').glob('*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(migration.read_text(encoding='utf-8'))
@@ -94,7 +95,7 @@ async def test_owner_can_update_game_and_recheck_after_revocation(database):
     cls = bot._admin_subsystem.components.ControlGameActions
     i = interaction(member(102, [42]))
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        view = cls(102, 'cs2')
+        view = cls(102, 1, 'cs2')  # إصلاح L24: guild_id إلزامي
         await view.apply(i, True)
         assert read(database, 1, 'cs2') is True
         i.user.roles = []
@@ -119,17 +120,17 @@ async def test_source_toggle_rechecks_channel_and_fails_closed(database):
     i = interaction(member(102, [42]), guild)
     cls = bot._admin_subsystem.components.ControlSourceActions
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await cls(102, 'steamnews-cs2').apply(i, True)
+        await cls(102, 1, 'steamnews-cs2').apply(i, True)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
         confirmation = i.followup.send.await_args.kwargs['view']
         assert isinstance(confirmation, bot._admin_subsystem.components.ControlSourceConfirm)
         await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
         channel.permissions_for.return_value.embed_links = False
-        await cls(102, 'steamnews-cs2').apply(i, True)
+        await cls(102, 1, 'steamnews-cs2').apply(i, True)
         assert 'Destination unavailable' in i.followup.send.await_args.args[0]
         i.user.roles = []
-        await cls(102, 'steamnews-cs2').apply(i, False)
+        await cls(102, 1, 'steamnews-cs2').apply(i, False)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
 
 
@@ -145,16 +146,16 @@ async def test_control_epic_toggle_requires_current_authorization_and_configured
     i = interaction(member(102, [42]), guild)
     cls = bot._admin_subsystem.components.ControlSourceActions
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await cls(102, 'epic-free').apply(i, True)
+        await cls(102, 1, 'epic-free').apply(i, True)
         assert settings.read(database, 1, 'epic-free') == (None, 0)
         settings.configure_disabled(database, 1, 'epic-free', 500)
-        await cls(102, 'epic-free').apply(i, True)
+        await cls(102, 1, 'epic-free').apply(i, True)
         assert settings.read(database, 1, 'epic-free') == (500, 0)
         confirmation = i.followup.send.await_args.kwargs['view']
         await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
         i.user.roles = []
-        await cls(102, 'epic-free').apply(i, False)
+        await cls(102, 1, 'epic-free').apply(i, False)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
 
 
@@ -212,7 +213,7 @@ async def test_source_publish_confirmation_rechecks_fresh_state_and_authorizatio
     i = interaction(member(102, [42]), guild)
     components = bot._admin_subsystem.components
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        await components.ControlSourceActions(102, 1, 'steamnews-cs2').apply(i, True)
         confirmation = i.followup.send.await_args.kwargs['view']
         assert isinstance(confirmation, components.ControlSourceConfirm)
         changed = settings.read(database, 1, 'steamnews-cs2')
@@ -222,7 +223,7 @@ async def test_source_publish_confirmation_rechecks_fresh_state_and_authorizatio
         assert 'تغيّرت الوجهة أو حالة المصدر' in i.followup.send.await_args.args[0]
 
         settings.set_enabled(database, 1, 'steamnews-cs2', 500, False)
-        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        await components.ControlSourceActions(102, 1, 'steamnews-cs2').apply(i, True)
         confirmation = i.followup.send.await_args.kwargs['view']
         i.user.roles = []
         await confirmation.confirm.callback(i)
@@ -761,3 +762,78 @@ async def test_reconciliation_history_is_guild_scoped_and_revocation_blocks(data
         await view.history.callback(i)
         i.followup.send.assert_not_awaited()
         assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_stuck_ticket_settle_via_control_panel(database):
+    """إصلاح I11: التسوية الإدارية تدعم التذاكر العالقة عبر المسار المدعوم settle_stuck."""
+    import time as _time
+
+    stale = _time.time() - 3600
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 555, 200, 'support', 'closing', ?)", (stale,))
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    modal = components.ControlReconcileModal(102, 1, 'ticket_lifecycle')
+    assert modal.identity.placeholder and 'support' in modal.identity.placeholder
+    for field, value in ((modal.identity, '555|support'), (modal.action, 'closed'),
+                         (modal.reason, 'channel verified deleted'), (modal.evidence, 'AUDIT-7'),
+                         (modal.attestation, 'STOPPED')):
+        field._value = value
+    view = components.ControlReconcileView(102, 1)
+    assert 'التذاكر' in view.tickets.label
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await modal.on_submit(i)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        await confirmation.confirm.callback(i)
+        assert 'Ticket settled atomically' in i.followup.send.await_args.args[0]
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT state FROM ticket_lifecycle WHERE channel_id=555").fetchone() == ('closed',)
+            # جدول التدقيق الموسّع لا يقبل ticket_lifecycle — لا يُكتب سجل مزوّر.
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+
+
+@pytest.mark.asyncio
+async def test_stuck_ticket_settle_rejects_recent_attempt(database):
+    """إصلاح I11: محاولة الإغلاق الأحدث من 15 دقيقة تُرفض فشلًا مغلقًا دون أي تغيير."""
+    import time as _time
+
+    fresh = _time.time() - 60
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 777, 200, 'deal', 'closing', ?)", (fresh,))
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    modal = components.ControlReconcileModal(102, 1, 'ticket_lifecycle')
+    for field, value in ((modal.identity, '777|deal'), (modal.action, 'closed'),
+                         (modal.reason, 'assumed gone'), (modal.evidence, 'AUDIT-9'),
+                         (modal.attestation, 'STOPPED')):
+        field._value = value
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await modal.on_submit(i)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        await confirmation.confirm.callback(i)
+        assert 'not eligible' in i.followup.send.await_args.args[0]
+        with sqlite3.connect(database) as db:
+            row = db.execute("SELECT state, closed_at FROM ticket_lifecycle WHERE channel_id=777").fetchone()
+            assert row == ('closing', None)
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+
+
+@pytest.mark.asyncio
+async def test_pending_list_surfaces_stuck_tickets(database):
+    """إصلاح I11: عينة القائمة المحدودة تعرض سجلات التذاكر العالقة (قراءة فقط)."""
+    import time as _time
+
+    stale = _time.time() - 3600
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 555, 200, 'appeal', 'closing', ?)", (stale,))
+    i = interaction(member(102, [42]))
+    view = bot._admin_subsystem.components.ControlReconcileView(102, 1)
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await view.pending.callback(i)
+        text = i.followup.send.await_args.args[0]
+        assert '**tickets**' in text
+        assert '555\\|appeal — closing' in text

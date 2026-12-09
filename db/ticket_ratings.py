@@ -38,19 +38,28 @@ def _stamp(value):
 
 def create_request(path, guild_id, channel_id, user_id, service_id, seller_id, *,
                    created_at=None, expires_at=None):
-    """Reserve a single request for a closed ticket; does not send a Discord DM."""
+    """Reserve a single request for a closed ticket; does not send a Discord DM.
+
+    [I10] الصفقات المخصصة (service_id=0، صفقة بدون خدمة مسجلة) تُقيَّم وتُخزَّن
+    على نطاق التذكرة نفسه: مخطط phase16 يمنع service_id=0 ويسمح فقط بقيم موجبة
+    (خدمة حقيقية) أو سالبة (نطاق التذكرة)، لذا تُخزَّن على معرّف القناة السالب
+    مع seller_id=0 — نفس أسلوب تقييمات الدعم.
+    """
     _id(guild_id)
     _id(channel_id)
     _id(user_id)
     _id(seller_id, allow_zero=True)
-    if type(service_id) is not int or service_id == 0 or abs(service_id) > 2**63 - 1:
+    if type(service_id) is not int or abs(service_id) > 2**63 - 1:
         raise ValueError("Invalid rating subject")
+    if service_id == 0:
+        service_id = -channel_id
+        seller_id = 0
     now = _stamp(time.time() if created_at is None else created_at)
     expiry = _stamp(now + _REQUEST_TTL if expires_at is None else expires_at)
     if not now < expiry <= now + _REQUEST_TTL:
         raise ValueError("Invalid rating expiry")
     # Real store listings have positive IDs and sellers; negative IDs are a
-    # ticket-scoped namespace for support feedback (seller_id=0).
+    # ticket-scoped namespace for support feedback and custom deals (seller_id=0).
     if (service_id > 0 and seller_id == 0) or (service_id < 0 and seller_id != 0):
         raise ValueError("Rating subject and seller do not match")
     token = secrets.token_hex(16)

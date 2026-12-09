@@ -5,6 +5,7 @@ bootstrap. Discord side effects and SQLite transactions retain their legacy orde
 """
 import asyncio
 import json
+import os
 import logging
 import random
 import re
@@ -136,6 +137,18 @@ def _build_components(social, _SafeView, _SafeModal):
             day_key TEXT NOT NULL,
             amount INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (guild_id, user_id, day_key))""")
+        # I8: حالة تحدي السكواد تُخزَّن هنا حتى يبقى الزر قابلًا للإكمال بعد إعادة
+        # التشغيل، والعمود rewarded يجعل منح الـ+25XP متطابقًا (مرة واحدة لكل رسالة).
+        db.execute("""CREATE TABLE IF NOT EXISTS wildcard_challenges (
+            guild_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            game TEXT NOT NULL DEFAULT '',
+            participants TEXT NOT NULL DEFAULT '[]',
+            rewarded INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL DEFAULT 0,
+            expires_at REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (guild_id, message_id))""")
         for ddl in (
             "CREATE INDEX IF NOT EXISTS idx_salutes_to ON salutes(guild_id, to_id)",
             "CREATE INDEX IF NOT EXISTS idx_salutes_from ON salutes(guild_id, from_id, created_at)",
@@ -215,19 +228,8 @@ def _build_components(social, _SafeView, _SafeModal):
     social.get_user_profile_extras = get_user_profile_extras
 
 
-    def consume_streak_shield(guild_id: int, user_id: int) -> bool:
-        """يستهلك حرس ستريك واحد تلقائيًا لو غاب العضو يومًا واحدًا عن /daily."""
-        c = social._ensure_cosmetics_row(guild_id, user_id)
-        if c["streak_shield"] <= 0:
-            return False
-        social.db.execute(
-            "UPDATE user_cosmetics SET streak_shield = streak_shield - 1 "
-            "WHERE guild_id=? AND user_id=? AND streak_shield > 0",
-            (guild_id, user_id))
-        social.db.commit()
-        return True
-
-    social.consume_streak_shield = consume_streak_shield
+    # L6: دالة consume_streak_shield المكررة حُذفت من هنا — استهلاك حرس الستريك
+    # يتم حصريًا داخل db/daily.py (db.daily.claim) في نفس معاملة XP الذرية.
 
 
     def record_voice_pairs(guild_id: int, member_ids: list[int]):
@@ -235,7 +237,9 @@ def _build_components(social, _SafeView, _SafeModal):
         if len(member_ids) < 2:
             return
         now = time.time()
-        ids = sorted(set(member_ids))[:12]  # سقف 12 لمنع أي حمل في الرومات الكبيرة
+        # M21: نعتمد ترتيب الحضور الفعلي في الفويس كما يصل من voice_states بلا أي
+        # تحيّز لأصغر المعرّفات، والسقف 50 يغطي أي روم فويس واقعية ويحفظ حدود الذاكرة.
+        ids = list(dict.fromkeys(member_ids))[:50]
         for i in range(len(ids)):
             social.mark_quest_done(guild_id, ids[i], 2)
             for j in range(i + 1, len(ids)):
@@ -301,98 +305,102 @@ def _build_components(social, _SafeView, _SafeModal):
         guild_id: int, user_id: int, period_kind: str, *, period_key: str | None = None
     ) -> str:
         """مكافأة تلقائية لنجم الأسبوع / الشهر: درع ستريك + نقاط GG (وإطار إضافي للشهري)."""
-        if period_key is not None:
-            if period_kind not in ("weekly", "monthly"):
-                raise ValueError("period_kind must be weekly or monthly")
-            social.db.execute("BEGIN IMMEDIATE")
-            try:
+        # H16: كل المكافآت تمر عبر دفتر mvp_period_runs — المسار القديم بدون period_key
+        # يشتق مفتاح فترة ثابتًا (نفس صيغ /mvp) فلا تُمنح المكافأة مرتين لنفس الفترة+الفائز.
+        if period_kind not in ("weekly", "monthly"):
+            raise ValueError("period_kind must be weekly or monthly")
+        legacy_call = period_key is None
+        if legacy_call:
+            now = C.now_cairo()
+            period_key = (now.strftime("%Y-%m") if period_kind == "monthly"
+                          else now.strftime("%G-W%V"))
+        social.db.execute("BEGIN IMMEDIATE")
+        try:
+            run = social.db.execute(
+                "SELECT winner_id, status, reward_applied, legacy_reward_unknown "
+                "FROM mvp_period_runs "
+                "WHERE guild_id=? AND period_kind=? AND period_key=?",
+                (guild_id, period_kind, period_key),
+            ).fetchone()
+            if run is None and legacy_call:
+                # المسار اليدوي: النشر تم للتو عبر /mvp بدون تسجيل فترة في الدفتر؛
+                # نفتح صفًا بحالة 'sent' بأول كتابة فقط (نفس دلالات db.mvp_runs.create
+                # لكن على نفس الاتصال تفاديًا لقفل مزدوج) ثم نُكمل بقواعد الدفتر نفسها.
+                social.db.execute(
+                    "INSERT OR IGNORE INTO mvp_period_runs "
+                    "(guild_id, period_kind, period_key, winner_id, points, "
+                    "announcement_channel_id, status, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,0,'sent',?,?)",
+                    (guild_id, period_kind, period_key, user_id, 0, time.time(), time.time()),
+                )
                 run = social.db.execute(
                     "SELECT winner_id, status, reward_applied, legacy_reward_unknown "
                     "FROM mvp_period_runs "
                     "WHERE guild_id=? AND period_kind=? AND period_key=?",
                     (guild_id, period_kind, period_key),
                 ).fetchone()
-                if run is None or int(run[0]) != int(user_id):
-                    raise RuntimeError("MVP period state is missing or belongs to another winner")
-                if run[1] not in ("sent", "done"):
-                    raise RuntimeError("MVP announcement must be sent before granting its reward")
-                if run[3]:
-                    raise RuntimeError("legacy reward is ambiguous and cannot be reissued automatically")
-                if run[2]:
-                    social.db.commit()
-                    return "تم منح المكافأة لهذه الفترة مسبقًا"
+            if run is None or int(run[0]) != int(user_id):
+                raise RuntimeError("MVP period state is missing or belongs to another winner")
+            if run[1] not in ("sent", "done"):
+                raise RuntimeError("MVP announcement must be sent before granting its reward")
+            if run[3]:
+                raise RuntimeError("legacy reward is ambiguous and cannot be reissued automatically")
+            if run[2]:
+                social.db.commit()
+                return "تم منح المكافأة لهذه الفترة مسبقًا"
 
+            social.db.execute(
+                "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) VALUES (?,?)",
+                (guild_id, user_id),
+            )
+            extra_frame = ""
+            if period_kind == "monthly":
+                row = social.db.execute(
+                    "SELECT owned_frames FROM user_cosmetics WHERE guild_id=? AND user_id=?",
+                    (guild_id, user_id),
+                ).fetchone()
+                try:
+                    owned = json.loads(row[0] or '["gold"]') if row else ["gold"]
+                except Exception:  # noqa: BLE001 — legacy behavior
+                    owned = ["gold"]
+                if not isinstance(owned, list):
+                    owned = ["gold"]
+                for cand in ("fire", "crimson", "rgb"):
+                    if cand in C.PROFILE_FRAMES and cand not in owned:
+                        owned.append(cand)
+                        extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
+                        break
                 social.db.execute(
-                    "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) VALUES (?,?)",
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+2, "
+                    "gg_points=gg_points+100, owned_frames=? WHERE guild_id=? AND user_id=?",
+                    (json.dumps(owned), guild_id, user_id),
+                )
+                reward_text = f"🛡️ **+2 درع ستريك** + ❤️ **+100 GG**{extra_frame}"
+            else:
+                social.db.execute(
+                    "UPDATE user_cosmetics SET streak_shield=streak_shield+1, "
+                    "gg_points=gg_points+35 WHERE guild_id=? AND user_id=?",
                     (guild_id, user_id),
                 )
-                extra_frame = ""
-                if period_kind == "monthly":
-                    row = social.db.execute(
-                        "SELECT owned_frames FROM user_cosmetics WHERE guild_id=? AND user_id=?",
-                        (guild_id, user_id),
-                    ).fetchone()
-                    try:
-                        owned = json.loads(row[0] or '["gold"]') if row else ["gold"]
-                    except Exception:  # noqa: BLE001 — legacy behavior
-                        owned = ["gold"]
-                    if not isinstance(owned, list):
-                        owned = ["gold"]
-                    for cand in ("fire", "crimson", "rgb"):
-                        if cand in C.PROFILE_FRAMES and cand not in owned:
-                            owned.append(cand)
-                            extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
-                            break
-                    social.db.execute(
-                        "UPDATE user_cosmetics SET streak_shield=streak_shield+2, "
-                        "gg_points=gg_points+100, owned_frames=? WHERE guild_id=? AND user_id=?",
-                        (json.dumps(owned), guild_id, user_id),
-                    )
-                    reward_text = f"🛡️ **+2 درع ستريك** + ❤️ **+100 GG**{extra_frame}"
-                else:
-                    social.db.execute(
-                        "UPDATE user_cosmetics SET streak_shield=streak_shield+1, "
-                        "gg_points=gg_points+35 WHERE guild_id=? AND user_id=?",
-                        (guild_id, user_id),
-                    )
-                    reward_text = "🛡️ **+1 درع ستريك** + ❤️ **+35 GG**"
+                reward_text = "🛡️ **+1 درع ستريك** + ❤️ **+35 GG**"
 
-                updated = social.db.execute(
-                    "UPDATE mvp_period_runs SET reward_applied=1, updated_at=? "
-                    "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=0",
-                    (time.time(), guild_id, period_kind, period_key),
-                )
-                if updated.rowcount != 1:
-                    raise RuntimeError("MVP reward state changed during its transaction")
-                social.db.commit()
-                return reward_text
-            except Exception:
-                social.db.rollback()
-                raise
-
-        c = social._ensure_cosmetics_row(guild_id, user_id)
-        if period_kind == "monthly":
-            shields, gg_add = 2, 100
-            owned = list(c["owned_frames"])
-            extra_frame = ""
-            for cand in ("fire", "crimson", "rgb"):
-                if cand in C.PROFILE_FRAMES and cand not in owned:
-                    owned.append(cand)
-                    extra_frame = f" + فتح إطار **{C.PROFILE_FRAMES[cand][0]}**"
-                    break
-            social.db.execute(
-                "UPDATE user_cosmetics SET streak_shield=streak_shield+?, gg_points=gg_points+?, owned_frames=? "
-                "WHERE guild_id=? AND user_id=?",
-                (shields, gg_add, json.dumps(owned), guild_id, user_id))
+            updated = social.db.execute(
+                "UPDATE mvp_period_runs SET reward_applied=1, updated_at=? "
+                "WHERE guild_id=? AND period_kind=? AND period_key=? AND reward_applied=0",
+                (time.time(), guild_id, period_kind, period_key),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("MVP reward state changed during its transaction")
             social.db.commit()
-            return f"🛡️ **+{shields} درع ستريك** + ❤️ **+{gg_add} GG**{extra_frame}"
-        shields, gg_add = 1, 35
-        social.db.execute(
-            "UPDATE user_cosmetics SET streak_shield=streak_shield+?, gg_points=gg_points+? "
-            "WHERE guild_id=? AND user_id=?",
-            (shields, gg_add, guild_id, user_id))
-        social.db.commit()
-        return f"🛡️ **+{shields} درع ستريك** + ❤️ **+{gg_add} GG**"
+            return reward_text
+        except Exception:
+            social.db.rollback()
+            if legacy_call:
+                # استدعاء /mvp اليدوي يبتلع الاستثناءات في bot.py؛ نُسجل السبب هنا
+                # كي لا يضيع رفض الدفتر في الصمت.
+                log.exception("MVP reward (legacy call without period_key) refused or failed "
+                              "guild=%s kind=%s key=%s", guild_id, period_kind, period_key)
+            raise
 
     social.grant_mvp_reward = grant_mvp_reward
 
@@ -497,6 +505,9 @@ def _build_components(social, _SafeView, _SafeModal):
             "تُحذف الرومات الخالية تلقائيًا بعد انتهاء المهلة المحددة.",
         ),
         "streams": (
+            # إصلاح L5: تعريف لصق streams مقصود غير مرتبط بقناة — لا تُرجع
+            # _sticky_kind_for_channel قيمة "streams" أبدًا؛ يُستهلك فقط عبر زر
+            # sg_help_streams في أشرطة أخرى. إعادة ربطه بقناة قرار موثّق مستقبلي.
             "📺 البث المباشر",
             "red",
             ["تابع صناع محتوى الكلان واختر من تريد متابعته.",
@@ -740,14 +751,8 @@ def _build_components(social, _SafeView, _SafeModal):
                 return await social._send_squad_response(interaction)
             if cid == "sg_cosmetics":
                 return await social._send_cosmetics_response(interaction)
-            if cid == "sg_my_cmds":
-                fn = social.services.get("send_rank_help")
-                if fn:
-                    return await fn(interaction)
-            if cid == "sg_my_level":
-                fn = social.services.get("send_quick_level")
-                if fn:
-                    return await fn(interaction)
+            # إصلاح L5: فروا sg_my_cmds/sg_my_level كانا ميتين — services ما يسجلش
+            # المفاتيح دي إطلاقًا، والأزرار نفسها ما تُنشأش؛ المسار الشغّال هو sg_help_*.
             if cid.startswith("sg_help_"):
                 k = cid.replace("sg_help_", "")
                 if k in social._STICKY_DEFS:
@@ -812,13 +817,14 @@ def _build_components(social, _SafeView, _SafeModal):
                     except Exception as ex:  # noqa: BLE001 — legacy behavior
                         log.warning("تعذّر تعديل Sticky في %s؛ بقيت القديمة: %s", ch.id, ex)
                         return False
-            # لا ننشئ رسالة بناء على معرّف مفقود: نسخ قديمة غير مسجّلة قد تكون موجودة.
+            # M19: الرسالة المسجّلة مفقودة (حُذفت مثلًا) — نعيد نشر الدليل بنفس مسار
+            # الإرسال أدناه ونحدّث sticky_state، بدل الاكتفاء بالتسجيل والعودة.
             if old_id:
-                log.warning("Sticky المسجّلة في %s مفقودة؛ لم تُنشر نسخة تلقائيًا", ch.id)
-                return False
-            # إذا ضاعت قاعدة الحالة، لا ننشئ نسخة ثانية من شريط قديم؛ الفحص الفاشل يغلق المسار.
+                log.warning("Sticky المسجّلة في %s مفقودة؛ ستُعاد نشر نسخة جديدة وتُحدّث الحالة", ch.id)
+            # نسخ غير مسجّلة قد تكون موجودة؛ الفحص المقيد (200 رسالة) يمنع النشر المكرر،
+            # والفحص الفاشل يغلق المسار دون إرسال أعمى.
             try:
-                async for candidate in ch.history(limit=None):
+                async for candidate in ch.history(limit=200):
                     if social._is_bot_sticky_for_kind(candidate, kind):
                         log.warning("وُجد شريط غير مسجّل في %s؛ يحتاج مراجعة دون نشر أو حذف", ch.id)
                         return False
@@ -862,6 +868,7 @@ def _build_components(social, _SafeView, _SafeModal):
                         await asyncio.sleep(22)
                         if social._STICKY_COUNTERS.get(ch.id, 0) > 0:
                             await social._post_or_refresh_sticky(ch, kind)
+                            await social._maybe_purge_sticky_duplicates(ch, kind)
                     except asyncio.CancelledError:
                         pass
                 social._STICKY_TASKS[ch.id] = asyncio.create_task(_delayed())
@@ -875,11 +882,25 @@ def _build_components(social, _SafeView, _SafeModal):
             try:
                 await asyncio.sleep(1.5)
                 await social._post_or_refresh_sticky(ch, kind)
+                await social._maybe_purge_sticky_duplicates(ch, kind)
             except asyncio.CancelledError:
                 pass
         social._STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
     social.schedule_sticky_refresh = schedule_sticky_refresh
+
+
+    async def _maybe_purge_sticky_duplicates(ch: discord.TextChannel, kind: str) -> None:
+        """إصلاح L5: تنظيف أشرطة Sticky المكررة بعد التحديث — فقط عند تفعيل العلم البيئي."""
+        if not social._LEGACY_STICKY_CLEANUP_ENABLED:
+            return
+        keep_id = social._STICKY_MSG_IDS.get(ch.id)
+        if not keep_id:
+            return
+        try:
+            await social._purge_duplicate_stickies(ch, kind, keep_id)
+        except Exception:
+            log.exception("Sticky duplicate cleanup failed")
 
 
     def _is_creator_stream_channel(ch: discord.TextChannel) -> bool:
@@ -987,7 +1008,10 @@ def _build_components(social, _SafeView, _SafeModal):
     social._is_bot_sticky_for_kind = _is_bot_sticky_for_kind
 
 
-    _LEGACY_STICKY_CLEANUP_ENABLED = False
+    # إصلاح L5: مسار تنظيف أشرطة Sticky المكررة كان معطلًا بعلم False بلا أي مستدعي؛
+    # الآن علم بيئة مقروء (الافتراضي معطل) وموصول بدورة تحديث الشريط عند التفعيل.
+    _LEGACY_STICKY_CLEANUP_ENABLED = os.environ.get(
+        "LEGACY_STICKY_CLEANUP_ENABLED", "").strip() == "1"
 
     social._LEGACY_STICKY_CLEANUP_ENABLED = _LEGACY_STICKY_CLEANUP_ENABLED
 
@@ -1244,64 +1268,75 @@ def _build_components(social, _SafeView, _SafeModal):
     social._session_embed = _session_embed
 
 
+    # M20: أقفال لكل رسالة ميعاد لتسلسل قراءة-كتابة عدّادات الحضور عند النقر المتزامن.
+    _RSVP_LOCKS: dict[int, asyncio.Lock] = {}
+
+    social._RSVP_LOCKS = _RSVP_LOCKS
+
+
     class SessionRSVPView(_SafeView):
         def __init__(self):
             super().__init__(timeout=None)
 
         async def _toggle(self, interaction: discord.Interaction, mode: str):
-            row = social.db.execute(
-                "SELECT id, host_id, game, start_ts, going_json, maybe_json, opened "
-                "FROM scheduled_sessions WHERE message_id=?",
-                (interaction.message.id,)).fetchone()
-            if not row:
-                return await interaction.response.send_message("❌ الميعاد ده انتهى.", ephemeral=True)
-            sid, host_id, game, start_ts, gj, mj, opened = row
-            if opened:
-                return await interaction.response.send_message("ℹ️ السهرة بدأت بالفعل!", ephemeral=True)
-            going = json.loads(gj or "[]")
-            maybe = json.loads(mj or "[]")
-            uid = interaction.user.id
-            if mode == "cancel":
-                if uid != host_id and social.services["staff_level"](interaction.user) < 3:
-                    return await interaction.response.send_message("❌ الإلغاء لصاحب الميعاد فقط.", ephemeral=True)
-                social.db.execute("DELETE FROM scheduled_sessions WHERE id=?", (sid,))
-                social.db.commit()
-                try:
-                    await interaction.message.edit(content="❌ **تم إلغاء الميعاد.**", embed=None, view=None)
-                except Exception:  # noqa: BLE001 — legacy behavior
-                    log.warning("Social operation failed; legacy fallback used")
-                return await interaction.response.send_message("✅ تم إلغاء الميعاد.", ephemeral=True)
-            if mode == "going":
-                if uid in going:
-                    going.remove(uid)
-                else:
-                    if len(going) >= 25:
-                        return await interaction.response.send_message(
-                            "ℹ️ اكتمل الحد الآمن للمشاركين في هذه السهرة (25 شخصًا).",
-                            ephemeral=True,
-                        )
-                    going.append(uid)
-                    if uid in maybe:
-                        maybe.remove(uid)
-                    social.mark_quest_done(interaction.guild_id, uid, 3)
-            else:
-                if uid in maybe:
-                    maybe.remove(uid)
-                else:
-                    if len(maybe) >= 25:
-                        return await interaction.response.send_message(
-                            "ℹ️ اكتمل حد قائمة «ربما» (25 شخصًا).",
-                            ephemeral=True,
-                        )
-                    maybe.append(uid)
+            # M20: القراءة ثم التعديل ثم الكتابة تحدث داخل قفل رسالة واحد حتى لا
+            # يفقد نقران متزامنان أصواتًا فوق بعضهما (read-modify-write race).
+            lock = runtime_cache.get_or_create_lock(
+                social._RSVP_LOCKS, interaction.message.id, max_entries=512)
+            async with lock:
+                row = social.db.execute(
+                    "SELECT id, host_id, game, start_ts, going_json, maybe_json, opened "
+                    "FROM scheduled_sessions WHERE message_id=?",
+                    (interaction.message.id,)).fetchone()
+                if not row:
+                    return await interaction.response.send_message("❌ الميعاد ده انتهى.", ephemeral=True)
+                sid, host_id, game, start_ts, gj, mj, opened = row
+                if opened:
+                    return await interaction.response.send_message("ℹ️ السهرة بدأت بالفعل!", ephemeral=True)
+                going = json.loads(gj or "[]")
+                maybe = json.loads(mj or "[]")
+                uid = interaction.user.id
+                if mode == "cancel":
+                    if uid != host_id and social.services["staff_level"](interaction.user) < 3:
+                        return await interaction.response.send_message("❌ الإلغاء لصاحب الميعاد فقط.", ephemeral=True)
+                    social.db.execute("DELETE FROM scheduled_sessions WHERE id=?", (sid,))
+                    social.db.commit()
+                    try:
+                        await interaction.message.edit(content="❌ **تم إلغاء الميعاد.**", embed=None, view=None)
+                    except Exception:  # noqa: BLE001 — legacy behavior
+                        log.warning("Social operation failed; legacy fallback used")
+                    return await interaction.response.send_message("✅ تم إلغاء الميعاد.", ephemeral=True)
+                if mode == "going":
                     if uid in going:
                         going.remove(uid)
-            social.db.execute(
-                "UPDATE scheduled_sessions SET going_json=?, maybe_json=? WHERE id=?",
-                (json.dumps(going), json.dumps(maybe), sid))
-            social.db.commit()
-            emb = social._session_embed(host_id, game, start_ts, going, maybe)
-            await interaction.response.edit_message(embed=emb, view=self)
+                    else:
+                        if len(going) >= 25:
+                            return await interaction.response.send_message(
+                                "ℹ️ اكتمل الحد الآمن للمشاركين في هذه السهرة (25 شخصًا).",
+                                ephemeral=True,
+                            )
+                        going.append(uid)
+                        if uid in maybe:
+                            maybe.remove(uid)
+                        social.mark_quest_done(interaction.guild_id, uid, 3)
+                else:
+                    if uid in maybe:
+                        maybe.remove(uid)
+                    else:
+                        if len(maybe) >= 25:
+                            return await interaction.response.send_message(
+                                "ℹ️ اكتمل حد قائمة «ربما» (25 شخصًا).",
+                                ephemeral=True,
+                            )
+                        maybe.append(uid)
+                        if uid in going:
+                            going.remove(uid)
+                social.db.execute(
+                    "UPDATE scheduled_sessions SET going_json=?, maybe_json=? WHERE id=?",
+                    (json.dumps(going), json.dumps(maybe), sid))
+                social.db.commit()
+                emb = social._session_embed(host_id, game, start_ts, going, maybe)
+                await interaction.response.edit_message(embed=emb, view=self)
 
         @discord.ui.button(label="✅ جاي", style=discord.ButtonStyle.success, custom_id="when_going")
         async def going_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1382,6 +1417,13 @@ def _build_components(social, _SafeView, _SafeModal):
         for sid, gid, cid, mid, host_id, game, start_ts, reminded, _opened, gj, mj in rows:
             guild = social.bot.get_guild(gid)
             if guild is None:
+                # M19: سيرفر لم يعد البوت موجودًا فيه — نحذف صفوف ميعاديه مرة واحدة
+                # بدل إعادة قراءتها في كل نبضة كل 45 ثانية.
+                try:
+                    social.db.execute("DELETE FROM scheduled_sessions WHERE guild_id=?", (gid,))
+                    social.db.commit()
+                except Exception:  # noqa: BLE001 — legacy behavior
+                    log.exception("Scheduled sessions cleanup failed for guild %s", gid)
                 continue
             ch = guild.get_channel(cid)
             going = json.loads(gj or "[]")
@@ -1424,6 +1466,24 @@ def _build_components(social, _SafeView, _SafeModal):
                         f"{entry_text}\n"
                         f"الإعلان: {ch.mention if ch else 'غير متاح'}",
                     )
+        # M20: تنظيف دوري محدود للسجلات القديمة (أقدم من 14 يومًا) في مسار التكت
+        # الحالي، كي لا تنمو جداول العلامات/المواعيد بلا حدود. يتجاهل بيانات الشرف
+        # (salutes) ودقائق اللعب (voice_pairs) لأنها إحصاءات ظاهرة للأعضاء.
+        if now - social._LAST_MARKS_CLEANUP >= social._MARKS_CLEANUP_INTERVAL:
+            social._LAST_MARKS_CLEANUP = now
+            try:
+                cutoff_ts = now - 14 * 86400
+                day_cutoff = (C.now_cairo() - timedelta(days=14)).strftime("%Y-%m-%d")
+                social.db.execute("DELETE FROM clip_marks WHERE created_at < ?", (cutoff_ts,))
+                social.db.execute("DELETE FROM after_action_reports WHERE created_at < ?", (cutoff_ts,))
+                social.db.execute("DELETE FROM after_action_gg_votes WHERE created_at < ?", (cutoff_ts,))
+                social.db.execute("DELETE FROM scheduled_sessions WHERE opened=1 OR start_ts < ?", (cutoff_ts,))
+                social.db.execute("DELETE FROM daily_quests WHERE day_key < ?", (day_cutoff,))
+                social.db.execute("DELETE FROM gift_daily WHERE day_key < ?", (day_cutoff,))
+                social.db.execute("DELETE FROM wildcard_challenges WHERE created_at < ?", (cutoff_ts,))
+                social.db.commit()
+            except Exception:  # noqa: BLE001 — legacy behavior
+                log.exception("Social marks cleanup tick failed")
 
     social.session_scheduler_task = session_scheduler_task
 
@@ -1436,6 +1496,159 @@ def _build_components(social, _SafeView, _SafeModal):
 
 
     # ══════════════════════ 4) تحدي السكواد 🎲 + مين الجاسوس 🕵️ + ملخص السهرة GG ❤️ ══════════════════════
+    # H15: ثوابت حماية تحدي السكواد من فارمنج الـ XP.
+    _WILDCARD_CD_SECONDS = 600   # H15-b: تهدئة 10 دقائق لكل مالك تحدي في السيرفر
+    _WILDCARD_TTL_SECONDS = 600  # I8: عمر التحدي 10 دقائق قبل اعتباره منتهيًا
+    _GG_DAILY_CAP = 3            # M20: أقصى عدد مكافآت GG يوميًا لكل عضو
+    _MARKS_CLEANUP_INTERVAL = 6 * 3600  # M20: نبضة تنظيف السجلات القديمة كل 6 ساعات
+
+    social._WILDCARD_CD_SECONDS = _WILDCARD_CD_SECONDS
+    social._WILDCARD_TTL_SECONDS = _WILDCARD_TTL_SECONDS
+    social._GG_DAILY_CAP = _GG_DAILY_CAP
+    social._MARKS_CLEANUP_INTERVAL = _MARKS_CLEANUP_INTERVAL
+
+
+    def _current_voice_member_ids(vc) -> list[int]:
+        """H15: المؤهلون هم الموجودون الآن في روم الفويس نفسها (channel.voice_states) بلا بوتات."""
+        states = getattr(vc, "voice_states", None) or {}
+        get_member = getattr(getattr(vc, "guild", None), "get_member", None)
+        if get_member is None:
+            return []
+        member_ids: list[int] = []
+        for uid, _state in states.items():
+            member = get_member(uid)
+            if member is None or getattr(member, "bot", False):
+                continue
+            member_ids.append(uid)
+        return member_ids
+
+    social._current_voice_member_ids = _current_voice_member_ids
+
+
+    def _cleanup_wildcard(guild_id: int, msg_id: int):
+        """I8: حذف تحدي منتهٍ من الذاكرة ومن SQLite حتى لا يبقى زر ميت أو صف قديم."""
+        social._WILDCARD_VOTES.pop(msg_id, None)
+        try:
+            social.db.execute(
+                "DELETE FROM wildcard_challenges WHERE guild_id=? AND message_id=?",
+                (guild_id, msg_id))
+            social.db.commit()
+        except sqlite3.Error:
+            log.exception("Wildcard challenge cleanup failed for message %s", msg_id)
+
+    social._cleanup_wildcard = _cleanup_wildcard
+
+
+    def _unclaim_wildcard(guild_id: int, msg_id: int):
+        """تراجع علم المكافأة في SQLite بعد فشل لم يُلزم شيئًا، ليبقى التحدي قابلًا لإعادة المحاولة."""
+        try:
+            social.db.execute(
+                "UPDATE wildcard_challenges SET rewarded=0 "
+                "WHERE guild_id=? AND message_id=?", (guild_id, msg_id))
+            social.db.commit()
+        except sqlite3.Error:
+            log.exception("Wildcard reward unclaim failed for message %s", msg_id)
+        social._WILDCARD_DONE.pop(msg_id, None)
+
+    social._unclaim_wildcard = _unclaim_wildcard
+
+
+    async def _resume_wildcard_state(interaction: discord.Interaction):
+        """I8: حالة التحدي ضاعت من الذاكرة (إعادة تشغيل) — نحمّلها من SQLite أو نوضّح انتهاءه."""
+        guild_id = interaction.guild_id
+        msg_id = interaction.message.id
+        try:
+            row = social.db.execute(
+                "SELECT owner_id, game, participants, rewarded, expires_at "
+                "FROM wildcard_challenges WHERE guild_id=? AND message_id=?",
+                (guild_id, msg_id)).fetchone()
+        except sqlite3.Error:
+            log.exception("Wildcard challenge lookup failed for message %s", msg_id)
+            row = None
+        if row is None:
+            await interaction.response.send_message("ℹ️ التحدي ده انتهى بالفعل.", ephemeral=True)
+            return None
+        owner_id, game, participants_json, rewarded, expires_at = row
+        if rewarded:
+            await interaction.response.send_message("ℹ️ التحدي ده انتهى بالفعل.", ephemeral=True)
+            return None
+        if time.time() > float(expires_at or 0):
+            social._cleanup_wildcard(guild_id, msg_id)
+            await interaction.response.send_message(
+                "⌛ انتهى التحدي — التحديات مدتها 10 دقائق، ابدأ واحدًا جديدًا!", ephemeral=True)
+            return None
+        try:
+            participants = json.loads(participants_json or "[]")
+        except Exception:  # noqa: BLE001 — legacy behavior
+            participants = []
+        st = {
+            "voters": set(), "done": False, "title": game or "التحدي",
+            "guild_id": guild_id, "owner_id": owner_id,
+            "eligible": [int(p) for p in participants if isinstance(p, int)],
+            "expires_at": float(expires_at or 0),
+        }
+        runtime_cache.bounded_store(social._WILDCARD_VOTES, msg_id, st, max_entries=60)
+        return st
+
+    social._resume_wildcard_state = _resume_wildcard_state
+
+
+    async def _grant_wildcard_reward(interaction: discord.Interaction, st: dict, confirmed: set[int]) -> bool:
+        """H15-c/I8: منح +25 XP مرة واحدة لكل رسالة تحدي — عبر علم rewarded في SQLite
+        ومجموعة معرّفات مقيدة في الذاكرة؛ النقر المتكرر أو التأكيد الثاني لا يضاعف المكافأة.
+        يرجع True فقط عند نجاح المنح ليُعدّل البوت رسالة التحدي."""
+        msg_id = interaction.message.id
+        guild_id = int(st.get("guild_id") or interaction.guild_id or 0)
+        try:
+            cursor = social.db.execute(
+                "UPDATE wildcard_challenges SET rewarded=1 "
+                "WHERE guild_id=? AND message_id=? AND rewarded=0", (guild_id, msg_id))
+            social.db.commit()
+            if cursor.rowcount != 1:
+                row = social.db.execute(
+                    "SELECT rewarded FROM wildcard_challenges WHERE guild_id=? AND message_id=?",
+                    (guild_id, msg_id)).fetchone()
+                if row is not None and row[0]:
+                    # نقرة ثانية متزامنة خدت الادّعاء قبلنا — لا منح مزدوج أبدًا.
+                    await interaction.response.send_message("ℹ️ مكافأة التحدي دي اتوزعت بالفعل.", ephemeral=True)
+                    return False
+                # لا يوجد صف (مثلًا بعد /wipe أو فشل تسجيل قديم مسجّل): نعتمد حارس الذاكرة ونكمل.
+        except sqlite3.Error:
+            log.exception("Wildcard reward claim failed for message %s", msg_id)
+            await interaction.response.send_message("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
+            return False
+        runtime_cache.bounded_store(social._WILDCARD_DONE, msg_id, True, max_entries=256)
+        st["done"] = True
+        await interaction.response.defer()
+        now = C.now_cairo()
+        try:
+            rewards = await asyncio.to_thread(
+                xp_actions.wildcard, C.DB_FILE, guild_id, sorted(confirmed), interaction.id,
+                now.strftime("%Y-%m"), now.strftime("%G-W%V"))
+        except xp.StaleInteraction:
+            social._unclaim_wildcard(guild_id, msg_id)
+            st["done"] = False
+            await interaction.followup.send("❌ التفاعل قبل المسح | Interaction predates wipe.", ephemeral=True)
+            return False
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            social._unclaim_wildcard(guild_id, msg_id)
+            st["done"] = False
+            log.exception("Wildcard reward outcome unknown")
+            await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
+            return False
+        guild = interaction.guild
+        for uid, old, new in rewards:
+            member = guild.get_member(uid) if guild else None
+            try:
+                if member and social.services["level_of"](new) > social.services["level_of"](old):
+                    await social.services["grant_level_roles"](member, social.services["level_of"](new))
+            except Exception:
+                log.exception("Wildcard role update failed after commit")
+        return True
+
+    social._grant_wildcard_reward = _grant_wildcard_reward
+
+
     class WildcardDoneView(_SafeView):
         def __init__(self):
             super().__init__(timeout=None)
@@ -1443,47 +1656,57 @@ def _build_components(social, _SafeView, _SafeModal):
         @discord.ui.button(label="✅ نفّذنا التحدي! (+25 XP)", style=discord.ButtonStyle.success, custom_id="wc_done")
         async def done_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
             st = social._WILDCARD_VOTES.get(interaction.message.id)
-            if not st or st["done"]:
+            if st is None:
+                # I8: التحدي غير معروف في الذاكرة — نحمّله من SQLite ونكمله بشكل متطابق.
+                st = await social._resume_wildcard_state(interaction)
+                if st is None:
+                    return
+            if st.get("done"):
                 return await interaction.response.send_message("ℹ️ التحدي ده انتهى بالفعل.", ephemeral=True)
-            st["voters"].add(interaction.user.id)
+            expires_at = st.get("expires_at")
+            if expires_at and time.time() > expires_at:
+                social._cleanup_wildcard(interaction.guild_id, interaction.message.id)
+                return await interaction.response.send_message(
+                    "⌛ انتهى التحدي — التحديات مدتها 10 دقائق، ابدأ واحدًا جديدًا!", ephemeral=True)
+            # H15-a: التأكيد داخل روم الفويس نفسها فقط، والناخبون مؤهلون من voice_states الحالية.
             vc = interaction.channel
-            need = 2
-            if isinstance(vc, discord.VoiceChannel):
-                humans = [m for m in vc.members if not m.bot]
-                need = max(1, (len(humans) + 1) // 2)
-            if len(st["voters"]) >= need:
-                st["done"] = True
-                await interaction.response.defer()
-                now = C.now_cairo()
-                try:
-                    rewards = await asyncio.to_thread(
-                        xp_actions.wildcard, C.DB_FILE, st["guild_id"], sorted(st["voters"]), interaction.id,
-                        now.strftime("%Y-%m"), now.strftime("%G-W%V"))
-                except xp.StaleInteraction:
-                    return await interaction.followup.send("❌ التفاعل قبل المسح | Interaction predates wipe.", ephemeral=True)
-                except (sqlite3.Error, OSError, ValueError, TypeError):
-                    log.exception("Wildcard reward outcome unknown")
-                    return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
-                guild = interaction.guild
-                for uid, old, new in rewards:
-                    member = guild.get_member(uid) if guild else None
-                    try:
-                        if member and social.services["level_of"](new) > social.services["level_of"](old):
-                            await social.services["grant_level_roles"](member, social.services["level_of"](new))
-                    except Exception:
-                        log.exception("Wildcard role update failed after commit")
-                await interaction.edit_original_response(
-                    content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
-                    view=None)
+            if not isinstance(vc, discord.VoiceChannel):
+                return await interaction.response.send_message(
+                    "❌ تأكيد التحدي متاح داخل روم الفويس فقط.", ephemeral=True)
+            eligible = social._current_voice_member_ids(vc)
+            if interaction.user.id not in eligible:
+                return await interaction.response.send_message(
+                    "❌ لازم تكون جوه روم الفويس مع السكواد وقت التأكيد!", ephemeral=True)
+            need = max(2, (len(eligible) + 1) // 2)  # H15-a: العتبة لا تنزل عن 2 أبدًا
+            st["voters"].add(interaction.user.id)
+            # من يتأكد ثم يخرج من الفويس يخرج تصوبيته من العد والمنح معًا.
+            confirmed = st["voters"] & set(eligible)
+            if len(confirmed) >= need:
+                granted = await social._grant_wildcard_reward(interaction, st, confirmed)
+                if granted:
+                    await interaction.edit_original_response(
+                        content=f"🏆 **كفو يا أبطال!** تم تنفيذ التحدي **{st['title']}** وحصل المشاركون على **+25 XP**!",
+                        view=None)
             else:
                 await interaction.response.send_message(
-                    f"✅ تم تسجيل تأكيدك (`{len(st['voters'])}/{need}`) — محتاجين تأكيد باقي السكواد!",
+                    f"✅ تم تسجيل تأكيدك (`{len(confirmed)}/{need}`) — محتاجين تأكيد باقي السكواد!",
                     ephemeral=True)
 
     social.WildcardDoneView = WildcardDoneView
 
 
     async def launch_squad_wildcard(interaction: discord.Interaction):
+        # H15-b: تهدئة لكل مالك تحدي في السيرفر (10 دقائق) قبل إطلاق أي تحدي جديد.
+        cd_key = (interaction.guild_id, interaction.user.id)
+        now_ts = time.time()
+        last = social._WILDCARD_CD.get(cd_key, 0)
+        if now_ts - last < social._WILDCARD_CD_SECONDS:
+            remain = int((social._WILDCARD_CD_SECONDS - (now_ts - last)) // 60) + 1
+            return await interaction.response.send_message(
+                f"⏳ أنت أطلقت تحديًا مؤخرًا! استنى **{remain} دقيقة** قبل تحدي جديد — "
+                "حماية للسكواد من تكرار النقاط 😄",
+                ephemeral=True)
+        runtime_cache.bounded_store(social._WILDCARD_CD, cd_key, now_ts, max_entries=2048)
         title, desc = random.choice(C.SQUAD_WILDCARDS)
         e = discord.Embed(
             description=(
@@ -1495,11 +1718,23 @@ def _build_components(social, _SafeView, _SafeModal):
         await interaction.response.send_message(embed=e, view=social.WildcardDoneView())
         try:
             msg = await interaction.original_response()
+            expires_at = now_ts + social._WILDCARD_TTL_SECONDS
+            eligible = (social._current_voice_member_ids(interaction.channel)
+                        if isinstance(interaction.channel, discord.VoiceChannel) else [])
             runtime_cache.bounded_store(social._WILDCARD_VOTES, msg.id, {
-                "voters": set(), "done": False, "title": title, "guild_id": interaction.guild_id
+                "voters": set(), "done": False, "title": title, "guild_id": interaction.guild_id,
+                "owner_id": interaction.user.id, "eligible": eligible, "expires_at": expires_at,
             }, max_entries=60)
+            # I8: نسجّل التحدي في SQLite كي يظل قابلًا للإكمال بعد إعادة التشغيل.
+            social.db.execute(
+                "INSERT OR IGNORE INTO wildcard_challenges "
+                "(guild_id, message_id, owner_id, game, participants, rewarded, created_at, expires_at) "
+                "VALUES (?,?,?,?,?,0,?,?)",
+                (interaction.guild_id, msg.id, interaction.user.id, title,
+                 json.dumps(eligible), now_ts, expires_at))
+            social.db.commit()
         except Exception:  # noqa: BLE001 — legacy behavior
-            log.warning("Social operation failed; legacy fallback used")
+            log.exception("Wildcard challenge registration failed")
 
     social.launch_squad_wildcard = launch_squad_wildcard
 
@@ -1512,7 +1747,9 @@ def _build_components(social, _SafeView, _SafeModal):
         async def reveal(self, interaction: discord.Interaction, button: discord.ui.Button):
             st = social._SPY_ROUNDS.get(interaction.message.id)
             if not st:
-                return await interaction.response.send_message("ℹ️ الجولة دي انتهت.", ephemeral=True)
+                # I8: حالة اللعبة في الذاكرة فقط — بعد إعادة التشغيل نوضّح ذلك للعضو بوضوح.
+                return await interaction.response.send_message(
+                    "ℹ️ الجلسة انتهت بعد إعادة التشغيل — الجولة القديمة لم تعد متاحة.", ephemeral=True)
             uid = interaction.user.id
             if uid not in st["players"]:
                 return await interaction.response.send_message("❌ الجولة دي للاعبين اللي كانوا جوه الفويس وقت البدء.", ephemeral=True)
@@ -1532,9 +1769,16 @@ def _build_components(social, _SafeView, _SafeModal):
 
         @discord.ui.button(label="🔓 إنهاء وكشف الجاسوس", style=discord.ButtonStyle.danger, custom_id="spy_end")
         async def end_round(self, interaction: discord.Interaction, button: discord.ui.Button):
-            st = social._SPY_ROUNDS.pop(interaction.message.id, None)
+            st = social._SPY_ROUNDS.get(interaction.message.id)
             if not st:
-                return await interaction.response.send_message("ℹ️ الجولة انتهت بالفعل.", ephemeral=True)
+                # I8: بعد إعادة التشغيل الحالة مفقودة — لا نكشف شيئًا ونوضّح السبب.
+                return await interaction.response.send_message(
+                    "ℹ️ الجلسة انتهت بعد إعادة التشغيل — الجولة القديمة لم تعد متاحة.", ephemeral=True)
+            # M20: إنهاء الجولة وكشف الجاسوس لصاحب الجولة أو الإدارة (level >= 2) فقط.
+            if interaction.user.id != st.get("owner_id") and social.services["staff_level"](interaction.user) < 2:
+                return await interaction.response.send_message(
+                    "❌ إنهاء الجولة وكشف الجاسوس لصاحب الجولة أو الإدارة فقط!", ephemeral=True)
+            social._SPY_ROUNDS.pop(interaction.message.id, None)
             await interaction.response.edit_message(
                 embed=discord.Embed(
                     description=(
@@ -1567,6 +1811,7 @@ def _build_components(social, _SafeView, _SafeModal):
             msg = await interaction.original_response()
             runtime_cache.bounded_store(social._SPY_ROUNDS, msg.id, {
                 "word": word, "cat": cat, "spy_id": spy.id,
+                "owner_id": interaction.user.id,  # M20: صاحب الجولة فقط (أو الإدارة) ينهيها
                 "players": {m.id for m in humans},
             }, max_entries=40)
         except Exception:  # noqa: BLE001 — legacy behavior
@@ -1586,6 +1831,7 @@ def _build_components(social, _SafeView, _SafeModal):
             user_id = interaction.user.id
             report_missing = False
             duplicate = False
+            rewarded_keys: list[tuple[str, int]] = []
             try:
                 with social.db:
                     row = social.db.execute(
@@ -1605,8 +1851,14 @@ def _build_components(social, _SafeView, _SafeModal):
                             (guild_id, message_id, user_id, time.time()))
                         duplicate = cursor.rowcount == 0
                         if not duplicate:
+                            day_key = social._today_key()
                             for participant_id in dict.fromkeys(int(uid) for uid in participants):
                                 if participant_id == user_id:
+                                    continue
+                                # M20: حد يومي لاستقبال مكافآت GG (3 مكافآت/يوم لكل عضو)
+                                # عبر قاموس مقيّد بمفتاح اليوم — بعد الالتزام نسجّل الاستهلاك.
+                                cap_key = (day_key, participant_id)
+                                if social._GG_DAILY.get(cap_key, 0) >= social._GG_DAILY_CAP:
                                     continue
                                 social.db.execute(
                                     "INSERT OR IGNORE INTO user_cosmetics (guild_id, user_id) "
@@ -1615,6 +1867,7 @@ def _build_components(social, _SafeView, _SafeModal):
                                     "UPDATE user_cosmetics SET gg_points=gg_points+1 "
                                     "WHERE guild_id=? AND user_id=?",
                                     (guild_id, participant_id))
+                                rewarded_keys.append(cap_key)
                         count = social.db.execute(
                             "SELECT COUNT(*) FROM after_action_gg_votes "
                             "WHERE guild_id=? AND message_id=?",
@@ -1632,6 +1885,10 @@ def _build_components(social, _SafeView, _SafeModal):
                     "⚠️ الملخص ده قديم أو غير مسجل؛ مفيش نقطة GG اتحسبت.", ephemeral=True)
             if duplicate:
                 return await interaction.response.send_message("❤️ أنت قلت GG للسهرة دي بالفعل!", ephemeral=True)
+            # نسجّل استهلاك الحد اليومي فقط بعد نجاح التزام SQLite.
+            for cap_key in rewarded_keys:
+                runtime_cache.bounded_store(
+                    social._GG_DAILY, cap_key, social._GG_DAILY.get(cap_key, 0) + 1, max_entries=2048)
             button.label = f"❤️ GG للسكواد! ({count})"
             await interaction.response.edit_message(view=self)
 
@@ -2135,6 +2392,11 @@ class Social(commands.Cog):
         self._CLIP_CD = {}
         self._SPY_ROUNDS = {}
         self._WILDCARD_VOTES = {}
+        # H15/I8/M20: حالة مقيدة في الذاكرة للتهدئة والمكافآت الممنوحة وحد GG اليومي.
+        self._WILDCARD_CD = {}
+        self._WILDCARD_DONE = {}
+        self._GG_DAILY = {}
+        self._LAST_MARKS_CLEANUP = 0.0
         _build_components(self, safe_view, safe_modal)
         self.register_features(bot, db, self.services)
         self._commands = tuple(

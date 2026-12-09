@@ -31,22 +31,23 @@ def _managed_files(directory):
                   if backup._BACKUP_NAME.fullmatch(path.name))
 
 
-def test_retention_policy_rejects_more_than_two_managed_backups():
-    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 2"):
-        backup._validate_limits(3, _MAX_BYTES)
-    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 2"):
-        backup.rotate_backups("synthetic-backups", 3)
+def test_retention_policy_rejects_more_than_seven_managed_backups():
+    # إصلاح C5: سقف الاحتفاظ رُفع من 2 إلى 7 لتاريخ استرداد أطول
+    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 7"):
+        backup._validate_limits(8, _MAX_BYTES)
+    with pytest.raises(ValueError, match="BACKUP_KEEP must be between 1 and 7"):
+        backup.rotate_backups("synthetic-backups", 8)
 
 
-def test_directory_quota_rejects_limits_above_twenty_mib(tmp_path):
+def test_directory_quota_rejects_limits_above_one_gib(tmp_path):
     source = tmp_path / "synthetic.sqlite"
     destination = tmp_path / "backups"
     _make_database(source)
 
-    with pytest.raises(ValueError, match="BACKUP_TOTAL_MAX_BYTES must be between 1 and 20 MiB"):
+    with pytest.raises(ValueError, match="BACKUP_TOTAL_MAX_BYTES must be between 1 and 1024 MiB"):
         backup.create_rotating_backup(
             source, destination, keep=1, max_bytes=_MAX_BYTES,
-            total_max_bytes=20 * 1024 * 1024 + 1)
+            total_max_bytes=1024 * 1024 * 1024 + 1)
 
     assert not destination.exists()
 
@@ -132,12 +133,13 @@ def test_quota_counts_unknown_files_and_never_removes_them(tmp_path):
     destination.mkdir(mode=0o700)
     unknown = destination / "unmanaged.bin"
     with unknown.open("wb") as handle:
-        handle.truncate(20 * 1024 * 1024 + 1)
+        handle.truncate(600 * 1024 * 1024 + 1)   # ملف فارغ منطقيًا (sparse) أكبر من الحصة الافتراضية
 
-    with pytest.raises(backup.BackupError, match="20 MiB"):
-        backup.create_rotating_backup(source, destination, keep=1, max_bytes=_MAX_BYTES)
+    with pytest.raises(backup.BackupError, match="600 MiB"):
+        backup.create_rotating_backup(source, destination, keep=1, max_bytes=_MAX_BYTES,
+                                      total_max_bytes=600 * 1024 * 1024)
 
-    assert unknown.stat().st_size == 20 * 1024 * 1024 + 1
+    assert unknown.stat().st_size == 600 * 1024 * 1024 + 1
     assert _managed_files(destination) == []
 
 

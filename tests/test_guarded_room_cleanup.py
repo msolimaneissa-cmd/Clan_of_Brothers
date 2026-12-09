@@ -3,6 +3,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import aiohttp
+import re
 import pytest
 from test_room_confirmed_deletion import migrated_db as migrated_db  # noqa: PLC0414
 from test_room_confirmed_deletion import recorded
@@ -183,7 +184,7 @@ def test_cleanup_discord_timeout_keeps_claim_no_retry(migrated_db, failure):
 def test_all_migrations_on_empty_database(tmp_path):
     from pathlib import Path
 
-    migrations = sorted(Path('migrations').glob('*.sql'))
+    migrations = sorted(Path('migrations').glob('*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1)))
     assert any(p.name == 'phase9_room_cleanup_lfg.sql' for p in migrations)
     with sqlite3.connect(tmp_path / 'empty.sqlite') as conn:
         # These are pre-existing application tables referenced by phase15 guards.

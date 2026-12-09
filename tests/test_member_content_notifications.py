@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import re
 import pytest
 
 _test_home = tempfile.TemporaryDirectory(prefix="cb-member-content-test-")
@@ -24,7 +25,7 @@ import safe_source_fetch  # noqa: E402
 def database(tmp_path):
     path = str(tmp_path / "member-content.sqlite")
     with sqlite3.connect(path) as conn:
-        for migration in sorted(Path("migrations").glob("phase*.sql")):
+        for migration in sorted(Path("migrations").glob("phase*.sql"), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == "phase15_streamer_effect_intents.sql":
                 continue
             conn.executescript(migration.read_text(encoding="utf-8"))
@@ -115,11 +116,17 @@ def test_user_rate_limit_is_global_and_unstarted_claim_can_be_released(database)
 
 
 def test_guild_hourly_dm_cap_blocks_a_forty_first_claim(database):
+    # إصلاح M16: ميزانية الساعة تعُدّ الإيصالات المُسلّمة فقط (sent)؛
+    # لذا يُسلّم الاختبار أول 40 مطالبة (mark_sent) قبل أن يُرفض الرقم 41.
     for user_id in range(1, preferences.MAX_PER_GUILD_PER_HOUR + 2):
         preferences.subscribe(database, 1, user_id, "cs2", now=1000)
         claim = preferences.claim_notification(
             database, 1, user_id, "cs2", "steamnews-cs2", str(10000 + user_id),
             published_at=2000, now=2001)
+        if user_id <= preferences.MAX_PER_GUILD_PER_HOUR and claim:
+            preferences.mark_sent(
+                database, 1, user_id, "cs2", "steamnews-cs2", str(10000 + user_id),
+                claim, 9999000 + user_id, now=2001)
         assert bool(claim) is (user_id <= preferences.MAX_PER_GUILD_PER_HOUR)
     assert preferences.list_recipients(
         database, 1, "cs2", "steamnews-cs2", str(10000 + preferences.MAX_PER_GUILD_PER_HOUR + 1),
@@ -336,14 +343,53 @@ def test_member_notification_task_bounds_and_rotates_guilds(database):
         fake_bot = SimpleNamespace(guilds=guilds, user=SimpleNamespace(id=7))
         task = bot._content_subsystem.components.member_content_notifications_task
         notify = AsyncMock(side_effect=lambda *_args, **_kwargs: {"attempted": 1, "sent": 1})
+        # L29: الميزانية العامة تُوزّع قبل الإطلاق المتزامن؛ حد السيرفرات لكل دورة
+        # والحد العام يبقيان محترمين، والدوران يبدأ بعد آخر سيرفر مُخطَّط.
         with (patch.object(bot, "bot", fake_bot), patch.object(bot.C, "DB_FILE", database),
               patch.object(bot.C, "MEMBER_CONTENT_NOTIFICATIONS_ENABLED", True),
-              patch.object(content_publisher, "MAX_MEMBER_DMS_GLOBAL_PER_PASS", 2),
-              patch.object(content_publisher, "MAX_MEMBER_GUILDS_PER_PASS", 50),
+              patch.object(content_publisher, "MAX_MEMBER_DMS_GLOBAL_PER_PASS", 25),
+              patch.object(content_publisher, "MAX_MEMBER_DMS_PER_GUILD_PASS", 10),
+              patch.object(content_publisher, "MAX_MEMBER_GUILDS_PER_PASS", 2),
               patch.object(content_publisher, "notify_guild_members", notify)):
             await task.coro()
             await task.coro()
         order = [call.args[1].id for call in notify.await_args_list]
         assert order == [77, 78, 79, 77]
-        assert [call.kwargs["max_notifications"] for call in notify.await_args_list] == [2, 1, 2, 1]
+        assert [call.kwargs["max_notifications"] for call in notify.await_args_list] == [10, 10, 10, 10]
+        # بلا قصّ نافذة السيرفرات: كل السيرفرات تُخطَّط كل دورة بالميزانية الكافية.
+        notify.reset_mock()
+        with (patch.object(bot, "bot", fake_bot), patch.object(bot.C, "DB_FILE", database),
+              patch.object(bot.C, "MEMBER_CONTENT_NOTIFICATIONS_ENABLED", True),
+              patch.object(content_publisher, "MAX_MEMBER_DMS_GLOBAL_PER_PASS", 25),
+              patch.object(content_publisher, "MAX_MEMBER_DMS_PER_GUILD_PASS", 10),
+              patch.object(content_publisher, "MAX_MEMBER_GUILDS_PER_PASS", 50),
+              patch.object(content_publisher, "notify_guild_members", notify)):
+            await task.coro()
+        order = [call.args[1].id for call in notify.await_args_list]
+        assert order == [78, 79, 77]
+        assert [call.kwargs["max_notifications"] for call in notify.await_args_list] == [10, 10, 5]
+    asyncio.run(run())
+
+
+def test_member_notification_task_runs_guilds_concurrently_with_bounded_semaphore(database):
+    async def run():
+        guilds = [SimpleNamespace(id=81 + index) for index in range(6)]
+        fake_bot = SimpleNamespace(guilds=guilds, user=SimpleNamespace(id=7))
+        task = bot._content_subsystem.components.member_content_notifications_task
+        inside = {"current": 0, "peak": 0}
+
+        async def notify(*_args, **_kwargs):
+            # يثبت سقف التزامن: لا يدخل أكثر من 5 سيرفرات في نفس اللحظة.
+            inside["current"] += 1
+            inside["peak"] = max(inside["peak"], inside["current"])
+            await asyncio.sleep(0.01)
+            inside["current"] -= 1
+            return {"attempted": 1, "sent": 1}
+
+        with (patch.object(bot, "bot", fake_bot), patch.object(bot.C, "DB_FILE", database),
+              patch.object(bot.C, "MEMBER_CONTENT_NOTIFICATIONS_ENABLED", True),
+              patch.object(content_publisher, "MAX_MEMBER_DMS_GLOBAL_PER_PASS", 120),
+              patch.object(content_publisher, "notify_guild_members", side_effect=notify)):
+            await task.coro()
+        assert inside["peak"] == 5
     asyncio.run(run())

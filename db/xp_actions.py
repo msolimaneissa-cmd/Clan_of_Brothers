@@ -3,6 +3,7 @@ import json
 from contextlib import closing
 
 from db import xp
+from db.xp import DISCORD_EPOCH_MS
 
 
 def quest(path, guild_id, user_id, day, month, week, interaction_id):
@@ -147,16 +148,36 @@ def refresh_invite_cache(path, guild_id, cached_snapshot, fresh_snapshot):
             raise
 
 
+def _event_snowflake(timestamp):
+    """حوّل زمن الحدث (ثوانٍ) إلى نطاق ندفة ديسكورد لمقارنة جدار المحو الزمني.
+
+    جدار xp_wipe_epochs يخزّن أكبر ندفة وقت المحو؛ الأحداث التي وقعت عند المحو أو
+    قبله تحمل ندفة <= الحاجز. نفس التحويل المستخدم في db/wipe.clear لحساب الحاجز.
+    """
+    if (not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool)
+            or timestamp <= 0):
+        raise ValueError('Invalid event timestamp')
+    # قصّ عند صفر: الأزمنة التركيبية (قبل عصر ديسكورد في الاختبارات) تُعامل كأقدم ندفة
+    # ممكنة بدل ندفة سالبة غير صالحة — أزمنة الإنتاج الحقيقية دائمًا موجبة.
+    return max(0, int(timestamp * 1000) - DISCORD_EPOCH_MS) << 22
+
+
 def invite(path, guild_id, member_id, owner_id, code, timestamp, is_fake, base_xp, milestones, month, week,
            cached_snapshot, fresh_snapshot):
     """Commit invite membership, counters and eligible XP/milestones together.
 
     base_xp=None means the inviter is not a current guild member; this retains
     the existing behavior of recording the join without awarding XP.
+
+    إصلاح H24: الانضمام يخضع الآن لنفس جدار xp_wipe_epochs مثل باقي دوال المنح؛
+    حدث الانضمام عند حاجز المحو أو قبله يُرفع StaleInteraction وتُتراجع المعاملة
+    كلها بدل أن يعيد إحياء عدّادات/مكافآت سبق محوها.
     """
+    event_snowflake = _event_snowflake(timestamp)
     with closing(xp.connect(path)) as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
+            xp.check_epoch_locked(conn, guild_id, event_snowflake)
             _replace_invite_cache(conn, guild_id, cached_snapshot, fresh_snapshot)
             prev = conn.execute('SELECT inviter_id,is_left,is_fake FROM invite_members '
                                 'WHERE guild_id=? AND member_id=?', (guild_id, member_id)).fetchone()
@@ -185,7 +206,9 @@ def invite(path, guild_id, member_id, owner_id, code, timestamp, is_fake, base_x
                                    'WHERE guild_id=? AND user_id=?', (guild_id, owner_id)).fetchone()
                 if row:
                     last = row[1]
-                    for target, bonus, label in milestones:
+                    for target, bonus, label in sorted(milestones, key=lambda m: m[0]):
+                        # إصلاح L35: الترتيب التصاعدي مفروض قبل المعالجة — إعداد غير مرتب
+                        # كان يجعل مكافأة أقل تُضيّع إذا مرّت بعد عتبة أعلى في القائمة.
                         if row[0] >= target and last < target:
                             amounts.append(bonus)
                             rewards.append((target, bonus, label))

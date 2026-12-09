@@ -106,7 +106,8 @@ def test_startup_installs_guard_and_persistent_gate():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('case', ['dm', 'nonmember', 'bot', 'exempt', 'staff', 'help', 'about', 'missing-role', 'verified'])
+# إصلاح H4: حالة 'missing-role' اتشالت من بيانات التجاوز — الغياب بقت fail-closed (بتمنع مش بتجازي)
+@pytest.mark.parametrize('case', ['dm', 'nonmember', 'bot', 'exempt', 'staff', 'help', 'about', 'verified'])
 def test_slash_guard_preserves_existing_bypasses(case):
     async def run():
         role = object()
@@ -124,8 +125,6 @@ def test_slash_guard_preserves_existing_bypasses(case):
             level = 2
         elif case in ('help', 'about'):
             i.command.name = case
-        elif case == 'missing-role':
-            role = None
         elif case == 'verified':
             i.user.roles = [role]
         with (patch.object(bot, '_is_exempt', return_value=exempt), patch.object(bot, 'staff_level', return_value=level),

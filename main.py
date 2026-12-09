@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import uuid
 from pathlib import Path
@@ -240,6 +241,15 @@ def _run_worker():
     start_bot()
 
 
+# إصلاح M28: حلقة إعادة تشغيل للانهيارات العادية بتراجع أُسّي (5ث، 10ث، 20ث…
+# بحد أقصى 60ث) وتصفير التراجع بعد 5 دقائق من تشغيل مستقر. مسار التحديث
+# (installing/pending) يُعاد تشغيله فورًا كما كان، وحالات التحديث المستقرة
+# (healthy/rolled_back) أو إشارة الإيقاف تخرج كما في السلوك القديم بالضبط.
+_RESTART_INITIAL_DELAY = 5.0
+_RESTART_MAX_DELAY = 60.0
+_RESTART_RESET_UPTIME_SECONDS = 300.0
+
+
 def _run():
     # Load project dotenv before selecting single-process vs. supervised startup.
     settings.load_environment(os.path.join(_BASE_DIR, ".env"))
@@ -257,10 +267,12 @@ def _run():
     if os.environ.get("CB_UPDATER_WORKER") == "1":
         return _run_worker()
     env = dict(os.environ, CB_UPDATER_WORKER="1")
+    restart_delay = _RESTART_INITIAL_DELAY
     while True:
         state = _load_json(os.path.join(_BASE_DIR, _PENDING))
         if state and state.get("phase") == "installing":
             restore_update(_BASE_DIR, state)
+        started = time.monotonic()
         child = subprocess.Popen([sys.executable, os.path.join(_BASE_DIR, "main.py")], env=env)
         previous = signal.getsignal(signal.SIGTERM)
         stopping = [False]
@@ -275,10 +287,21 @@ def _run():
         finally:
             signal.signal(signal.SIGTERM, previous)
         state = _load_json(os.path.join(_BASE_DIR, _PENDING))
-        if stopping[0] or not state or state.get("phase") not in ("installing", "pending"):
+        if stopping[0]:
             return result
-        if state.get("phase") == "pending":
-            record_failed_boot(_BASE_DIR)
+        if state and state.get("phase") in ("installing", "pending"):
+            # مسار التحديث: إعادة تشغيل فورية بلا تراجع — نفس السلوك القديم.
+            if state.get("phase") == "pending":
+                record_failed_boot(_BASE_DIR)
+            continue
+        if state:
+            # حالة تحديث مستقرة (healthy/rolled_back) تطلب الخروج كما كان سابقًا.
+            return result
+        # انهيار عادي (بلا حالة تحديث معلقة): إعادة تشغيل بتراجع أُسّي.
+        if time.monotonic() - started >= _RESTART_RESET_UPTIME_SECONDS:
+            restart_delay = _RESTART_INITIAL_DELAY
+        time.sleep(restart_delay)
+        restart_delay = min(restart_delay * 2, _RESTART_MAX_DELAY)
 
 
 if __name__ == "__main__":

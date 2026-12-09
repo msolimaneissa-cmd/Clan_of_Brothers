@@ -33,6 +33,9 @@ def initialize_schema(db, platform_meta):
     db.execute("PRAGMA busy_timeout=15000")
     db.execute("PRAGMA temp_store=MEMORY")
     db.execute("PRAGMA cache_size=-2000")
+    # إصلاح H22: تفعيل فرض مفاتيح الأجلاء مبكرًا (آمن: لا توجد FKs في المخطط الحالي)،
+    # فأي FK يُضاف مستقبلًا يُفرض من التشغيل الأول بدل أن يُتجاهل بصمت.
+    db.execute("PRAGMA foreign_keys=ON")
     db.execute("""CREATE TABLE IF NOT EXISTS guild_cfg (
         guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL DEFAULT '{}')""")
 

@@ -275,7 +275,12 @@ def test_wildcard_callback_fences_old_interaction(database):
         view = features.WildcardDoneView()
         i = interaction(10)
         i.message = SimpleNamespace(id=99)
-        i.channel = object()
+        # H15: تأكيد التحدي الآن داخل روم الفويس فقط — العضوان 2 و3 موجودان في voice_states
+        # ليصل التأكيد إلى محاولة المنح نفسها التي يجب أن يجدّرها جدار المسح.
+        vc = MagicMock(spec=discord.VoiceChannel)
+        vc.voice_states = {2: object(), 3: object()}
+        vc.guild = SimpleNamespace(get_member=lambda uid: SimpleNamespace(id=uid, bot=False))
+        i.channel = vc
         i.edit_original_response = AsyncMock()
         with (patch.object(bot.C, 'DB_FILE', database),
               patch.dict(features._WILDCARD_VOTES, {99: {'done': False, 'voters': {3}, 'guild_id': 1, 'title': 'x'}})):

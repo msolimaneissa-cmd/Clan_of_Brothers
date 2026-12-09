@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import re
 import pytest
 
 import bot
@@ -33,7 +34,7 @@ def db_path(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
         migrations = Path(__file__).resolve().parents[1] / 'migrations'
-        for script in sorted(migrations.glob('phase*.sql')):
+        for script in sorted(migrations.glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if script.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(script.read_text())

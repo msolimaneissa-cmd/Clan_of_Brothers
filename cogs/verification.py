@@ -61,13 +61,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if state and now < state["locked_until"]:
             return "locked", None
         if state is None and len(_CAPTCHA_STATES) >= _CAPTCHA_MAX_STATES:
-            return "capacity", None
+            # إصلاح H5: امتلاء الجدول مش سبب نرفض عضو شرعي — بنطرد أقدم حالة
+            # (الأقدم إدراجًا وغالبًا الأقدم انتهاءً) وبنكمل بإصدار الكود عادي؛
+            # الـ dict محدود الحجم دايمًا فمش بيكبر غير محدود.
+            _CAPTCHA_STATES.pop(next(iter(_CAPTCHA_STATES)), None)
         if state and now < state["issued_at"] + _CAPTCHA_COOLDOWN:
             return "cooldown", None
         if state is None:
             state = {"failures": 0, "locked_until": 0.0}
             _CAPTCHA_STATES[key] = state
         code = "".join(secrets.choice(_CAPTCHA_ALPHABET) for _ in range(5))
+        # إصلاح H5: عدّاد المحاولات الغلط بيتصفّر مع كل كود جديد — محاولات الكود
+        # القديم المنتهي ما تحسبش ضد الكود الجديد (كانت بيقفل عضو شرعي 10 دقايق ظلمًا).
+        state["failures"] = 0
         state.update(code=code, guild_id=guild_id, challenge_id=secrets.token_hex(16),
                      issued_at=now, expires_at=now + _CAPTCHA_LIFETIME,
                      retain_until=now + _CAPTCHA_LOCKOUT)
@@ -360,7 +366,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if cmd_name in ("about", "help"):
             return True
         vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
-        if vr is None or vr in member.roles:
+        # إصلاح H4: لو رتبة Verified ناقصة أو مش قابلة للحل — fail closed:
+        # فتح الأوامر للكل كان بيسمح لأي حد غير موثّق يستخدم السيرفر كله.
+        # هنا بنمنع الأوامر كلها ونصرّخ في اللوج عشان الإدارة تصلّح السيرفر (/setup).
+        if vr is None:
+            log.warning("Verified role is missing or unresolvable in guild %s — "
+                        "slash-command guard refuses all commands (fail-closed)",
+                        interaction.guild.id)
+            return False
+        if vr in member.roles:
             return True
         vch = runtime.find_text_channel(interaction.guild, C.CH_VERIFY)
         vref = vch.mention if vch else f"`{C.CH_VERIFY}`"

@@ -59,18 +59,20 @@ from db import xp_actions
 log = logging.getLogger(__name__)
 
 
-# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة.
+# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة (I1: قرار صريح — معطّل).
 _AUTO_UPDATER_ENABLED = False
 # النسخ الحالية خام أو gzip وليست مشفّرة، وقد تحذف نسخًا سابقة؛ لا تُفعّل قبل بديل مُتحقق.
 _LEGACY_PLAINTEXT_BACKUP_ENABLED = False
-# Automatic room cleanup is not safe until integration and recovery are verified.
-_AUTO_ROOM_CLEANUP_ENABLED = False
+# إصلاح I4: أعلام التنظيف التلقائي باتت مفاتيح بيئة مقروءة (بدل ثوابت كود صارمة) مع
+# الافتراضي 0 — تفعيلها يتطلب اختبار تكامل وتوثيق الاسترداد.
+_AUTO_ROOM_CLEANUP_ENABLED = os.environ.get("AUTO_ROOM_CLEANUP_ENABLED", "").strip() == "1"
 # Administrative room-ledger import requires separately approved staging first.
-_GAME_ROOM_BACKFILL_ENABLED = False
+_GAME_ROOM_BACKFILL_ENABLED = os.environ.get("GAME_ROOM_BACKFILL_ENABLED", "").strip() == "1"
 # The reservation-backed creation path requires reviewed migration and staging.
 _GAME_ROOM_RESERVATIONS_ENABLED = C.GAME_ROOM_RESERVATIONS_ENABLED
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
-_LEGACY_FREE_GAME_PUBLISH_ENABLED = False
+# إصلاح I2: المسار تحصّن شبكيًا (H29) لكنه يظل معطلًا افتراضيًا لحين مراجعة التسوية.
+_LEGACY_FREE_GAME_PUBLISH_ENABLED = os.environ.get("LEGACY_FREE_GAME_PUBLISH_ENABLED", "").strip() == "1"
 
 
 
@@ -228,6 +230,7 @@ _db = connection.open_runtime(
     backup_max_bytes=C.BACKUP_MAX_BYTES,
     backup_total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
     backup_encryption_key=C.BACKUP_ENCRYPTION_KEY,
+    bootstrap_phase_schema=C.PHASE_SCHEMA_BOOTSTRAP,
 )
 
 # أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
@@ -626,6 +629,18 @@ async def reply_with_asset(interaction, embed, asset):
 
 
 # ══════════════════════ حماية التفاعلات (قاعدة الثلاث ثواني) ══════════════════════
+_STALE_REPLY_TASKS: set[asyncio.Task] = set()
+
+
+async def _reply_stale_click(interaction):
+    """محاولة رد ephemeral على ضغطة متأخرة (خلف المهلة) — فشلها متوقع ومسجّل فقط."""
+    try:
+        await interaction.response.send_message(
+            "⏳ الضغطة وصلت متأخرة — اضغط الزر تاني، لسه شغال.", ephemeral=True)
+    except Exception:
+        log.debug("Stale interaction could not be answered (likely expired)")
+
+
 def _stale_click(interaction) -> bool:
     """True لو الضغطة وصلت للبوت بعد انتهاء صلاحيتها.
     ديسكورد بيسمح بالرد خلال 3 ثواني من الضغطة بس — لو الجهاز كان مشغول
@@ -637,7 +652,15 @@ def _stale_click(interaction) -> bool:
     except Exception:
         return False
     if age > 3.0:
-        print(f"⚠️ ضغطة وصلت متأخرة ({age:.1f} ثانية) — تجاهلتها بأمان، اضغط تاني.")
+        # إصلاح M12: رسالة للمستخدم بدل إسكات الضغطة — تُرسل من مهمة خلفية لأن
+        # الفحص متزامن، والفشل متوقع لو التفاعل عدى لـ404 فيُسجَّل ولا يظهر للمستخدم.
+        log.info("ضغطة متأخرة (%.1f ثانية) — تجاهلها بأمان", age)
+        try:
+            task = asyncio.create_task(_reply_stale_click(interaction))
+            _STALE_REPLY_TASKS.add(task)
+            task.add_done_callback(_STALE_REPLY_TASKS.discard)
+        except RuntimeError:
+            pass  # لا حلقة أحداث جارية (مسارات متزامنة/اختبارات) — لا رد ممكن أصلًا
         return True
     return False
 
@@ -1647,16 +1670,18 @@ class SamBot(commands.Bot):
             gobj = discord.Object(id=C.GUILD_ID)
             self.tree.copy_global_to(guild=gobj)
             await self.tree.sync(guild=gobj)
-            # حذف أي أوامر عالمية قديمة من ديسكورد دون لمس self.tree في الذاكرة
+            # إصلاح M29 — سياسة معلنة صراحةً: البوت مُقَيد بسيرفر واحد (GUILD_ID + STRICT_GUILD_LOCK)،
+            # فالأوامر العالمية تُمسح في كل إقلاع لمنع التكرار. لو احتاج التطبيق العمل في أكثر
+            # من سيرفر مستقبلًا: شيل الشرط ده وفعّل المسار العالمي أدناه بدل المسح.
             if self.application_id:
                 try:
                     await self.http.bulk_upsert_global_commands(self.application_id, [])
                 except Exception as ex:
-                    print(f"⚠️ تعذّر تنظيف الأوامر العالمية المكررة: {ex}")
-            print(f"✅ الأوامر اتسّنت للسيرفر {C.GUILD_ID} فورًا (بدون تكرار)")
+                    log.warning("تعذّر تنظيف الأوامر العالمية المكررة: %s", ex)
+            log.info("الأوامر اتسّنت للسيرفر %s فورًا (بدون تكرار)", C.GUILD_ID)
         else:
             await self.tree.sync()
-            print("✅ الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
+            log.info("الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
         # مهام الخلفية
         lockdown_watchdog.start()
         if _AUTO_ROOM_CLEANUP_ENABLED:
@@ -1680,6 +1705,17 @@ class SamBot(commands.Bot):
             auto_update_task.start()
 
     async def close(self):
+        # إصلاح L34: إيقاف مرتّب للمهام الدورية قبل checkpoint وإغلاق الاتصال —
+        # كي لا تستخدم مهمة جارية اتصالًا مقفل أثناء الإيقاف.
+        for _task in (voice_xp_task, auto_update_task, stats_task, auto_slow_task,
+                      purge_expired_task, daily_backup, mvp_spotlight_task,
+                      memory_janitor_task, presence_rotator_task,
+                      lockdown_watchdog, temp_voice_cleanup, smart_room_cleanup,
+                      game_room_cleanup, stream_watch_task, free_games_task):
+            try:
+                _task.stop()
+            except Exception:
+                pass
         try:
             connection.checkpoint_and_close(_db)
         except Exception:
@@ -2517,7 +2553,7 @@ async def _archive_streamer_channel(
 
 
 # لا يُفعّل تنظيف رسائل البوت القديمة تلقائيًا قبل تجربة معتمدة ومراجعة مستقلة.
-_LEGACY_MESSAGE_CLEANUP_ENABLED = False
+_LEGACY_MESSAGE_CLEANUP_ENABLED = os.environ.get("LEGACY_MESSAGE_CLEANUP_ENABLED", "").strip() == "1"
 
 
 async def _purge_stale_bot_panels(
@@ -3087,14 +3123,16 @@ async def harden_guild(guild: discord.Guild, errors: list):
                 if edits:
                     try:
                         await r.edit(**edits, reason="harden: zero-betrayal staff perms & anti-mass-ping")
-                    except Exception:
-                        pass
+                    except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
+                        errors.append(f"🔒 رتبة الإدارة {r.name}: {ex}")
             continue
         keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(norm_r)
-        if keys:
-            want = discord.Permissions(**{k: True for k in keys})
-        else:
-            want = discord.Permissions.none()
+        if keys is None:
+            # إصلاح C7: التصفير الصفري يقتصر على رتب البوت المعروفة (سلّم المستويات) فقط —
+            # أي رتبة مخصصة غير معروفة تُترك كما هي؛ التعديل الأعمى كان يمسح رتب بوتات
+            # أخرى وتخصيصات المالك ولا يعرف عنها شيئًا.
+            continue
+        want = discord.Permissions(**{k: True for k in keys})
         if me_top and r >= me_top:
             continue
         try:
@@ -3105,9 +3143,9 @@ async def harden_guild(guild: discord.Guild, errors: list):
             if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
                 edits["mentionable"] = False
             if edits:
-                await r.edit(**edits, reason="harden: level ladder / zero perms / anti-mass-ping")
-        except Exception:
-            pass
+                await r.edit(**edits, reason="harden: level ladder / anti-mass-ping")
+        except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
+            errors.append(f"🔒 رتبة {r.name}: {ex}")
     # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى
     # ملاحظة: mfa_level (إلزام 2FA) يرفضه Discord API للبوتات دائمًا (403 Missing Access) — يُفعّل من مالك السيرفر يدويًا
     try:
@@ -4954,7 +4992,13 @@ async def voice_xp_task():
         for guild in list(bot.guilds):
             try:
                 for vc in list(guild.voice_channels):
-                    if vc.name in (C.CH_AFK, C.CH_TEMP_VOICE) or vc == guild.afk_channel:
+                    # إصلاح L33: استثناء AFK بالمعرّف + بوابات الفويس المؤقت بالمعرّف المسجّل
+                    # (الاسم احتياط فقط للسيرفرات القديمة قبل التعلّم)
+                    _gcfg = get_cfg(guild.id)
+                    _tv_join_id = _gcfg.get("temp_voice_join_channel_id")
+                    if (vc == guild.afk_channel
+                            or vc.name in (C.CH_AFK, C.CH_TEMP_VOICE)
+                            or (_tv_join_id is not None and vc.id == _tv_join_id)):
                         continue
                     eligible = []
                     for m in vc.members:
@@ -4983,9 +5027,9 @@ async def voice_xp_task():
                             except Exception:
                                 pass
             except Exception as ex:
-                print(f"[voice-xp] {guild.id}: {ex}")
+                log.warning("[voice-xp] guild %s: %s", guild.id, ex)
     except Exception as ex:
-        print(f"[voice-xp] {ex}")
+        log.exception("[voice-xp] cycle failed: %s", ex)
 
 
 @voice_xp_task.before_loop
@@ -5044,8 +5088,15 @@ async def daily_cmd(interaction: discord.Interaction):
         status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
             daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
             C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
-    except (connection.DatabaseError, OSError, ValueError, TypeError):
+    except (connection.DatabaseError, OSError, ValueError, TypeError) as ex:
         log.exception("Daily claim failed or outcome unknown")
+        # إصلاح L35: رفض التاريخ المستقبلي (تراجع ساعة المضيف) له رسالة واضحة بدل رسالة
+        # عامة مضللة — العضو يعرف السبب الحقيقي ومتى يعود.
+        if isinstance(ex, ValueError) and "future" in str(ex):
+            return await interaction.followup.send(
+                "🕒 ساعة المضيف تراجعت عن آخر استلام مخزّن — المكافأة متاحة لما يتعدى "
+                "التاريخ المخزّن. راجع مزوّد الاستضافة لتصحيح الساعة | Host clock behind last claim.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
             "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة | Outcome unknown.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -5164,12 +5215,24 @@ async def _send_server_log(guild, title, desc, color):
     ch = await log_channel(guild, C.CH_SERVER_LOG)
     if ch is None:
         return
+    # إصلاح M10: خفض مع نافذة زمنية — كل حذف/تعديل رسالة كان يولّد إيمبدًا،
+    # في سجل مشغول يرفع الرسايل وتحرق rate limits. نصف ثانية لكل قناة كافية
+    # لتجميع الفيضان بلا فقدان سياق الحدث الأهم.
+    now = time.monotonic()
+    last = _SERVER_LOG_THROTTLE.get((guild.id, ch.id), 0.0)
+    if now - last < 0.5:
+        return
+    runtime_cache.bounded_store(_SERVER_LOG_THROTTLE, (guild.id, ch.id), now,
+                                max_entries=256)
     try:
         e = discord.Embed(title=title, description=desc, color=color,
                           timestamp=discord.utils.utcnow())
         await ch.send(embed=e)
     except Exception:
         pass
+
+
+_SERVER_LOG_THROTTLE: dict[tuple[int, int], float] = {}
 
 
 def _attach_image(e: discord.Embed, name: str):
@@ -9715,7 +9778,8 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
     try:
         await game_presence_track(before, after)
     except Exception as ex:
-        print(f"[game-room-presence] {ex}")
+        # إصلاح L32: أخطاء دورة الحضور/البث إلى الـ logger بدل الطباعة على الكونسول.
+        log.warning("[game-room-presence] presence cycle failed: %s", ex)
     activity = next((item for item in after.activities
                      if item.type == discord.ActivityType.streaming), None)
     if activity is None:
@@ -9809,7 +9873,9 @@ async def on_message_delete(message: discord.Message):
     author = getattr(message, "author", None)
     if author is None or author.bot or message.guild is None:
         return
-    if message.channel.name == C.CH_TRAP:
+    # إصلاح M10: مقارنة قناة المصيدة بالتطبيع القياسي بدل الاسم الحرفي —
+    # قناة معاد تسميتها (بنفس الاسم بخط مضلّع/مسافات) كانت تتجاوز الفلتر.
+    if C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_TRAP):
         return  # مسح المصيدة متوقع — مش بيتسجل
     att = f"\n📎 {message.attachments[0].filename}" if message.attachments else ""
     await _send_server_log(
@@ -9830,9 +9896,22 @@ async def on_voice_state_update(member: discord.Member, before,
     _rooms_subsystem.components.invalidate_cleanup_voice_observations(before, after)
     # إنشاء الفويس المؤقت السريع (ادخل الروم → اتولد لك فويس)
     if after.channel and before.channel != after.channel:
-        if after.channel.name == C.CH_TEMP_VOICE:
+        # إصلاح L33: البوابات بالمعرّفات المسجّلة في guild_cfg بدل الاسم الحرفي —
+        # إعادة تسمية القناة ما تعطلش الميزة؛ المعرف يتعلّم من أول استخدام بالاسم.
+        _gid_cfg = get_cfg(after.guild.id)
+        _tv_gate = _gid_cfg.get("temp_voice_join_channel_id")
+        _gj_gate = _gid_cfg.get("game_join_channel_id")
+        if _tv_gate is None and after.channel.name == C.CH_TEMP_VOICE:
+            cfg_update(after.guild.id,
+                       lambda d, _id=after.channel.id: d.setdefault("temp_voice_join_channel_id", _id))
+            _tv_gate = after.channel.id
+        if _gj_gate is None and after.channel.name == C.CH_GAME_JOIN:
+            cfg_update(after.guild.id,
+                       lambda d, _id=after.channel.id: d.setdefault("game_join_channel_id", _id))
+            _gj_gate = after.channel.id
+        if after.channel.id == _tv_gate:
             await handle_temp_voice_join(member, after.channel)
-        elif after.channel.name == C.CH_GAME_JOIN:
+        elif after.channel.id == _gj_gate:
             await handle_game_join_voice(member, after.channel)
     # مزامنة قفل شات الفويس المؤقت عند دخول/خروج أعضاء (لو مقفولة أو ممتلئة العدد)
     if before.channel != after.channel:
@@ -9846,12 +9925,12 @@ async def on_voice_state_update(member: discord.Member, before,
     try:
         await game_voice_track(member, before, after)
     except Exception as ex:
-        print(f"[game-room] {ex}")
+        log.warning("[game-room] %s", ex)
     # الروومات الذكية: كارت حي + ذروة + إشعار استلام + حذف تلقائي عند الفراغ
     try:
         await smart_voice_track(member, before, after)
     except Exception as ex:
-        print(f"[smart-room] {ex}")
+        log.warning("[smart-room] %s", ex)
     # نقاط الفويس بتتحسب في المهمة الدورية (voice_xp_task)
 
 
@@ -9860,7 +9939,7 @@ async def on_command_error(ctx, error):
     """تجاهل CommandNotFound الصامت حتى لا يمتلئ السجل بأخطاء رسائل تبدأ بـ !."""
     if isinstance(error, commands.CommandNotFound):
         return
-    print(f"[prefix-cmd-error] {error}")
+    log.warning("[prefix-cmd-error] %s", error)
 
 
 @bot.event
@@ -9873,7 +9952,7 @@ async def on_app_command_error(interaction: discord.Interaction, error):
         except Exception:
             pass
         return
-    print(f"[cmd-error] {error}")
+    log.exception("[cmd-error] %s", error)
     try:
         msg = "❌ حصل خطأ غير متوقع — جرّب تاني."
         if interaction.response.is_done():
@@ -10010,7 +10089,9 @@ async def _enforce_guild_lock(guild: discord.Guild) -> bool:
     """يقفل البوت على السيرفرات المصرّح بها فقط — يغادر أي سيرفر دخيل فورًا ويُبلغ المالك في الخاص."""
     if not C.STRICT_GUILD_LOCK or guild.id in C.ALLOWED_GUILD_IDS:
         return True
-    print(f"🚨 [Guild-Lock] محاولة إضافة البوت لسيرفر غير مصرّح به: {guild.name} ({guild.id}) — مغادرة فورية!", flush=True)
+    # إصلاح L32: تنبيه قفل السيرفر عبر الـ logger بدل الطباعة الخام على الكونسول.
+    log.warning("[Guild-Lock] محاولة إضافة البوت لسيرفر غير مصرّح به: %s (%s) — مغادرة فورية!",
+                guild.name, guild.id)
     for oid in C.OWNER_IDS:
         try:
             owner_u = bot.get_user(oid) or await bot.fetch_user(oid)
@@ -10081,6 +10162,8 @@ async def on_ready():
             if not auth_errors:
                 runtime_cache.bounded_add(_STAFF_AUTH_RECONCILED, g.id, max_entries=512)
         await _refresh_invites(g)
+        # إصلاح M30: الدعوات وقايمة الستريمرز عمل REST ثقيل — يشتغلوا مرة واحدة عند
+        # الإقلاع الأول فقط، مش في كل on_ready بعد كل قطع اتصال قصير.
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
         await refresh_streamer_select(g)
         # الروومات الذكية + روومات الألعاب: تنظيف اليتيمة مرة واحدة عند الإقلاع (ليس عند كل reconnect)

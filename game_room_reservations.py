@@ -90,7 +90,8 @@ def _transition(path, guild_id, game_id, nonce, state, channel_id):
                 raise RoomReservationConflict('Channel already belongs to another intent')
             conn.execute(
                 'UPDATE game_room_reservations SET state=?, channel_id=?, updated_at=? '
-                'WHERE guild_id=? AND game_id=?', (state, channel_id, time.time(), *key))
+                'WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                (state, channel_id, time.time(), *key, nonce))
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -413,7 +414,7 @@ def audit_ledger(path, guild_id, *, limit=2000):
               'invalid_intents': 0, 'unresolved_rooms': 0, 'duplicate_games': 0,
               'untracked_rooms': 0, 'stale_recorded': 0, 'owner_locks': len(owners[:limit]),
               'unpaired_pending': 0, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0}
-    room_pairs, intent_pairs, group_sizes = set(), set(), {}
+    room_pairs, intent_pairs = set(), set()
     pending_pairs, owner_pairs = set(), set()
     for channel_id, name in rooms[:limit]:
         try:
@@ -425,7 +426,6 @@ def audit_ledger(path, guild_id, *, limit=2000):
         except (TypeError, ValueError):
             counts['unresolved_rooms'] += 1
             continue
-        group_sizes[game_id] = group_sizes.get(game_id, 0) + 1
         room_pairs.add((game_id, channel_id))
     for game_id, state, channel_id, nonce in intents[:limit]:
         valid_channel = isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0
@@ -446,9 +446,16 @@ def audit_ledger(path, guild_id, *, limit=2000):
             counts['invalid_owner_locks'] += 1
             continue
         owner_pairs.add((game_id, nonce))
+    # إصلاح M32: «الألعاب المكررة» تُحسب من نوايا recorded المتعددة لنفس اللعبة
+    # (غرفة لكل فريق مشروعة ومتوقعة في المخطط الجديد) — التجميع السابق لصفوف
+    # game_rooms باللعبة كان يعلن مكررات وهمية لكل سيرفر فيه أكثر من فريق.
+    recorded_per_game = {}
+    for game_id, state, channel_id, nonce in intents[:limit]:
+        if state == 'recorded':
+            recorded_per_game[game_id] = recorded_per_game.get(game_id, 0) + 1
     counts['unpaired_pending'] = len(pending_pairs - owner_pairs)
     counts['orphan_owner_locks'] = len(owner_pairs - pending_pairs)
-    counts['duplicate_games'] = sum(size > 1 for size in group_sizes.values())
+    counts['duplicate_games'] = sum(size > 1 for size in recorded_per_game.values())
     counts['untracked_rooms'] = len(room_pairs - intent_pairs)
     counts['stale_recorded'] = len(intent_pairs - room_pairs)
     return counts, len(rooms) > limit or len(intents) > limit or len(owners) > limit
@@ -609,19 +616,73 @@ def record_confirmed_deletion(path, guild_id, game_id, channel_id, owner_id, non
             raise
 
 
-def legacy_creation_permitted(path):
-    """Allow legacy creates only when no reservation schema has been installed.
+def release_stale_recorded(path, guild_id, game_id, channel_id, nonce):
+    """Release a recorded reservation whose game_rooms row is already gone.
 
-    A migration must only be installed with every old worker stopped: this read
-    cannot fence binaries that do not participate in the reservation protocol.
+    إصلاح H7: مرجع 'recorded' بلا صف غرفة مطابق (stale_recorded) لا يمر عبر
+    بروتوكول الحذف المؤكد لأنه يتطلب صف غرفة حيًا. المستدعي يجب أن يؤكد أولًا
+    غياب القناة من ديسكورد حيًا (fetch_channel → 404)؛ هنا نتحقق من أن الصف
+    غائب فعلًا وأن الحجز مطابق بالضبط ولا توجد مطالبات تنظيف أو حراسة حية،
+    ثم نحذف الحجز اليتيم وحده تحت قفل كتابة واحد.
+    """
+    key = _key(guild_id, game_id)
+    if (type(channel_id) is not int or channel_id <= 0
+            or not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)):
+        raise ValueError('Invalid stale reservation release')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            intent = conn.execute(
+                'SELECT state,attempt_nonce,channel_id FROM game_room_reservations '
+                'WHERE guild_id=? AND game_id=?', key).fetchone()
+            if intent is None or intent != ('recorded', nonce, channel_id):
+                raise RoomReservationConflict('Reservation changed or is not stale recorded')
+            if conn.execute('SELECT 1 FROM game_rooms WHERE guild_id=? AND channel_id=?',
+                            (guild_id, channel_id)).fetchone():
+                raise RoomReservationConflict(
+                    'Room record still exists; use the confirmed deletion protocol')
+            if (conn.execute('SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? AND game_id=?',
+                             key).fetchone()
+                    or conn.execute('SELECT 1 FROM game_room_creation_guards WHERE guild_id=? AND game_id=?',
+                                    key).fetchone()):
+                raise RoomReservationConflict('Unresolved room guard requires review')
+            cleanup_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                         "AND name='game_room_cleanup_attempts'").fetchone()
+            if cleanup_table and conn.execute(
+                    'SELECT 1 FROM game_room_cleanup_attempts WHERE guild_id=? AND game_id=?',
+                    key).fetchone():
+                raise RoomReservationConflict('Unresolved cleanup attempt requires review')
+            removed = conn.execute(
+                "DELETE FROM game_room_reservations WHERE guild_id=? AND game_id=? "
+                "AND state='recorded' AND channel_id=? AND attempt_nonce=?",
+                (guild_id, game_id, channel_id, nonce)).rowcount
+            if removed != 1:
+                raise RoomReservationConflict('Reservation changed during release')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def legacy_creation_permitted(path):
+    """Allow legacy room operations only when the reservation protocol is idle.
+
+    إصلاح C3/C4: جداول الحجز أصبحت جزءًا من مخطط التثبيت الافتراضي، فوجود الجداول
+    وحده لم يعد دليلًا على تبنّي البروتوكول. السقّة تشتغل الآن على الحالة الفعلية:
+    أي صف في جداول الحجز أو الحراسة = البروتوكول استُخدم (أو ما زال حيًّا) → رفض
+    المسار القديم. جداول غائبة (قاعدة قديمة) أو فاضية (بروتوكول معطّل) = مسموح.
     A missing, inaccessible or malformed database is not evidence of safety.
     """
     if not isinstance(path, str) or not path or path == ':memory:':
         raise ValueError('An explicit existing database path is required')
     uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
-        found = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name IN "
-            "('game_room_reservations', 'game_room_owner_reservations', 'game_room_creation_guards') LIMIT 1"
-        ).fetchone()
-    return found is None
+        for table in ('game_room_reservations', 'game_room_owner_reservations',
+                      'game_room_creation_guards'):
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
+            if exists is None:
+                continue  # قاعدة قديمة قبل المخطط الكامل — لا حالة بروتوكول أصلًا
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                return False
+    return True

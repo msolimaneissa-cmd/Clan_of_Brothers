@@ -1,7 +1,11 @@
 """Welcome-card preview command; rendering and views are supplied by the bot."""
+import logging
+
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+log = logging.getLogger(__name__)
 
 
 class WelcomePreview(commands.Cog):
@@ -40,7 +44,14 @@ class WelcomePreview(commands.Cog):
         returning = st_val == 'returning'
         inviter = interaction.user.display_name if st_val in ('founder', 'streamer') else None
         await interaction.response.defer(ephemeral=True, thinking=True)
-        buffer = await self._make_card(target, inviter_name=inviter, returning=returning, theme=theme)
+        # L15: رسم الكارت ممكن يفشل — بنلفه بـ try/except ونرد بخطأ واضح بدل ما التفاعل يعلّق من غير رد
+        try:
+            buffer = await self._make_card(target, inviter_name=inviter, returning=returning, theme=theme)
+        except Exception:
+            log.exception('Welcome preview card render failed')
+            return await interaction.followup.send(
+                '❌ تعذّر رسم بطاقة الترحيب — جرب تاني بعد شوية.',
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         if buffer is None:
             return await interaction.followup.send('❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.',
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -57,6 +68,12 @@ class WelcomePreview(commands.Cog):
             await interaction.followup.send(embed=embed, file=file,
                                             view=self._view_factory(guild=interaction.guild, greet_count=0),
                                             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            # L15: فشل الإرسال نفسه ما يسيبش التفاعل معلّق — رد خطأ ephemeral يوصِل للإدارة
+            log.exception('Welcome preview send failed')
+            await interaction.followup.send(
+                '❌ تعذّر إرسال معاينة بطاقة الترحيب — جرب تاني بعد شوية.',
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         finally:
             if file is not None:
                 file.close()

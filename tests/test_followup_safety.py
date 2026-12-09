@@ -1,4 +1,5 @@
 """Synthetic databases only; no Discord or external network."""
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -13,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def migrated_db(tmp):
     path = tmp / 'synthetic.sqlite'
     with sqlite3.connect(path) as conn:
-        for migration in sorted((ROOT / 'migrations').glob('*.sql')):
+        for migration in sorted((ROOT / 'migrations').glob('*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(migration.read_text(encoding='utf-8'))
