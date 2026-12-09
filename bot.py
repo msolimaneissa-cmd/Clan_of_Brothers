@@ -5082,8 +5082,15 @@ async def daily_cmd(interaction: discord.Interaction):
         status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
             daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
             C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
-    except (connection.DatabaseError, OSError, ValueError, TypeError):
+    except (connection.DatabaseError, OSError, ValueError, TypeError) as ex:
         log.exception("Daily claim failed or outcome unknown")
+        # إصلاح L35: رفض التاريخ المستقبلي (تراجع ساعة المضيف) له رسالة واضحة بدل رسالة
+        # عامة مضللة — العضو يعرف السبب الحقيقي ومتى يعود.
+        if isinstance(ex, ValueError) and "future" in str(ex):
+            return await interaction.followup.send(
+                "🕒 ساعة المضيف تراجعت عن آخر استلام مخزّن — المكافأة متاحة لما يتعدى "
+                "التاريخ المخزّن. راجع مزوّد الاستضافة لتصحيح الساعة | Host clock behind last claim.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         return await interaction.followup.send(
             "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة | Outcome unknown.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

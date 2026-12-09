@@ -678,7 +678,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if identity is None:
                 category_name = getattr(getattr(ch, "category", None), "name", None)
                 ticket_categories = {
-                    name for name in (getattr(C, "CAT_SHOP", None), getattr(C, "CAT_TICKETS", None))
+                    # إصلاح L5: كان فيها getattr(C, "CAT_TICKETS", None) — اسم غير موجود في الإعدادات
+                    # إطلاقًا (دائمًا None)؛ كل التذاكر في قسم Market حتى تُضاف فئة مخصصة للإعدادات.
+                    name for name in (getattr(C, "CAT_SHOP", None),)
                     if isinstance(name, str) and name
                 }
                 if not is_staff or category_name not in ticket_categories:
@@ -822,8 +824,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if guild is None or not isinstance(member, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
-        if cat is None and hasattr(C, "CAT_TICKETS"):
-            cat = discord.utils.get(guild.categories, name=C.CAT_TICKETS)
+        # إصلاح L5: hasattr(C, "CAT_TICKETS") كان False دائمًا — الفرع ميت أُزيل.
         if cat is None:
             return await interaction.response.send_message(
                 "⚠️ متجهزش — شغّل `/setup`", ephemeral=True)

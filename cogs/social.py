@@ -5,6 +5,7 @@ bootstrap. Discord side effects and SQLite transactions retain their legacy orde
 """
 import asyncio
 import json
+import os
 import logging
 import random
 import re
@@ -504,6 +505,9 @@ def _build_components(social, _SafeView, _SafeModal):
             "تُحذف الرومات الخالية تلقائيًا بعد انتهاء المهلة المحددة.",
         ),
         "streams": (
+            # إصلاح L5: تعريف لصق streams مقصود غير مرتبط بقناة — لا تُرجع
+            # _sticky_kind_for_channel قيمة "streams" أبدًا؛ يُستهلك فقط عبر زر
+            # sg_help_streams في أشرطة أخرى. إعادة ربطه بقناة قرار موثّق مستقبلي.
             "📺 البث المباشر",
             "red",
             ["تابع صناع محتوى الكلان واختر من تريد متابعته.",
@@ -747,14 +751,8 @@ def _build_components(social, _SafeView, _SafeModal):
                 return await social._send_squad_response(interaction)
             if cid == "sg_cosmetics":
                 return await social._send_cosmetics_response(interaction)
-            if cid == "sg_my_cmds":
-                fn = social.services.get("send_rank_help")
-                if fn:
-                    return await fn(interaction)
-            if cid == "sg_my_level":
-                fn = social.services.get("send_quick_level")
-                if fn:
-                    return await fn(interaction)
+            # إصلاح L5: فروا sg_my_cmds/sg_my_level كانا ميتين — services ما يسجلش
+            # المفاتيح دي إطلاقًا، والأزرار نفسها ما تُنشأش؛ المسار الشغّال هو sg_help_*.
             if cid.startswith("sg_help_"):
                 k = cid.replace("sg_help_", "")
                 if k in social._STICKY_DEFS:
@@ -870,6 +868,7 @@ def _build_components(social, _SafeView, _SafeModal):
                         await asyncio.sleep(22)
                         if social._STICKY_COUNTERS.get(ch.id, 0) > 0:
                             await social._post_or_refresh_sticky(ch, kind)
+                            await social._maybe_purge_sticky_duplicates(ch, kind)
                     except asyncio.CancelledError:
                         pass
                 social._STICKY_TASKS[ch.id] = asyncio.create_task(_delayed())
@@ -883,11 +882,25 @@ def _build_components(social, _SafeView, _SafeModal):
             try:
                 await asyncio.sleep(1.5)
                 await social._post_or_refresh_sticky(ch, kind)
+                await social._maybe_purge_sticky_duplicates(ch, kind)
             except asyncio.CancelledError:
                 pass
         social._STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
     social.schedule_sticky_refresh = schedule_sticky_refresh
+
+
+    async def _maybe_purge_sticky_duplicates(ch: discord.TextChannel, kind: str) -> None:
+        """إصلاح L5: تنظيف أشرطة Sticky المكررة بعد التحديث — فقط عند تفعيل العلم البيئي."""
+        if not social._LEGACY_STICKY_CLEANUP_ENABLED:
+            return
+        keep_id = social._STICKY_MSG_IDS.get(ch.id)
+        if not keep_id:
+            return
+        try:
+            await social._purge_duplicate_stickies(ch, kind, keep_id)
+        except Exception:
+            log.exception("Sticky duplicate cleanup failed")
 
 
     def _is_creator_stream_channel(ch: discord.TextChannel) -> bool:
@@ -995,7 +1008,10 @@ def _build_components(social, _SafeView, _SafeModal):
     social._is_bot_sticky_for_kind = _is_bot_sticky_for_kind
 
 
-    _LEGACY_STICKY_CLEANUP_ENABLED = False
+    # إصلاح L5: مسار تنظيف أشرطة Sticky المكررة كان معطلًا بعلم False بلا أي مستدعي؛
+    # الآن علم بيئة مقروء (الافتراضي معطل) وموصول بدورة تحديث الشريط عند التفعيل.
+    _LEGACY_STICKY_CLEANUP_ENABLED = os.environ.get(
+        "LEGACY_STICKY_CLEANUP_ENABLED", "").strip() == "1"
 
     social._LEGACY_STICKY_CLEANUP_ENABLED = _LEGACY_STICKY_CLEANUP_ENABLED
 

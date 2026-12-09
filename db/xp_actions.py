@@ -206,7 +206,9 @@ def invite(path, guild_id, member_id, owner_id, code, timestamp, is_fake, base_x
                                    'WHERE guild_id=? AND user_id=?', (guild_id, owner_id)).fetchone()
                 if row:
                     last = row[1]
-                    for target, bonus, label in milestones:
+                    for target, bonus, label in sorted(milestones, key=lambda m: m[0]):
+                        # إصلاح L35: الترتيب التصاعدي مفروض قبل المعالجة — إعداد غير مرتب
+                        # كان يجعل مكافأة أقل تُضيّع إذا مرّت بعد عتبة أعلى في القائمة.
                         if row[0] >= target and last < target:
                             amounts.append(bonus)
                             rewards.append((target, bonus, label))

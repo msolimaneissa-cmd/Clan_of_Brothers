@@ -23,6 +23,10 @@ SUGGESTION_DESC_MAX = 200     # أقصى طول لنص الاقتراح داخل
 SUGGESTION_THREAD_MAX = 90    # أقصى طول لاسم ثريد النقاش (L12)
 INVITE_NAME_MAX = 32          # أقصى طول لاسم العضو داخل رسائل الدعوة العامة (I13)
 
+# إصلاح L13: سجل الإسناد الأخير لكل سيرفر [(timestamp, code)] — يمنع نسبة انضمامين
+# متزامنين لنفس الدعوة التي فارق استخدامها 1. بلا حد صارم: يُحذف تلقائيًا بعد 5 ثوانٍ.
+_RECENT_INVITE_ATTRIBUTIONS: dict[int, list[tuple[float, str]]] = {}
+
 
 def _safe_external_text(value, *, limit: int, collapse: bool = False) -> str:
     """تنظيف أي نص من مصدر خارجي قبل وضعه في إيمبد/رسالة/اسم ثريد (H17):
@@ -1639,19 +1643,23 @@ def _make_components(runtime, _SafeView):
             "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
         bot_uid = runtime.bot.user.id if runtime.bot.user else 0
 
-        best_code = None
-        best_inv = None
+        # إصلاح L13: نجمع كل المرشحين بدل أخذ أول دعوة زاد استخدامها —
+        # فارق الاستخدام الأضيق أدل على الدعوة المستخدمة، وانضمامان متزامنان
+        # كانا ينسبان للداعي نفسه من أول مرشح.
+        candidates = []
         for inv in fresh:
             old = cached.get(inv.code)
             if old is not None and inv.uses > old:
-                best_inv = inv
-                best_code = inv.code
-                break
-            if old is None and inv.created_at and inv.uses > 0 and \
+                candidates.append((inv.uses - old, inv))
+            elif old is None and inv.created_at and inv.uses > 0 and \
                     (runtime.time.time() - inv.created_at.timestamp()) < 3600:
-                best_inv = inv
-                best_code = inv.code
-                break
+                candidates.append((inv.uses, inv))
+        candidates.sort(key=lambda pair: (pair[0], pair[1].code))
+        best_inv = best_code = None
+        best_delta = 0
+        if candidates:
+            best_delta, best_inv = candidates[0]
+            best_code = best_inv.code
 
         fresh_codes = {inv.code for inv in fresh}
         # دعم الروابط ذات الاستخدام الواحد (1use) التي يحذفها ديسكورد فور دخول العضو
@@ -1659,6 +1667,7 @@ def _make_components(runtime, _SafeView):
             vanished = [c for c in cached if c not in fresh_codes and cached_owners.get(c, 0) not in (0, bot_uid)]
             if len(vanished) == 1:
                 best_code = vanished[0]
+                best_delta = 1
 
         fresh_snapshot = []
         for inv in fresh:
@@ -1676,6 +1685,22 @@ def _make_components(runtime, _SafeView):
                 log.exception("Invite cache refresh failed or became stale")
             return None, None
 
+        # إصلاح L13: حماية الانضمام المتزامن — لو استُهلكت حصة هذه الدعوة خلال آخر 5 ثوانٍ
+        # (عدد الإسناد المسجل >= فارق استخدامها) فالانضمام الحالي انضمام آخر متزامن:
+        # يُترك بلا إسناد بدل نسبته خطأً لنفس الداعي.
+        _recent = _RECENT_INVITE_ATTRIBUTIONS.setdefault(guild.id, [])
+        _cutoff = runtime.time.time() - 5.0
+        _recent[:] = [entry for entry in _recent if entry[0] >= _cutoff]
+        if sum(1 for _ts, _code in _recent if _code == best_code) >= max(best_delta, 1):
+            log.info("Concurrent join left unattributed for invite code %s in guild %s",
+                     best_code, guild.id)
+            try:
+                await asyncio.to_thread(runtime.xp_actions.refresh_invite_cache, C.DB_FILE, guild.id,
+                                        cached_rows, fresh_snapshot)
+            except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+                log.exception("Invite cache refresh failed or became stale")
+            return None, None
+        _recent.append((runtime.time.time(), best_code))
         # تحديد صاحب الرابط الحقيقي: أولوية لجدول الروابط الشخصية ← ثم كاش الروابط المؤقتة ← ثم المنشئ المباشر
         prev_best_o = cached_owners.get(best_code, 0)
         if prev_best_o == bot_uid:
