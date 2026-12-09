@@ -131,7 +131,8 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         kept.mention = "#setup"
         kept.edit = AsyncMock()
         kept.send = AsyncMock()
-        admin = SimpleNamespace(id=5, mention="<@5>", roles=[])
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.mention, admin.bot, admin.roles = 5, "<@5>", False, []
         guild = SimpleNamespace(
             id=7,
             channels=[kept],
@@ -159,8 +160,11 @@ class AfterActionGGPersistenceTests(unittest.IsolatedAsyncioTestCase):
         for table in wipe_store.TABLES:
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {table} (guild_id INTEGER)")
         self.db.commit()
-        with patch.object(bot.C, "DB_FILE", self.db_path):
-            view = bot.WipeConfirmView(admin.id)
+        admin.guild = guild
+        with (patch.object(bot.C, "DB_FILE", self.db_path),
+              patch.object(bot, "staff_level", return_value=5)):
+            view = bot.WipeConfirmView(admin.id, guild.id)
+            view._started = True
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction)
 

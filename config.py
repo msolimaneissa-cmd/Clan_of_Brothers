@@ -419,29 +419,47 @@ def game_role_name(emoji, name):
 GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 
 # ══════════════════════ الأقسام الرئيسية (إنجليزي فقط) والرومات الداخلية (إنجليزي + عربي) ══════════════════════
-CAT_GATEWAY = "🚪 ┇ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆"
-CAT_NEWS = "📣 ┇ 𝗡𝗲𝘄𝘀 & 𝗔𝗰𝗵𝗶𝗲𝘃𝗲𝗺𝗲𝗻𝘁𝘀"
-CAT_STREAMS = "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀"
-CAT_CLAN = CAT_STREAMS   # بادئة أقسام مستقلّة لكل صانع محتوى معتمد
-CAT_GENERAL = "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹"
-CAT_GAMING = "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲"
-CAT_VOICE = CAT_GAMING   # دمج ساحة الألعاب والصوت في قسم واحد بدون تكرار
-CAT_SHOP = "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
-CAT_OPS = "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀"
+CAT_GATEWAY = "🚪 ┇ Gateway"
+CAT_NEWS = "📣 ┇ News & Achievements"
+CAT_STREAMS = "📺 ┇ Creators"
+CAT_CLAN = CAT_STREAMS   # موضع أقسام مستقلة لكل صانع محتوى معتمد
+CAT_GENERAL = "💬 ┇ General"
+CAT_COMMUNITY = "🌐 ┇ Community"
+CAT_GAMING = "🎮 ┇ Gaming"
+CAT_VOICE = CAT_GAMING   # توافق داخلي؛ قناة الصوت العامة أصبحت في General
+CAT_SHOP = "🛒 ┇ Market & Support"
+CAT_OPS = "🔐 ┇ Staff Ops"
 
 LEGACY_CATEGORY_RENAMES = {
     "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
+    "🚪 ┇ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
     "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀": CAT_NEWS,
+    "📣 ┇ 𝗡𝗲𝘄𝘀 & 𝗔𝗰𝗵𝗶𝗲𝘃𝗲𝗺𝗲𝗻𝘁𝘀": CAT_NEWS,
     "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+    "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀": CAT_STREAMS,
     "📺 ┇ 𝗖𝗿𝗲𝗮𝘁𝗼𝗿𝘀": CAT_STREAMS,
     "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
     "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
+    "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
+    "🌐 ┇ Community": CAT_COMMUNITY,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
     "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
+    "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
     "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
+    "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
     "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
+    "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
 }
 LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
+
+LEGACY_VOICE_RENAMES = {
+    "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام": "🔊・general-voice",
+    "🔇・𝗔𝗙𝗞-غائب-مؤقتا": "🔇・afk",
+    "➕・𝗧𝗲𝗺𝗽-𝗩𝗼𝗶𝗰𝗲-اصنع-صوتك": "🎧・community-voice",
+    "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب": "🎧・gaming-lobby",
+    "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀": "👥・member-count",
+    "👥・الأعضاء": "👥・member-count",
+}
 
 # CAT_STREAMS موضع ترتيب لأقسام الصنّاع المنفصلة؛ لا يُنشأ كتصنيف أب عام.
 LEGACY_STREAM_CATEGORY_PREFIXES = {
@@ -449,84 +467,105 @@ LEGACY_STREAM_CATEGORY_PREFIXES = {
     "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀",
 }
 MAIN_CATEGORIES = [
-    CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL,
+    CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL, CAT_COMMUNITY,
     CAT_GAMING, CAT_SHOP, CAT_OPS,
 ]
 
-# — البوابة (حروف Bold Unicode تحفظ أول حرف كبير حقيقي داخل ديسكورد!) —
-CH_RULES = "📜・𝗥𝘂𝗹𝗲𝘀-القوانين"
-CH_VERIFY = "✅・𝗩𝗲𝗿𝗶𝗳𝘆-تفعيل-الحساب"
-CH_WELCOME = "🎉・𝗪𝗲𝗹𝗰𝗼𝗺𝗲-الترحيب"
-CH_ROLES = "🎭・𝗥𝗼𝗹𝗲𝘀-الرتب"
-CH_TRAP = "🚨・𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲-لا-تكتب"         # مصيدة أمنية — آخر روم في البوابة
-# — الأخبار والإنجازات —
-CH_ANNOUNCE = "📢・𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀-الإعلانات"
-CH_LEVELUP = "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات"
-# — الساحة العامة (شات واحد عام + الأوامر + الدعوات الشخصية + التعارف + الميديا + الاقتراحات + الكلان) —
-CH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
-CH_ENGLISH_CHAT = "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام"
-CH_COMMANDS = "⌨️・𝗖𝗠𝗗-الأوامر"
-CH_INVITES = "🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات"
-CH_INTRO = "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك"
-CH_MEDIA = "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو"
-CH_SUGGESTIONS = "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات"
-# — شات الكلان الخاص يُجهّزه /setup في القسم العام بصلاحيات محدّدة —
-CH_CLAN_CHAT = "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان"
-# — أسماء قنوات البث العامة القديمة؛ لا تُنشأ كوجهة ثابتة —
-CH_STREAM_YOUTUBE  = "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-يوتيوب"
-CH_STREAM_TWITCH   = "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-تويتش"
-CH_STREAM_KICK     = "🟢・𝗞𝗶𝗰𝗸-كيك"
-CH_STREAM_TIKTOK   = "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-تيك-توك"
-CH_STREAM_FACEBOOK = "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-فيسبوك"
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE  # توافق قديم فقط
+# Channel/category names use clear English slugs; bilingual guidance stays in topics/messages.
+CH_RULES = "📜・rules"
+CH_VERIFY = "✅・verify"
+CH_WELCOME = "🎉・welcome"
+CH_ROLES = "🎭・roles"
+CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway
+CH_ANNOUNCE = "📢・announcements"
+CH_LEVELUP = "⭐・level-ups"
+CH_CHAT = "💬・general-chat"
+CH_ENGLISH_CHAT = CH_CHAT
+CH_COMMANDS = "⌨️・commands"
+CH_INVITES = "🎟️・invites"
+CH_INTRO = "👋・introductions"
+CH_MEDIA = "🖼️・media"
+CH_SUGGESTIONS = "💡・suggestions"
+CH_CLAN_CHAT = "⚔️・clan-chat"
+# Legacy platform channels are recognized for safe migration only; not recreated.
+CH_STREAM_YOUTUBE  = "🔴・youtube-live"
+CH_STREAM_TWITCH   = "🟣・twitch-live"
+CH_STREAM_KICK     = "🟢・kick-live"
+CH_STREAM_TIKTOK   = "⚫・tiktok-live"
+CH_STREAM_FACEBOOK = "🔵・facebook-live"
+CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE
 LEGACY_STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
 ]
-# أسماء أنشأها تطبيق الأرشفة السابق؛ تُزال أيضًا عند الترحيل ولا تُستخدم كوجهات.
 LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES = {
-    CH_STREAM_YOUTUBE: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗬𝗼𝘂𝗧𝘂𝗯𝗲",
-    CH_STREAM_TWITCH: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗧𝘄𝗶𝘁𝗰𝗵",
-    CH_STREAM_KICK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗞𝗶𝗰𝗸",
-    CH_STREAM_TIKTOK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗧𝗶𝗸𝗧𝗼𝗸",
-    CH_STREAM_FACEBOOK: "🗄️・𝗟𝗶𝘃𝗲-𝗔𝗿𝗰𝗵𝗶𝘃𝗲-𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸",
+    CH_STREAM_YOUTUBE: "🗄️・youtube-live-archive",
+    CH_STREAM_TWITCH: "🗄️・twitch-live-archive",
+    CH_STREAM_KICK: "🗄️・kick-live-archive",
+    CH_STREAM_TIKTOK: "🗄️・tiktok-live-archive",
+    CH_STREAM_FACEBOOK: "🗄️・facebook-live-archive",
 }
-# القنوات الثابتة القديمة لا تُنشأ؛ القنوات الجديدة تُنشأ لكل صانع ولكل منصة مرتبطة.
 STREAM_PLATFORM_CHANNELS = []
 
-# أسماء قديمة للتعرّف أثناء /setup؛ أسماء قنوات المنصات الثابتة تُحذف ولا تُنشأ مجددًا.
+# Old names are aliases only. Setup renames the existing resource instead of
+# creating a duplicate, preserving its channel ID and message history.
 LEGACY_CHANNEL_RENAMES = {
     "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب": CH_STREAM_YOUTUBE,
     "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش": CH_STREAM_TWITCH,
     "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك": CH_STREAM_KICK,
     "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-بثوث-تيكتوك": CH_STREAM_TIKTOK,
     "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-بثوث-فيسبوك": CH_STREAM_FACEBOOK,
+    "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-يوتيوب": CH_STREAM_YOUTUBE,
+    "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-تويتش": CH_STREAM_TWITCH,
+    "🟢・𝗞𝗶𝗰𝗸-كيك": CH_STREAM_KICK,
+    "⚫・𝗧𝗶𝗸𝗧𝗼𝗸-تيك-توك": CH_STREAM_TIKTOK,
+    "🔵・𝗙𝗮𝗰𝗲𝗯𝗼𝗼𝗸-فيسبوك": CH_STREAM_FACEBOOK,
     "🔴・يوتيوب": CH_STREAM_YOUTUBE,
     "🟣・تويتش": CH_STREAM_TWITCH,
     "🟢・كيك": CH_STREAM_KICK,
     "⚫・تيك-توك": CH_STREAM_TIKTOK,
     "🔵・فيسبوك": CH_STREAM_FACEBOOK,
+    "📜・𝗥𝘂𝗹𝗲𝘀-القوانين": CH_RULES,
+    "✅・𝗩𝗲𝗿𝗶𝗳𝘆-تفعيل-الحساب": CH_VERIFY,
+    "🎉・𝗪𝗲𝗹𝗰𝗼𝗺𝗲-الترحيب": CH_WELCOME,
+    "🎭・𝗥𝗼𝗹𝗲𝘀-الرتب": CH_ROLES,
+    "🚨・𝗗𝗼𝗻𝘁-𝗧𝘆𝗽𝗲-لا-تكتب": CH_TRAP,
+    "📢・𝗔𝗻𝗻𝗼𝘂𝗻𝗰𝗲𝗺𝗲𝗻𝘁𝘀-الإعلانات": CH_ANNOUNCE,
+    "⭐・𝗟𝗲𝘃𝗲𝗹-𝗨𝗽𝘀-الترقيات": CH_LEVELUP,
+    "💬・𝗚𝗲𝗻𝗲𝗿𝗮𝗹-𝗖𝗵𝗮𝘁-الشات-العام": CH_CHAT,
+    "⌨️・𝗖𝗠𝗗-الأوامر": CH_COMMANDS,
     "⌨️・الأوامر-cmd": CH_COMMANDS,
+    "🎟️・𝗜𝗻𝘃𝗶𝘁𝗲𝘀-الدعوات": CH_INVITES,
+    "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك": CH_INTRO,
+    "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو": CH_MEDIA,
+    "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات": CH_SUGGESTIONS,
+    "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان": CH_CLAN_CHAT,
+    "🛒・𝗦𝗵𝗼𝗽-السوق": "🛒・shop",
+    "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر": "🎫・support-tickets",
+    "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة": "🔐・staff-chat",
+    "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات": "🛠️・manage-rooms",
+    "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات": "🔨・punishment-log",
+    "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر": "👁️・server-log",
+    "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية": "🏠・room-panel-legacy",
+    "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب": "🎮・game-rooms",
+    "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب": "💬・gaming-chat",
+    "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب": "📰・gaming-news",
+    "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية": "🎁・free-games",
+    "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب": "🎬・gaming-clips",
 }
-# — الصوت —
-CH_VOICE_MAIN = "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام"
-CH_AFK = "🔇・𝗔𝗙𝗞-غائب-مؤقتا"
-CH_TEMP_VOICE = "➕・𝗧𝗲𝗺𝗽-𝗩𝗼𝗶𝗰𝗲-اصنع-صوتك"
-# — السوق والدعم —
-CH_SHOP = "🛒・𝗦𝗵𝗼𝗽-السوق"
-CH_TICKETS = "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر"
-# — العمليات —
-CH_ADMIN = "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة"
-CH_ADMIN_ROOMS = "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات"
-CH_PUNISH_LOG = "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات"
-CH_SERVER_LOG = "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر"
-CH_ADMIN_VOICE = "🔊・𝗦𝘁𝗮𝗳𝗳-𝗩𝗼𝗶𝗰𝗲-فويس-الإدارة"
 
-# روم الإبقاء اللي بيسيبه /wipe عشان تكتب فيه /setup (بيتمسح بعد البناء)
-SETUP_CHANNEL = "🔧・𝗦𝗲𝘁𝘂𝗽"
-
-# روم الإحصائيات — صوتي بيتحدّث لوحده (أعضاء + متصلين)
-CH_STATS = "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀"
+CH_VOICE_MAIN = "🔊・general-voice"
+CH_AFK = "🔇・afk"
+CH_TEMP_VOICE = "🎧・community-voice"
+CH_SHOP = "🛒・shop"
+CH_TICKETS = "🎫・support-tickets"
+CH_ADMIN = "🔐・staff-chat"
+CH_ADMIN_ROOMS = "🛠️・manage-rooms"
+CH_PUNISH_LOG = "🔨・punishment-log"
+CH_SERVER_LOG = "👁️・server-log"
+CH_ADMIN_VOICE = "🔊・staff-voice"
+SETUP_CHANNEL = "🔧・setup"
+CH_STATS = "👥・member-count"
 STATS_INTERVAL = 360           # تحديث كل 6 دقايق — مضمون تحت حد ديسكورد (تعديلان/10د) حتى مع الريستارت
 
 # ══════════════════════ أنظمة التنشيط ══════════════════════
@@ -542,7 +581,7 @@ LFG_RANKS = [
 ]
 
 # ── الروومات الذكية (Smart Rooms) — رومات مؤقتة كاملة تتولد بالضغطة ──
-CH_SMART_ROOM = "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية"   # روم لوحة إنشاء الروومات الذكية (شات + فويسين)
+CH_SMART_ROOM = "🏠・room-panel-legacy"   # قناة تاريخية؛ إنشاء الغرف ينتقل إلى game-rooms
 SMART_EMPTY_GRACE = 10     # ثواني بعد ما الفويس يفضى ← حذف تلقائي (على طول تقريبًا)
 SMART_MIN_LIFE = 90        # روم محدش دخل فويسها خالص بتتحذف بعد كده (ضد المهجور)
 SMART_COOLDOWN = 45        # ثواني بين كل إنشاء وآخر لنفس العضو
@@ -565,14 +604,14 @@ CAPS_MAX_RATIO = 0.72          # أكتر من72% حروف لاتينية كبي
 CAPS_MIN_LEN = 14
 EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
-# قنوات ساحة الألعاب الموحدة — واضحة بالعربي والإنجليزي بأول حرف كبير
-CH_GAME_PLAY = "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب"          # لوحة إنشاء روومات الألعاب + نفس آخر روم + استئذان
-CH_GAME_JOIN = "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب"   # دخول فوري = يقرأ لعبتك وينقلك لرومك فورًا
-GAM_CHAT = "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب"
-GAM_NEWS = "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب"    # قناة ثابتة لأخبار الألعاب (قراءة فقط للأعضاء)
-GAM_FREE_GAMES = "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية"   # عروض ألعاب مجانية جديدة تلقائيًا (قراءة فقط)
-GAM_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب"         # قناة ثابتة للقطات وفيديوهات الألعاب
-GAM_LFG = GAM_CHAT                            # تم إلغاء روم البحث عن فريق بالكامل (مرجع داخلي للتوافق)
+# The sole room-creation entry is a text channel; gaming-lobby is ordinary voice.
+CH_GAME_PLAY = "🎮・game-rooms"
+CH_GAME_JOIN = "🎧・gaming-lobby"
+GAM_CHAT = "💬・gaming-chat"
+GAM_NEWS = "📰・gaming-news"
+GAM_FREE_GAMES = "🎁・free-games"
+GAM_CLIPS = "🎬・gaming-clips"
+GAM_LFG = GAM_CHAT
 
 # GamerPower مصدر اكتشاف فقط؛ تُنشر العروض عند التحقق من رابط متجر رسمي معروف.
 FREE_GAMES_API_URL = "https://www.gamerpower.com/api/giveaways"
@@ -587,11 +626,13 @@ GAME_ROOM_KNOCK_COOLDOWN = 45  # كولداون الاستئذان (Knock) ضد 
 GAME_ROOM_CALL_COOLDOWN = 300  # كولداون زر «📣 نادي لاعبين» (5 دقائق لمنع سبام الإعلانات)
 GAME_ROOM_RENAME_WINDOW = 600  # نافذة حد ديسكورد لتغيير الأسماء (10 دقائق)
 GAME_ROOM_RENAME_MAX = 2       # أقصى تعديلين للاسم خلال 10 دقائق
-GAME_ROOM_MAX_PER_OWNER = 1    # روم واحدة نشطة لكل مالك
-GAME_ROOM_MAX_ACTIVE = 25      # أقصى عدد روومات ألعاب نشطة في السيرفر
-# (أيقونة، الاسم الإنجليزي، الوصف العربي، الحد الافتراضي [None=عدد سكواد اللعبة / 0=مفتوح]، مقفول افتراضيًا؟)
+GAME_ROOM_MAX_PER_OWNER = 1    # غرفة واحدة نشطة باسم كل مالك عبر الأنظمة
+GAME_ROOM_MAX_ACTIVE = 400     # سقف تطبيقي واسع؛ يُحترم أيضًا حد قنوات السيرفر
+DISCORD_GUILD_CHANNEL_LIMIT = 500
+GAME_ROOM_CHANNEL_RESERVE = 25  # اترك مساحة للقنوات الإدارية/الخدمية
+# (icon, mode, description, limit [None=game team size; 1+=fixed team size], locked by default)
 GAME_ROOM_MODES = {
-    "general": ("🌐", "General", "عام — مفتوح للجميع", 0, False),
+    "general": ("🌐", "General", "عام ومفتوح للانضمام ضمن حد فريق اللعبة", None, False),
     "squad":   ("⚔️", "Squad",   "سكواد — بعدد اللعبة", None, False),
     "trio":    ("🔺", "Trio",    "تريو — 3 لاعبين", 3, False),
     "duo":     ("✌️", "Duo",     "ديو — لاعبين فقط", 2, False),
@@ -641,18 +682,17 @@ GAME_ACTIVITY_ALIASES = {
     "overwatch 2": ("🦾", "Overwatch 2"),
     "roblox": ("🧱", "Roblox"),
 }
-# رومات أقسام الألعاب المنفصلة (لو فعّلت GAME_SECTIONS_SEPARATE)
-GCH_CHAT = "💬・𝗖𝗵𝗮𝘁-شات-اللعبة"
+# Channels in optional per-game categories.
+GCH_CHAT = "💬・game-chat"
 GCH_LFG = GCH_CHAT
-GCH_CLIPS = "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات"
-# False = قسم ألعاب واحد موحد (الافتراضي — أقل تشتت) • True = قسم لكل لعبة
+GCH_CLIPS = "🎬・game-clips"
 GAME_SECTIONS_SEPARATE = False
 
-# قنوات قسم الستريمر
-SCH_LIVE = "🔴・𝗟𝗶𝘃𝗲-البث-المباشر"
-SCH_YT = "🎬・𝗩𝗶𝗱𝗲𝗼𝘀-فيديوهات-يوتيوب"
-SCH_FANS = "💬・𝗙𝗮𝗻𝘀-شات-المتابعين"
-SCH_IDEAS = "📋・𝗜𝗱𝗲𝗮𝘀-أفكار-المتابعين"
+# Creator-section channels.
+SCH_LIVE = "🔴・live"
+SCH_YT = "🎬・videos"
+SCH_FANS = "💬・fans-chat"
+SCH_IDEAS = "📋・content-ideas"
 
 # ══════════════════════ المواصفات (Topic + Slowmode) — بكتابة إنجليزية سليمة ومجمّلة ══════════════════════
 CHANNEL_SPECS = {
@@ -670,9 +710,9 @@ CHANNEL_SPECS = {
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
     CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_VOICE_MAIN: ("🔊 رومات صوتية عامة ｜ Public Voice Rooms", 0),
+    CH_VOICE_MAIN: ("🔊 قناة الصوت العامة ｜ General Voice", 0),
     CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
-    CH_TEMP_VOICE: ("➕ روم صوتي مؤقت باسمك ｜ Quick Temp Voice Room", 0),
+    CH_TEMP_VOICE: ("🎧 صوت مجتمعي عادي؛ لم يعد ينشئ غرفًا تلقائيًا ｜ Community voice lobby; no automatic room creation", 0),
     CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),
     CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر ｜ Open Support, Application, Or Deal Ticket", 0),
     CH_SMART_ROOM: ("🏠 روومات ذكية مؤقتة — مدمجة الآن في ساحة الألعاب والصوت ｜ Smart Rooms", 0),
@@ -681,8 +721,8 @@ CHANNEL_SPECS = {
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
     CH_ADMIN_VOICE: ("🔊 فويس الإدارة ｜ Staff Voice", 0),
-    CH_GAME_PLAY: ("🎮 اختر لعبتك والوضع (عام / سكواد / تريو / ديو / سولو) — يتولد الفويس مع شاته فورًا ويختفي بعد 10ث من خروج آخر لاعب ｜ Smart Game & Voice Builder", 0),
-    CH_GAME_JOIN: ("➕ ادخل وهيتولد روم صوتي ذكي تلقائيًا (باسم لعبتك أو باسمك) وتتنقل جواه فورًا ｜ Unified Smart Voice Creator", 0),
+    CH_GAME_PLAY: ("🎮 اختر لعبتك وحجم الفريق والاسم (اللعبة أو المالك). كل فريق له قناة صوت منفصلة بحد أعضاء واضح ｜ Create one team room; choose game, team size, and room name", 0),
+    CH_GAME_JOIN: ("🎧 مساحة صوتية عادية للألعاب؛ إنشاء الغرف من game-rooms فقط ｜ Ordinary gaming voice lobby; create rooms only in game-rooms", 0),
     GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
     GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),

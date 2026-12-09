@@ -23,6 +23,18 @@ from db import gifts, receipts, xp, xp_actions
 log = logging.getLogger(__name__)
 
 
+def _central_game_room_entry(guild):
+    """Return the central game-room channel only when its cached identity is unique."""
+    channels = [channel for channel in getattr(guild, "text_channels", ())
+                if getattr(channel, "name", None) == C.CH_GAME_PLAY]
+    categories = [category for category in getattr(guild, "categories", ())
+                  if getattr(category, "name", None) == C.CAT_GAMING]
+    if (len(channels) != 1 or len(categories) != 1
+            or getattr(channels[0], "category_id", None) != getattr(categories[0], "id", None)):
+        return None
+    return channels[0]
+
+
 def _build_components(social, _SafeView, _SafeModal):
     """Bind UI callbacks and helpers to exactly one Social instance."""
     def prune_feature_caches(now: float | None = None) -> int:
@@ -1383,20 +1395,13 @@ def _build_components(social, _SafeView, _SafeModal):
                         guild,
                         going,
                         f"⏰ فاضل 10 دقائق على سهرة **{game}** في {ch.mention if ch else 'السيرفر'}. "
-                        "التذكير خاص بك لأنك اخترت «حاضر»؛ ستُفتح روم اللعب عند الموعد.",
+                        "التذكير خاص بك لأنك اخترت «حاضر»؛ أنشئ غرفة الفريق من المدخل المركزي عند الموعد.",
                     )
-            # 2) فتح gameroom تلقائيًا وقت الميعاد
+            # 2) Mark the session started, but keep room creation at the single game-rooms entry.
             if start_ts <= now:
                 social.db.execute("UPDATE scheduled_sessions SET opened=1 WHERE id=?", (sid,))
                 social.db.commit()
-                host = guild.get_member(host_id)
-                vc = None
-                creator = social.services.get("create_game_room")
-                if host and creator:
-                    try:
-                        vc, _ = await creator(guild, host, game, "🎮", "squad", move_member=False)
-                    except Exception:  # noqa: BLE001 — legacy behavior
-                        vc = None
+                room_entry = _central_game_room_entry(guild)
                 if isinstance(ch, discord.TextChannel):
                     try:
                         msg = await ch.fetch_message(mid)
@@ -1407,12 +1412,16 @@ def _build_components(social, _SafeView, _SafeModal):
                     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                         pass
                 if going:
-                    voice_link = f"🔊 روم اللعب جاهزة: {vc.mention}" if vc else "🔊 افتح روم اللعب من لوحة الرومات الذكية."
+                    entry_text = (
+                        f"افتح لوحة إنشاء فرق اللعبة من {room_entry.mention}."
+                        if room_entry is not None else
+                        f"افتح قناة `{C.CH_GAME_PLAY}` وأنشئ غرفة فريق."
+                    )
                     await social._notify_session_members(
                         guild,
                         going,
                         f"🚀 بدأت سهرة **{game}** الآن!\n"
-                        f"{voice_link}\n"
+                        f"{entry_text}\n"
                         f"الإعلان: {ch.mention if ch else 'غير متاح'}",
                     )
 

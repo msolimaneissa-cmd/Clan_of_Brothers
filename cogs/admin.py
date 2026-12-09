@@ -31,6 +31,185 @@ from db import wipe as wipe_store
 log = logging.getLogger(__name__)
 
 
+_CONTROL_CATEGORIES = (
+    ("community", "Community", "الخبرة والدعوات والجلسات | XP, invites and sessions"),
+    ("gaming_rooms", "Gaming & Rooms", "مدخل اللعب والغرف والتنظيف وLFG | Game entry, rooms, cleanup and LFG"),
+    ("creators", "Creators", "مراقبة البث وإدارة قنوات الصنّاع | Stream monitoring and creator channels"),
+    ("support_shop", "Support & Shop", "التذاكر والمتجر وملاحظات الخدمة | Tickets, shop and service feedback"),
+    ("moderation", "Moderation", "الحماية ومراقبة وضع الطوارئ | Protection and lockdown monitoring"),
+    ("operations", "Operations", "الصحة والمهام والنسخ والصيانة | Health, jobs, backups and maintenance"),
+)
+
+# Explicit inventory of every scheduled loop plus the event-driven controls that
+# operators need to see. Runtime controls are process-local and never edit .env.
+_CONTROL_SERVICES = (
+    {"key": "community.message_xp", "category": "community", "title": "Message XP",
+     "description": "خبرة الرسائل عبر معالج الرسائل الأساسي؛ لا يوجد مفتاح إيقاف مستقل آمن.",
+     "mode": "event", "event_paths": ("bot.on_message",)},
+    {"key": "community.voice_xp", "category": "community", "title": "Voice XP",
+     "description": "خبرة الفويس المجدولة؛ تشغيلها يمنح نقاطًا وقد يحدّث رتب الأعضاء.",
+     "mode": "task", "task_paths": ("voice_xp_task",), "action": "task",
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد تُمنح خبرة أو تتغير رتب أثناء دورة جارية."},
+    {"key": "community.sessions", "category": "community", "title": "Session scheduler",
+     "description": "تذكيرات الجلسات الخاصة وتحديث حالة الموعد؛ لا ينشئ غرفًا خارج المدخل المركزي.",
+     "mode": "task", "task_paths": ("F.session_scheduler_task",), "action": "task",
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد يرسل تذكيرات خاصة ويحدّث حالات الجلسات."},
+    {"key": "community.invites", "category": "community", "title": "Invite tracking",
+     "description": "تسجيل أحداث الدعوات والترحيب عبر مستمعات الأحداث؛ لا يُوقف من اللوحة.",
+     "mode": "event", "event_paths": ("bot.on_invite_create", "bot.on_invite_delete")},
+
+    {"key": "gaming_rooms.entry", "category": "gaming_rooms", "title": "Central game-room entry",
+     "description": "يتطلب مدخلًا نصيًا وحيدًا داخل فئة Gaming وحيدة؛ فحص من الكاش فقط.",
+     "mode": "entry", "route": "rooms"},
+    {"key": "gaming_rooms.reservations", "category": "gaming_rooms", "title": "Owner reservation guard",
+     "description": "قيد المالك الدائم لمسارات إنشاء الغرف؛ الإعداد يحتاج مراجعة migration وتشغيلًا معتمدًا.",
+     "mode": "reservation", "route": "rooms",
+     "required_schema": ("game_room_reservations", "game_room_owner_reservations",
+         "game_room_creation_guards")},
+
+    {"key": "gaming_rooms.cleanup", "category": "gaming_rooms", "title": "Automatic room cleanup",
+     "description": "قد يحذف غرفًا خالية؛ متاح فقط مع الحجز المحروس ومخططه المطابق.",
+     "mode": "room_cleanup", "action": "room_cleanup",
+     "task_paths": ("temp_voice_cleanup", "smart_room_cleanup", "game_room_cleanup",
+         "_rooms_subsystem.components.guarded_room_cleanup"),
+     "required_schema": ("game_room_reservations", "game_room_owner_reservations",
+         "game_room_creation_guards", "game_room_cleanup_attempts"),
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "التشغيل يحذف غرف Discord بعد المهلة؛ الإيقاف قد يترك عملية بدأت بالفعل قيد المراجعة."},
+    {"key": "gaming_rooms.lfg", "category": "gaming_rooms", "title": "LFG notifications",
+     "description": "إشعارات خاصة اختيارية للمشتركين؛ التبديل مؤقت للعملية ويؤثر في كل السيرفرات.",
+     "mode": "flag", "flag_scope": "config", "flag": "LFG_NOTIFICATIONS_ENABLED",
+     "required_schema": ("lfg_interests", "lfg_notification_receipts"), "action": "flag",
+     "confirm_enable": True, "risk": "قد يرسل رسائل خاصة للمشتركين المؤهلين."},
+    {"key": "gaming_rooms.free_games", "category": "gaming_rooms", "title": "Free-games publisher",
+     "description": "مسار النشر القديم معطّل في الكود لحين مراجعة التكامل؛ لا توجد أزرار تشغيل.",
+     "mode": "policy", "task_paths": ("free_games_task",),
+     "policy_reason": "الناشر القديم مغلق للمراجعة؛ لا يمكن للوحة تجاوزه."},
+    {"key": "gaming_rooms.room_backfill", "category": "gaming_rooms", "title": "Legacy room backfill",
+     "description": "استيراد الغرف القديمة متوقف إلى حين اعتماد Staging؛ ليس تشغيلًا آمنًا من اللوحة.",
+     "mode": "policy", "policy_path": "_GAME_ROOM_BACKFILL_ENABLED",
+     "policy_reason": "الاستيراد معطّل للمراجعة؛ لا تطبق اللوحة migration أو backfill."},
+
+    {"key": "creators.stream_monitor", "category": "creators", "title": "Stream monitor",
+     "description": "يفحص حسابات الصنّاع وقد ينشر تنبيهات بث/فيديو؛ التفعيل يتطلب تأكيدًا.",
+     "mode": "task", "task_paths": ("stream_watch_task",), "action": "task",
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد ينشر تنبيهات عامة؛ الإيقاف قد يقطع طلبًا جارياً."},
+    {"key": "creators.auto_archive", "category": "creators", "title": "Creator auto-archive",
+     "description": "ينقل/يقفل موارد قنوات الصنّاع؛ التبديل لهذه العملية فقط ويتطلب مخطط الآثار.",
+     "mode": "flag", "flag_scope": "runtime", "flag": "_STREAMER_AUTO_ARCHIVE_ENABLED",
+     "required_schema": ("streamer_effect_intents", "streamer_effect_open_resource",
+         "streamer_effect_intent_history", "streamer_effect_guard_streamers_insert",
+         "streamer_effect_guard_streamers_update", "streamer_effect_guard_streamers_delete",
+         "streamer_effect_guard_channels_insert", "streamer_effect_guard_channels_update",
+         "streamer_effect_guard_channels_delete", "streamer_effect_guard_state_insert",
+         "streamer_effect_guard_state_update", "streamer_effect_guard_state_delete"),
+     "action": "flag", "confirm_enable": True,
+     "risk": "قد يغيّر تصنيف أو صلاحيات قنوات الصنّاع؛ لن يُحذف سجل بغير تأكيد مستقل."},
+    {"key": "creators.registry", "category": "creators", "title": "Creator registry",
+     "description": "بيانات الصنّاع ومراجعة القنوات من السجل؛ عرض فقط ولا يكشف مفاتيح المنصات.",
+     "mode": "cog", "cog": "Streamers", "route": "creator_audit"},
+
+    {"key": "support_shop.tickets", "category": "support_shop", "title": "Support tickets",
+     "description": "إنشاء ومتابعة التذاكر؛ اكتمال سجل دورة الحياة يتطلب مخطط phase16.",
+     "mode": "cog_schema", "cog": "Tickets", "required_schema": ("ticket_lifecycle",)},
+    {"key": "support_shop.shop", "category": "support_shop", "title": "Shop services",
+     "description": "إدارة سجل الخدمات؛ الحفظ يتطلب تأكيدًا ولا ينشر أو يحدّث بطاقة Discord.",
+     "mode": "cog_schema", "cog": "Shop", "required_schema": ("shop_service_controls",
+         "shop_service_attempts", "shop_service_attempts_service"), "route": "shop"},
+    {"key": "support_shop.feedback", "category": "support_shop", "title": "Ticket feedback requests",
+     "description": "طلبات تقييم خاصة بعد إغلاق التذكرة؛ الإعداد مؤقت للعملية ويؤثر في كل السيرفرات.",
+     "mode": "flag", "flag_scope": "config", "flag": "TICKET_FEEDBACK_ENABLED",
+     "required_schema": ("ticket_lifecycle", "ticket_rating_requests", "idx_ticket_ratings_state"),
+     "action": "flag", "confirm_enable": True,
+     "risk": "قد يرسل طلب تقييم خاصًا بعد إغلاق تذكرة."},
+
+    {"key": "moderation.protection", "category": "moderation", "title": "Message protection",
+     "description": "فلاتر الرسائل والحماية الأساسية محمّلة مع on_message؛ لا يوجد إيقاف شامل آمن.",
+     "mode": "event", "event_paths": ("bot.on_message",)},
+    {"key": "moderation.anti_nuke", "category": "moderation", "title": "Anti-Nuke audit listener",
+     "description": "مستمع سجل التدقيق؛ يحتاج Discord moderation intent، ولا يكشف هوية منفذي الأحداث.",
+     "mode": "audit_event", "event_paths": ("bot.on_audit_log_entry_create",)},
+    {"key": "moderation.lockdown_watchdog", "category": "moderation", "title": "Lockdown watchdog",
+     "description": "يفك الطوارئ بعد هدوء المدة المحددة؛ تعطيله قد يُبقي السيرفر مقفولًا.",
+     "mode": "task", "task_paths": ("_moderation_subsystem.components.lockdown_watchdog",),
+     "action": "task", "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد يغيّر حالة الطوارئ؛ تأكد من حالة القفل قبل الإيقاف."},
+    {"key": "moderation.auto_slow", "category": "moderation", "title": "Automatic slowmode",
+     "description": "يغيّر slowmode لقنوات الشات حسب الضغط؛ لا يحذف رسائل أو قنوات.",
+     "mode": "task", "task_paths": ("auto_slow_task",), "action": "task",
+     "confirm_enable": True, "risk": "سيعدّل إعداد slowmode للقنوات المراقبة."},
+
+    {"key": "operations.health", "category": "operations", "title": "Health & task monitor",
+     "description": "قراءات الذاكرة والاتصال والمهام؛ عرض فقط ولا يغيّر النظام.",
+     "mode": "command", "command": "health_cmd", "route": "health"},
+    {"key": "operations.stats", "category": "operations", "title": "Live member statistics",
+     "description": "يحدّث اسم قناة الإحصاءات دوريًا؛ يحتاج تأكيدًا عند تشغيله يدويًا.",
+     "mode": "task", "task_paths": ("stats_task",), "action": "task",
+     "confirm_enable": True, "risk": "سيعدّل اسم قناة الإحصاءات في Discord."},
+    {"key": "operations.mvp_spotlight", "category": "operations", "title": "MVP spotlight",
+     "description": "قد ينشر بطاقات نجم الأسبوع/الشهر؛ يتطلب تأكيدًا قبل تشغيل المهمة.",
+     "mode": "task", "task_paths": ("mvp_spotlight_task",), "action": "task",
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد ينشر بطاقة عامة ويحدّث سجل الدورة؛ الإيقاف قد يقطع إرسالًا جارياً."},
+    {"key": "operations.janitor", "category": "operations", "title": "Memory janitor",
+     "description": "تنظيف كاشات العملية المحدودة؛ لا يحذف رسائل أو بيانات دائمة.",
+     "mode": "task", "task_paths": ("memory_janitor_task",), "action": "task"},
+    {"key": "operations.presence", "category": "operations", "title": "Presence rotator",
+     "description": "يحدّث حالة وجود البوت؛ لا يرسل رسائل أو يغيّر بيانات أعضاء.",
+     "mode": "task", "task_paths": ("presence_rotator_task",), "action": "task"},
+    {"key": "operations.backup", "category": "operations", "title": "Daily local backup",
+     "description": "نسخة محلية محدودة؛ لا ترفع البيانات. التشفير يظهر كحالة فقط ولا يُعرض المفتاح.",
+     "mode": "flag_task", "flag_scope": "config", "flag": "BACKUP_ENABLED",
+     "task_paths": ("daily_backup",), "action": "flag_task",
+     "confirm_enable": True, "risk": "سيكتب نسخة محلية؛ تحقق من مساحة التخزين والتشفير."},
+    {"key": "operations.purge_expired", "category": "operations", "title": "Expired-row purge",
+     "description": "صيانة SQLite قد تحذف سجلات منتهية؛ افتراضيًا متوقفة وتحتاج تأكيدًا مستقلًا.",
+     "mode": "flag_task", "flag_scope": "config", "flag": "PURGE_EXPIRED_ENABLED",
+     "task_paths": ("purge_expired_task",), "action": "flag_task",
+     "confirm_enable": True, "confirm_disable": True,
+     "risk": "سيحذف صفوفًا من قاعدة SQLite؛ لا يمكن استعادتها من اللوحة."},
+    {"key": "operations.daily_summary", "category": "operations", "title": "Daily operations summary",
+     "description": "ينشر ملخصًا تجميعيًا واحدًا يوميًا؛ الإيصال يحجز النتيجة المجهولة للمراجعة.",
+     "mode": "flag_task", "flag_scope": "config", "flag": "OPERATIONS_DAILY_SUMMARY_ENABLED",
+     "task_paths": ("_admin_subsystem.components.daily_operations_task",),
+     "required_schema": ("admin_daily_summary_receipts", "verification_events",
+         "anti_nuke_events", "ticket_lifecycle", "idx_verification_events_day",
+         "idx_anti_nuke_events_day", "idx_ticket_lifecycle_day"),
+     "action": "flag_task", "confirm_enable": True, "confirm_disable": True,
+     "risk": "سينشر ملخصًا في قناة العمليات عند موعده؛ الإيقاف قد يقطع دورة جارية."},
+    {"key": "operations.content_publisher", "category": "operations", "title": "Guarded content publisher",
+     "description": "ينشر مصادر المحتوى المهيأة والمفعّلة فقط؛ يلزم المخطط وقناة لكل مصدر.",
+     "mode": "flag_task", "flag_scope": "config", "flag": "CONTENT_AUTOPUBLISH_ENABLED",
+     "task_paths": ("_content_subsystem.components.guarded_content_task",),
+     "required_schema": ("content_outbox", "guild_content_settings",
+         "guild_content_game_preferences", "content_outbox_message_unique"),
+     "action": "flag_task", "confirm_enable": True, "confirm_disable": True,
+     "risk": "قد ينشر محتوى عامًا؛ الإعداد يؤثر في كل السيرفرات لهذه العملية."},
+    {"key": "operations.guild_lock", "category": "operations", "title": "Strict guild allowlist",
+     "description": "قفل أمني يمنع استخدام البوت خارج السيرفرات المصرح بها؛ القراءة فقط من هذه اللوحة.",
+     "mode": "read_flag", "flag_scope": "config", "flag": "STRICT_GUILD_LOCK"},
+    {"key": "operations.legacy_channel_cleanup", "category": "operations", "title": "Legacy channel cleanup",
+     "description": "تنظيف منشورات قديمة؛ مغلق افتراضيًا ويحتاج تأكيدًا قبل تفعيله.",
+     "mode": "flag", "flag_scope": "runtime", "flag": "_LEGACY_CHANNEL_CLEANUP_ENABLED",
+     "action": "flag", "confirm_enable": True,
+     "risk": "قد يحذف منشورات/رسائل قديمة وفق مسار التنظيف الحالي."},
+    {"key": "operations.auto_migrations", "category": "operations", "title": "Startup migrations",
+     "description": "فحص schema للقراءة فقط؛ التطبيق عند بدء التشغيل فقط ولا تنفّذ اللوحة أي migration.",
+     "mode": "migrations", "route": "schema"},
+    {"key": "operations.auto_update", "category": "operations", "title": "Self-update",
+     "description": "التحديث الذاتي معطّل في الكود للمراجعة؛ لا تُعرض بيانات اعتماد ولا يوجد تشغيل من اللوحة.",
+     "mode": "policy", "task_paths": ("auto_update_task",),
+     "policy_reason": "التحديث الذاتي مغلق للمراجعة؛ النشر/إعادة التشغيل يتطلبان موافقة منفصلة."},
+)
+
+_CONTROL_SERVICE_BY_KEY = {item["key"]: item for item in _CONTROL_SERVICES}
+_CONTROL_CATEGORY_BY_KEY = {item[0]: item for item in _CONTROL_CATEGORIES}
+_CONTROL_STATES = {"ON", "OFF", "BLOCKED", "NEEDS MIGRATION", "UNKNOWN"}
+
+
 class _Runtime:
     def __init__(self, bindings):
         self._bindings = bindings
@@ -44,6 +223,369 @@ class _Runtime:
 
 def _make_components(runtime, _SafeView, _SafeModal):
     """Bind host dependencies and safety bases without importing the bot."""
+    def _resolve_control_path(path):
+        if not isinstance(path, str) or not path:
+            raise ValueError("Invalid control path")
+        if "." not in path:
+            return getattr(runtime, path)
+        parts = path.split(".")
+        root = parts.pop(0)
+        if root == "bot":
+            value = runtime.bot
+        elif root == "config":
+            value = C
+        else:
+            value = getattr(runtime, root)
+        for part in parts:
+            value = getattr(value, part)
+        return value
+
+
+    async def _read_control_schema():
+        try:
+            return dict(await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE))
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError):
+            log.warning("Owner service dashboard schema snapshot unavailable")
+            return None
+
+
+    def _control_schema_state(required, schema):
+        if not required:
+            return None
+        if not isinstance(schema, dict):
+            return "UNKNOWN"
+        states = [schema.get(name) for name in required]
+        if any(state == "missing" for state in states):
+            return "NEEDS MIGRATION"
+        if any(state == "review" for state in states):
+            return "BLOCKED"
+        if any(state != "matching" for state in states):
+            return "UNKNOWN"
+        return "ON"
+
+
+    def _control_task_snapshot(paths):
+        if not paths:
+            return (), False, None, False
+        found = []
+        try:
+            for path in paths:
+                task = _resolve_control_path(path)
+                if not callable(getattr(task, "is_running", None)):
+                    return (), False, None, False
+                found.append(task)
+            running = any(task.is_running() for task in found)
+            last_runs = []
+            failed = False
+            for task in found:
+                last = getattr(task, "last_iteration", None)
+                if isinstance(last, datetime):
+                    last_runs.append(last)
+                try:
+                    failed = failed or bool(task.failed())
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+            last_run = max(last_runs) if last_runs else None
+            return tuple(found), running, last_run, failed
+        except (AttributeError, TypeError, RuntimeError, ValueError):
+            return (), False, None, False
+
+
+    def _control_flag_value(spec):
+        try:
+            if spec.get("flag_scope") == "config":
+                return bool(getattr(C, spec["flag"]))
+            if spec.get("flag_scope") == "runtime":
+                return bool(_resolve_control_path(spec["flag"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+        return None
+
+
+    def _set_control_flag(spec, value):
+        if type(value) is not bool:
+            raise ValueError("Control state must be boolean")
+        scope, name = spec.get("flag_scope"), spec.get("flag")
+        if not isinstance(name, str) or not name:
+            raise ValueError("Service has no mutable flag")
+        if scope == "config":
+            setattr(C, name, value)
+        elif scope == "runtime":
+            if name not in runtime._bindings:
+                raise ValueError("Runtime flag is not bound")
+            runtime._bindings[name] = value
+        else:
+            raise ValueError("Unsupported flag scope")
+
+
+    def _control_event_state(paths):
+        try:
+            handlers = [_resolve_control_path(path) for path in paths]
+        except (AttributeError, TypeError, ValueError):
+            return "UNKNOWN", "تعذّر التحقق من مستمع الحدث من العملية الحالية."
+        if not handlers or not all(callable(handler) for handler in handlers):
+            return "BLOCKED", "مستمع واحد أو أكثر غير مسجل؛ لا نغيّر إعدادات الأحداث تلقائيًا."
+        return "ON", "مستمعات الأحداث محمّلة؛ لا يوجد مفتاح إيقاف شامل آمن من هذه الصفحة."
+
+
+    def _service_snapshot(spec, guild, schema):
+        mode = spec["mode"]
+        schema_state = _control_schema_state(spec.get("required_schema", ()), schema)
+        task_paths = spec.get("task_paths", ())
+        tasks_found, task_running, last_run, task_failed = _control_task_snapshot(task_paths)
+        flag_value = _control_flag_value(spec) if spec.get("flag") else None
+        state, reason, effective, active = "UNKNOWN", "حالة الخدمة غير متاحة.", False, False
+
+        if mode == "policy":
+            state = "BLOCKED"
+            reason = spec.get("policy_reason", "الإجراء محجوب بمراجعة تشغيلية.")
+        elif mode == "event":
+            state, reason = _control_event_state(spec.get("event_paths", ()))
+            effective, active = state == "ON", state == "ON"
+        elif mode == "audit_event":
+            state, reason = _control_event_state(spec.get("event_paths", ()))
+            try:
+                moderation_intent = bool(runtime.bot.intents.moderation)
+            except (AttributeError, TypeError):
+                moderation_intent = False
+            if not moderation_intent:
+                state, reason = "BLOCKED", "Discord moderation intent غير مفعّل؛ لا نعدّ المستمع فعالًا."
+            effective, active = state == "ON", state == "ON"
+        elif mode == "entry":
+            try:
+                text_channels = list(guild.text_channels)
+                categories = list(guild.categories)
+                entries = [channel for channel in text_channels if channel.name == C.CH_GAME_PLAY]
+                gaming = [category for category in categories if category.name == C.CAT_GAMING]
+                if len(entries) == 1 and len(gaming) == 1 and entries[0].category_id == gaming[0].id:
+                    state, reason = "ON", "مدخل وحيد في الفئة الصحيحة حسب الكاش؛ لا تُجرى معاينة Discord حية."
+                    effective, active = True, True
+                elif len(entries) > 1 or len(gaming) > 1:
+                    state, reason = "BLOCKED", "مدخل/فئة مكررة أو ملتبسة؛ افحص `/update preview_structure` قبل أي تعديل."
+                else:
+                    state, reason = "BLOCKED", "المدخل المركزي غير موجود داخل فئة Gaming وحيدة."
+            except (AttributeError, TypeError):
+                state, reason = "UNKNOWN", "كاش القنوات أو الفئات غير متاح."
+        elif mode == "reservation":
+            if schema_state != "ON":
+                state = schema_state or "UNKNOWN"
+                reason = "مخطط حجز المالك غير مطابق أو غير مكتمل؛ اللوحة لا تطبق migration."
+            else:
+                effective = bool(_control_flag_value({"flag_scope": "runtime", "flag": "_GAME_ROOM_RESERVATIONS_ENABLED"}))
+                active = effective
+                state = "ON" if effective else "OFF"
+                reason = ("حجز المالك المحروس مفعّل في هذه العملية." if effective else
+                          "حجز المالك المحروس متوقف؛ يتطلب تفعيل إعداد التشغيل بعد مراجعة مستقلة.")
+        elif mode == "room_cleanup":
+            try:
+                cleanup = runtime.room_cleanup_status()
+                any_running = any(bool(cleanup.get(key)) for key in (
+                    "temp_voice_running", "smart_running", "fast_running", "guarded_running"))
+                configured = bool(C.GAME_ROOM_CLEANUP_ENABLED)
+                reservations_enabled = bool(runtime._GAME_ROOM_RESERVATIONS_ENABLED)
+                active = any_running or configured
+                effective = any_running
+                if schema_state != "ON":
+                    state = schema_state or "UNKNOWN"
+                    reason = "مخطط حجوزات/تنظيف الغرف غير جاهز؛ لا يمكن تشغيل التنظيف المحروس."
+                elif not reservations_enabled:
+                    state = "BLOCKED"
+                    reason = "مسار حجز المالك غير مفعّل؛ لا يمكن تشغيل حذف الغرف تلقائيًا بأمان."
+                else:
+                    state = "ON" if any_running else "OFF"
+                    reason = (f"مهام عاملة: temp={bool(cleanup.get('temp_voice_running'))}, "
+                              f"smart={bool(cleanup.get('smart_running'))}, "
+                              f"game={bool(cleanup.get('fast_running'))}, "
+                              f"guarded={bool(cleanup.get('guarded_running'))}; "
+                              f"الإعداد المحروس={configured}. الحالة لهذه العملية فقط.")
+            except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+                state, reason = "UNKNOWN", "تعذّر قراءة حالة مهام تنظيف الغرف."
+                active = effective = False
+        elif mode == "migrations":
+            if not isinstance(schema, dict):
+                state, reason = "UNKNOWN", "فحص المخطط للقراءة فقط غير متاح؛ لم يتغير شيء."
+            else:
+                missing = sum(value == "missing" for value in schema.values())
+                review = sum(value == "review" for value in schema.values())
+                if review:
+                    state = "BLOCKED"
+                elif missing:
+                    state = "NEEDS MIGRATION"
+                else:
+                    state = "ON" if C.AUTO_MIGRATIONS_ENABLED else "OFF"
+                reason = (f"فحص مقترحات migration: {missing} مفقود، {review} للمراجعة؛ "
+                          f"AUTO_MIGRATIONS_ENABLED={bool(C.AUTO_MIGRATIONS_ENABLED)}. "
+                          "الفحص لا يطبق أو يوافق على أي تغيير.")
+                effective, active = bool(C.AUTO_MIGRATIONS_ENABLED), bool(C.AUTO_MIGRATIONS_ENABLED)
+        elif mode == "cog":
+            try:
+                loaded = runtime.bot.get_cog(spec["cog"]) is not None
+            except (AttributeError, TypeError):
+                loaded = False
+            state = "ON" if loaded else "OFF"
+            reason = "Cog محمّل في العملية الحالية." if loaded else "Cog غير محمّل؛ لا توجد محاولة إعادة تحميل من اللوحة."
+            effective, active = loaded, loaded
+        elif mode == "cog_schema":
+            if schema_state != "ON":
+                state = schema_state or "UNKNOWN"
+                reason = "المخطط المطلوب غير مطابق أو غير مكتمل؛ لم تُجرَ أي migration."
+            else:
+                try:
+                    loaded = runtime.bot.get_cog(spec["cog"]) is not None
+                except (AttributeError, TypeError):
+                    loaded = False
+                state = "ON" if loaded else "OFF"
+                reason = "المخطط مطابق وCog محمّل." if loaded else "المخطط مطابق لكن Cog غير محمّل."
+                effective, active = loaded, loaded
+        elif mode == "read_flag":
+            if flag_value is None:
+                state, reason = "UNKNOWN", "تعذّر قراءة الإعداد الأمني من العملية الحالية."
+            else:
+                effective = active = bool(flag_value)
+                state = "ON" if flag_value else "OFF"
+                reason = ("الإعداد مفعّل؛ تغييره يحتاج مراجعة تشغيلية خارج اللوحة."
+                          if flag_value else "الإعداد متوقف؛ لا يمكن تغييره من لوحة الخدمات.")
+        elif mode == "command":
+            try:
+                command = _resolve_control_path(spec["command"])
+                loaded = callable(getattr(command, "callback", command))
+            except (AttributeError, TypeError, ValueError):
+                loaded = False
+            state = "ON" if loaded else "UNKNOWN"
+            reason = "أمر الصحة متاح للمالك." if loaded else "تعذّر التحقق من أمر الصحة."
+            effective, active = loaded, loaded
+        elif mode in ("task", "flag", "flag_task"):
+            has_flag = bool(spec.get("flag"))
+            if schema_state not in (None, "ON"):
+                # A broken/missing schema must prevent enabling, but must not
+                # strand an already-running service without a safe stop button.
+                if has_flag and flag_value is not None:
+                    effective = bool(flag_value) and (task_running if task_paths else True)
+                    active = bool(flag_value) or task_running
+                else:
+                    effective = task_running
+                    active = task_running
+                state = schema_state
+                reason = "المخطط المطلوب غير جاهز؛ يُمنع التشغيل ويمكن إيقاف ما هو فعال بأمان."
+            elif has_flag and flag_value is None:
+                state = "UNKNOWN"
+                reason = "تعذّر قراءة مفتاح التشغيل من العملية الحالية."
+            elif has_flag:
+                effective = bool(flag_value) and (task_running if task_paths else True)
+                active = bool(flag_value) or task_running
+                state = "ON" if effective else "OFF"
+                reason = f"مفتاح التشغيل={'ON' if flag_value else 'OFF'}"
+                if task_paths:
+                    reason += f"؛ المهمة={'running' if task_running else 'stopped'}."
+                else:
+                    reason += "؛ يتغير في الذاكرة لهذه العملية فقط."
+            else:
+                effective = task_running
+                active = task_running
+                state = "ON" if task_running else "OFF"
+                reason = f"المهمة المجدولة {'تعمل' if task_running else 'متوقفة'} في العملية الحالية."
+        else:
+            state, reason = "UNKNOWN", "نوع حالة غير معروف؛ الإجراء مغلق."
+
+        if mode == "room_cleanup":
+            # A configured-but-stopped task remains disableable so the owner can
+            # reset the process-only setting as well as pause all cleanup loops.
+            active = bool(active)
+
+        if task_paths and not tasks_found and state not in ("BLOCKED", "NEEDS MIGRATION"):
+            state, reason, effective, active = "UNKNOWN", "تعذّر فحص المهمة الفعلية؛ الإجراء مغلق.", False, False
+
+        if last_run is None:
+            last_result = "غير مسجلة؛ لا توجد نتيجة دورية موثوقة بعد."
+        elif task_failed:
+            last_result = "آخر دورة مسجلة تشير إلى فشل المهمة."
+        else:
+            stamp = last_run.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z") if last_run.tzinfo else last_run.isoformat()
+            last_result = f"آخر دورة مجدولة: {stamp}. هذا لا يثبت اكتمال أثر Discord."
+        if mode in ("event", "audit_event") or (not task_paths and mode not in ("migrations",)):
+            last_result = "غير متاحة لهذا المسار؛ لا يوجد سجل نتيجة دائم موثوق."
+        if spec["key"] == "operations.backup" and C.BACKUP_ENABLED:
+            encryption = "مفتاح التشفير مضبوط" if C.BACKUP_ENCRYPTION_KEY else "نسخة محلية غير مشفرة"
+            reason += f"؛ حالة التشفير: {encryption} (لا يُعرض المفتاح)."
+
+        return {
+            "key": spec["key"], "state": state, "reason": reason,
+            "last_result": last_result, "effective": bool(effective), "active": bool(active),
+            "flag_value": flag_value, "task_running": task_running,
+            "schema_state": schema_state,
+        }
+
+
+    def _control_signature(snapshot):
+        return (snapshot["state"], snapshot["effective"], snapshot["active"],
+                snapshot["flag_value"], snapshot["task_running"], snapshot["schema_state"])
+
+
+    def _control_action_error(spec, snapshot, enabled):
+        if not spec.get("action"):
+            return "هذه الخدمة للعرض فقط؛ لا يوجد مفتاح تحكم آمن لها."
+        if enabled:
+            if snapshot["effective"]:
+                return "الخدمة تعمل بالفعل؛ حدّث الصفحة قبل إعادة المحاولة."
+            if snapshot["state"] in ("BLOCKED", "NEEDS MIGRATION", "UNKNOWN"):
+                return snapshot["reason"]
+            if spec["mode"] == "room_cleanup" and not runtime._GAME_ROOM_RESERVATIONS_ENABLED:
+                return "الحجز المحروس غير مفعّل؛ لا يمكن بدء التنظيف التلقائي."
+        elif not snapshot["active"]:
+            return "الخدمة متوقفة بالفعل؛ لم يتغير شيء."
+        return None
+
+
+    async def _apply_control_action(spec, enabled):
+        if spec["action"] == "room_cleanup":
+            previous = bool(C.GAME_ROOM_CLEANUP_ENABLED)
+            if enabled:
+                if not runtime._GAME_ROOM_RESERVATIONS_ENABLED:
+                    raise ValueError("Guarded room reservations are disabled")
+                C.GAME_ROOM_CLEANUP_ENABLED = True
+                try:
+                    result = await runtime.start_room_cleanup_tasks()
+                except Exception:
+                    C.GAME_ROOM_CLEANUP_ENABLED = previous
+                    raise
+                status = result["status"]
+                if not status.get("guarded_running"):
+                    C.GAME_ROOM_CLEANUP_ENABLED = previous
+                    raise RuntimeError("Guarded cleanup did not start")
+                return "تم طلب تشغيل التنظيف المحروس لهذه العملية فقط."
+            C.GAME_ROOM_CLEANUP_ENABLED = False
+            result = await runtime.stop_room_cleanup_tasks()
+            requested = ", ".join(result.get("requested", ())) or "none (already stopped)"
+            return f"طُلب إيقاف مهام التنظيف: {requested}. الإعداد لهذه العملية فقط."
+
+        old_flag = _control_flag_value(spec) if spec.get("flag") else None
+        task_paths = spec.get("task_paths", ())
+        tasks_found, _running, _last_run, _failed = _control_task_snapshot(task_paths)
+        started = []
+        try:
+            if spec.get("flag"):
+                _set_control_flag(spec, enabled)
+            for task in tasks_found:
+                running = task.is_running()
+                if enabled and not running:
+                    task.start()
+                    started.append(task)
+                elif not enabled and running:
+                    task.cancel()
+            if not enabled:
+                await asyncio.sleep(0)
+        except Exception:
+            if spec.get("flag") and old_flag is not None:
+                _set_control_flag(spec, old_flag)
+            for task in started:
+                try:
+                    task.cancel()
+                except (AttributeError, RuntimeError):
+                    pass
+            raise
+        return "تم تطبيق التغيير في العملية الحالية فقط؛ إعادة التشغيل تعود إلى إعدادات الاستضافة."
+
+
     async def post_daily_operations_summary(guild, target_day=None):
         """Post one aggregate report for a completed Cairo calendar day.
 
@@ -167,22 +709,32 @@ def _make_components(runtime, _SafeView, _SafeModal):
         This is not an authorization, permission, or repair plan. A missing cache
         entry is a candidate only and must never be used to auto-create resources.
         """
-        categories = (C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_GAMING,
-                      C.CAT_SHOP, C.CAT_OPS)
+        categories = [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_COMMUNITY,
+                      C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS]
+        separate_game_categories = {
+            f"{emoji} {name}" for emoji, name in C.GAMES
+        } if C.GAME_SECTIONS_SEPARATE else set()
+        if C.GAME_SECTIONS_SEPARATE:
+            categories.extend(sorted(separate_game_categories))
         specs = [
             (C.CAT_GATEWAY, "text", name) for name in
             (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
         ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
-        specs += [(C.CAT_GENERAL, "text", name) for name in
-                  (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
+        specs += [(C.CAT_GENERAL, "text", C.CH_CHAT),
+                  (C.CAT_GENERAL, "voice", C.CH_VOICE_MAIN)]
+        specs += [(C.CAT_COMMUNITY, "text", name) for name in
+                  (C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
                    C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
-        specs += [(C.CAT_GAMING, "voice", name) for name in (C.CH_VOICE_MAIN, C.CH_AFK)]
-        # /setup ensures the free-games channel in either layout.
-        specs.append((C.CAT_GAMING, "text", C.GAM_FREE_GAMES))
-        if not C.GAME_SECTIONS_SEPARATE:
-            specs += [(C.CAT_GAMING, "text", name) for name in
-                      (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_CLIPS)]
-            specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+        specs += [(C.CAT_COMMUNITY, "voice", name) for name in
+                  (C.CH_TEMP_VOICE, C.CH_AFK, C.CH_STATS)]
+        specs += [(C.CAT_GAMING, "text", name) for name in
+                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS,
+                   C.GAM_FREE_GAMES, C.GAM_CLIPS)]
+        specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+        if C.GAME_SECTIONS_SEPARATE:
+            for game_category in sorted(separate_game_categories):
+                specs += [(game_category, "text", name)
+                          for name in (C.GCH_CHAT, C.GCH_CLIPS)]
         specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
         specs += [(C.CAT_OPS, "text", name) for name in
                   (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
@@ -191,6 +743,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         roles = list(guild.roles)
         cached_categories = list(guild.categories)
         channels = list(guild.channels)
+        if any(channel.name == C.CH_SMART_ROOM for channel in channels):
+            specs.append((C.CAT_COMMUNITY, "text", C.CH_SMART_ROOM))
         findings = []
         for name in [*(item[0] for item in C.STAFF_ROLE_DEFS),
                      *(item[0] for item in C.SPECIAL_ROLE_DEFS), *C.ALL_NATION_NAMES]:
@@ -203,19 +757,78 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 findings.append(("category", name, "missing" if count == 0 else "ambiguous"))
         for parent, kind, name in specs:
             parent_matches = [category for category in cached_categories if category.name == parent]
+            if not parent_matches:
+                findings.append((kind, name, "missing"))
+                continue
+            if len(parent_matches) != 1:
+                findings.append((kind, name, "ambiguous"))
+                continue
+            expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
+            if parent in separate_game_categories:
+                # Same channel labels are expected in separate game categories;
+                # compare only inside this unique parent, not across sibling games.
+                matches = [channel for channel in channels
+                           if channel.name == name
+                           and getattr(channel, "category_id", None) == parent_matches[0].id]
+                if len(matches) > 1:
+                    findings.append((kind, name, "ambiguous"))
+                elif not matches:
+                    findings.append((kind, name, "missing"))
+                elif not isinstance(matches[0], expected):
+                    findings.append((kind, name, "review"))
+                continue
+
             # A duplicate name anywhere is ambiguous: do not suggest creation based on
             # a channel found in a wrong category, or on a partial cached view.
             matches = [channel for channel in channels if channel.name == name]
-            if len(parent_matches) != 1 or len(matches) > 1:
+            if len(matches) > 1:
                 findings.append((kind, name, "ambiguous"))
             elif not matches:
                 findings.append((kind, name, "missing"))
-            else:
-                channel = matches[0]
-                expected = discord.TextChannel if kind == "text" else discord.VoiceChannel
-                if (not isinstance(channel, expected)
-                        or getattr(channel, "category_id", None) != parent_matches[0].id):
-                    findings.append((kind, name, "review"))
+            elif (not isinstance(matches[0], expected)
+                  or getattr(matches[0], "category_id", None) != parent_matches[0].id):
+                findings.append((kind, name, "review"))
+        general_matches = [category for category in cached_categories if category.name == C.CAT_GENERAL]
+        if len(general_matches) == 1:
+            expected_general_names = {C.CH_CHAT, C.CH_VOICE_MAIN}
+            for channel in channels:
+                if (isinstance(channel, (discord.TextChannel, discord.VoiceChannel))
+                        and getattr(channel, "category_id", None) == general_matches[0].id
+                        and channel.name not in expected_general_names):
+                    findings.append(("channel", channel.name, "unexpected_in_general"))
+        gaming_matches = [category for category in cached_categories if category.name == C.CAT_GAMING]
+        if len(gaming_matches) == 1:
+            expected_gaming_text = {
+                C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS,
+            }
+            misplaced_utility_voices = {
+                C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_AFK, C.CH_STATS, C.CH_ADMIN_VOICE,
+            }
+            for channel in channels:
+                in_gaming = getattr(channel, "category_id", None) == gaming_matches[0].id
+                unexpected_text = (isinstance(channel, discord.TextChannel)
+                                   and channel.name not in expected_gaming_text)
+                misplaced_voice = (isinstance(channel, discord.VoiceChannel)
+                                   and channel.name in misplaced_utility_voices)
+                if in_gaming and (unexpected_text or misplaced_voice):
+                    findings.append(("channel", channel.name, "unexpected_in_gaming"))
+
+        if C.GAME_SECTIONS_SEPARATE:
+            expected_game_section_channels = {C.GCH_CHAT, C.GCH_CLIPS}
+            for category_name in sorted(separate_game_categories):
+                parent_matches = [category for category in cached_categories
+                                  if category.name == category_name]
+                if len(parent_matches) != 1:
+                    continue
+                parent_id = parent_matches[0].id
+                for channel in channels:
+                    if (getattr(channel, "category_id", None) == parent_id
+                            and channel.name not in expected_game_section_channels):
+                        findings.append(("channel", channel.name, "unexpected_in_gaming"))
+        else:
+            for category in cached_categories:
+                if category.name in {f"{emoji} {name}" for emoji, name in C.GAMES}:
+                    findings.append(("category", category.name, "unexpected_in_gaming"))
         return findings
 
 
@@ -325,6 +938,188 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return "\n".join(lines)
 
 
+    async def _execute_update_mutation(interaction, scope):
+        """Run an explicitly confirmed non-preview update scope."""
+        if scope in ("pending", "full_repair"):
+            migrations_done, roles_created, setup_stats, errors = await runtime.run_full_setup_repair(
+                interaction.guild,
+            )
+            status_line = (
+                "⚠️ **اكتمل جزء من الإصلاح فقط؛ راجع الملاحظات ثم أعد `/update`.**"
+                if errors else
+                "✅ **اكتملت مطابقة موارد /setup والتحديثات المعلّقة بنجاح.**"
+            )
+            lines = [
+                status_line,
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
+                f"🔄 ترحيلات إصدار جديدة اكتملت: **{len(migrations_done)}**",
+                f"🎭 رتب أُنشئت عند الحاجة: **{roles_created}**",
+                f"📂 الأقسام الموجودة: **{setup_stats.get('categories', 0)}** • "
+                f"💬 القنوات الموجودة: **{setup_stats.get('channels', 0)}**",
+                f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "
+                f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
+                f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
+                "ℹ️ حذف قنوات المنصات القديمة والتنظيف التلقائي للرسائل القديمة معطّل في هذا الإصدار.",
+            ]
+            if migrations_done:
+                lines.append("\n**التحديثات المطبّقة:**")
+                lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
+            if errors:
+                lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
+                lines.extend(f"• {error}" for error in errors[:8])
+                lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
+            else:
+                lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
+            return await interaction.followup.send(
+                C.bidi_fix("\n".join(lines)), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        if scope == "panels_diff":
+            stats, errors = await runtime.run_panels_diff_update(interaction.guild)
+            message = C.bidi_fix(
+                "🖼️ **اكتمل فحص اللوحات التفاضلي (حسب البصمة الحقيقية):**\n"
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{stats['changed']}**\n"
+                f"🔒 لوحات ثابتة لم تُلمس: **{stats['unchanged']}**\n"
+                f"⏭️ لوحات غير مسجّلة اتخطّت: **{stats['untracked_skipped']}**\n"
+                f"⚠️ ملاحظات وفشل فحص: **{len(errors)}** — لم تُحذف نسخ تلقائيًا."
+            )
+            if errors:
+                message += "\n" + C.bidi_fix(
+                    "⚠️ ملاحظات:\n" + "\n".join(f"• {error}" for error in errors[:5]))
+            return await interaction.followup.send(
+                message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if scope == "perms":
+            fixed, errors = await runtime.run_fixperms(interaction.guild)
+            message = C.bidi_fix(
+                "🔒 **تم فحص وتحصين صلاحيات السيرفر فقط (بدون لمس أي رسالة أو لوحة)!**\n"
+                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"🛡️ صلاحيات وقنوات تم ضبطها: **{fixed}**")
+            if errors:
+                message += "\n" + C.bidi_fix(
+                    "⚠️ ملاحظات:\n" + "\n".join(f"• {error}" for error in errors[:5]))
+            return await interaction.followup.send(
+                message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        raise ValueError("Unsupported mutation scope")
+
+
+    async def _collect_update_preflight(guild, scope):
+        """Build a bounded read-only preview and a stable snapshot for stale-action checks."""
+        if scope in ("pending", "full_repair"):
+            status = runtime.build_update_status_text(guild)
+            schema = await asyncio.to_thread(migration_readiness.inspect, C.DB_FILE)
+            structure = runtime.preview_server_structure(guild)
+            gateway = runtime.preview_gateway_permissions(guild)
+            panels = await runtime.preview_tracked_panels(guild)
+            missing = sum(value == "missing" for _name, value in schema)
+            review = sum(value == "review" for _name, value in schema)
+            panel_counts = {state: sum(result == state for _key, result in panels)
+                            for state in ("different", "unchanged", "untracked", "channel_missing",
+                                          "different_channel", "message_missing", "not_bot", "unavailable")}
+            summary = (
+                f"مخطط: {missing} مفقود و{review} للمراجعة؛ هيكل: {len(structure)} مؤشر؛ "
+                f"صلاحيات البوابة: {len(gateway)} مؤشر؛ لوحات: {panel_counts['different']} مختلفة، "
+                f"{panel_counts['unchanged']} مطابقة، "
+                f"{sum(panel_counts.values()) - panel_counts['different'] - panel_counts['unchanged']} تحتاج مراجعة."
+            )
+            visible = f"{summary}\n{status[:750]}"
+            snapshot = {"scope": scope, "guild": guild.id, "status": status,
+                        "schema": schema, "structure": structure, "gateway": gateway,
+                        "panels": panels}
+        elif scope == "panels_diff":
+            panels = await runtime.preview_tracked_panels(guild)
+            counts = {state: sum(result == state for _key, result in panels)
+                      for state in ("different", "unchanged", "untracked", "channel_missing",
+                                    "different_channel", "message_missing", "not_bot", "unavailable")}
+            visible = (f"معاينة اللوحات المسجّلة فقط: {counts['different']} مختلفة، "
+                       f"{counts['unchanged']} مطابقة، "
+                       f"{sum(counts.values()) - counts['different'] - counts['unchanged']} تحتاج مراجعة. "
+                       "لا حذف تلقائيًا؛ الإجراء لا يلمس الرسائل غير المسجّلة.")
+            snapshot = {"scope": scope, "guild": guild.id, "panels": panels}
+        elif scope == "perms":
+            gateway = runtime.preview_gateway_permissions(guild)
+            visible = (f"معاينة الصلاحيات الجزئية من الكاش: {len(gateway)} مؤشرات تحتاج مراجعة. "
+                       "لا تفحص كل الأدوار أو الـ overwrites؛ لا يوجد تراجع تلقائي.")
+            snapshot = {"scope": scope, "guild": guild.id, "gateway": gateway}
+        else:
+            raise ValueError("Unsupported mutation preview")
+        signature = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        return visible[:1200], signature
+
+
+    class UpdateExecutionConfirm(_SafeView):
+        """Separate, one-shot owner confirmation for every mutating /update scope."""
+        def __init__(self, requester_id, guild_id, scope, expected_preview):
+            super().__init__(timeout=120)
+            self.requester_id, self.guild_id, self.scope = requester_id, guild_id, scope
+            self.expected_preview = expected_preview
+            self.used = False
+            self._confirmation_lock = asyncio.Lock()
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ تأكيد التحديث | Confirm update", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم التأكيد بالفعل؛ لا إعادة تلقائية | Confirmation used.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await interaction.followup.send(
+                    "🔒 انتهت الصلاحية؛ لم نبدأ التنفيذ | Authorization revoked.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                _preview, current_preview = await _collect_update_preflight(
+                    interaction.guild, self.scope)
+            except Exception:
+                log.warning("Confirmed /update preflight is unavailable; execution blocked", exc_info=True)
+                return await interaction.followup.send(
+                    "⚠️ تعذّرت إعادة المعاينة؛ لم نبدأ التحديث. شغّل معاينة جديدة وراجع الحالة.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if current_preview != self.expected_preview:
+                return await interaction.followup.send(
+                    "⚠️ تغيّرت نتيجة المعاينة منذ طلب التأكيد؛ لم نبدأ التنفيذ. أعد المعاينة وراجع التغييرات.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await interaction.followup.send(
+                    "🔒 انتهت الصلاحية بعد المعاينة؛ لم نبدأ التنفيذ | Authorization revoked.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await _execute_update_mutation(interaction, self.scope)
+            except Exception:
+                log.exception("Confirmed /update outcome uncertain for scope %s", self.scope)
+                await interaction.followup.send(
+                    "⚠️ النتيجة غير محسومة؛ افحص الخادم والسجلات قبل أي محاولة أخرى. لا إعادة تلقائية.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.send_message(
+                "تم الإلغاء؛ لم نعدّل موارد أو نطبق migration | Cancelled; no changes.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     @app_commands.command(name="update",
                       description="📋 معاينة التحديثات أو اختيار نطاق إصلاح السيرفر")
     @app_commands.guild_only()
@@ -355,6 +1150,37 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 allowed_mentions=discord.AllowedMentions.none())
 
         await interaction.response.defer(ephemeral=True, thinking=True)
+
+        if scope in {"pending", "full_repair", "panels_diff", "perms"}:
+            actions = {
+                "pending": "تطبيق الترحيلات وإصلاح الهيكل",
+                "full_repair": "إعادة الإصلاح الشامل",
+                "panels_diff": "تحديث اللوحات المسجّلة المتغيّرة",
+                "perms": "تعديل صلاحيات السيرفر",
+            }
+            previews = {
+                "pending": "preview_schema / review_all / preview_structure",
+                "full_repair": "preview_schema / review_all / preview_structure",
+                "panels_diff": "preview_panels",
+                "perms": "preview_gateway",
+            }
+            try:
+                preview_text, expected_preview = await _collect_update_preflight(
+                    interaction.guild, scope)
+            except Exception:
+                log.warning("Read-only /update preflight failed; mutation confirmation withheld", exc_info=True)
+                return await interaction.followup.send(
+                    "⚠️ تعذّرت المعاينة للقراءة فقط؛ لم نعرض زر التنفيذ ولم نغيّر شيئًا. "
+                    "افحص حالة الخادم ثم أعد المحاولة.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            return await interaction.followup.send(
+                f"🧭 **معاينة قبل التنفيذ | Read-only preflight**\n{preview_text}\n"
+                f"التفاصيل الكاملة متاحة أيضًا عبر `{previews[scope]}`.\n\n"
+                f"⚠️ **تأكيد مستقل مطلوب** لـ **{actions[scope]}**. قد تتغير موارد Discord أو تُطبّق migrations؛ "
+                "لن يبدأ شيء قبل ضغط زر التأكيد. ستُعاد المعاينة ويُرفض التنفيذ إذا تغيّرت حالتها.",
+                view=UpdateExecutionConfirm(
+                    interaction.user.id, interaction.guild.id, scope, expected_preview),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         if scope == "updater_status":
             saved_sha = await asyncio.to_thread(runtime._read_saved_sha)
@@ -449,7 +1275,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     allowed_mentions=discord.AllowedMentions.none())
             lines = ["🏗️ **معاينة مبدئية من الكاش فقط | Read-only structure preview**",
                      f"للمراجعة: {len(findings)} عنصر؛ لا يعني الغياب ضرورة الإنشاء."]
-            labels = {"missing": "غير ظاهر", "ambiguous": "ملتبس", "review": "نوع أو قسم مختلف"}
+            labels = {
+                "missing": "غير ظاهر",
+                "ambiguous": "ملتبس أو مكرر",
+                "review": "نوع أو قسم مختلف",
+                "unexpected_in_general": "قناة زائدة في General",
+                "unexpected_in_gaming": "عنصر زائد في قسم Gaming أو أجزائه",
+            }
             for kind, name, status in findings[:12]:
                 safe = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:75]
                 lines.append(f"• {kind}: {safe} — {labels[status]}")
@@ -483,68 +1315,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.followup.send(
                 "\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-        if scope in ("pending", "full_repair"):
-            migrations_done, roles_created, setup_stats, errors = await runtime.run_full_setup_repair(
-                interaction.guild,
-            )
-            status_line = (
-                "⚠️ **اكتمل جزء من الإصلاح فقط؛ راجع الملاحظات ثم أعد `/update`.**"
-                if errors else
-                "✅ **اكتملت مطابقة موارد /setup والتحديثات المعلّقة بنجاح.**"
-            )
-            lines = [
-                status_line,
-                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈",
-                f"🔄 ترحيلات إصدار جديدة اكتملت: **{len(migrations_done)}**",
-                f"🎭 رتب أُنشئت عند الحاجة: **{roles_created}**",
-                f"📂 الأقسام الموجودة: **{setup_stats.get('categories', 0)}** • "  # noqa: ISC004 — preserved legacy behavior
-                f"💬 القنوات الموجودة: **{setup_stats.get('channels', 0)}**",
-                f"📺 صنّاع تمت مزامنتهم: **{setup_stats.get('streamers_synced', 0)}** • "  # noqa: ISC004 — preserved legacy behavior
-                f"قنوات الصانع/المنصة النشطة: **{setup_stats.get('streamer_channels', 0)}**",
-                f"🧹 قنوات المنصات العامة القديمة حُذفت: **{setup_stats.get('stream_channels_deleted', 0)}**",
-                "ℹ️ حذف قنوات المنصات القديمة والتنظيف التلقائي للرسائل القديمة معطّل في هذا الإصدار.",
-            ]
-            if migrations_done:
-                lines.append("\n**التحديثات المطبّقة:**")
-                lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
-            if errors:
-                lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
-                lines.extend(f"• {error}" for error in errors[:8])
-                lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
-            else:
-                lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
-            return await interaction.followup.send(
-                C.bidi_fix("\n".join(lines)),
-                ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-
-        if scope == "panels_diff":
-            st, errors = await runtime.run_panels_diff_update(interaction.guild)
-            msg = C.bidi_fix(
-                "🖼️ **اكتمل فحص اللوحات التفاضلي (حسب البصمة الحقيقية):**\n"
-                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                f"✏️ لوحات تغيّر محتواها وتم تحديثها: **{st['changed']}**\n"
-                f"🔒 لوحات ثابتة لم تُلمس (نفس التوقيت والمحتوى): **{st['unchanged']}**\n"
-                f"⏭️ لوحات غير مسجّلة اتخطّت: **{st['untracked_skipped']}**\n"
-                f"⚠️ ملاحظات وفشل فحص: **{len(errors)}** — لم تُحذف نسخ تلقائيًا."
-            )
-            if errors:
-                msg += "\n" + C.bidi_fix("⚠️ ملاحظات (العدد الثابت قد لا يشمل رتبًا مع أخطاء):\n" + "\n".join(f"• {e}" for e in errors[:5]))
-            return await interaction.followup.send(msg, ephemeral=True,
-                                                   allowed_mentions=discord.AllowedMentions.none())
-
-        if scope == "perms":
-            fixed_p, fp_errs = await runtime.run_fixperms(interaction.guild)
-            msg = C.bidi_fix(
-                "🔒 **تم فحص وتحصين صلاحيات السيرفر فقط (بدون لمس أي رسالة أو لوحة)!**\n"
-                "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                f"🛡️ صلاحيات وقنوات تم ضبطها: **{fixed_p}**"
-            )
-            if fp_errs:
-                msg += "\n" + C.bidi_fix("⚠️ ملاحظات:\n" + "\n".join(f"• {e}" for e in fp_errs[:5]))
-            return await interaction.followup.send(msg, ephemeral=True)
-
+        return await interaction.followup.send(
+            "⚠️ نطاق غير معروف؛ لم نعدّل شيئًا | Unsupported scope; no change.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def control_authorized(interaction, requester_id=None):
         """Recheck owner identity and a trusted, guild-scoped founder role on every action."""
@@ -568,6 +1341,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def deny_control(interaction):
         await interaction.response.send_message("🔒 اللوحة للمالك فقط | Owner only.", ephemeral=True,
                                                 allowed_mentions=discord.AllowedMentions.none())
+
+
+    async def _claim_owner_confirmation(view, interaction, requester_id, guild_id, *, state_attr="used"):
+        """Serialize a one-shot decision while preserving reauthorization semantics."""
+        async with view._confirmation_lock:
+            if getattr(view, state_attr, False) or view.is_finished():
+                return "used"
+            if (getattr(interaction.guild, "id", None) != guild_id
+                    or not await control_authorized(interaction, requester_id)):
+                return "unauthorized"
+            setattr(view, state_attr, True)
+            return None
 
 
     class ControlGameActions(_SafeView):
@@ -608,8 +1393,54 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await self.apply(interaction, False)
 
 
+    class ControlSourceConfirm(_SafeView):
+        """One-shot confirmation before a configured content source can publish."""
+        def __init__(self, requester_id, guild_id, source, expected):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id = requester_id, guild_id
+            self.source, self.expected = source, expected
+            self.used = False
+            self._confirmation_lock = asyncio.Lock()
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ تأكيد تفعيل النشر", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم التأكيد بالفعل | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await ControlSourceActions(self.requester_id, self.source).apply(
+                interaction, True, confirmed=True, expected=self.expected)
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.send_message(
+                "تم الإلغاء؛ لم يتغير إعداد النشر | Cancelled; publishing unchanged.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     class ControlSourceActions(_SafeView):
-        """Toggle only a previously configured and rechecked content destination."""
+        """Toggle only a configured destination; enabling publication is confirmed."""
         def __init__(self, requester_id, source):
             super().__init__(timeout=120)
             self.requester_id, self.source = requester_id, source
@@ -620,21 +1451,38 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return False
             return await super().interaction_check(interaction)
 
-        async def apply(self, interaction, enabled):
+        async def apply(self, interaction, enabled, *, confirmed=False, expected=None):
             if not await control_authorized(interaction, self.requester_id):
                 return await deny_control(interaction)
             if self.source not in {"epic-free", "steam-free", "gog-free", *(f"steamnews-{game}" for game in safe_source_fetch.supported_news_games())}:
                 return await interaction.response.send_message("❌ مصدر غير مدعوم | Unsupported source.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                channel_id, _ = await asyncio.to_thread(guild_content_settings.read, C.DB_FILE,
-                                                        interaction.guild.id, self.source)
+                snapshot = await asyncio.to_thread(
+                    guild_content_settings.read, C.DB_FILE, interaction.guild.id, self.source)
+                channel_id, current_enabled = snapshot
                 target = interaction.guild.get_channel(channel_id) if channel_id else None
                 if channel_id is None or (enabled and (not isinstance(target, discord.TextChannel)
                         or not guild_content_settings.can_send_embeds(interaction.guild, target))):
                     return await interaction.followup.send(
                         "⚠️ الوجهة غير متاحة أو غير مهيأة؛ استخدم `/content_settings` | Destination unavailable.",
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if expected is not None and snapshot != expected:
+                    return await interaction.followup.send(
+                        "⚠️ تغيّرت الوجهة أو حالة المصدر منذ المعاينة؛ لم نغيّر شيئًا.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if enabled and not current_enabled and not confirmed:
+                    return await interaction.followup.send(
+                        f"⚠️ **تأكيد مستقل مطلوب** لتفعيل `{self.source}`. قد ينشر محتوى عامًا "
+                        f"إذا كان مفتاح النشر العام {'مفعّلًا' if C.CONTENT_AUTOPUBLISH_ENABLED else 'مفعّلًا لاحقًا'}. "
+                        "لن نرسل شيئًا قبل التأكيد.",
+                        view=ControlSourceConfirm(self.requester_id, interaction.guild.id,
+                                                  self.source, snapshot),
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if current_enabled == bool(enabled):
+                    return await interaction.followup.send(
+                        "ℹ️ المصدر مضبوط على الحالة المطلوبة؛ لم نغيّر شيئًا.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
                 if not await control_authorized(interaction, self.requester_id):
                     return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.",
                                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -648,8 +1496,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.followup.send(
                 f"✅ المصدر `{self.source}`: {'مفعّل' if enabled else 'متوقف'}؛ "
                 f"المفتاح العام {'مفعّل' if C.CONTENT_AUTOPUBLISH_ENABLED else 'متوقف'}. "
-                "لم ننشر شيئًا | No publication.", ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
+                "لم ننشر شيئًا الآن؛ يظل هناك مصدران مستقلان للتفعيل | No immediate publication.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="▶️ تفعيل المصدر", style=discord.ButtonStyle.success)
         async def enable(self, interaction, button):
@@ -667,6 +1515,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id = requester_id
             self.guild_id = guild_id
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, "id", None) != self.guild_id
@@ -677,15 +1526,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="⚠️ تأكيد إصلاح الصلاحيات", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, "id", None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
+            if claim == "used":
                 return await interaction.response.send_message(
                     "⚠️ التأكيد استُخدم أو انتهى | Confirmation expired or used.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
-            # Set before the first await: overlapping clicks cannot start two repairs.
-            self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             if self.is_finished() or not await control_authorized(interaction, self.requester_id):
                 self.stop()
@@ -709,12 +1557,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, "id", None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started:
+            if claim == "used":
                 return await interaction.response.send_message(
-                    "⏳ بدأ التنفيذ ولا يمكن إلغاؤه | Already started.", ephemeral=True,
+                    "⏳ بدأ التنفيذ أو انتهى التأكيد | Already started.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True,
@@ -762,6 +1611,53 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+    class ControlDynamicGameConfirm(_SafeView):
+        """One-shot confirmation for a public news source or source deletion."""
+        def __init__(self, requester_id, guild_id, app_id, action, expected):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id, self.app_id = requester_id, guild_id, app_id
+            self.action, self.expected = action, expected
+            self.used = False
+            self._confirmation_lock = asyncio.Lock()
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ تأكيد الإجراء | Confirm", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم التأكيد بالفعل | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await ControlDynamicGameActions(
+                self.requester_id, self.guild_id, self.app_id).apply(
+                    interaction, self.action, confirmed=True, expected=self.expected)
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.send_message(
+                "تم الإلغاء؛ لم نغيّر المصدر | Cancelled; source unchanged.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     class ControlDynamicGameActions(_SafeView):
         def __init__(self, requester_id, guild_id, app_id):
             super().__init__(timeout=120)
@@ -774,7 +1670,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return False
             return await super().interaction_check(interaction)
 
-        async def apply(self, interaction, action):
+        async def apply(self, interaction, action, *, confirmed=False, expected=None):
             if (getattr(interaction.guild, "id", None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
@@ -782,31 +1678,56 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message("❌ إجراء غير صالح | Invalid action.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
-                setting = await asyncio.to_thread(dynamic_news_games.read, C.DB_FILE, self.guild_id, self.app_id)
+                setting = await asyncio.to_thread(
+                    dynamic_news_games.read, C.DB_FILE, self.guild_id, self.app_id)
                 if setting is None:
                     raise ValueError('Missing game')
-                _, channel_id, _ = setting
-                channel = interaction.guild.get_channel(channel_id)
+                _, channel_id, current_enabled = setting
+                if expected is not None and setting != expected:
+                    return await interaction.followup.send(
+                        "⚠️ تغيّرت حالة المصدر منذ المعاينة؛ لم نغيّر شيئًا.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                channel = interaction.guild.get_channel(channel_id) if channel_id else None
                 if action == 'enable' and (not isinstance(channel, discord.TextChannel)
                         or not guild_content_settings.can_send_embeds(interaction.guild, channel)):
                     return await interaction.followup.send(
                         "⚠️ قناة الأخبار غير متاحة | Destination unavailable.", ephemeral=True,
                         allowed_mentions=discord.AllowedMentions.none())
+                if action == 'enable' and not current_enabled and not confirmed:
+                    return await interaction.followup.send(
+                        f"⚠️ **تأكيد مستقل مطلوب** لتفعيل نشر أخبار `{self.app_id}` في <#{channel_id}>. "
+                        "قد تُنشر رسائل عامة في دورات لاحقة؛ لن نرسل شيئًا قبل التأكيد.",
+                        view=ControlDynamicGameConfirm(self.requester_id, self.guild_id,
+                                                       self.app_id, action, setting),
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if action == 'delete' and not confirmed:
+                    return await interaction.followup.send(
+                        f"⚠️ **تأكيد مستقل مطلوب** لحذف إعداد Steam App `{self.app_id}`. "
+                        "هذا لا يحذف رسائل Discord أو سجلات outbox.",
+                        view=ControlDynamicGameConfirm(self.requester_id, self.guild_id,
+                                                       self.app_id, action, setting),
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if action != 'delete' and bool(current_enabled) == (action == 'enable'):
+                    return await interaction.followup.send(
+                        "ℹ️ المصدر مضبوط على الحالة المطلوبة؛ لم نغيّر شيئًا.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
                 if not await control_authorized(interaction, self.requester_id):
                     return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True,
                                                            allowed_mentions=discord.AllowedMentions.none())
                 if action == 'delete':
-                    await asyncio.to_thread(dynamic_news_games.delete, C.DB_FILE, self.guild_id, self.app_id, channel_id)
+                    await asyncio.to_thread(
+                        dynamic_news_games.delete, C.DB_FILE, self.guild_id, self.app_id, channel_id)
                 else:
-                    await asyncio.to_thread(dynamic_news_games.set_enabled, C.DB_FILE, self.guild_id, self.app_id,
-                                            action == 'enable', channel_id)
+                    await asyncio.to_thread(
+                        dynamic_news_games.set_enabled, C.DB_FILE, self.guild_id, self.app_id,
+                        action == 'enable', channel_id)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.warning("Dynamic news change failed or is uncertain")
                 return await interaction.followup.send(
                     "⚠️ تعذّر تأكيد التغيير؛ راجع الحالة | Outcome uncertain.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             return await interaction.followup.send(
-                f"✅ تم تغيير إعداد `{self.app_id}`؛ لم نرسل شيئًا | Setting saved, no publication. "
+                f"✅ تم تغيير إعداد `{self.app_id}`؛ لم نرسل شيئًا الآن | Setting saved, no immediate publication. "
                 "قد يكون إرسال سابق جاريًا | An earlier send may be in flight.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -862,6 +1783,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
             self.source = source
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, "id", None) != self.guild_id
@@ -872,13 +1794,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="✅ تأكيد الوجهة | Confirm", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, "id", None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
-                return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used or expired.",
-                                                               ephemeral=True)
-            self._started = True
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد | Confirmation used or expired.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             target = interaction.guild.get_channel(self.channel_id)
             if (self.is_finished() or not await control_authorized(interaction, self.requester_id)
@@ -901,11 +1823,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, "id", None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started:
-                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            if claim == "used":
+                return await interaction.response.send_message("⏳ بدأ التنفيذ أو انتهى التأكيد | Already started.", ephemeral=True)
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
@@ -953,6 +1876,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id, self.guild_id, self.channel_id = requester_id, guild_id, channel_id
             self.expected, self.locked, self.limit = expected, locked, limit
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -963,12 +1887,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="✅ تأكيد إعدادات الروم", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started or self.is_finished():
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ التأكيد انتهى | Confirmation used.", ephemeral=True)
-            self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             key = (self.guild_id, self.channel_id)
             lock = runtime_cache.get_or_create_lock(
@@ -1004,11 +1928,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started:
-                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            if claim == "used":
+                return await interaction.response.send_message("⏳ بدأ التنفيذ أو انتهى التأكيد | Already started.", ephemeral=True)
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
@@ -1019,15 +1944,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             super().__init__(timeout=90)
             self.requester_id, self.guild_id, self.channel_id, self.expected = requester_id, guild_id, channel_id, expected
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         @discord.ui.button(label="✅ تأكيد تغيير تثبيت الاسم", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
-            self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             target = interaction.guild.get_channel(self.channel_id)
             if (self.is_finished() or not await control_authorized(interaction, self.requester_id)
@@ -1050,13 +1976,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="🔒 القفل والحد | Lock and limit", style=discord.ButtonStyle.primary)
         async def settings(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
-                return await deny_control(interaction)
-            if self._started or self.is_finished():
-                return await interaction.response.send_message("⚠️ انتهت العملية | Expired.", ephemeral=True)
-            await interaction.response.send_modal(ControlRoomSettingsModal(self.requester_id, self.guild_id,
-                                                                           self.channel_id))
+            async with self._confirmation_lock:
+                if (self.is_finished() or self._started):
+                    return await interaction.response.send_message(
+                        "⚠️ انتهت العملية | Expired.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if (getattr(interaction.guild, 'id', None) != self.guild_id
+                        or not await control_authorized(interaction, self.requester_id)):
+                    return await deny_control(interaction)
+                await interaction.response.send_modal(ControlRoomSettingsModal(
+                    self.requester_id, self.guild_id, self.channel_id))
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -1213,6 +2142,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 raise ValueError('Invalid audit')
             self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -1223,12 +2153,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="✅ تأكيد المعاينة | Confirm audit", style=discord.ButtonStyle.primary)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
-            self._started = True
             self.stop()
             if self.kind == 'panels':
                 return await runtime.panel_audit_cmd.callback(interaction)
@@ -1252,10 +2182,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started or self.is_finished():
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
@@ -1268,6 +2199,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id, self.guild_id, self.service_id = requester_id, guild_id, service_id
             self.expected, self.values, self.enabled = expected, values, enabled
             self._started = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -1278,12 +2210,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="✅ تأكيد الحفظ | Confirm", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True)
-            self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             if self.is_finished() or not await control_authorized(interaction, self.requester_id):
                 self.stop()
@@ -1309,11 +2241,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started:
-                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            if claim == "used":
+                return await interaction.response.send_message("⏳ بدأ التنفيذ أو انتهى التأكيد | Already started.", ephemeral=True)
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
@@ -1523,6 +2456,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.requester_id, self.guild_id, self.kind, self.key = requester_id, guild_id, kind, key
             self.snapshot, self.action, self.message_id = snapshot, action, message_id
             self.reason, self.evidence, self._started = reason, evidence, False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -1533,12 +2467,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="⚠️ أؤكد الدليل وتوقف العمليات", style=discord.ButtonStyle.danger)
         async def confirm(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self.is_finished() or self._started:
+            if claim == "used":
                 return await interaction.response.send_message("⚠️ التأكيد انتهى | Confirmation used.", ephemeral=True)
-            self._started = True
             await interaction.response.defer(ephemeral=True, thinking=True)
             if self.is_finished() or not await control_authorized(interaction, self.requester_id):
                 self.stop()
@@ -1559,11 +2493,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
-            if (getattr(interaction.guild, 'id', None) != self.guild_id
-                    or not await control_authorized(interaction, self.requester_id)):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id, state_attr="_started")
+            if claim == "unauthorized":
                 return await deny_control(interaction)
-            if self._started:
-                return await interaction.response.send_message("⏳ بدأ التنفيذ | Already started.", ephemeral=True)
+            if claim == "used":
+                return await interaction.response.send_message("⏳ بدأ التنفيذ أو انتهى التأكيد | Already started.", ephemeral=True)
             self.stop()
             await interaction.response.send_message("تم الإلغاء | Cancelled.", ephemeral=True)
 
@@ -1771,6 +2706,424 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if await self.allowed(interaction):
                 await OwnerControlView(self.requester_id).outbox_status.callback(interaction)
 
+        @discord.ui.button(label="🎮 حالة تنظيف الغرف", style=discord.ButtonStyle.secondary)
+        async def room_cleanup(self, interaction, button):
+            if not await self.allowed(interaction):
+                return
+            try:
+                status = runtime.room_cleanup_status()
+                text = _room_cleanup_status_text(status)
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                status = None
+                text = "⚠️ حالة مهام تنظيف الغرف غير متاحة؛ لم نغيّر شيئًا."
+            if status is None:
+                return await interaction.response.send_message(
+                    text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.response.send_message(
+                text + "\n\nزر الإيقاف يوقف المهام لهذه العملية فقط. قد تستمر عملية Discord بدأت بالفعل؛ "
+                "النية المجهولة تبقى محجوزة ولا يُفك قيد المالك بالتخمين.",
+                view=ControlRoomCleanupStopView(self.requester_id, self.guild_id),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    def _room_cleanup_status_text(status):
+        states = {name: "running" if status.get(key) else "stopped" for name, key in (
+            ("TempVoice", "temp_voice_running"), ("SmartRooms", "smart_running"),
+            ("GameRooms", "fast_running"), ("GuardedCleanup", "guarded_running"))}
+        return (
+            "🎮 **حالة تنظيف الغرف | Room cleanup status**\n"
+            f"TempVoice: **{states['TempVoice']}**; SmartRooms: **{states['SmartRooms']}**; "
+            f"GameRooms: **{states['GameRooms']}** (legacy configured: {bool(status.get('fast_enabled'))}); "
+            f"GuardedCleanup: **{states['GuardedCleanup']}** "
+            f"(configured: {bool(status.get('guarded_enabled'))}).\n"
+            f"empty-room grace: {status.get('empty_grace_seconds')}s; "
+            f"never-joined lifetime: {status.get('never_joined_seconds')}s; "
+            f"guarded observation grace: {status.get('guarded_grace_seconds')}s.\n"
+            "الحالة من مهام العملية الحالية، وليست إثباتًا لحالة Discord."
+        )
+
+
+    class ControlRoomCleanupStopView(_SafeView):
+        """Explicit, request-bound stop control for the two game-room cleanup loops."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id = requester_id, guild_id
+            self.used = False
+            self._confirmation_lock = asyncio.Lock()
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⏸️ إيقاف مهام التنظيف لهذه العملية", style=discord.ButtonStyle.danger)
+        async def confirm_stop(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم هذا الإجراء بالفعل.", ephemeral=True)
+            super().stop()
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            C.GAME_ROOM_CLEANUP_ENABLED = False
+            try:
+                result = await runtime.stop_room_cleanup_tasks()
+                status = result["status"]
+                requested = ", ".join(result["requested"]) or "none (already stopped)"
+                text = _room_cleanup_status_text(status)
+            except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+                log.exception("Could not stop game-room cleanup loops")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد إيقاف المهام؛ افحص `/health` قبل أي إجراء. "
+                    "لم نغيّر سجلات الغرف.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(
+                f"⏸️ طُلب إيقاف: `{requested}` لهذه العملية.\n{text}\n"
+                "الإيقاف مؤقت حتى إعادة تشغيل البوت؛ ضبط البيئة قد يشغّل المهمة مجددًا. "
+                "أي حذف Discord بدأ بالفعل قد يكتمل، وسجل الحجز لا يُفرج عنه إلا بتأكيد الحذف.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد أو بدأ الإيقاف | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            super().stop()
+            await interaction.response.send_message(
+                "لم نوقف المهام ولم نغيّر شيئًا | No change.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+
+    def _control_state_icon(state):
+        return {"ON": "🟢", "OFF": "⚪", "BLOCKED": "⛔",
+                "NEEDS MIGRATION": "🧱", "UNKNOWN": "❔"}.get(state, "❔")
+
+
+    def _control_detail_embed(spec, snapshot):
+        embed = discord.Embed(
+            title=f"{_control_state_icon(snapshot['state'])} {spec['title']}",
+            description=spec["description"], color=0x2ECC71 if snapshot["state"] == "ON" else 0xE67E22)
+        embed.add_field(name="الحالة | Status", value=f"`{snapshot['state']}`", inline=True)
+        embed.add_field(name="الوضع الفعلي | Runtime", value=snapshot["reason"][:1000], inline=False)
+        embed.add_field(name="آخر نتيجة | Last result", value=snapshot["last_result"][:1000], inline=False)
+        embed.set_footer(text="التحكم مؤقت للعملية الحالية؛ إعادة التشغيل تعود لإعدادات الاستضافة. لا تُعرض أسرار.")
+        return embed
+
+
+    def _control_category_embed(category, specs, snapshots):
+        _key, title, description = category
+        embed = discord.Embed(title=f"🧭 {title}", description=description, color=0x34495E)
+        for spec, snapshot in zip(specs, snapshots, strict=True):
+            value = (f"**Status:** `{snapshot['state']}`\n{spec['description']}\n"
+                     f"{snapshot['reason'][:360]}\n**Last result:** {snapshot['last_result'][:220]}")
+            embed.add_field(name=f"{_control_state_icon(snapshot['state'])} {spec['title']}",
+                            value=value[:1024], inline=False)
+        embed.set_footer(text="اختر خدمة لعرض التفاصيل والتحكم المتاح. الحالة تخص العملية الحالية؛ لا تُعرض أسرار.")
+        return embed
+
+
+    async def _send_control_category(interaction, requester_id, guild_id, category_key):
+        if (getattr(interaction.guild, "id", None) != guild_id
+                or not await control_authorized(interaction, requester_id)):
+            return await deny_control(interaction)
+        category = _CONTROL_CATEGORY_BY_KEY.get(category_key)
+        if category is None:
+            return await interaction.response.send_message("❌ فئة غير صالحة | Invalid category.", ephemeral=True)
+        schema = await _read_control_schema()
+        specs = [spec for spec in _CONTROL_SERVICES if spec["category"] == category_key]
+        snapshots = [_service_snapshot(spec, interaction.guild, schema) for spec in specs]
+        view = ControlServiceCategoryView(requester_id, guild_id, category_key, specs, snapshots)
+        await interaction.response.send_message(
+            embed=_control_category_embed(category, specs, snapshots), view=view, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+    async def _send_control_detail(interaction, requester_id, guild_id, service_key):
+        if (getattr(interaction.guild, "id", None) != guild_id
+                or not await control_authorized(interaction, requester_id)):
+            return await deny_control(interaction)
+        spec = _CONTROL_SERVICE_BY_KEY.get(service_key)
+        if spec is None:
+            return await interaction.response.send_message("❌ خدمة غير صالحة | Invalid service.", ephemeral=True)
+        schema = await _read_control_schema()
+        snapshot = _service_snapshot(spec, interaction.guild, schema)
+        view = ControlServiceDetailView(requester_id, guild_id, service_key, snapshot)
+        await interaction.response.send_message(
+            embed=_control_detail_embed(spec, snapshot), view=view, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+    async def _request_control_action(interaction, requester_id, guild_id, service_key,
+                                      enabled, *, expected=None, confirmed=False):
+        if (getattr(interaction.guild, "id", None) != guild_id
+                or not await control_authorized(interaction, requester_id)):
+            return await deny_control(interaction)
+        spec = _CONTROL_SERVICE_BY_KEY.get(service_key)
+        if spec is None:
+            return await interaction.response.send_message("❌ خدمة غير صالحة | Invalid service.", ephemeral=True)
+        schema = await _read_control_schema()
+        snapshot = _service_snapshot(spec, interaction.guild, schema)
+        if expected is not None and _control_signature(snapshot) != expected:
+            return await interaction.response.send_message(
+                "⚠️ تغيّرت حالة الخدمة منذ المعاينة؛ حدّث الصفحة قبل المحاولة. لم يتغير شيء.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        error = _control_action_error(spec, snapshot, enabled)
+        if error:
+            return await interaction.response.send_message(
+                f"⛔ لم يتغير شيء | No change.\n{error}", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        needs_confirmation = bool(spec.get("confirm_enable" if enabled else "confirm_disable"))
+        if needs_confirmation and not confirmed:
+            action = "تشغيل" if enabled else "إيقاف"
+            risk = spec.get("risk", "قد يؤثر هذا الإجراء في الخدمة أو عملية جارية.")
+            note = ("سيشمل كل السيرفرات التي تستخدم هذه العملية." if spec.get("flag") else
+                    "سيؤثر في العملية الحالية فقط.")
+            return await interaction.response.send_message(
+                f"⚠️ تأكيد مستقل مطلوب لـ **{action} {spec['title']}**.\n{risk}\n{note}\n"
+                "اضغط تأكيدًا واحدًا بعد مراجعة الأثر؛ لن نغيّر .env أو قاعدة البيانات.",
+                view=ControlServiceActionConfirm(requester_id, guild_id, service_key, enabled,
+                                                 _control_signature(snapshot)),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if (getattr(interaction.guild, "id", None) != guild_id
+                or not await control_authorized(interaction, requester_id)):
+            return await interaction.followup.send(
+                "🔒 انتهت الصلاحية قبل التغيير | Authorization revoked; no change.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        schema = await _read_control_schema()
+        fresh = _service_snapshot(spec, interaction.guild, schema)
+        if expected is not None and _control_signature(fresh) != expected:
+            return await interaction.followup.send(
+                "⚠️ تغيّرت حالة الخدمة قبل التنفيذ؛ لم نغيّر شيئًا. حدّث الصفحة.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        error = _control_action_error(spec, fresh, enabled)
+        if error:
+            return await interaction.followup.send(
+                f"⛔ لم يتغير شيء | No change.\n{error}", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        try:
+            result = await _apply_control_action(spec, enabled)
+        except Exception:
+            log.exception("Owner service control outcome is uncertain for %s", service_key)
+            return await interaction.followup.send(
+                "⚠️ لم يتأكد تطبيق الإجراء؛ افحص `/health` وحالة الخدمة قبل إعادة المحاولة. "
+                "لم نعد المحاولة تلقائيًا.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        state = "تشغيل" if enabled else "إيقاف"
+        await interaction.followup.send(
+            f"✅ طُلب {state} **{spec['title']}**. {result}\n"
+            "إذا كانت دورة شبكة قد بدأت، فقد تكتمل أو تحتاج مراجعة سجلها؛ حدّث لوحة الخدمات للتحقق.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlServiceCategoriesView(_SafeView):
+        """Entry point for all six owner-only service pages."""
+        def __init__(self, requester_id, guild_id):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id = requester_id, guild_id
+            selector = discord.ui.Select(
+                placeholder="🧭 اختر صفحة الخدمات | Choose a service page", row=0,
+                options=[discord.SelectOption(label=title, value=key, description=description[:100])
+                         for key, title, description in _CONTROL_CATEGORIES])
+
+            async def choose_category(interaction):
+                if (getattr(interaction.guild, "id", None) != self.guild_id
+                        or not await control_authorized(interaction, self.requester_id)):
+                    return await deny_control(interaction)
+                selected = selector.values[0] if selector.values else None
+                if selected not in _CONTROL_CATEGORY_BY_KEY:
+                    return await interaction.response.send_message("❌ فئة غير صالحة | Invalid category.", ephemeral=True)
+                await _send_control_category(interaction, self.requester_id, self.guild_id, selected)
+
+            selector.callback = choose_category
+            self.add_item(selector)
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+
+    class ControlServiceCategoryView(_SafeView):
+        """Category card list with a service selector and owner rechecks."""
+        def __init__(self, requester_id, guild_id, category_key, specs, snapshots):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id, self.category_key = requester_id, guild_id, category_key
+            options = [discord.SelectOption(
+                label=f"{_control_state_icon(snapshot['state'])} {spec['title']}"[:100],
+                value=spec["key"], description=f"{snapshot['state']} — {spec['description']}"[:100])
+                for spec, snapshot in zip(specs, snapshots, strict=True)]
+            selector = discord.ui.Select(placeholder="اختر خدمة للتفاصيل | Select a service", row=0,
+                                         min_values=1, max_values=1, options=options)
+
+            async def choose_service(interaction):
+                if (getattr(interaction.guild, "id", None) != self.guild_id
+                        or not await control_authorized(interaction, self.requester_id)):
+                    return await deny_control(interaction)
+                selected = selector.values[0] if selector.values else None
+                if (selected not in _CONTROL_SERVICE_BY_KEY
+                        or _CONTROL_SERVICE_BY_KEY[selected]["category"] != self.category_key):
+                    return await interaction.response.send_message("❌ خدمة غير صالحة | Invalid service.", ephemeral=True)
+                await _send_control_detail(interaction, self.requester_id, self.guild_id, selected)
+
+            selector.callback = choose_service
+            self.add_item(selector)
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⬅️ جميع الفئات | Categories", style=discord.ButtonStyle.secondary, row=1)
+        async def categories(self, interaction, button):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                return await deny_control(interaction)
+            await interaction.response.send_message(
+                "🧭 اختر صفحة الخدمات | Choose a category.",
+                view=ControlServiceCategoriesView(self.requester_id, self.guild_id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlServiceActionConfirm(_SafeView):
+        """Single-use, request-bound confirmation for service side effects."""
+        def __init__(self, requester_id, guild_id, service_key, enabled, expected):
+            super().__init__(timeout=90)
+            self.requester_id, self.guild_id = requester_id, guild_id
+            self.service_key, self.enabled, self.expected = service_key, enabled, expected
+            self.used = False
+            self._confirmation_lock = asyncio.Lock()
+
+        async def interaction_check(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return await super().interaction_check(interaction)
+
+        @discord.ui.button(label="⚠️ تأكيد الإجراء | Confirm", style=discord.ButtonStyle.danger)
+        async def confirm(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم التأكيد بالفعل؛ لم نكرر الإجراء.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await _request_control_action(
+                interaction, self.requester_id, self.guild_id, self.service_key, self.enabled,
+                expected=self.expected, confirmed=True)
+
+        @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+        async def cancel(self, interaction, button):
+            claim = await _claim_owner_confirmation(
+                self, interaction, self.requester_id, self.guild_id)
+            if claim == "unauthorized":
+                return await deny_control(interaction)
+            if claim == "used":
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد | Confirmation used.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            self.stop()
+            await interaction.response.send_message("تم الإلغاء؛ لم يتغير شيء | Cancelled.", ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+
+    class ControlServiceDetailView(_SafeView):
+        """A specific runtime service and its explicitly bounded actions."""
+        def __init__(self, requester_id, guild_id, service_key, snapshot):
+            super().__init__(timeout=180)
+            self.requester_id, self.guild_id, self.service_key = requester_id, guild_id, service_key
+            self.expected = _control_signature(snapshot)
+            spec = _CONTROL_SERVICE_BY_KEY[service_key]
+            has_action = bool(spec.get("action"))
+            unavailable = snapshot["state"] in ("BLOCKED", "NEEDS MIGRATION", "UNKNOWN")
+            self.enable.disabled = (not has_action or snapshot["effective"] or unavailable)
+            self.disable.disabled = (not has_action or not snapshot["active"])
+            self.open_tools.disabled = not bool(spec.get("route"))
+
+        async def authorized(self, interaction):
+            if (getattr(interaction.guild, "id", None) != self.guild_id
+                    or not await control_authorized(interaction, self.requester_id)):
+                await deny_control(interaction)
+                return False
+            return True
+
+        @discord.ui.button(label="▶️ تشغيل | Enable", style=discord.ButtonStyle.success,
+                           custom_id="control_service_enable", row=0)
+        async def enable(self, interaction, button):
+            if not await self.authorized(interaction):
+                return
+            await _request_control_action(
+                interaction, self.requester_id, self.guild_id, self.service_key, True,
+                expected=self.expected)
+
+        @discord.ui.button(label="⏸️ إيقاف | Disable", style=discord.ButtonStyle.danger,
+                           custom_id="control_service_disable", row=0)
+        async def disable(self, interaction, button):
+            if not await self.authorized(interaction):
+                return
+            await _request_control_action(
+                interaction, self.requester_id, self.guild_id, self.service_key, False,
+                expected=self.expected)
+
+        @discord.ui.button(label="🧰 أدوات الخدمة | Tools", style=discord.ButtonStyle.primary,
+                           custom_id="control_service_tools", row=1)
+        async def open_tools(self, interaction, button):
+            if not await self.authorized(interaction):
+                return
+            route = _CONTROL_SERVICE_BY_KEY[self.service_key].get("route")
+            if route == "shop":
+                return await interaction.response.send_message(
+                    "🛒 إدارة السجل فقط؛ كل حفظ يحتاج تأكيدًا ولا ينشر بطاقة.",
+                    view=ControlShopView(self.requester_id, self.guild_id), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            if route == "creator_audit":
+                return await interaction.response.send_message(
+                    "📺 اختر مراجعة بيانات الصنّاع؛ لا نعرض مفاتيح المنصات.",
+                    view=ControlAuditView(self.requester_id, self.guild_id), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            if route == "rooms":
+                return await interaction.response.send_message(
+                    "🎮 تدقيق الغرف والقنوات؛ المعاينة محدودة ولا تُجري إصلاحًا.",
+                    view=ControlStructureView(self.requester_id, self.guild_id), ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            if route == "health":
+                return await runtime.health_cmd.callback(interaction)
+            if route == "schema":
+                return await runtime.update_cmd.callback(interaction, "preview_schema")
+            await interaction.response.send_message("⚠️ لا توجد أداة متاحة لهذه الخدمة.", ephemeral=True)
+
+        @discord.ui.button(label="↻ تحديث | Refresh", style=discord.ButtonStyle.secondary, row=2)
+        async def refresh(self, interaction, button):
+            if await self.authorized(interaction):
+                await _send_control_detail(interaction, self.requester_id, self.guild_id, self.service_key)
+
+        @discord.ui.button(label="⬅️ صفحة الفئة | Category", style=discord.ButtonStyle.secondary, row=2)
+        async def back(self, interaction, button):
+            if await self.authorized(interaction):
+                await _send_control_category(interaction, self.requester_id, self.guild_id,
+                                             _CONTROL_SERVICE_BY_KEY[self.service_key]["category"])
+
+        async def interaction_check(self, interaction):
+            return await self.authorized(interaction) and await super().interaction_check(interaction)
+
 
     class OwnerControlView(_SafeView):
         """Private short-lived control; changes require explicit owner actions."""
@@ -1844,17 +3197,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 view=ControlHealthView(self.requester_id, interaction.guild.id), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
-        @discord.ui.button(label="📋 حالة المحتوى", style=discord.ButtonStyle.primary)
+        @discord.ui.button(label="🧭 الخدمات | Services", style=discord.ButtonStyle.success)
         async def content_status(self, interaction, button):
             if not await control_authorized(interaction, self.requester_id):
                 return await deny_control(interaction)
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            state = "مفعّل" if C.CONTENT_AUTOPUBLISH_ENABLED else "متوقف"
-            await interaction.followup.send(
-                f"📰 النشر المحروس: **{state}** | Global publishing status.\n"
-                "إعداد كل مصدر ولعبته منفصل: `/content_settings` و`/content_game`؛ "
-                "يمكن تغيير تفضيل الأخبار المهيأ من القائمة. اعرض `/content_audit` للحالات المعلّقة.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.response.send_message(
+                "🧭 **لوحة الخدمات | Service dashboard**\nاختر فئة لرؤية الحالة الفعلية والوصف وآخر دورة متاحة. "
+                "إجراءات النشر والحذف والتغييرات الحساسة تتطلب تأكيدًا منفصلًا.",
+                view=ControlServiceCategoriesView(self.requester_id, interaction.guild.id), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="🎮 الألعاب المتابعة", style=discord.ButtonStyle.secondary)
         async def selected_games(self, interaction, button):
@@ -1977,17 +3328,38 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if not await control_authorized(interaction):
             return await deny_control(interaction)
         await interaction.response.send_message(
-            "🔒 **لوحة المالك | Owner control**\nاختيار اللعبة أو تغيير مصدر أخبار يتطلب إجراءً صريحًا؛ لا صيانة تلقائية. "
-            "إدارة الصنّاع: `/streamer-admin`، الصحة: `/health`.",
+            "🔒 **لوحة المالك | Owner control**\nلوحة الخدمات مقسّمة إلى Community وGaming & Rooms وCreators و"
+            "Support & Shop وModeration وOperations. تغييرات التشغيل مؤقتة للعملية؛ لا تُطبّق migration أو تحديثًا أو حذفًا بلا تأكيد.",
             view=OwnerControlView(interaction.user.id), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
 
+    def _wipe_requester_authorized(interaction, requester_id: int, guild_id: int) -> bool:
+        guild = getattr(interaction, "guild", None)
+        member = getattr(interaction, "user", None)
+        if (getattr(guild, "id", None) != guild_id
+                or not isinstance(member, discord.Member)
+                or getattr(member, "id", None) != requester_id
+                or getattr(member, "bot", True)
+                or getattr(getattr(member, "guild", None), "id", None) != guild_id):
+            return False
+        try:
+            return runtime.staff_level(member) >= 5
+        except Exception:
+            log.warning("Wipe authorization could not be rechecked", exc_info=True)
+            return False
+
+
     @app_commands.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
+    @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     @runtime.need_level(5)
     async def wipe_cmd(interaction: discord.Interaction):
-        v = runtime.WipeConfirmView(interaction.user.id)
+        if not _wipe_requester_authorized(interaction, interaction.user.id, interaction.guild.id):
+            return await interaction.response.send_message(
+                "❌ مش مصرح أو انتهت الصلاحية | Not authorized.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        v = runtime.WipeConfirmView(interaction.user.id, interaction.guild.id)
         v.parent = interaction   # عشان نقدر نعدّل رسالة التأكيد بعدها (صالحة 15 دقيقة)
         await interaction.response.send_message(
             "⚠️ **متأكد؟** ده هيمسح كل حاجة ولا يمكن التراجع.",
@@ -1995,22 +3367,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class WipeConfirmView(_SafeView):
-        def __init__(self, requester_id: int):
+        def __init__(self, requester_id: int, guild_id: int):
             super().__init__(timeout=120)
             self.requester_id = requester_id
+            self.guild_id = guild_id
             self.parent = None       # interaction بتاعة /wipe — بيتيح تعديل الرسالة 15 دقيقة
-            self._started = False    # ضد الضغط المتكرر أثناء المسح
+            self._started = False    # one-shot claim before logging and destructive work
             self._cancelled = False
+            self._confirmation_lock = asyncio.Lock()
 
         async def interaction_check(self, interaction: discord.Interaction) -> bool:
-            if interaction.user.id != self.requester_id:
-                await interaction.response.send_message("❌ مش ليك.", ephemeral=True)
+            if not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id):
+                await interaction.response.send_message(
+                    "❌ التأكيد مرتبط بطالبه وبالسيرفر نفسه؛ انتهت الصلاحية أو سُحبت | Unauthorized.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 return False
             return await super().interaction_check(interaction)
 
         async def on_timeout(self):
-            """لو مفيش تأكيد في دقيقتين — نقفل الأزرار ونقول يكتب /wipe تاني."""
-            self._cancelled = True
+            """Expire a pending wipe prompt, but never revoke an already claimed wipe."""
+            async with self._confirmation_lock:
+                if self._started or self._cancelled:
+                    return
+                self._cancelled = True
+                self.stop()
             for c in self.children:
                 c.disabled = True
             try:
@@ -2025,16 +3405,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def yes(self, interaction: discord.Interaction, button):
             if runtime._stale_click(interaction):
                 return
-            if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
-                    or interaction.user.id != self.requester_id or runtime.staff_level(interaction.user) < 5):
-                return await interaction.response.send_message(
-                    "❌ مش مصرح | Not authorized.", ephemeral=True)
-            if self._started:
-                return await interaction.response.send_message(
-                    "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
-            await interaction.response.send_modal(runtime.WipeNameModal(self, interaction.guild.id))
+            async with self._confirmation_lock:
+                if self._cancelled or self._started or self.is_finished():
+                    return await interaction.response.send_message(
+                        "⏳ انتهى التأكيد أو استُخدم؛ اكتب `/wipe` لطلب جديد.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id):
+                    return await interaction.response.send_message(
+                        "❌ مش مصرح | Not authorized.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                await interaction.response.send_modal(
+                    runtime.WipeNameModal(self, self.guild_id))
 
         async def _execute_wipe(self, interaction: discord.Interaction):
+            if (self._cancelled or not self._started
+                    or not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id)):
+                return await interaction.followup.send(
+                    "❌ التأكيد غير صالح أو انتهت الصلاحية؛ لم يبدأ المسح | Authorization/confirmation invalid.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             guild = interaction.guild
             deleted, skipped = 0, 0
             command_id = getattr(self.parent, "id", None)
@@ -2051,7 +3439,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.exception("Wipe schema preflight failed")
                 return await interaction.followup.send(
                     "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
-
+            if (self._cancelled
+                    or not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id)):
+                return await interaction.followup.send(
+                    "🔒 انتهت الصلاحية بعد الفحص؛ لم نغيّر موارد Discord | Authorization revoked.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
             # ── 1) روم الإبقاء اللي هتكتب فيه /setup ──
             kept = (interaction.channel
@@ -2177,17 +3569,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         @discord.ui.button(label="❌ لأ استنى", style=discord.ButtonStyle.secondary)
         async def no(self, interaction: discord.Interaction, button):
-            self._cancelled = True
             if runtime._stale_click(interaction):
-                try:
-                    if self.parent is not None:
-                        await self.parent.edit_original_response(
-                            content="تم الإلغاء.", view=None)
-                except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
-                    pass
                 return
-            await interaction.response.edit_message(content="تم الإلغاء.", view=None)
-            self.stop()
+            async with self._confirmation_lock:
+                if self._started:
+                    return await interaction.response.send_message(
+                        "⏳ تأكد المسح بالفعل؛ لا يمكن إلغاؤه بعد بدء التنفيذ.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if self._cancelled or self.is_finished():
+                    return await interaction.response.send_message(
+                        "⚠️ انتهى التأكيد | Confirmation expired.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id):
+                    return await interaction.response.send_message(
+                        "❌ مش مصرح | Not authorized.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                self._cancelled = True
+                self.stop()
+                await interaction.response.edit_message(content="تم الإلغاء.", view=None)
 
 
     class WipeNameModal(_SafeModal, title="⚠️ تأكيد المسح | Confirm wipe"):
@@ -2203,44 +3602,51 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def on_submit(self, interaction: discord.Interaction):
             guild = interaction.guild
             view = self.wipe_view
-            if (guild is None or guild.id != self.guild_id
-                    or not isinstance(interaction.user, discord.Member)
-                    or interaction.user.id != view.requester_id or runtime.staff_level(interaction.user) < 5
-                    or view._cancelled or view.is_finished()):
+            if (self.guild_id != view.guild_id
+                    or not _wipe_requester_authorized(interaction, view.requester_id, self.guild_id)):
                 return await interaction.response.send_message(
-                    "❌ التأكيد غير صالح | Confirmation invalid.", ephemeral=True)
-            if self.server_name.component.value != guild.name:
-                view._cancelled = True
+                    "❌ التأكيد غير صالح أو انتهت الصلاحية | Confirmation invalid.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            async with view._confirmation_lock:
+                if view._cancelled or view._started or view.is_finished():
+                    return await interaction.response.send_message(
+                        "⚠️ استُخدم التأكيد أو انتهى؛ لم نكرر المسح | Confirmation used/expired.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                if not _wipe_requester_authorized(interaction, view.requester_id, self.guild_id):
+                    return await interaction.response.send_message(
+                        "🔒 انتهت الصلاحية؛ لم يبدأ المسح | Authorization revoked.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                if self.server_name.component.value != guild.name:
+                    view._cancelled = True
+                    view.stop()
+                    return await interaction.response.send_message(
+                        "❌ الاسم غلط؛ اتلغى | Name mismatch; cancelled.", ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
+                view._started = True
                 view.stop()
-                return await interaction.response.send_message(
-                    "❌ الاسم غلط؛ اتلغى | Name mismatch; cancelled.", ephemeral=True)
-            if view._started:
-                return await interaction.response.send_message(
-                    "⏳ المسح شغّال | Wipe in progress.", ephemeral=True)
-            view._started = True
             try:
                 await interaction.response.defer(ephemeral=True, thinking=True)
                 channel = await runtime.log_channel(guild, C.CH_SERVER_LOG)
                 if channel is None:
-                    view._started = False
                     return await interaction.followup.send(
-                        "❌ سجل السيرفر مش متاح؛ اتلغى | Log unavailable; cancelled.", ephemeral=True)
+                        "❌ سجل السيرفر مش متاح؛ استُهلك التأكيد ولم يبدأ المسح. اطلب تأكيدًا جديدًا.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 embed = discord.Embed(
                     title="⚠️ تأكيد مسح السيرفر | Server wipe confirmed",
                     description=f"<@{interaction.user.id}>", color=0xE74C3C,
                     timestamp=discord.utils.utcnow())
                 await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             except (discord.HTTPException, OSError):
-                view._started = False
-                log.warning("Wipe cancelled because the confirmation log could not be sent")
+                log.warning("Wipe confirmation log outcome uncertain; destructive action blocked")
                 if interaction.response.is_done():
                     return await interaction.followup.send(
-                        "❌ تعذر التسجيل؛ اتلغى | Logging failed; cancelled.", ephemeral=True)
+                        "❌ تعذّر تأكيد سجل العملية؛ استُهلك التأكيد ولم يبدأ المسح. افحص السجل قبل طلب جديد.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 raise
-            if view._cancelled or view.is_finished() or runtime.staff_level(interaction.user) < 5:
-                view._started = False
+            if not _wipe_requester_authorized(interaction, view.requester_id, self.guild_id):
                 return await interaction.followup.send(
-                    "❌ التأكيد انتهى؛ اتلغى | Confirmation expired; cancelled.", ephemeral=True)
+                    "🔒 انتهت الصلاحية بعد التسجيل؛ لم يبدأ المسح | Authorization revoked.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             await view._execute_wipe(interaction)
 
     return SimpleNamespace(
@@ -2253,8 +3659,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
         daily_operations_task=daily_operations_task,
         control_cmd=control_cmd,
         OwnerControlView=OwnerControlView,
+        ControlServiceCategoriesView=ControlServiceCategoriesView,
+        ControlServiceCategoryView=ControlServiceCategoryView,
+        ControlServiceDetailView=ControlServiceDetailView,
+        ControlServiceActionConfirm=ControlServiceActionConfirm,
+        UpdateExecutionConfirm=UpdateExecutionConfirm,
+        service_snapshot=_service_snapshot,
+        service_schema_state=_control_schema_state,
         ControlGameActions=ControlGameActions,
         ControlSourceActions=ControlSourceActions,
+        ControlSourceConfirm=ControlSourceConfirm,
         ControlFixPermissionsConfirm=ControlFixPermissionsConfirm,
         ControlStructureView=ControlStructureView,
         ControlAuditConfirm=ControlAuditConfirm,
@@ -2265,6 +3679,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlShopEditModal=ControlShopEditModal,
         ControlShopStatusModal=ControlShopStatusModal,
         ControlHealthView=ControlHealthView,
+        ControlRoomCleanupStopView=ControlRoomCleanupStopView,
         ControlReconcileView=ControlReconcileView,
         ControlReconcileModal=ControlReconcileModal,
         ControlReconcileConfirm=ControlReconcileConfirm,
@@ -2274,6 +3689,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlDestinationConfirm=ControlDestinationConfirm,
         ControlNewsGameModal=ControlNewsGameModal,
         ControlDynamicGameActions=ControlDynamicGameActions,
+        ControlDynamicGameConfirm=ControlDynamicGameConfirm,
         ControlDynamicGamesView=ControlDynamicGamesView,
         control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,

@@ -29,7 +29,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         other.id = 102
         other.delete = AsyncMock()
 
-        admin = SimpleNamespace(id=5, mention="<@5>", roles=[])
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.mention, admin.bot, admin.roles = 5, "<@5>", False, []
         bot_member = SimpleNamespace(roles=[], top_role=object())
         guild = SimpleNamespace(
             id=7,
@@ -51,11 +52,13 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
             user=admin,
             followup=SimpleNamespace(send=AsyncMock()),
         )
+        admin.guild = guild
         fake_db = MagicMock()
 
         with (patch.object(bot, "_db", fake_db), patch.object(wipe_store, "preflight"),
-              patch.object(wipe_store, "clear")):
-            view = bot.WipeConfirmView(admin.id)
+              patch.object(wipe_store, "clear"), patch.object(bot, "staff_level", return_value=5)):
+            view = bot.WipeConfirmView(admin.id, guild.id)
+            view._started = True
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction)
 
@@ -76,7 +79,8 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
         other.id = 102
         other.delete = AsyncMock()
 
-        admin = SimpleNamespace(id=5, mention="<@5>", roles=[])
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.mention, admin.bot, admin.roles = 5, "<@5>", False, []
         bot_member = SimpleNamespace(roles=[], top_role=object())
         guild = SimpleNamespace(
             id=7,
@@ -98,11 +102,13 @@ class WipeExecutionTests(unittest.IsolatedAsyncioTestCase):
             user=admin,
             followup=SimpleNamespace(send=AsyncMock()),
         )
+        admin.guild = guild
         fake_db = MagicMock()
 
         with (patch.object(bot, "_db", fake_db), patch.object(wipe_store, "preflight"),
-              patch.object(wipe_store, "clear")):
-            view = bot.WipeConfirmView(admin.id)
+              patch.object(wipe_store, "clear"), patch.object(bot, "staff_level", return_value=5)):
+            view = bot.WipeConfirmView(admin.id, guild.id)
+            view._started = True
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction)
 

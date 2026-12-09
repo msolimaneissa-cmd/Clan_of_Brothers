@@ -75,6 +75,9 @@ async def test_modal_add_and_actions_recheck_founder(database):
         assert games.read(database, 1, 42) == ('Synthetic game', 2, False)
         view = components.ControlDynamicGameActions(102, 1, 42)
         await view.apply(i, 'enable')
+        assert not games.read(database, 1, 42)[2]
+        enable_confirmation = i.followup.send.await_args.kwargs['view']
+        await enable_confirmation.confirm.callback(i)
         assert games.read(database, 1, 42)[2]
         i.user.roles = []
         await view.apply(i, 'delete')
@@ -83,6 +86,9 @@ async def test_modal_add_and_actions_recheck_founder(database):
         await view.apply(i, 'disable')
         assert not games.read(database, 1, 42)[2]
         await view.apply(i, 'delete')
+        assert games.read(database, 1, 42) is not None
+        delete_confirmation = i.followup.send.await_args.kwargs['view']
+        await delete_confirmation.confirm.callback(i)
         assert games.read(database, 1, 42) is None
 
 

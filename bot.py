@@ -755,6 +755,9 @@ smart_room_cleanup = _rooms_subsystem.components.smart_room_cleanup
 _before_smart_cleanup = _rooms_subsystem.components._before_smart_cleanup
 game_room_cleanup = _rooms_subsystem.components.game_room_cleanup
 _before_game_room_cleanup = _rooms_subsystem.components._before_game_room_cleanup
+room_cleanup_status = _rooms_subsystem.components.room_cleanup_status
+start_room_cleanup_tasks = _rooms_subsystem.components.start_room_cleanup_tasks
+stop_room_cleanup_tasks = _rooms_subsystem.components.stop_room_cleanup_tasks
 handle_temp_voice_join = _rooms_subsystem.components.handle_temp_voice_join
 TempVoiceNameModal = _rooms_subsystem.components.TempVoiceNameModal
 _tv_build_overwrites = _rooms_subsystem.components._tv_build_overwrites
@@ -766,7 +769,6 @@ _sr_row = _rooms_subsystem.components._sr_row
 _sr_by_chat = _rooms_subsystem.components._sr_by_chat
 _sr_by_voice = _rooms_subsystem.components._sr_by_voice
 _sr_save = _rooms_subsystem.components._sr_save
-_sr_delete = _rooms_subsystem.components._sr_delete
 _sr_names = _rooms_subsystem.components._sr_names
 _sr_title = _rooms_subsystem.components._sr_title
 _sr_voices = _rooms_subsystem.components._sr_voices
@@ -787,6 +789,7 @@ _sr_game_embed = _rooms_subsystem.components._sr_game_embed
 SmartRoomCreateView = _rooms_subsystem.components.SmartRoomCreateView
 SmartWizardView = _rooms_subsystem.components.SmartWizardView
 SmartCardView = _rooms_subsystem.components.SmartCardView
+SmartRoomDeleteConfirmView = _rooms_subsystem.components.SmartRoomDeleteConfirmView
 SmartOwnerPanelView = _rooms_subsystem.components.SmartOwnerPanelView
 SmartLimitSelectView = _rooms_subsystem.components.SmartLimitSelectView
 SmartKickSelectView = _rooms_subsystem.components.SmartKickSelectView
@@ -827,6 +830,7 @@ _gr_refresh_panel = _rooms_subsystem.components._gr_refresh_panel
 _gr_refresh_lfg = _rooms_subsystem.components._gr_refresh_lfg
 create_game_room = _rooms_subsystem.components.create_game_room
 delete_game_room = _rooms_subsystem.components.delete_game_room
+_gr_transfer_owner = _rooms_subsystem.components._gr_transfer_owner
 handle_game_join_voice = _rooms_subsystem.components.handle_game_join_voice
 game_voice_track = _rooms_subsystem.components.game_voice_track
 _gr_identity_change_allowed = _rooms_subsystem.components._gr_identity_change_allowed
@@ -838,6 +842,7 @@ GameHubPanelView = _rooms_subsystem.components.GameHubPanelView
 GameCreateWizardView = _rooms_subsystem.components.GameCreateWizardView
 GameKnockPickView = _rooms_subsystem.components.GameKnockPickView
 GameKnockApproveView = _rooms_subsystem.components.GameKnockApproveView
+GameRoomDeleteConfirmView = _rooms_subsystem.components.GameRoomDeleteConfirmView
 GameRoomPanelView = _rooms_subsystem.components.GameRoomPanelView
 GameModeSwitchView = _rooms_subsystem.components.GameModeSwitchView
 GameRenameModal = _rooms_subsystem.components.GameRenameModal
@@ -2123,6 +2128,7 @@ def _setup_category_overwrites(guild):
         C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
         C.CAT_GENERAL: {**verified_ows(guild), **sows},
+        C.CAT_COMMUNITY: {**verified_ows(guild), **sows},
         C.CAT_GAMING: {**verified_ows(guild), **sows},
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
@@ -3172,6 +3178,15 @@ async def run_setup(guild: discord.Guild, progress=None):
                 await old_ch.edit(name=canonical_name, reason="/setup — ترقية اسم روم قديم")
             except Exception as ex:
                 errors.append(f"روم قديم {old_ch_name}: {ex}")
+    for old_voice_name, canonical_name in C.LEGACY_VOICE_RENAMES.items():
+        if find_voice_channel(guild, canonical_name) is not None:
+            continue
+        old_voice = find_voice_channel(guild, old_voice_name)
+        if old_voice is not None:
+            try:
+                await old_voice.edit(name=canonical_name, reason="/setup — ترقية اسم فويس قديم")
+            except Exception as ex:
+                errors.append(f"فويس قديم {old_voice_name}: {ex}")
 
     # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
     for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
@@ -3286,22 +3301,38 @@ async def run_setup(guild: discord.Guild, progress=None):
 
     # ── 5.5) قنوات المنصات تُنشأ ديناميكيًا لكل حساب مرتبط عبر مزامنة الصنّاع أسفل /setup. ──
 
-    # ── 6) الساحة العامة (الشات العام ← روم الأوامر ← بوابة الدعوات ← عرف نفسك ← صور وفيديو ← الاقتراحات ← شات الكلان السري) ──
+    # ── 6) General is intentionally limited to the public chat and voice channel. ──
     gen = cats[C.CAT_GENERAL]
     ch_chat = await ensure_text(guild, gen, C.CH_CHAT, errors)
-    ch_cmds = await ensure_text(guild, gen, C.CH_COMMANDS, errors)
-    ch_inv = await ensure_text(guild, gen, C.CH_INVITES, errors,
-                               overwrites={**verified_ows(guild, send=False), **psows})
-    ch_intro = await ensure_text(guild, gen, C.CH_INTRO, errors)
-    ch_media = await ensure_text(guild, gen, C.CH_MEDIA, errors, overwrites=media_ows(guild))
-    ch_sugg = await ensure_text(guild, gen, C.CH_SUGGESTIONS, errors)
-    ch_clan = await ensure_text(guild, gen, C.CH_CLAN_CHAT, errors, overwrites=clan_chat_ows(guild))
-    await _order_channels([ch_chat, ch_cmds, ch_inv, ch_intro, ch_media, ch_sugg, ch_clan])
-
-    # ── 8) الصوت الموحّد داخل قسم «الألعاب والصوت» (بدون أي تكرار لـ Temp Voice أو Smart Rooms) ──
-    vcat = cats[C.CAT_GAMING]
     v_ows = {**verified_ows(guild, send=False), **sows}
-    v_main = await ensure_voice(guild, vcat, C.CH_VOICE_MAIN, errors, v_ows)
+    v_main = await ensure_voice(guild, gen, C.CH_VOICE_MAIN, errors, v_ows)
+
+    # ── 7) Community services: all non-gaming member channels stay together. ──
+    community = cats[C.CAT_COMMUNITY]
+    ch_cmds = await ensure_text(guild, community, C.CH_COMMANDS, errors)
+    ch_inv = await ensure_text(guild, community, C.CH_INVITES, errors,
+                               overwrites={**verified_ows(guild, send=False), **psows})
+    ch_intro = await ensure_text(guild, community, C.CH_INTRO, errors)
+    ch_media = await ensure_text(guild, community, C.CH_MEDIA, errors, overwrites=media_ows(guild))
+    ch_sugg = await ensure_text(guild, community, C.CH_SUGGESTIONS, errors)
+    ch_clan = await ensure_text(guild, community, C.CH_CLAN_CHAT, errors,
+                                overwrites=clan_chat_ows(guild))
+    legacy_room_panel = find_text_channel(guild, C.CH_SMART_ROOM)
+    if (legacy_room_panel is not None and community is not None
+            and legacy_room_panel.category_id != community.id):
+        try:
+            await legacy_room_panel.edit(
+                category=community,
+                overwrites={**verified_ows(guild, send=False), **psows},
+                topic=C.CHANNEL_SPECS.get(C.CH_SMART_ROOM, (None, 0))[0],
+                reason="/setup — حفظ لوحة الغرف القديمة ونقلها لقسم Community",
+            )
+        except Exception as ex:
+            errors.append(f"نقل لوحة الغرف القديمة: {ex}")
+
+    # ── 8) Public and utility voice channels are separated from Gaming. ──
+    vcat = community
+    community_voice = await ensure_voice(guild, vcat, C.CH_TEMP_VOICE, errors, v_ows)
     afk_v = await ensure_voice(guild, vcat, C.CH_AFK, errors, afk_voice_ows(guild))
     # روم الإحصائيات — بيتحدّث لوحده (المهمة stats_task بتلاقيه بالـ ID)
     stats_v = None
@@ -3332,6 +3363,11 @@ async def run_setup(guild: discord.Guild, progress=None):
                              reason="/setup — ربط AFK (15 دقيقة)")
     except Exception as e:
         errors.append(f"ربط AFK: {e}")
+    await _order_channels([ch_chat, v_main])
+    await _order_channels([
+        ch_cmds, ch_inv, ch_intro, ch_media, ch_sugg, ch_clan, legacy_room_panel,
+        afk_v, community_voice, stats_v,
+    ])
 
     # ── 9) السوق والدعم (الدعم والتذاكر ← السوق) ──
     shop_cat = cats[C.CAT_SHOP]
@@ -3425,19 +3461,41 @@ async def run_setup(guild: discord.Guild, progress=None):
 
     # ── 11) ساحة الألعاب: روومات عند الطلب + قنوات ثابتة (شات + أخبار الألعاب + لقطات) بدون بحث عن فريق ──
     game_play_ch = None
+    game_categories = []
+    gcat = cats[C.CAT_GAMING]
     if C.GAME_SECTIONS_SEPARATE:
+        # The central entry and shared LFG destination remain mandatory even when
+        # each game also has its own chat and clips category.
+        game_play_ch = await ensure_text(
+            guild, gcat, C.CH_GAME_PLAY, errors,
+            overwrites={**verified_ows(guild, send=False), **psows})
+        g_chat = await ensure_text(guild, gcat, C.GAM_CHAT, errors)
+        g_news = await ensure_text(
+            guild, gcat, C.GAM_NEWS, errors,
+            overwrites={**verified_ows(guild, send=False), **psows})
         try:
-            await _ensure_free_games_channel(guild)
+            g_free_games = await _ensure_free_games_channel(guild)
         except Exception as ex:
             errors.append(f"قناة الألعاب المجانية: {ex}")
+            g_free_games = None
+        g_clips = await ensure_text(
+            guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
+        g_join = await ensure_voice(
+            guild, gcat, C.CH_GAME_JOIN, errors,
+            overwrites={**verified_ows(guild, send=False), **sows})
+        await _order_channels([game_play_ch, g_chat, g_news, g_free_games, g_clips, g_join])
         for e, gn in C.GAMES:
             nm = f"{e} {gn}"
-            gcat = await ensure_category(guild, nm, {**verified_ows(guild), **sows}, errors)
-            if gcat:
-                await ensure_text(guild, gcat, C.GCH_CHAT, errors)
-                await ensure_text(guild, gcat, C.GCH_CLIPS, errors, overwrites=media_ows(guild))
+            game_category = await ensure_category(
+                guild, nm, {**verified_ows(guild), **sows}, errors)
+            if game_category:
+                game_categories.append(game_category)
+                game_chat = await ensure_text(guild, game_category, C.GCH_CHAT, errors)
+                game_clips = await ensure_text(
+                    guild, game_category, C.GCH_CLIPS, errors,
+                    overwrites=media_ows(guild))
+                await _order_channels([game_chat, game_clips])
     else:
-        gcat = cats[C.CAT_GAMING]
         game_play_ch = await ensure_text(
             guild, gcat, C.CH_GAME_PLAY, errors,
             overwrites={**verified_ows(guild, send=False), **psows})
@@ -3453,8 +3511,15 @@ async def run_setup(guild: discord.Guild, progress=None):
         except Exception as ex:
             errors.append(f"قناة الألعاب المجانية: {ex}")
             g_free_games = None
-        g_clips = await ensure_text(guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
-        await _order_channels([game_play_ch, g_chat, g_news, g_free_games, g_clips, g_join, v_main, afk_v, stats_v])
+        g_clips = await ensure_text(
+            guild, gcat, C.GAM_CLIPS, errors, overwrites=media_ows(guild))
+        gaming_voices = sorted(
+            list(gcat.voice_channels) if gcat is not None else [],
+            key=lambda channel: channel.position,
+        )
+        await _order_channels([
+            game_play_ch, g_chat, g_news, g_free_games, g_clips, *gaming_voices,
+        ])
     if game_play_ch is not None:
         try:
             await _publish_panel(
@@ -3538,6 +3603,8 @@ async def run_setup(guild: discord.Guild, progress=None):
             ordered_categories.extend(_streamer_categories_for_guild(guild))
         elif cats.get(category_name) is not None:
             ordered_categories.append(cats[category_name])
+        if category_name == C.CAT_GAMING and game_categories:
+            ordered_categories.extend(game_categories)
     try:
         await _bulk_order_positions(
             guild, [ordered_categories], reason="/setup — ترتيب أقسام الصنّاع وبقية الأقسام",
@@ -5889,11 +5956,8 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
 # ══════════════════════ الأوامر السلاش ══════════════════════
 # (تُسجَّل في setup_hook)
 
-@bot.tree.command(name="setup", description="بناء السيرفر بالكامل: الرتب والرومات والألواح (للمؤسس فقط)")
-@app_commands.default_permissions(administrator=True)
-@need_level(5)
-async def setup_cmd(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True, thinking=True)
+async def _execute_confirmed_setup(interaction: discord.Interaction):
+    """Apply the setup only after a request-bound preview and owner confirmation."""
     created, errors, info = await run_setup(interaction.guild)
     private_cards_removed = 0
     if interaction.guild is not None:
@@ -5961,6 +6025,146 @@ async def setup_cmd(interaction: discord.Interaction):
                 f"✅ التقرير اتبعت في {target.mention} — حُذفت قناة الإبقاء لأنها كانت خالية.")
     else:
         await interaction.followup.send(msg)
+
+
+async def _setup_preflight(guild: discord.Guild) -> tuple[str, str]:
+    """Collect bounded read-only state for a separate, stale-checked /setup confirmation."""
+    me = getattr(guild, "me", None)
+    if me is None or not getattr(getattr(me, "guild_permissions", None), "administrator", False):
+        raise RuntimeError("Bot administrator permission is unavailable")
+    structure = preview_server_structure(guild)
+    gateway = preview_gateway_permissions(guild)
+    panels = await preview_tracked_panels(guild)
+    states = ("different", "unchanged", "untracked", "channel_missing", "different_channel",
+              "message_missing", "not_bot", "unavailable")
+    panel_counts = {state: sum(result == state for _key, result in panels) for state in states}
+    unresolved_panels = sum(panel_counts[state] for state in states if state not in ("different", "unchanged"))
+    preview = (
+        "🏗️ **معاينة /setup للقراءة فقط | Read-only preview**\n"
+        f"مؤشرات الهيكل من الكاش: **{len(structure)}**؛ مؤشرات صلاحيات البوابة الجزئية: **{len(gateway)}**.\n"
+        f"اللوحات المسجلة: **{panel_counts['different']}** مختلفة، **{panel_counts['unchanged']}** مطابقة، "
+        f"**{unresolved_panels}** تحتاج مراجعة/غير متاحة.\n"
+        "⚠️ المعاينة محدودة ولا تفحص كل الصلاحيات أو ترتيب Discord الحي؛ لا تعني أن الإصلاح آمن أو كامل."
+    )
+    snapshot = {
+        "guild_id": guild.id,
+        "structure": structure,
+        "gateway": gateway,
+        "panels": panels,
+        "game_sections_separate": bool(C.GAME_SECTIONS_SEPARATE),
+        "game_entry": C.CH_GAME_PLAY,
+    }
+    signature = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return preview, signature
+
+
+def _setup_requester_authorized(interaction, requester_id: int, guild_id: int) -> bool:
+    guild, member = getattr(interaction, "guild", None), getattr(interaction, "user", None)
+    if (getattr(guild, "id", None) != guild_id
+            or not isinstance(member, discord.Member)
+            or getattr(member, "id", None) != requester_id
+            or getattr(getattr(member, "guild", None), "id", None) != guild_id
+            or getattr(member, "bot", True)):
+        return False
+    try:
+        return staff_level(member) >= 5
+    except Exception:
+        log.warning("Setup confirmation authorization could not be rechecked", exc_info=True)
+        return False
+
+
+class SetupConfirmView(_SafeView):
+    """Request-bound preview and one-shot owner confirmation for mutating /setup."""
+    def __init__(self, requester_id: int, guild_id: int, expected_preview: str):
+        super().__init__(timeout=120)
+        self.requester_id = requester_id
+        self.guild_id = guild_id
+        self.expected_preview = expected_preview
+        self.used = False
+        self._confirmation_lock = asyncio.Lock()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
+            await interaction.response.send_message(
+                "🔒 هذا التأكيد مرتبط بالمؤسس الذي طلبه وفي السيرفر نفسه | Requester/guild mismatch.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            return False
+        return await super().interaction_check(interaction)
+
+    @discord.ui.button(label="⚠️ تأكيد إعداد السيرفر | Confirm setup", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button):
+        async with self._confirmation_lock:
+            if self.used or self.is_finished():
+                return await interaction.response.send_message(
+                    "⚠️ استُخدم التأكيد أو انتهت مهلته؛ لم نكرر الإعداد | Confirmation used/expired.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
+                return await interaction.response.send_message(
+                    "🔒 التأكيد للمالك الأصلي فقط | Owner/requester only.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.used = True
+            self.stop()
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
+            return await interaction.followup.send(
+                "🔒 انتهت الصلاحية؛ لم يبدأ الإعداد | Authorization revoked.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            _preview, current_signature = await _setup_preflight(interaction.guild)
+        except Exception:
+            log.warning("Confirmed /setup preflight is unavailable; setup blocked", exc_info=True)
+            return await interaction.followup.send(
+                "⚠️ تعذّرت إعادة المعاينة؛ لم نبدأ /setup. افحص الصلاحيات والحالة ثم اطلب معاينة جديدة.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if current_signature != self.expected_preview:
+            return await interaction.followup.send(
+                "⚠️ تغيّرت نتيجة المعاينة؛ لم نبدأ /setup. أعد المعاينة وراجع التغييرات أولًا.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
+            return await interaction.followup.send(
+                "🔒 انتهت الصلاحية بعد المعاينة؛ لم يبدأ /setup | Authorization revoked.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await _execute_confirmed_setup(interaction)
+
+    @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button):
+        async with self._confirmation_lock:
+            if self.used or self.is_finished():
+                return await interaction.response.send_message(
+                    "⚠️ انتهى التأكيد أو بدأ الإعداد | Confirmation used.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
+                return await interaction.response.send_message(
+                    "🔒 التأكيد للمالك الأصلي فقط | Owner/requester only.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            self.used = True
+            self.stop()
+        await interaction.response.send_message(
+            "تم الإلغاء؛ لم ننفذ /setup | Cancelled; no changes.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="setup", description="معاينة ترتيب السيرفر ثم تأكيد الإعداد (للمؤسس فقط)")
+@app_commands.default_permissions(administrator=True)
+@need_level(5)
+async def setup_cmd(interaction: discord.Interaction):
+    if interaction.guild is None:
+        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        preview, signature = await _setup_preflight(interaction.guild)
+    except Exception:
+        log.warning("Read-only /setup preview unavailable; setup confirmation withheld", exc_info=True)
+        return await interaction.followup.send(
+            "⚠️ تعذّرت معاينة الهيكل والصلاحيات واللوحات؛ لم نعرض زر التنفيذ ولم نغيّر شيئًا.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+    await interaction.followup.send(
+        f"{preview}\n\n"
+        "قد ينشئ/يعيد تسمية/يرتّب موارد ويعدّل صلاحيات، ويزامن قنوات الصنّاع أو يحدّث/ينشر أدلة البوت؛ "
+        "وقد ينفذ أرشفة/تنظيفًا مفعّلًا بإعداد مستقل. لا تطبق هذه المعاينة migration. "
+        "راجع الأثر ثم اضغط التأكيد؛ ستعاد المعاينة ويُرفض التنفيذ إذا تغيّرت حالتها.",
+        view=SetupConfirmView(interaction.user.id, interaction.guild.id, signature),
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[str]]:
@@ -6083,10 +6287,19 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             old_ch = find_text_channel(guild, old_ch_nm)
             if old_ch is not None:
                 try:
-                    await old_ch.edit(name=new_ch_nm, reason="/update — تسمية قنوات البثوث بالعربي بدون كلمة بثوث")
+                    await old_ch.edit(name=new_ch_nm, reason="/update — توحيد أسماء القنوات بالإنجليزية")
                     stats["topics_updated"] += 1
                 except Exception as ex:
                     errors.append(f"قناة {old_ch_nm}: {ex}")
+    for old_voice_nm, new_voice_nm in C.LEGACY_VOICE_RENAMES.items():
+        if find_voice_channel(guild, new_voice_nm) is None:
+            old_voice = find_voice_channel(guild, old_voice_nm)
+            if old_voice is not None:
+                try:
+                    await old_voice.edit(name=new_voice_nm, reason="/update — توحيد أسماء قنوات الصوت بالإنجليزية")
+                    stats["topics_updated"] += 1
+                except Exception as ex:
+                    errors.append(f"فويس {old_voice_nm}: {ex}")
 
     cats = {
         nm: find_category(guild, nm)
@@ -6103,72 +6316,129 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     gw_cat = cats.get(C.CAT_GATEWAY)
     news_cat = cats.get(C.CAT_NEWS)
     gen_cat = cats.get(C.CAT_GENERAL)
+    community_cat = cats.get(C.CAT_COMMUNITY)
     gam_cat = cats.get(C.CAT_GAMING)
     shop_cat = cats.get(C.CAT_SHOP)
     ops_cat = cats.get(C.CAT_OPS)
 
-    # 5) نقل شات الكلان السري + إنشاء روم الأوامر للأعضاء (⌨️・الأوامر-cmd) داخل الساحة العامة
-    clan_ch = find_text_channel(guild, C.CH_CLAN_CHAT)
-    if gen_cat is not None and clan_ch is not None and clan_ch.category_id != gen_cat.id:
-        try:
-            await clan_ch.edit(category=gen_cat, overwrites=clan_chat_ows(guild),
-                               reason="/update — نقل شات الكلان تحت الساحة العامة")
-        except Exception as ex:
-            errors.append(f"نقل شات الكلان: {ex}")
+    category_ows = _setup_category_overwrites(guild)
+    if community_cat is None:
+        community_cat = await ensure_category(
+            guild, C.CAT_COMMUNITY, category_ows[C.CAT_COMMUNITY], errors)
+        cats[C.CAT_COMMUNITY] = community_cat
+        if community_cat is not None and community_cat not in ordered_cats:
+            # Keep every section in the configured order, including creator spaces.
+            ordered_cats = []
+            for category_name in C.MAIN_CATEGORIES:
+                if category_name == C.CAT_STREAMS:
+                    ordered_cats.extend(_streamer_categories_for_guild(guild))
+                elif cats.get(category_name) is not None:
+                    ordered_cats.append(cats[category_name])
+
+    # General contains exactly its chat and voice; service channels are moved to Community.
+    v_ows = {**verified_ows(guild, send=False), **staff_ows(guild)}
     if gen_cat is not None:
-        await ensure_text(guild, gen_cat, C.CH_COMMANDS, errors)
-        await ensure_text(guild, gen_cat, C.CH_INVITES, errors,
-                          overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)})
+        await ensure_text(guild, gen_cat, C.CH_CHAT, errors)
+        general_voice = await ensure_voice(guild, gen_cat, C.CH_VOICE_MAIN, errors, v_ows)
+    else:
+        general_voice = None
+
+    community_text = []
+    community_voice = None
+    stats_v = next((v for v in guild.voice_channels
+                    if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
+    if community_cat is not None:
+        community_text = [
+            await ensure_text(guild, community_cat, C.CH_COMMANDS, errors),
+            await ensure_text(guild, community_cat, C.CH_INVITES, errors,
+                              overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}),
+            await ensure_text(guild, community_cat, C.CH_INTRO, errors),
+            await ensure_text(guild, community_cat, C.CH_MEDIA, errors, overwrites=media_ows(guild)),
+            await ensure_text(guild, community_cat, C.CH_SUGGESTIONS, errors),
+            await ensure_text(guild, community_cat, C.CH_CLAN_CHAT, errors,
+                              overwrites=clan_chat_ows(guild)),
+        ]
+        legacy_room_panel = find_text_channel(guild, C.CH_SMART_ROOM)
+        if legacy_room_panel is not None:
+            if legacy_room_panel.category_id != community_cat.id:
+                try:
+                    await legacy_room_panel.edit(
+                        category=community_cat,
+                        overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)},
+                        topic=C.CHANNEL_SPECS.get(C.CH_SMART_ROOM, (None, 0))[0],
+                        reason="/update — حفظ قناة لوحة الغرف القديمة في Community",
+                    )
+                except Exception as ex:
+                    errors.append(f"نقل لوحة الغرف القديمة: {ex}")
+            community_text.append(legacy_room_panel)
+        community_voice = await ensure_voice(
+            guild, community_cat, C.CH_TEMP_VOICE, errors, v_ows)
+        await ensure_voice(
+            guild, community_cat, C.CH_AFK, errors, afk_voice_ows(guild))
+        stats_ows = {**verified_ows(guild, send=False, connect=False), **panel_staff_ows(guild)}
+        if stats_v is None and community_cat is not None:
+            try:
+                stats_v = await guild.create_voice_channel(
+                    C.CH_STATS, category=community_cat, overwrites=stats_ows,
+                    reason="/update — member-count voice channel")
+            except Exception as ex:
+                errors.append(f"قناة الإحصاءات: {ex}")
+        elif stats_v is not None:
+            try:
+                await stats_v.edit(category=community_cat, overwrites=stats_ows,
+                                   name=C.CH_STATS,
+                                   reason="/update — نقل عدّاد الأعضاء إلى Community")
+            except Exception as ex:
+                errors.append(f"نقل عدّاد الأعضاء: {ex}")
+        if stats_v is not None:
+            cfg_update(guild.id, lambda data: data.__setitem__("stats_channel_id", stats_v.id))
+
+    # Gaming has one shared creation entry; optional per-game categories never
+    # replace it or the shared LFG destination.
+    gaming_text = []
+    gaming_game_channel_groups = []
+    if gam_cat is not None:
+        gaming_text = [
+            await ensure_text(guild, gam_cat, C.CH_GAME_PLAY, errors,
+                              overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}),
+            await ensure_text(guild, gam_cat, C.GAM_CHAT, errors),
+        ]
+        gaming_text.append(await ensure_text(
+            guild, gam_cat, C.GAM_NEWS, errors,
+            overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}))
+        gaming_text.append(await ensure_text(
+            guild, gam_cat, C.GAM_FREE_GAMES, errors,
+            overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}))
+        gaming_text.append(await ensure_text(
+            guild, gam_cat, C.GAM_CLIPS, errors, overwrites=media_ows(guild)))
+        await ensure_voice(guild, gam_cat, C.CH_GAME_JOIN, errors, v_ows)
+        if C.GAME_SECTIONS_SEPARATE:
+            game_categories = []
+            for emoji, game_name in C.GAMES:
+                game_category = await ensure_category(
+                    guild, f"{emoji} {game_name}",
+                    {**verified_ows(guild), **staff_ows(guild)}, errors)
+                if game_category is None:
+                    continue
+                game_categories.append(game_category)
+                game_chat = await ensure_text(guild, game_category, C.GCH_CHAT, errors)
+                game_clips = await ensure_text(
+                    guild, game_category, C.GCH_CLIPS, errors, overwrites=media_ows(guild))
+                gaming_game_channel_groups.append([game_chat, game_clips])
+            if game_categories:
+                insert_at = (ordered_cats.index(gam_cat) + 1
+                             if gam_cat in ordered_cats else len(ordered_cats))
+                ordered_cats[insert_at:insert_at] = game_categories
+
+    old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
+    if old_voice_cat is not None and old_voice_cat.channels:
+        errors.append(
+            f"القسم الصوتي القديم ما زال يحتوي موارد محفوظة: {old_voice_cat.name}; لم نحذفها")
     if gam_cat is not None:
         try:
             await _ensure_free_games_channel(guild)
         except Exception as ex:
             errors.append(f"قناة الألعاب المجانية: {ex}")
-
-    # 5.5) دمج قسم الصوت القديم داخل «🎮 ┇ الألعاب والصوت» وإزالة التكرار (بدون مسح رسائل بشرية)
-    old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
-    if gam_cat is not None:
-        # نقل قنوات الصوت الأساسية (صوتي عام + AFK + عدّاد الأعضاء) إلى الألعاب والصوت
-        v_ows = {**verified_ows(guild, send=False), **staff_ows(guild)}
-        for v_nm, v_ow in (
-            (C.CH_VOICE_MAIN, v_ows),
-            (C.CH_AFK, afk_voice_ows(guild)),
-        ):
-            vch = find_voice_channel(guild, v_nm)
-            if vch is not None and vch.category_id != gam_cat.id:
-                try:
-                    await vch.edit(category=gam_cat, overwrites=v_ow,
-                                   reason="/update — دمج الصوت داخل الألعاب والصوت")
-                except Exception as ex:
-                    errors.append(f"نقل {v_nm}: {ex}")
-        stats_v = next((v for v in guild.voice_channels
-                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
-        if stats_v is not None:
-            try:
-                await stats_v.edit(category=gam_cat,
-                                   overwrites={**verified_ows(guild, send=False, connect=False),
-                                               **panel_staff_ows(guild)},
-                                   reason="/update — عزل عداد الأعضاء للموثّقين فقط داخل الألعاب والصوت")
-            except Exception:
-                pass
-        # تُترك القنوات الصوتية/النصية القديمة كما هي؛ حذف قناة كاملة قد يمحو سجل رسائل الأعضاء.
-        dup_temp = find_voice_channel(guild, C.CH_TEMP_VOICE)
-        if dup_temp is not None:
-            errors.append(f"تم الإبقاء على قناة الصوت القديمة {dup_temp.name} لحماية سجلّها")
-        dup_smart = find_text_channel(guild, C.CH_SMART_ROOM)
-        if dup_smart is not None:
-            errors.append(f"تم الإبقاء على القناة القديمة {dup_smart.name} لحماية رسائل الأعضاء")
-        # لو قسم الصوت القديم بقى فاضي (أو فيه قنوات مؤقتة منتهية) نمسح القسم الفاضي فقط
-        if (old_voice_cat is not None and old_voice_cat.id != gam_cat.id and not old_voice_cat.channels
-                and _LEGACY_CHANNEL_CLEANUP_ENABLED):
-            try:
-                await old_voice_cat.delete(reason="/update — حذف قسم الصوت القديم بعد الدمج")
-                stats["cleaned_legacy"] += 1
-            except Exception:
-                pass
-    else:
-        stats_v = next((v for v in guild.voice_channels
-                        if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
 
     # 5.8) فرض التحصين الشامل ضد الغدر + عزل الغرباء (القوانين والتفعيل فقط!) + AutoMod + مزامنة سلّم رتب الموثّقين
     try:
@@ -6230,12 +6500,15 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
         ordered_cats,
         [find_text_channel(guild, n, cat=gw_cat) for n in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)] if gw_cat else [],
         [find_text_channel(guild, n, cat=news_cat) for n in (C.CH_ANNOUNCE, C.CH_LEVELUP)] if news_cat else [],
-        [find_text_channel(guild, n, cat=gen_cat) for n in (C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)] if gen_cat else [],
-        ([find_text_channel(guild, n, cat=gam_cat) for n in (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS)]
-         + [find_voice_channel(guild, C.CH_GAME_JOIN, cat=gam_cat),
-            find_voice_channel(guild, C.CH_VOICE_MAIN, cat=gam_cat),
-            find_voice_channel(guild, C.CH_AFK, cat=gam_cat),
-            stats_v]) if gam_cat else [],
+        ([find_text_channel(guild, C.CH_CHAT, cat=gen_cat), general_voice]
+         if gen_cat else []),
+        ([*community_text,
+          find_voice_channel(guild, C.CH_AFK, cat=community_cat),
+          community_voice, stats_v] if community_cat else []),
+        ([*gaming_text,
+          *sorted(list(gam_cat.voice_channels), key=lambda channel: channel.position)]
+         if gam_cat else []),
+        *gaming_game_channel_groups,
         [find_text_channel(guild, n, cat=shop_cat) for n in (C.CH_TICKETS, C.CH_SHOP)] if shop_cat else [],
         ([find_text_channel(guild, n, cat=ops_cat) for n in (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
          + [find_voice_channel(guild, C.CH_ADMIN_VOICE, cat=ops_cat)]) if ops_cat else [],
@@ -7697,6 +7970,18 @@ async def health_cmd(interaction: discord.Interaction):
     e.add_field(
         name=f"⚙️ المهام المجدولة ({running_cnt}/{len(all_tasks)})",
         value=" • ".join(task_lines),
+        inline=False)
+    cleanup_status = room_cleanup_status()
+    e.add_field(
+        name="🎮 Game-room cleanup",
+        value=(
+            f"GameRooms: {'running' if cleanup_status['fast_running'] else 'stopped'} "
+            f"(configured={cleanup_status['fast_enabled']}); empty={cleanup_status['empty_grace_seconds']}s; "
+            f"never-joined={cleanup_status['never_joined_seconds']}s.\n"
+            f"GuardedCleanup: {'running' if cleanup_status['guarded_running'] else 'stopped'} "
+            f"(configured={cleanup_status['guarded_enabled']}); grace={cleanup_status['guarded_grace_seconds']}s. "
+            "Current-process status only; a pending delete keeps its owner lock."
+        ),
         inline=False)
     upd_state = ("معطّل للمراجعة | Disabled for review" if not _AUTO_UPDATER_ENABLED else
                  f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else
@@ -9833,7 +10118,6 @@ F = Social(bot, _db, {
     "staff_level": staff_level,
     "find_text_channel": find_text_channel,
     "SuggestionView": SuggestionView,
-    "create_game_room": create_game_room,
     "send_rank_help": send_rank_help_ephemeral,
     "send_quick_level": send_quick_level_ephemeral,
     "format_outgoing_view": _format_outgoing_view,

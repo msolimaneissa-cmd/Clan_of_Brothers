@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 _dir = tempfile.TemporaryDirectory(prefix="cb-preview-tests-")
 atexit.register(_dir.cleanup)
@@ -62,6 +62,159 @@ class DefaultUpdatePreviewTests(unittest.IsolatedAsyncioTestCase):
             await bot._mig_2026_r47_polish_and_deduplicate_panels(SimpleNamespace(id=22))
         panels.assert_not_awaited()
 
+    async def test_mutating_update_scope_requires_separate_single_use_confirmation(self):
+        import discord
+
+        user = MagicMock(spec=discord.Member)
+        user.id = 101
+        user.bot = False
+        user.guild = SimpleNamespace(id=22)
+        user.roles = []
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=22), user=user,
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        repair_result = ([], 0, {"categories": 0, "channels": 0}, [])
+        with (patch.object(C, "OWNER_IDS", [101]),
+              patch.object(C, "DB_FILE", "/tmp/update-confirm-no-db.sqlite"),
+              patch.object(bot, "run_full_setup_repair", new=AsyncMock(return_value=repair_result)) as repair,
+              patch.object(bot, "run_panels_diff_update", new=AsyncMock()) as panels,
+              patch.object(bot, "run_fixperms", new=AsyncMock()) as perms,
+              patch.object(bot, "build_update_status_text", return_value="preview status"),
+              patch.object(bot, "preview_server_structure", return_value=[]),
+              patch.object(bot, "preview_gateway_permissions", return_value=[]),
+              patch.object(bot, "preview_tracked_panels", new=AsyncMock(return_value=[])),
+              patch.object(migration_readiness, "inspect", return_value=[])):
+            await bot.update_cmd.callback(interaction, scope="pending")
+            confirm = interaction.followup.send.await_args.kwargs["view"]
+            self.assertIsInstance(confirm, bot._admin_subsystem.components.UpdateExecutionConfirm)
+            self.assertIn("تأكيد مستقل", interaction.followup.send.await_args.args[0])
+            repair.assert_not_awaited()
+
+            await confirm.confirm.callback(interaction)
+            repair.assert_awaited_once_with(interaction.guild)
+            self.assertIn("اكتملت مطابقة موارد", interaction.followup.send.await_args.args[0])
+            await confirm.confirm.callback(interaction)
+            repair.assert_awaited_once()
+            panels.assert_not_awaited()
+            perms.assert_not_awaited()
+
+    async def test_update_confirmation_rechecks_owner_before_mutating(self):
+        import discord
+
+        user = MagicMock(spec=discord.Member)
+        user.id = 101
+        user.bot = False
+        user.guild = SimpleNamespace(id=22)
+        user.roles = []
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=22), user=user,
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with (patch.object(C, "OWNER_IDS", [101]),
+              patch.object(C, "DB_FILE", "/tmp/update-confirm-no-db.sqlite"),
+              patch.object(bot, "run_fixperms", new=AsyncMock()) as perms,
+              patch.object(bot, "preview_gateway_permissions", return_value=[])):
+            await bot.update_cmd.callback(interaction, scope="perms")
+            confirm = interaction.followup.send.await_args.kwargs["view"]
+            with patch.object(C, "OWNER_IDS", []):
+                await confirm.confirm.callback(interaction)
+            perms.assert_not_awaited()
+            self.assertIn("Owner only", interaction.response.send_message.await_args.args[0])
+
+    async def test_update_confirmation_rechecks_preview_before_mutating(self):
+        import discord
+
+        user = MagicMock(spec=discord.Member)
+        user.id = 101
+        user.bot = False
+        user.guild = SimpleNamespace(id=22)
+        user.roles = []
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=22), user=user,
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        with (patch.object(C, "OWNER_IDS", [101]),
+              patch.object(C, "DB_FILE", "/tmp/update-confirm-no-db.sqlite"),
+              patch.object(bot, "run_fixperms", new=AsyncMock()) as perms,
+              patch.object(bot, "preview_gateway_permissions", side_effect=[[], [("verify", "everyone", "different")]])):
+            await bot.update_cmd.callback(interaction, scope="perms")
+            confirm = interaction.followup.send.await_args.kwargs["view"]
+            await confirm.confirm.callback(interaction)
+            perms.assert_not_awaited()
+            self.assertIn("تغيّرت نتيجة المعاينة", interaction.followup.send.await_args.args[0])
+
+
+class SetupConfirmationTests(unittest.IsolatedAsyncioTestCase):
+    def _request(self):
+        import discord
+
+        user = MagicMock(spec=discord.Member)
+        user.id = 101
+        user.bot = False
+        user.guild = SimpleNamespace(id=22)
+        user.roles = []
+        guild = SimpleNamespace(id=22, me=SimpleNamespace(
+            guild_permissions=SimpleNamespace(administrator=True)), text_channels=[])
+        interaction = SimpleNamespace(
+            guild=guild, user=user,
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        return interaction
+
+    async def test_setup_previews_then_requires_one_owner_confirmation(self):
+        interaction = self._request()
+        setup_result = (0, [], {
+            "roles_created": 0, "categories": 0, "channels": 0,
+            "trap": "#trap", "verify": "#verify", "roles_panel": "#roles",
+            "streamers_synced": 0, "streamer_channels": 0, "stream_channels_deleted": 0,
+        })
+        with (patch.object(bot, "_setup_preflight", new=AsyncMock(return_value=("Preview summary", "same"))) as preview,
+              patch.object(bot, "run_setup", new=AsyncMock(return_value=setup_result)) as setup,
+              patch.object(bot, "_cleanup_public_personal_invite_cards", new=AsyncMock(return_value=(0, []))),
+              patch.object(bot, "staff_level", return_value=5)):
+            await bot.setup_cmd.callback(interaction)
+            preview.assert_awaited_once_with(interaction.guild)
+            setup.assert_not_awaited()
+            message = interaction.followup.send.await_args
+            self.assertIn("Preview summary", message.args[0])
+            self.assertIn("تأكيد", message.args[0])
+            confirmation = message.kwargs["view"]
+            self.assertIsInstance(confirmation, bot.SetupConfirmView)
+
+            await confirmation.confirm.callback(interaction)
+            setup.assert_awaited_once_with(interaction.guild)
+            self.assertIn("تم بناء السيرفر", interaction.followup.send.await_args.args[0])
+            await confirmation.confirm.callback(interaction)
+            setup.assert_awaited_once()
+            self.assertIn("استُخدم التأكيد", interaction.response.send_message.await_args.args[0])
+
+    async def test_setup_stale_preview_or_revoked_owner_never_runs(self):
+        interaction = self._request()
+        with (patch.object(bot, "_setup_preflight", new=AsyncMock(
+                  side_effect=[("Preview summary", "before"), ("Changed summary", "after")])),
+              patch.object(bot, "run_setup", new=AsyncMock()) as setup,
+              patch.object(bot, "staff_level", return_value=5)):
+            await bot.setup_cmd.callback(interaction)
+            confirmation = interaction.followup.send.await_args.kwargs["view"]
+            await confirmation.confirm.callback(interaction)
+            setup.assert_not_awaited()
+            self.assertIn("تغيّرت نتيجة المعاينة", interaction.followup.send.await_args.args[0])
+
+        interaction = self._request()
+        with (patch.object(bot, "_setup_preflight", new=AsyncMock(return_value=("Preview summary", "same"))),
+              patch.object(bot, "run_setup", new=AsyncMock()) as setup,
+              patch.object(bot, "staff_level", return_value=4)):
+            await bot.setup_cmd.callback(interaction)
+            confirmation = interaction.followup.send.await_args.kwargs["view"]
+            await confirmation.confirm.callback(interaction)
+            setup.assert_not_awaited()
+            self.assertIn("Owner/requester only", interaction.response.send_message.await_args.args[0])
+
 
 class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_preview_never_runs_repair_and_warns_about_omissions(self):
@@ -96,7 +249,80 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(C, "GAME_SECTIONS_SEPARATE", True):
             findings = bot.preview_server_structure(guild)
         self.assertIn(("text", C.GAM_FREE_GAMES, "missing"), findings)
-        self.assertNotIn(("text", C.GAM_NEWS, "missing"), findings)
+        self.assertIn(("text", C.GAM_NEWS, "missing"), findings)
+        self.assertIn(("text", C.GAM_CLIPS, "missing"), findings)
+        self.assertIn(("text", C.CH_GAME_PLAY, "missing"), findings)
+        self.assertIn(("voice", C.CH_GAME_JOIN, "missing"), findings)
+
+    def test_separate_game_categories_do_not_treat_sibling_labels_as_duplicates(self):
+        class FakeText:
+            def __init__(self, name, category_id):
+                self.name = name
+                self.category_id = category_id
+
+        gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
+        game_categories = [
+            SimpleNamespace(name=f"{emoji} {name}", id=index + 20)
+            for index, (emoji, name) in enumerate(C.GAMES)
+        ]
+        channels = [
+            FakeText(channel_name, category.id)
+            for category in game_categories
+            for channel_name in (C.GCH_CHAT, C.GCH_CLIPS)
+        ]
+        guild = SimpleNamespace(
+            roles=[], categories=[gaming, *game_categories], channels=channels)
+        with (patch.object(C, "GAME_SECTIONS_SEPARATE", True),
+              patch.object(bot.discord, "TextChannel", FakeText)):
+            findings = bot.preview_server_structure(guild)
+        self.assertFalse(any(
+            kind == "text" and name in (C.GCH_CHAT, C.GCH_CLIPS)
+            and status in ("missing", "ambiguous", "review")
+            for kind, name, status in findings
+        ))
+
+    def test_unexpected_channels_inside_separate_game_sections_are_reported(self):
+        class FakeText:
+            def __init__(self, name, category_id):
+                self.name = name
+                self.category_id = category_id
+
+        class FakeVoice:
+            def __init__(self, name, category_id):
+                self.name = name
+                self.category_id = category_id
+
+        gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
+        game_category = SimpleNamespace(name=f"{C.GAMES[0][0]} {C.GAMES[0][1]}", id=20)
+        expected_chat = FakeText(C.GCH_CHAT, game_category.id)
+        expected_clips = FakeText(C.GCH_CLIPS, game_category.id)
+        extra_text = FakeText("💬・untracked-game-channel", game_category.id)
+        extra_voice = FakeVoice("🔊・unexpected-game-voice", game_category.id)
+        guild = SimpleNamespace(
+            roles=[], categories=[gaming, game_category],
+            channels=[expected_chat, expected_clips, extra_text, extra_voice])
+        with (patch.object(C, "GAME_SECTIONS_SEPARATE", True),
+              patch.object(bot.discord, "TextChannel", FakeText),
+              patch.object(bot.discord, "VoiceChannel", FakeVoice)):
+            findings = bot.preview_server_structure(guild)
+        self.assertIn(("channel", extra_text.name, "unexpected_in_gaming"), findings)
+        self.assertIn(("channel", extra_voice.name, "unexpected_in_gaming"), findings)
+        self.assertNotIn(("channel", expected_chat.name, "unexpected_in_gaming"), findings)
+        self.assertNotIn(("channel", expected_clips.name, "unexpected_in_gaming"), findings)
+
+    def test_stale_separate_game_category_is_reviewed_when_layout_is_collapsed(self):
+        stale = SimpleNamespace(name=f"{C.GAMES[0][0]} {C.GAMES[0][1]}", id=20)
+        gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
+        guild = SimpleNamespace(roles=[], categories=[gaming, stale], channels=[])
+        with patch.object(C, "GAME_SECTIONS_SEPARATE", False):
+            findings = bot.preview_server_structure(guild)
+        self.assertIn(("category", stale.name, "unexpected_in_gaming"), findings)
+
+    def test_missing_parent_is_not_reported_as_duplicate_or_ambiguous(self):
+        guild = SimpleNamespace(roles=[], categories=[], channels=[])
+        findings = bot.preview_server_structure(guild)
+        self.assertIn(("text", C.CH_RULES, "missing"), findings)
+        self.assertNotIn(("text", C.CH_RULES, "ambiguous"), findings)
 
     def test_wrong_parent_and_duplicate_channel_are_reported(self):
         class FakeText:
@@ -109,6 +335,57 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(("text", C.CH_RULES, "review"), bot.preview_server_structure(guild))
             guild.channels.append(FakeText(10))
             self.assertIn(("text", C.CH_RULES, "ambiguous"), bot.preview_server_structure(guild))
+
+    def test_non_gaming_channels_are_flagged_in_gaming_without_flagging_team_voices(self):
+        class FakeText:
+            def __init__(self, name, category_id):
+                self.name = name
+                self.category_id = category_id
+
+        class FakeVoice:
+            def __init__(self, name, category_id):
+                self.name = name
+                self.category_id = category_id
+
+        gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
+        extra = FakeText("💬・old-general", 10)
+        valid = FakeText(C.CH_GAME_PLAY, 10)
+        misplaced_voice = FakeVoice(C.CH_VOICE_MAIN, 10)
+        team_voice = FakeVoice("🎮・valorant-squad", 10)
+        guild = SimpleNamespace(
+            roles=[], categories=[gaming],
+            channels=[extra, valid, misplaced_voice, team_voice])
+        with (patch.object(bot.discord, "TextChannel", FakeText),
+              patch.object(bot.discord, "VoiceChannel", FakeVoice)):
+            findings = bot.preview_server_structure(guild)
+        self.assertIn(("channel", extra.name, "unexpected_in_gaming"), findings)
+        self.assertIn(("channel", misplaced_voice.name, "unexpected_in_gaming"), findings)
+        self.assertNotIn(("channel", valid.name, "unexpected_in_gaming"), findings)
+        self.assertNotIn(("channel", team_voice.name, "unexpected_in_gaming"), findings)
+
+
+class StructurePreviewCommandTests(unittest.TestCase):
+    def test_command_renders_new_unexpected_channel_statuses(self):
+        import asyncio
+
+        async def run():
+            guild = SimpleNamespace(id=1)
+            interaction = SimpleNamespace(
+                guild=guild,
+                response=SimpleNamespace(defer=AsyncMock()),
+                followup=SimpleNamespace(send=AsyncMock()),
+            )
+            findings = [
+                ("channel", "extra-general", "unexpected_in_general"),
+                ("channel", "extra-game", "unexpected_in_gaming"),
+            ]
+            with patch.object(bot, "preview_server_structure", return_value=findings):
+                await bot.update_cmd.callback(interaction, scope="preview_structure")
+            message = interaction.followup.send.await_args.args[0]
+            self.assertIn("قناة زائدة في General", message)
+            self.assertIn("عنصر زائد في قسم Gaming أو أجزائه", message)
+            self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
+        asyncio.run(run())
 
 
 class GatewayPermissionsPreviewTests(unittest.IsolatedAsyncioTestCase):
@@ -248,8 +525,36 @@ class SetupOrderContractTests(unittest.TestCase):
                 groups.append([item.id for item in node.args[0].elts if isinstance(item, ast.Name)])
         self.assertIn(['rules_ch', 'verify_ch', 'welcome_ch', 'roles_ch', 'trap'], groups)
         self.assertIn(['n_ann', 'n_lvl'], groups)
-        self.assertIn(['ch_chat', 'ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg', 'ch_clan'], groups)
+        self.assertIn(['ch_chat', 'v_main'], groups)
+        self.assertIn(['ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg', 'ch_clan',
+                       'legacy_room_panel', 'afk_v', 'community_voice', 'stats_v'], groups)
         self.assertIn(['tickets_ch', 'shop_ch'], groups)
         self.assertIn(['op_chat', 'admin_rooms_ch', 'op_plog', 'op_slog', 'op_voice'], groups)
-        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips',
-                       'g_join', 'v_main', 'afk_v', 'stats_v'], groups)
+        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips'], groups)
+        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips', 'g_join'], groups)
+        self.assertIn(['game_chat', 'game_clips'], groups)
+
+    def test_separate_game_categories_are_ordered_after_the_gaming_category(self):
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(bot.run_setup))
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        self.assertTrue(any(
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == 'game_categories'
+            and call.func.attr == 'append'
+            and call.args and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == 'game_category'
+            for call in calls
+        ))
+        self.assertTrue(any(
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == 'ordered_categories'
+            and call.func.attr == 'extend'
+            and call.args and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == 'game_categories'
+            for call in calls
+        ))
