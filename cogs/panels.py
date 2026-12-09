@@ -172,7 +172,12 @@ def _make_components(runtime, _SafeView):
             try:
                 await member.add_roles(*to_add, reason="تحديث الجنسية")
             except Exception as e:  # noqa: BLE001 - preserve Discord failure boundary
-                return await interaction.followup.send(f"❌ {e}", ephemeral=True)
+                # إصلاح L21: نص استثناء Discord الخام لا يُعرض للمستخدم؛ التفاصيل في السجل فقط.
+                log.warning("Nation role update failed (guild=%s, member=%s): %s",
+                            getattr(interaction.guild, "id", "?"), getattr(member, "id", "?"), e)
+                return await interaction.followup.send(
+                    "❌ تعذّر تحديث الرتب — حاول تاني أو راجع السجل | Role update failed.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         if is_foreign:
             msg = f"🌍 Your country role is now: **{added.name}**"
             if removed:
@@ -1083,7 +1088,9 @@ def _make_components(runtime, _SafeView):
                  budget.summary_line()]
         labels = {"marker": "علامة ثابتة", "legacy": "قديم بقرائن", "ambiguous": "ملتبس"}
         for ch_id, msg_id, identity in candidates[:15]:
-            lines.append(f"• {labels[identity]}: https://discord.com/channels/{guild.id}/{ch_id}/{msg_id} — `{msg_id}`")
+            # إصلاح L21: الرابط بوسم صريح بدل URL خام ملتبس.
+            url = f"https://discord.com/channels/{guild.id}/{ch_id}/{msg_id}"
+            lines.append(f"• {labels[identity]}: [فتح الرسالة المرشّحة]({url}) — `{msg_id}`")
         if len(candidates) > 15:
             lines.append("⚠️ نتائج إضافية غير معروضة | More candidates omitted")
         lines.append(f"⚠️ فحوص تعذّرت: {failed}، حدود فحص تم بلوغها: {truncated}.")

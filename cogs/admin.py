@@ -25,7 +25,7 @@ import game_room_identity
 import game_room_reservations
 import migration_readiness
 import safe_source_fetch
-from db import admin_reconciliation, control_access, mvp_audit, operations, room_control, shop_control
+from db import admin_reconciliation, control_access, mvp_audit, operations, room_control, shop_control, ticket_lifecycle
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
@@ -2539,18 +2539,38 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 self.stop()
                 return await interaction.followup.send("🔒 انتهت الصلاحية | Authorization revoked.", ephemeral=True)
             try:
-                await asyncio.to_thread(admin_reconciliation.settle, C.DB_FILE, self.guild_id, self.requester_id,
-                                        self.kind, self.key, self.snapshot, self.action, self.reason, self.evidence,
-                                        message_id=self.message_id)
+                if self.kind == 'ticket_lifecycle':
+                    # إصلاح I11: المسار المدعوم للسكيما غير المعدّلة — جدول التدقيق الموسّع
+                    # لا يقبل ticket_lifecycle (CHECK في phase13)، والتوثيق عبر رسالة النجاح أدناه
+                    # حسب تصميم db/admin_reconciliation.py نفسه.
+                    await asyncio.to_thread(ticket_lifecycle.settle_stuck, C.DB_FILE, self.guild_id,
+                                            self.key[0], self.requester_id, self.action)
+                else:
+                    await asyncio.to_thread(admin_reconciliation.settle, C.DB_FILE, self.guild_id, self.requester_id,
+                                            self.kind, self.key, self.snapshot, self.action, self.reason, self.evidence,
+                                            message_id=self.message_id)
+            except ticket_lifecycle.TicketLifecycleConflict:
+                self.stop()
+                return await interaction.followup.send(
+                    "⚠️ تسوية التذكرة مرفوضة — السجل غير عالق فعلاً أو محاولة الإغلاق أحدث من 15 دقيقة؛ "
+                    "افحص القناة الحقيقية قبل إعادة المحاولة | Ticket not eligible yet.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 self.stop()
                 return await interaction.followup.send(
                     "⚠️ لم تتأكد التسوية أو تغيّر السجل؛ افحص التدقيق قبل إعادة المحاولة | Uncertain or stale.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.stop()
-            await interaction.followup.send("✅ سُجل القرار والتدقيق ذريًا في SQLite؛ لم يُرسل Discord شيئًا. "
-                                            "لا يثبت ذلك صحة الدليل أو عدم وجود عملية جارية.", ephemeral=True,
-                                            allowed_mentions=discord.AllowedMentions.none())
+            if self.kind == 'ticket_lifecycle':
+                await interaction.followup.send(
+                    "✅ قُرر حل التذكرة ذريًا (BEGIN IMMEDIATE) عبر مسار تسوية التذاكر؛ لم يُرسل Discord شيئًا. "
+                    "جدول التدقيق الموسّع لا يقبل نوع ticket_lifecycle في سكيما phase13 الحالية — سجّل القرار "
+                    "والسبب والدليل في قناة العمليات | Ticket settled atomically.", ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await interaction.followup.send("✅ سُجل القرار والتدقيق ذريًا في SQLite؛ لم يُرسل Discord شيئًا. "
+                                                "لا يثبت ذلك صحة الدليل أو عدم وجود عملية جارية.", ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
 
         @discord.ui.button(label="إلغاء | Cancel", style=discord.ButtonStyle.secondary)
         async def cancel(self, interaction, button):
@@ -2575,6 +2595,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self, requester_id, guild_id, kind):
             super().__init__(timeout=180)
             self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
+            # إصلاح I11: مسار التذاكر العالقة — تلميحات إدخال خاصة بالنوع.
+            if kind == 'ticket_lifecycle':
+                self.identity.placeholder = "channel_id|support أو streamer أو princess أو appeal أو deal"
+                self.action.placeholder = "closed / open"
 
         async def on_submit(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
@@ -2590,10 +2614,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     if not parts[0].isascii() or not parts[0].isdigit():
                         raise ValueError('Invalid ID')
                     key = (int(parts[0]), parts[1])
+                elif self.kind == 'ticket_lifecycle':
+                    if not parts[0].isascii() or not parts[0].isdigit():
+                        raise ValueError('Invalid ID')
+                    if parts[1] not in admin_reconciliation._TICKET_KINDS:
+                        raise ValueError('Invalid ticket kind')
+                    key = (int(parts[0]), parts[1])
                 else:
                     key = (parts[0], parts[1])
                 action = command[0]
-                if action == 'confirm':
+                if self.kind == 'ticket_lifecycle':
+                    # إصلاح I11: أكشنات مسار التذاكر عبر settle_stuck (إغلاق مؤكد / إعادة فتح).
+                    if len(command) != 1 or action not in ('closed', 'open'):
+                        raise ValueError('Invalid action')
+                    message_id = None
+                elif action == 'confirm':
                     if len(command) != 2 or not command[1].isascii() or not command[1].isdigit():
                         raise ValueError('Message ID required')
                     message_id = int(command[1])
@@ -2601,7 +2636,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     message_id = None
                 else:
                     raise ValueError('Invalid action')
-                if action not in ({'confirm', 'fail'} if self.kind in ('mvp', 'outbox') else {'release'}):
+                if self.kind != 'ticket_lifecycle' and action not in (
+                        {'confirm', 'fail'} if self.kind in ('mvp', 'outbox') else {'release'}):
                     raise ValueError('Action mismatch')
                 admin_reconciliation._key(self.kind, key)
                 admin_reconciliation._text(reason, 500)
@@ -2623,12 +2659,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
             safe_evidence = discord.utils.escape_markdown(discord.utils.escape_mentions(evidence))[:300]
             safe_reason = discord.utils.escape_markdown(discord.utils.escape_mentions(reason))[:500]
             safe_snapshot = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot)))[:450]
+            msg_part = "" if message_id is None else f" — رسالة `{message_id}`"
+            semantics = ("MVP يغلق دون مكافأة تلقائية؛ فشل المحتوى يبقى محجوزًا؛ تحرير المتجر يسمح بطلب جديد لاحقًا."
+                         if self.kind != 'ticket_lifecycle' else
+                         "تذكرة: `closed` تؤكد أن قناة التذكرة حُذفت فعلاً (لا يتحقق من ذلك بنفسه)؛ "
+                         "`open` يرجعها مفتوحة إذا ما زالت موجودة. السجل العالق قابل للتسوية بعد 15 دقيقة من محاولة الإغلاق.")
             await interaction.followup.send(
-                f"⚠️ `{self.kind}` {safe_key} — `{action}` — رسالة `{message_id}`\n"
+                f"⚠️ `{self.kind}` {safe_key} — `{action}`{msg_part}\n"
                 f"الحالة: {safe_snapshot}\nالسبب: {safe_reason}\nالدليل: {safe_evidence}.\n"
                 "أنت تؤكد توقف كل العمال وعدم وجود طلب شبكة جارٍ وأن الدليل مستقل وكافٍ. "
                 "انتهاء المهلة أو غياب الكاش ليس دليلاً؛ القرار لا يتحقق من Discord. "
-                "MVP يغلق دون مكافأة تلقائية؛ فشل المحتوى يبقى محجوزًا؛ تحرير المتجر يسمح بطلب جديد لاحقًا.",
+                f"{semantics}",
                 view=ControlReconcileConfirm(self.requester_id, self.guild_id, self.kind, key, snapshot,
                                              action, message_id, reason, evidence), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
@@ -2665,6 +2706,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def shop(self, interaction, button):
             await self.open_modal(interaction, 'shop')
 
+        @discord.ui.button(label="🎫 التذاكر", style=discord.ButtonStyle.danger)
+        async def tickets(self, interaction, button):
+            # إصلاح I11: تسوية سجلات التذاكر العالقة ('closing'/'unknown') عبر المسار المدعوم.
+            await self.open_modal(interaction, 'ticket_lifecycle')
+
         @discord.ui.button(label="📋 قائمة محدودة", style=discord.ButtonStyle.secondary)
         async def pending(self, interaction, button):
             if not await self.authorized(interaction):
@@ -2682,6 +2728,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             lines.append("⚠️ باقي العينة غير معروض.")
                             break
                         lines.append(f"• `{safe}`")
+                # إصلاح I11: إظهار سجلات التذاكر العالقة في العينة (قراءة فقط).
+                t_rows, t_truncated = await asyncio.to_thread(
+                    admin_reconciliation.pending_tickets, C.DB_FILE, self.guild_id, 5)
+                lines.append(f"**tickets** {'(مقطوعة)' if t_truncated else ''}")
+                for row in t_rows:
+                    safe = discord.utils.escape_markdown(discord.utils.escape_mentions(
+                        f"{row[0]}|{row[1]} — {row[2]}"))
+                    if len('\n'.join(lines)) + len(safe) > 1600:
+                        lines.append("⚠️ باقي العينة غير معروض.")
+                        break
+                    lines.append(f"• `{safe}`")
                 text = '\n'.join(lines)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 text = "⚠️ السجل غير متاح | Review unavailable."

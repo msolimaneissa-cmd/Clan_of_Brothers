@@ -423,8 +423,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 await member.move_to(target, reason=f"نقل بواسطة {interaction.user}")
             except Exception as e:  # noqa: BLE001 - preserve legacy Discord failure handling
-                return await interaction.response.send_message(f"❌ مقدرتش أنقله: {e}",
-                                                               ephemeral=True)
+                # إصلاح L21: نص استثناء Discord الخام لا يُعرض للمستخدم؛ التفاصيل في السجل فقط.
+                log.warning("Voice move failed (guild=%s, member=%s, target=%s): %s",
+                            getattr(self.ch.guild, "id", "?"), getattr(member, "id", "?"),
+                            getattr(target, "id", "?"), e)
+                return await interaction.response.send_message(
+                    "❌ تعذّر النقل — غالبًا صلاحيات البوت أقل من الروم المستهدف | Move failed.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             await interaction.response.send_message(
                 f"✅ {member.mention} اتنقل لـ {target.mention} بنجاح!", ephemeral=True)
             self.stop()

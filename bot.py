@@ -9778,7 +9778,8 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
     try:
         await game_presence_track(before, after)
     except Exception as ex:
-        print(f"[game-room-presence] {ex}")
+        # إصلاح L32: أخطاء دورة الحضور/البث إلى الـ logger بدل الطباعة على الكونسول.
+        log.warning("[game-room-presence] presence cycle failed: %s", ex)
     activity = next((item for item in after.activities
                      if item.type == discord.ActivityType.streaming), None)
     if activity is None:
@@ -10088,7 +10089,9 @@ async def _enforce_guild_lock(guild: discord.Guild) -> bool:
     """يقفل البوت على السيرفرات المصرّح بها فقط — يغادر أي سيرفر دخيل فورًا ويُبلغ المالك في الخاص."""
     if not C.STRICT_GUILD_LOCK or guild.id in C.ALLOWED_GUILD_IDS:
         return True
-    print(f"🚨 [Guild-Lock] محاولة إضافة البوت لسيرفر غير مصرّح به: {guild.name} ({guild.id}) — مغادرة فورية!", flush=True)
+    # إصلاح L32: تنبيه قفل السيرفر عبر الـ logger بدل الطباعة الخام على الكونسول.
+    log.warning("[Guild-Lock] محاولة إضافة البوت لسيرفر غير مصرّح به: %s (%s) — مغادرة فورية!",
+                guild.name, guild.id)
     for oid in C.OWNER_IDS:
         try:
             owner_u = bot.get_user(oid) or await bot.fetch_user(oid)

@@ -762,3 +762,78 @@ async def test_reconciliation_history_is_guild_scoped_and_revocation_blocks(data
         await view.history.callback(i)
         i.followup.send.assert_not_awaited()
         assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_stuck_ticket_settle_via_control_panel(database):
+    """إصلاح I11: التسوية الإدارية تدعم التذاكر العالقة عبر المسار المدعوم settle_stuck."""
+    import time as _time
+
+    stale = _time.time() - 3600
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 555, 200, 'support', 'closing', ?)", (stale,))
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    modal = components.ControlReconcileModal(102, 1, 'ticket_lifecycle')
+    assert modal.identity.placeholder and 'support' in modal.identity.placeholder
+    for field, value in ((modal.identity, '555|support'), (modal.action, 'closed'),
+                         (modal.reason, 'channel verified deleted'), (modal.evidence, 'AUDIT-7'),
+                         (modal.attestation, 'STOPPED')):
+        field._value = value
+    view = components.ControlReconcileView(102, 1)
+    assert 'التذاكر' in view.tickets.label
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await modal.on_submit(i)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        await confirmation.confirm.callback(i)
+        assert 'Ticket settled atomically' in i.followup.send.await_args.args[0]
+        with sqlite3.connect(database) as db:
+            assert db.execute("SELECT state FROM ticket_lifecycle WHERE channel_id=555").fetchone() == ('closed',)
+            # جدول التدقيق الموسّع لا يقبل ticket_lifecycle — لا يُكتب سجل مزوّر.
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+
+
+@pytest.mark.asyncio
+async def test_stuck_ticket_settle_rejects_recent_attempt(database):
+    """إصلاح I11: محاولة الإغلاق الأحدث من 15 دقيقة تُرفض فشلًا مغلقًا دون أي تغيير."""
+    import time as _time
+
+    fresh = _time.time() - 60
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 777, 200, 'deal', 'closing', ?)", (fresh,))
+    components = bot._admin_subsystem.components
+    i = interaction(member(102, [42]))
+    modal = components.ControlReconcileModal(102, 1, 'ticket_lifecycle')
+    for field, value in ((modal.identity, '777|deal'), (modal.action, 'closed'),
+                         (modal.reason, 'assumed gone'), (modal.evidence, 'AUDIT-9'),
+                         (modal.attestation, 'STOPPED')):
+        field._value = value
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await modal.on_submit(i)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        await confirmation.confirm.callback(i)
+        assert 'not eligible' in i.followup.send.await_args.args[0]
+        with sqlite3.connect(database) as db:
+            row = db.execute("SELECT state, closed_at FROM ticket_lifecycle WHERE channel_id=777").fetchone()
+            assert row == ('closing', None)
+            assert db.execute('SELECT count(*) FROM admin_reconciliation_audit').fetchone() == (0,)
+
+
+@pytest.mark.asyncio
+async def test_pending_list_surfaces_stuck_tickets(database):
+    """إصلاح I11: عينة القائمة المحدودة تعرض سجلات التذاكر العالقة (قراءة فقط)."""
+    import time as _time
+
+    stale = _time.time() - 3600
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO ticket_lifecycle (guild_id, channel_id, opener_id, kind, state, "
+                   "close_attempted_at) VALUES (1, 555, 200, 'appeal', 'closing', ?)", (stale,))
+    i = interaction(member(102, [42]))
+    view = bot._admin_subsystem.components.ControlReconcileView(102, 1)
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await view.pending.callback(i)
+        text = i.followup.send.await_args.args[0]
+        assert '**tickets**' in text
+        assert '555\\|appeal — closing' in text
