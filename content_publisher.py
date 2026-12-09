@@ -50,6 +50,32 @@ async def _destination(path, guild, source):
     return channel if guild_content_settings.can_send_embeds(guild, channel) else None
 
 
+async def _recorded_message_matches(channel, reference, item, build, bot_id):
+    """Return True when the recorded message already shows the exact desired embed.
+
+    The message is still fetched (ownership and identity are checked); only the
+    redundant .edit call is skipped when the fetched embed serializes exactly to
+    the desired one. Any mismatch, failure or ambiguity returns False so the
+    guarded update path runs and raises the same errors as before.
+    """
+    try:
+        _channel_id, _state, nonce, message_id = reference
+        desired = build(item, content_sync.marker(item['source'], item['external_id'], nonce))
+        message = await channel.fetch_message(message_id)
+    except (discord.HTTPException, OSError, TimeoutError, ValueError, TypeError, KeyError):
+        return False
+    if (getattr(message, 'id', None) != message_id
+            or getattr(getattr(message, 'author', None), 'id', None) != bot_id):
+        return False
+    embeds = getattr(message, 'embeds', ()) or ()
+    if len(embeds) != 1:
+        return False
+    try:
+        return embeds[0].to_dict() == desired.to_dict()
+    except Exception:  # noqa: BLE001 - serialization drift must not break the guarded path
+        return False
+
+
 async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
     """Reserve before sending; unresolved outcomes never trigger an automatic retry."""
     validate = _validator(kind)
@@ -68,6 +94,10 @@ async def _publish_item(path, guild, channel, raw, kind, bot_id, *, enabled):
             return 'unresolved'
         if not enabled() or await _destination(path, guild, source) is not channel:
             return 'skipped'
+        # Already-sent messages whose content matches exactly are verified by the
+        # fetch below; only a real difference justifies the guarded edit.
+        if await _recorded_message_matches(channel, current, item, build, bot_id):
+            return 'updated'
         if kind in ('steam-offer', 'gog-offer'):
             await content_sync.update_recorded_store_offer(path, guild, raw, bot_id, validate, expected_channel=channel.id)
         else:
@@ -299,6 +329,13 @@ async def publish_guild(path, guild, bot_id, *, enabled):
     """Run a bounded pass for an explicitly opted-in guild; caller handles scheduling."""
     if not enabled() or type(bot_id) is not int or bot_id <= 0:
         return
+    # Release reservations that exceeded their bounded unsent lease before
+    # claiming anything new. Unknown outcomes and manually reconciled attempts
+    # are never released; a database failure keeps rows locked for review.
+    try:
+        await asyncio.to_thread(content_outbox.release_stale_reserved, path)
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        log.warning('Stale reserved content intents could not be released; keeping them for review')
     games = await asyncio.to_thread(content_game_preferences.list_selected, path, guild.id)
     sources = ['gamerpower', 'epic-free', 'steam-free', 'gog-free'] + [f'steamnews-{game}' for game in games
                                 if game in safe_source_fetch.supported_news_games()]

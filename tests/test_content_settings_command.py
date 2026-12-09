@@ -86,10 +86,13 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('غير متاح', interaction.followup.send.await_args.args[0])
 
     async def test_news_preview_is_ephemeral_and_never_publishes(self):
-        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+        # L17: معاينة CS2 أيضًا تمرّ ببوابة اختيار السيرفر قبل أي اتصال بالمصدر.
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
         payload = {'appnews': {'appid': 730, 'newsitems': []}}
-        with (patch.object(safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)),
+        with (patch.object(content_game_preferences, 'read', return_value=True),
+              patch.object(safe_source_fetch, 'fetch_steam_news', new=AsyncMock(return_value=payload)),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.news_preview_cmd.callback(interaction)
         publish.assert_not_awaited()
@@ -109,9 +112,12 @@ class ContentSettingsCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
 
     async def test_news_preview_source_failure_does_not_publish(self):
-        interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+        # L17: بوابة الاختبار تنطبق على CS2؛ فشل المصدر بعد اختيار اللعبة لا ينشر.
+        interaction = SimpleNamespace(guild=SimpleNamespace(id=1),
+                                      response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))
-        with (patch.object(safe_source_fetch, 'fetch_steam_news',
+        with (patch.object(content_game_preferences, 'read', return_value=True),
+              patch.object(safe_source_fetch, 'fetch_steam_news',
                            new=AsyncMock(side_effect=safe_source_fetch.SourceFetchError('synthetic'))),
               patch.object(bot, '_process_free_game_offers', new=AsyncMock()) as publish):
             await bot.news_preview_cmd.callback(interaction)

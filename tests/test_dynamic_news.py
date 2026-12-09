@@ -122,7 +122,8 @@ def test_publisher_opt_in_dedup_and_disable_delete(database):
             await content_publisher.publish_guild(database, guild, 7, enabled=lambda: True)
             assert content_outbox.get(database, 1, 'steamapp-42', '321')[1] == 'sent'
             channel.send.assert_awaited_once()
-            next(iter(channel.messages.values())).edit.assert_awaited_once()
+            # M17: المحتوى متطابق في الدورة الثانية؛ يُتحقّق بالجلب دون إعادة تعديل.
+            next(iter(channel.messages.values())).edit.assert_not_awaited()
             games.set_enabled(database, 1, 42, False, 2)
             await content_publisher.publish_guild(database, guild, 7, enabled=lambda: True)
             games.delete(database, 1, 42, 2)

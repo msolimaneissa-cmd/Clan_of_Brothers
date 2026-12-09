@@ -134,6 +134,48 @@ def release_known_unsent(path, guild_id, source, external_id, nonce):
             raise
 
 
+_RESERVED_LEASE_SECONDS = 900  # 15 minutes; bounded lease for reservations from a crashed cycle.
+_RELEASE_BATCH_LIMIT = 200
+
+
+def release_stale_reserved(path, *, older_than=_RESERVED_LEASE_SECONDS, limit=_RELEASE_BATCH_LIMIT):
+    """Release reserved intents whose unsent lease expired; bounded batch per call.
+
+    Reserved rows are created by reserve() before a send and are claimed only by
+    mark_sent/mark_unknown. A row still in 'reserved' with no message reference
+    and no update beyond the lease can only come from a cycle that died before
+    dispatch, so it is released for a later cycle to reserve again. Rows with a
+    message reference, recently touched rows, and attempts that were manually
+    reconciled in the admin audit are never released.
+    """
+    if not isinstance(older_than, int) or isinstance(older_than, bool) or older_than <= 0:
+        raise ValueError('Invalid stale lease duration')
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
+        raise ValueError('Invalid release limit')
+    cutoff = time.time() - older_than
+    with closing(_connection(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            has_audit = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                     "AND name='admin_reconciliation_audit'").fetchone()
+            query = ("DELETE FROM content_outbox WHERE rowid IN ("
+                     "SELECT rowid FROM content_outbox "
+                     "WHERE state='reserved' AND message_id IS NULL AND updated_at<=?")
+            params = [cutoff]
+            if has_audit:
+                query += (" AND NOT EXISTS (SELECT 1 FROM admin_reconciliation_audit review "
+                          "WHERE review.guild_id=content_outbox.guild_id AND review.record_type='outbox' "
+                          "AND review.attempt_id=content_outbox.attempt_nonce)")
+            query += " LIMIT ?)"
+            params.append(limit)
+            released = conn.execute(query, params).rowcount
+            conn.commit()
+            return released
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def mark_sent(path, guild_id, source, external_id, nonce, channel_id, message_id):
     """Record a known send after external verification; caller owns authorization."""
     if not isinstance(channel_id, int) or isinstance(channel_id, bool) or channel_id <= 0:

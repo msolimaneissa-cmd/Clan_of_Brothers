@@ -26,6 +26,7 @@ discord = importlib.import_module('discord')
 bot = importlib.import_module('bot')
 bot._db.executescript(Path('migrations/phase15_streamer_effect_intents.sql').read_text(encoding='utf-8'))
 C = importlib.import_module('config')
+safe_source_fetch = importlib.import_module('safe_source_fetch')
 
 F = bot.F
 
@@ -1451,9 +1452,8 @@ class FreeGameMonitorTests(unittest.TestCase):
         store_url = "https://store.epicgames.com/en-US/p/resolvable-game"
 
         class _FakeResponse:
-            def __init__(self, status=200, *, payload=None, headers=None):
+            def __init__(self, status=200, *, headers=None):
                 self.status = status
-                self.payload = payload
                 self.headers = headers or {}
 
             async def __aenter__(self):
@@ -1461,12 +1461,6 @@ class FreeGameMonitorTests(unittest.TestCase):
 
             async def __aexit__(self, *_):
                 return False
-
-            async def json(self, content_type=None):
-                return self.payload
-
-            async def text(self, errors=None):
-                return ""
 
         class _FakeSession:
             def __init__(self):
@@ -1480,8 +1474,6 @@ class FreeGameMonitorTests(unittest.TestCase):
 
             def get(self, url, **kwargs):
                 self.calls.append((url, kwargs))
-                if url == C.FREE_GAMES_API_URL:
-                    return _FakeResponse(payload=offers)
                 if url.endswith("free-game-123"):
                     return _FakeResponse(status=302, headers={"Location": store_url})
                 return _FakeResponse(
@@ -1499,15 +1491,20 @@ class FreeGameMonitorTests(unittest.TestCase):
 
         bot.aiohttp.ClientSession = _client_session
         try:
-            fetched = asyncio.run(bot._fetch_free_game_offers())
+            # H29: جلب واجهة GamerPower يتم حصريًا عبر safe_source_fetch.fetch_gamerpower؛
+            # الجلسة الخام الوحيدة المتبقية هي جلسة تحويل الروابط المثبّتة على المضيف.
+            with patch.object(safe_source_fetch, "fetch_gamerpower",
+                              new=AsyncMock(return_value=offers)) as guarded_fetch:
+                fetched = asyncio.run(bot._fetch_free_game_offers())
         finally:
             bot.aiohttp.ClientSession = original_client_session
 
-        self.assertEqual(len(sessions), 2)
+        guarded_fetch.assert_awaited_once()
+        self.assertEqual(len(sessions), 1)
         self.assertEqual(fetched[0]["store_url"], direct["store_url"])
         self.assertEqual(fetched[1]["store_url"], store_url)
         self.assertNotIn("store_url", fetched[2])
-        self.assertTrue(all(kwargs.get("allow_redirects") is False for _, kwargs in sessions[1].calls))
+        self.assertTrue(all(kwargs.get("allow_redirects") is False for _, kwargs in sessions[0].calls))
 
 
 class FullRepairStickySafetyTests(unittest.TestCase):
