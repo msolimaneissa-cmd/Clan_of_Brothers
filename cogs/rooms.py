@@ -1810,16 +1810,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     def _gr_match_game_name(raw_name: str) -> tuple[str, str]:
         """مطابقة اسم لعبة من Presence مع ألعاب السيرفر (أو استخدام اسم اللعبة نفسها)."""
-        low = (raw_name or "").strip().lower()
-        if low in C.GAME_ACTIVITY_ALIASES:
-            return C.GAME_ACTIVITY_ALIASES[low]
-        for k, pair in C.GAME_ACTIVITY_ALIASES.items():
-            if k in low:
-                return pair
-        for em, gn in C.GAMES:
-            if gn.lower() in low or low in gn.lower():
-                return em, gn
-        clean = (raw_name or "General").strip()[:30]
+        clean = " ".join((raw_name or "").split())[:30] or "General"
         return "🎮", clean
 
 
@@ -2151,8 +2142,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def _gr_detect_member_game(member: discord.Member) -> tuple[str, str] | None:
         """قراءة اللعبة المفتوحة حاليًا من حالة العضو في ديسكورد (Presence)."""
         for act in getattr(member, "activities", []) or []:
-            if getattr(act, "type", None) == discord.ActivityType.playing and getattr(act, "name", None):
-                return runtime._gr_match_game_name(act.name)
+            name = getattr(act, "name", None)
+            if (getattr(act, "type", None) == discord.ActivityType.playing
+                    and isinstance(name, str) and name.strip()):
+                return runtime._gr_match_game_name(name)
         return None
 
 
@@ -2170,13 +2163,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
             det = runtime._gr_detect_member_game(m)
             if det:
                 em, gn = det
-                counts[gn] = counts.get(gn, 0) + 1
-                emoji_map.setdefault(gn, em)
-                first_seen.setdefault(gn, idx)
+                key = gn.casefold()
+                counts[key] = counts.get(key, 0) + 1
+                emoji_map.setdefault(key, (em, gn))
+                first_seen.setdefault(key, idx)
         if not counts:
             return None
         best = max(counts.keys(), key=lambda g: (counts[g], -first_seen[g]))
-        return emoji_map[best], best
+        return emoji_map[best]
 
 
     def _gr_humans(vc: discord.VoiceChannel | None) -> list[discord.Member]:
@@ -2832,6 +2826,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         log.exception("Room operation failed")
                 await runtime._gr_refresh_panel(room, right_ch)
                 await runtime._gr_refresh_lfg(room, right_ch)
+                await _gr_sync_presence_room(right_ch)
 
         # 2) خروج من روم لعبة
         if isinstance(left_ch, discord.VoiceChannel):
@@ -2888,6 +2883,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             log.exception("Room operation failed")
                     await runtime._gr_refresh_panel(room, left_ch)
                     await runtime._gr_refresh_lfg(room, left_ch)
+                    await _gr_sync_presence_room(left_ch)
 
 
     async def _gr_identity_change_allowed(room: dict, proposed_game: str) -> bool:
@@ -2895,6 +2891,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if not runtime._GAME_ROOM_RESERVATIONS_ENABLED:
             return True
         try:
+            if "owner_id" in room:
+                status = await asyncio.to_thread(
+                    room_instances.identity_change_status, C.DB_FILE,
+                    room["guild_id"], room["owner_id"], room["channel_id"])
+                if status is not None:
+                    return status
             current_id = game_room_identity.identify(room.get("game"))
             new_id = game_room_identity.identify(proposed_game)
             if current_id is None or current_id != new_id:
@@ -2903,7 +2905,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                 room["guild_id"], current_id)
             return (reference is not None and reference[0] == "recorded"
                     and reference[2] == room["channel_id"])
-        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError,
+                room_instances.RoomInstanceConflict):
             return False
 
 
@@ -2913,13 +2916,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return
         if not after.voice or not isinstance(after.voice.channel, discord.VoiceChannel):
             return
-        vc = after.voice.channel
+        if runtime._gr_detect_member_game(before) == runtime._gr_detect_member_game(after):
+            return
+        await _gr_sync_presence_room(after.voice.channel)
+
+
+    async def _gr_sync_presence_room(vc):
+        """Update an unpinned room from the activity of its current occupants."""
         room = runtime._gr_row(vc.id)
         if room is None or room["name_pinned"]:
-            return
-        old_g = runtime._gr_detect_member_game(before)
-        new_g = runtime._gr_detect_member_game(after)
-        if old_g == new_g:
             return
         maj = runtime._gr_majority_game(vc)
         if maj is None:
@@ -3196,10 +3201,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
             game_options = [discord.SelectOption(
                 label="Auto-detect current game", value="auto",
                 description="Uses Discord activity, if available")]
-            game_options.extend(
-                discord.SelectOption(label=f"{emoji} {name}"[:100], value=f"game:{index}")
-                for index, (emoji, name) in enumerate(C.GAMES[:23])
-            )
             game_options.append(discord.SelectOption(
                 label="Other game…", value="other", description="Enter a game name"))
             game_select = discord.ui.Select(
@@ -3225,11 +3226,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if value == "auto":
                 self.game_choice = None
             else:
-                try:
-                    index = int(value.split(":", 1)[1])
-                    self.game_choice = C.GAMES[index]
-                except (IndexError, TypeError, ValueError):
-                    self.game_choice = None
+                self.game_choice = None
             await interaction.response.defer(ephemeral=True)
 
         async def _pick_name_style(self, interaction: discord.Interaction):
@@ -3246,7 +3243,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "⚠️ فعّل عضويتك أولًا قبل إنشاء غرفة فريق.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
-            selected = self.game_choice or runtime._gr_detect_member_game(member)
+            current_voice = getattr(getattr(member, "voice", None), "channel", None)
+            selected = self.game_choice or (
+                runtime._gr_majority_game(current_voice) if current_voice is not None else None)
             if selected:
                 game_emoji, game_name = selected
             else:
@@ -3745,8 +3744,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return await interaction.response.send_message(
                         f"⏳ ديسكورد يسمح بتغيير اسم الروم مرتين فقط كل 10 دقائق — جرّب بعد {wait} ثانية.",
                         ephemeral=True)
-                member = interaction.guild.get_member(interaction.user.id) or interaction.user
-                det = runtime._gr_detect_member_game(member) or runtime._gr_majority_game(vc)
+                det = runtime._gr_majority_game(vc)
                 if not det:
                     return await interaction.response.send_message(
                         C.bidi_fix(

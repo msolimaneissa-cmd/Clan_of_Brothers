@@ -74,10 +74,11 @@ async def test_role_conflict_stops_before_followup_discord_actions(database):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
 
-    member = SimpleNamespace(display_name='creator', name='creator', roles=[])
+    streamer_role = SimpleNamespace(name=bot.C.STREAMER_ROLE)
+    member = SimpleNamespace(display_name='creator', name='creator', roles=[streamer_role])
     role = SimpleNamespace(id=10)
-    guild = SimpleNamespace(id=1, roles=[], get_member=lambda _: member, get_role=lambda _: None,
-                            fetch_roles=AsyncMock(return_value=[]),
+    guild = SimpleNamespace(id=1, roles=[streamer_role], get_member=lambda _: member, get_role=lambda _: None,
+                            fetch_member=AsyncMock(return_value=member), fetch_roles=AsyncMock(return_value=[]),
                             create_role=AsyncMock(return_value=role))
 
     async def create_with_competing_registration(**_kwargs):
@@ -112,12 +113,13 @@ async def test_role_cache_miss_is_verified_before_creating_a_replacement(databas
         mention='<@&10>',
         edit=AsyncMock(),
     )
+    streamer_role = SimpleNamespace(name=bot.C.STREAMER_ROLE, mention='<@&11>')
     member = SimpleNamespace(
-        display_name='creator', name='creator', roles=[], mention='<@2>',
+        display_name='creator', name='creator', roles=[streamer_role], mention='<@2>',
     )
     guild = SimpleNamespace(
-        id=1, roles=[], get_member=lambda _: member, get_role=lambda _: None,
-        fetch_roles=AsyncMock(return_value=[role]),
+        id=1, roles=[streamer_role], get_member=lambda _: member, get_role=lambda _: None,
+        fetch_member=AsyncMock(return_value=member), fetch_roles=AsyncMock(return_value=[role]),
         create_role=AsyncMock(side_effect=AssertionError('must not duplicate cached role')),
     )
     with (
@@ -197,3 +199,18 @@ async def test_removal_fetches_tracked_follower_role_when_cache_misses(database)
     role.delete.assert_awaited_once()
     member.remove_roles.assert_awaited_once_with(streamer_role, reason='إزالة اعتماد صانع محتوى')
     assert registry.follower_role_row(database, 1, 2) is None
+
+
+@pytest.mark.asyncio
+async def test_missing_streamer_role_stops_before_any_discord_mutation(database):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    member = SimpleNamespace(display_name='creator', name='creator', roles=[])
+    guild = SimpleNamespace(id=1, roles=[], get_member=lambda _: member, get_role=lambda _: None,
+                            fetch_roles=AsyncMock(return_value=[]), create_role=AsyncMock())
+    with patch.object(bot.C, 'DB_FILE', database):
+        result = await bot.create_streamer_hub(guild, 2)
+    assert 'رتبة صانع المحتوى غير موجودة' in result
+    guild.create_role.assert_not_awaited()
+    assert not streamer_hub_sync.creator_blocked(database, 1, 2)

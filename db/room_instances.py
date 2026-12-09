@@ -595,6 +595,47 @@ def for_channel(path: str, guild_id: int, channel_id: int) -> dict | None:
             "game": row[2], "state": row[3], "channel_id": row[4]}
 
 
+def identity_change_status(path: str, guild_id: int, owner_id: int, channel_id: int) -> bool | None:
+    """Check an instance's current identity and conflicting legacy fences, read-only.
+
+    None means no instance exists for this channel (callers must use legacy guards).
+    This snapshot is not a distributed lock over a subsequent Discord edit.
+    """
+    _identity(guild_id, owner_id)
+    if type(channel_id) is not int or channel_id <= 0:
+        raise ValueError("Invalid room channel")
+    with closing(_connect(path)) as conn:
+        conn.execute("BEGIN")
+        _required_schema(conn)
+        row = conn.execute(
+            "SELECT owner_id,state FROM room_instance_intents WHERE guild_id=? AND channel_id=?",
+            (guild_id, channel_id)).fetchone()
+        if row is None:
+            # An owner with a different or pending instance cannot be treated as
+            # an unfenced legacy room before editing Discord.
+            owner_intent = conn.execute(
+                "SELECT 1 FROM room_instance_intents WHERE guild_id=? AND owner_id=?",
+                (guild_id, owner_id)).fetchone()
+            return False if owner_intent is not None else None
+        if row != (owner_id, "recorded"):
+            return False
+        room = conn.execute("SELECT owner_id FROM game_rooms WHERE guild_id=? AND channel_id=?",
+                            (guild_id, channel_id)).fetchone()
+        if room != (owner_id,):
+            return False
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        checks = (
+            ("game_room_reservations", "guild_id=? AND (channel_id=? OR state IN ('reserved','unknown'))", (guild_id, channel_id)),
+            ("game_room_owner_reservations", "guild_id=? AND owner_id=?", (guild_id, owner_id)),
+            ("game_room_creation_guards", "guild_id=?", (guild_id,)),
+            ("game_room_cleanup_attempts", "guild_id=? AND channel_id=?", (guild_id, channel_id)),
+        )
+        for table, condition, args in checks:
+            if table in tables and conn.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1", args).fetchone():
+                return False
+        return True
+
+
 def prepare_delete(path: str, guild_id: int, channel_id: int, owner_id: int) -> str:
     """Fence a known room before Discord deletion; uncertain states are never retried."""
     _identity(guild_id, owner_id)

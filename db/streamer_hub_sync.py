@@ -10,6 +10,9 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
+from functools import lru_cache
+
+import migration_readiness
 
 from db import xp
 
@@ -114,22 +117,30 @@ def _read_snapshot(path, kind, guild_id, user_id=0, resource_id=None, channel_id
             raise
 
 
+@lru_cache(maxsize=1)
+def _protocol_expected():
+    # The migration inventory is generated in an isolated in-memory database.
+    # Verify definitions, not merely object names: a no-op trigger is not a guard.
+    return {name: (kind, migration_readiness._sql_tokens(sql))
+            for name, (kind, sql) in migration_readiness._proposed_schema().items()
+            if name.startswith("streamer_effect_")}
+
+
+def _protocol_ready_locked(conn):
+    expected = _protocol_expected()
+    if len(expected) != 12:
+        return False
+    rows = conn.execute(
+        "SELECT name,type,sql FROM sqlite_master WHERE name LIKE 'streamer_effect_%'"
+    ).fetchall()
+    actual = {name: (kind, migration_readiness._sql_tokens(sql)) for name, kind, sql in rows}
+    return all(actual.get(name) == definition for name, definition in expected.items())
+
+
 def protocol_ready(path):
-    """Return whether the explicitly proposed phase15 protocol is installed."""
+    """Check the phase15 definitions; this does not verify in-flight Discord calls."""
     with closing(xp.connect(path)) as conn:
-        names = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type IN ('table','index','trigger') "
-            "AND name LIKE 'streamer_effect_%'",
-        ).fetchall()}
-    return {
-        'streamer_effect_intents', 'streamer_effect_open_resource',
-        'streamer_effect_intent_history',
-        'streamer_effect_guard_streamers_insert', 'streamer_effect_guard_streamers_update',
-        'streamer_effect_guard_streamers_delete', 'streamer_effect_guard_channels_insert',
-        'streamer_effect_guard_channels_update', 'streamer_effect_guard_channels_delete',
-        'streamer_effect_guard_state_insert', 'streamer_effect_guard_state_update',
-        'streamer_effect_guard_state_delete',
-    } <= names
+        return _protocol_ready_locked(conn)
 
 
 def creator_blocked(path, guild_id, user_id):
@@ -204,6 +215,8 @@ def reserve(path, guild_id, user_id, operation, expected, resource_keys, *,
     with closing(xp.connect(path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if not _protocol_ready_locked(conn):
+                raise Conflict("Streamer safety protocol missing or altered; manual review required")
             current = _read_snapshot_locked(
                 conn, snapshot_kind, guild_id, user_id, resource_id, channel_ids,
             )

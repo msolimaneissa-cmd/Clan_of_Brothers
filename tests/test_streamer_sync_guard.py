@@ -247,3 +247,78 @@ class StreamerSyncGuardTests(unittest.IsolatedAsyncioTestCase):
         channel.edit.assert_not_awaited()
         self.assertEqual(bot._db.execute('SELECT channel_id,active FROM streamer_channels WHERE guild_id=? AND user_id=?',
                                          (self.guild_id, self.user_id)).fetchone(), (channel.id, 1))
+
+
+class StreamerRenameTests(unittest.IsolatedAsyncioTestCase):
+    async def test_display_name_change_reuses_recorded_creator_category(self):
+        from db import streamer_hub_sync
+
+        guild_id, user_id, category_id = 881001, 881002, 881003
+        old_member = SimpleNamespace(id=user_id, name='old', display_name='old')
+        new_member = SimpleNamespace(id=user_id, name='new', display_name='new')
+
+        class Category:
+            def __init__(self):
+                self.id = category_id
+                self.name = bot._creator_category_name(old_member, user_id)
+                self.overwrites = {}
+                self.text_channels = []
+                self.channels = []
+                self.edit = AsyncMock(side_effect=self.change)
+            async def change(self, **kwargs):
+                self.name = kwargs.get('name', self.name)
+                self.overwrites = kwargs.get('overwrites', self.overwrites)
+                return self
+
+        category = Category()
+        guild = SimpleNamespace(id=guild_id, categories=[category], text_channels=[],
+                                get_channel=lambda cid: category if cid == category_id else None,
+                                create_category=AsyncMock())
+        bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms,category_id) VALUES(?,?,?,?)',
+                        (guild_id, user_id, '{}', category_id))
+        bot._db.commit()
+        try:
+            with (patch.object(bot.discord, 'CategoryChannel', Category),
+                  patch.object(bot, 'stream_channel_ows', return_value={})):
+                errors = await bot._sync_streamer_platform_channels(guild, user_id, new_member)
+            self.assertEqual(errors, [])
+            guild.create_category.assert_not_awaited()
+            category.edit.assert_awaited_once()
+            self.assertEqual(category.name, bot._creator_category_name(new_member, user_id))
+            self.assertEqual(bot._db.execute('SELECT category_id FROM streamers WHERE guild_id=? AND user_id=?',
+                                             (guild_id, user_id)).fetchone()[0], category_id)
+            self.assertFalse(streamer_hub_sync.creator_blocked(bot.C.DB_FILE, guild_id, user_id))
+        finally:
+            bot._db.execute('DELETE FROM streamer_effect_intents WHERE guild_id=?', (guild_id,))
+            bot._db.execute('DELETE FROM streamers WHERE guild_id=?', (guild_id,))
+            bot._db.commit()
+
+
+    async def test_display_name_collision_never_renames_or_creates(self):
+        guild_id, user_id = 881101, 881102
+        new_member = SimpleNamespace(id=user_id, name='new', display_name='new')
+
+        class Category:
+            def __init__(self, cid, name):
+                self.id, self.name = cid, name
+                self.edit = AsyncMock()
+
+        old = Category(881103, bot._creator_category_name(
+            SimpleNamespace(name='old', display_name='old'), user_id))
+        conflicting = Category(881104, bot._creator_category_name(new_member, user_id))
+        guild = SimpleNamespace(id=guild_id, categories=[old, conflicting],
+                                get_channel=lambda cid: old if cid == old.id else None,
+                                create_category=AsyncMock())
+        bot._db.execute('INSERT INTO streamers(guild_id,user_id,platforms,category_id) VALUES(?,?,?,?)',
+                        (guild_id, user_id, '{}', old.id))
+        bot._db.commit()
+        try:
+            with patch.object(bot.discord, 'CategoryChannel', Category):
+                errors = await bot._sync_streamer_platform_channels(guild, user_id, new_member)
+            self.assertTrue(any('Ambiguous' in error for error in errors))
+            old.edit.assert_not_awaited()
+            conflicting.edit.assert_not_awaited()
+            guild.create_category.assert_not_awaited()
+        finally:
+            bot._db.execute('DELETE FROM streamers WHERE guild_id=?', (guild_id,))
+            bot._db.commit()
