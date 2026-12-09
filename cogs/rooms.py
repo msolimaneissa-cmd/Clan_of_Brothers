@@ -4605,6 +4605,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             item = next((x for x in C.VOICE_ACTIVITIES if x[0] == key), None)
             if item is None or interaction.guild is None:
                 return await interaction.response.send_message("❌ نشاط غير معروف.", ephemeral=True)
+            # إصلاح M34: إطلاق نشاط جماعي لصاحب الروم أو الإدارة فقط — نفس بوابة
+            # لوحة التحكم، كحماية إضافية لو وصلت الضغطة من خارج مسار الفتح.
+            room = runtime._gr_row(self.channel_id)
+            if room is None or (interaction.user.id != room["owner_id"] and runtime.staff_level(interaction.user) < 3):
+                return await interaction.response.send_message("❌ لصاحب الروم أو الإدارة فقط.", ephemeral=True)
             vc = interaction.guild.get_channel(self.channel_id)
             if not isinstance(vc, discord.VoiceChannel):
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
@@ -4916,6 +4921,41 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.followup.send(f"❌ {ex}", ephemeral=True)
 
 
+    def _arm_critical_channel_names() -> set[str]:
+        """أسماء قنوات الأمان/السجلات المحمية من الحذف — بمطابِقة التطبيع القياسية.
+
+        إصلاح M34: المقارنة بالاسم الخام كانت تتفوّت أسماء مكتوبة بخط مضلّع أو
+        بفروق أحرف/مسافات؛ استخدمنا C.normalize_discord_name المستخدمة في كل
+        الكود للمطابقة القياسية (Bold Unicode ↔ ASCII، مسافات، حالة الأحرف).
+        """
+        return {C.normalize_discord_name(name) for name in
+                (C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_TRAP)}
+
+
+    def _arm_room_owner_id(channel_id: int):
+        """معرّف مالك الروم المسجّلة (غرفة ألعاب أو فويس مؤقت) — None لو غير مسجّلة.
+
+        إصلاح M34: يسمح لمالك الروم بإدارة رومه هو نفسه (قفل/فتح) دون مستوى
+        إداري كامل، مع الحفاظ على عتبة الإدارة للقنوات غير المملوكة.
+        """
+        try:
+            row = runtime._gr_row(channel_id)
+            if row:
+                owner = row.get("owner_id")
+                if type(owner) is int and owner > 0:
+                    return owner
+        except (sqlite3.Error, OSError, AttributeError, TypeError, ValueError, KeyError):
+            return None
+        try:
+            row = runtime._db.execute(
+                "SELECT owner_id FROM temp_voices WHERE channel_id=?", (channel_id,)).fetchone()
+            if row and type(row[0]) is int and row[0] > 0:
+                return row[0]
+        except (sqlite3.Error, OSError, AttributeError, TypeError, ValueError):
+            return None
+        return None
+
+
     class AdminEditRoomActionsView(_SafeView):
         """أزرار التحكم السريعة في الروم المختارة للتعديل."""
         def __init__(self, channel_id: int):
@@ -4925,6 +4965,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="📝 الاسم والوصف", style=discord.ButtonStyle.primary,
                            custom_id="arm_act_meta", row=0)
         async def edit_meta(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # إصلاح M34: بوابة مستوى إدارة قبل فتح نافذة التعديل (النافذة تعيد الفحص أيضًا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
             if ch is None:
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
@@ -4933,12 +4976,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🎨 نشر محتوى منسّق ومثبت", style=discord.ButtonStyle.success,
                            custom_id="arm_act_post", row=0)
         async def post_content(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # إصلاح M34: بوابة مستوى إدارة قبل فتح نافذة النشر (النافذة تعيد الفحص أيضًا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             await interaction.response.send_modal(runtime.AdminPostContentModal(self.channel_id))
 
         @discord.ui.button(label="🔒 قفل / فتح الكتابة", style=discord.ButtonStyle.secondary,
                            custom_id="arm_act_lock", row=1)
         async def toggle_lock(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
+            # إصلاح M34: القفل/الفتح لمستوى إدارة ≥3 للقنوات غير المملوكة،
+            # ومالك الروم المسجّلة يُسمح له بقفل/فتح رومه هو نفسه — رفض صريح غير ذلك.
+            if runtime.staff_level(interaction.user) < 3 and interaction.user.id != _arm_room_owner_id(self.channel_id):
+                return await interaction.response.send_message(
+                    "❌ القفل/الفتح للمشرف (مستوى 3+) أو مالك الروم نفسها فقط.", ephemeral=True)
             ch = guild.get_channel(self.channel_id) if guild else None
             if not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
@@ -4959,6 +5010,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                            custom_id="arm_act_media", row=1)
         async def toggle_media(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
+            # إصلاح M34: وسم الميديا لمستوى إدارة ≥2 — رفض صريح غير ذلك.
+            if runtime.staff_level(interaction.user) < 2:
+                return await interaction.response.send_message(
+                    "❌ وسم وضع الميديا لمستوى إدارة 2+ فقط.", ephemeral=True)
             ch = guild.get_channel(self.channel_id) if guild else None
             if not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("❌ للقنوات النصية فقط.", ephemeral=True)
@@ -4995,6 +5050,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.add_item(csel)
 
         async def _pick(self, interaction: discord.Interaction):
+            # إصلاح M34: بوابة مستوى إدارة عند الاختيار نفسه (ما كانتش موجودة هنا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             cid = int((interaction.data or {}).get("values", ["0"])[0])
             ch = interaction.guild.get_channel(cid) if interaction.guild else None
             if ch is None:
@@ -5005,10 +5063,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class AdminDeleteConfirmView(_SafeView):
-        def __init__(self, channel_id: int, channel_name: str):
+        def __init__(self, channel_id: int, channel_name: str, requester_id: int):
             super().__init__(timeout=60)
             self.channel_id = channel_id
             self.channel_name = channel_name
+            # إصلاح M34: التأكيد مرتبط بمَن فتحه — الضغطة من عضو آخر (حتى لو إدارة)
+            # تُرفض، وإعادة فحص الحماية بالاسم المطابِق القياسي تجري عند التأكيد أيضًا.
+            self.requester_id = requester_id
 
         @discord.ui.button(label="⚠️ تأكيد الحذف النهائي", style=discord.ButtonStyle.danger,
                            custom_id="arm_del_yes")
@@ -5016,9 +5077,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             guild = interaction.guild
             if guild is None or runtime.staff_level(interaction.user) < 3:
                 return await interaction.response.send_message("❌ للإدارة فقط.", ephemeral=True)
+            if interaction.user.id != self.requester_id:
+                return await interaction.response.send_message(
+                    "❌ التأكيد مرتبط بالعضو اللي فتحه بس — افتح الحذف من جديد بنفسك.", ephemeral=True)
             ch = guild.get_channel(self.channel_id)
             if ch is None:
                 return await interaction.response.send_message("❌ الروم محذوفة بالفعل.", ephemeral=True)
+            # إصلاح M34: إعادة فحص حماية القنوات الحرجة وقت التأكيد (الاسم ممكن يكون اتغير).
+            if C.normalize_discord_name(getattr(ch, "name", "")) in _arm_critical_channel_names():
+                return await interaction.response.send_message(
+                    "🛡️ القناة دي من قنوات الأمان/السجلات الأساسية ومحمية من الحذف.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             try:
                 await ch.delete(reason=f"AdminRoomManager delete by {interaction.user}")
@@ -5042,16 +5110,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
             self.add_item(csel)
 
         async def _pick(self, interaction: discord.Interaction):
+            # إصلاح M34: بوابة مستوى إدارة عند الاختيار نفسه (ما كانتش موجودة هنا).
+            if runtime.staff_level(interaction.user) < 3:
+                return await interaction.response.send_message("❌ للإدارة فقط (مستوى 3+).", ephemeral=True)
             cid = int((interaction.data or {}).get("values", ["0"])[0])
             ch = interaction.guild.get_channel(cid) if interaction.guild else None
             if ch is None:
                 return await interaction.response.send_message("❌ الروم مش موجودة.", ephemeral=True)
-            if ch.name in (C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG, C.CH_TRAP):
+            # إصلاح M34: حماية القنوات الحرجة بالمطابِقة القياسية (تطبيع Bold/مسافات/أحرف).
+            if C.normalize_discord_name(getattr(ch, "name", "")) in _arm_critical_channel_names():
                 return await interaction.response.send_message(
                     "🛡️ القناة دي من قنوات الأمان/السجلات الأساسية ومحمية من الحذف.", ephemeral=True)
             await interaction.response.send_message(
                 f"⚠️ متأكد إنك عايز تحذف {ch.mention} نهائيًا؟",
-                view=runtime.AdminDeleteConfirmView(ch.id, ch.name), ephemeral=True)
+                view=runtime.AdminDeleteConfirmView(ch.id, ch.name, interaction.user.id), ephemeral=True)
 
 
     class AdminRoomManagerView(_SafeView):
@@ -5544,6 +5616,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         AdminDeleteConfirmView=AdminDeleteConfirmView,
         AdminDeleteChannelPickView=AdminDeleteChannelPickView,
         AdminRoomManagerView=AdminRoomManagerView,
+        # إصلاح M34: مساعدات الصلاحيات والحماية مكشوفة للاختبارات.
+        _arm_critical_channel_names=_arm_critical_channel_names,
+        _arm_room_owner_id=_arm_room_owner_id,
         manage_rooms_cmd=manage_rooms_cmd,
     )
 

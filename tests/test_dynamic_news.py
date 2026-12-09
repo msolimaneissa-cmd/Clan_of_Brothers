@@ -68,28 +68,40 @@ async def test_modal_add_and_actions_recheck_founder(database):
     i = interaction(member(102, [42]), guild)
     components = bot._admin_subsystem.components
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        # إصلاح L23: معرّف اللعبة لازم يكون ضمن خريطة ألعاب الأخبار المعتمدة —
+        # استخدمنا 730 (CS2) بدل رقم اعتباطي، مع اختبار رفض المعرفات المجهولة.
         modal = components.ControlNewsGameModal(102, 1)
         modal.game_name._value = 'Synthetic game'
-        modal.app_id._value = '42'
+        modal.app_id._value = '730'
         await modal.on_submit(i)
-        assert games.read(database, 1, 42) == ('Synthetic game', 2, False)
-        view = components.ControlDynamicGameActions(102, 1, 42)
+        assert games.read(database, 1, 730) == ('Synthetic game', 2, False)
+        unknown = components.ControlNewsGameModal(102, 1)
+        unknown.game_name._value = 'Unknown game'
+        unknown.app_id._value = '42'
+        unknown_response = SimpleNamespace(send_message=AsyncMock())
+        unknown_i = SimpleNamespace(guild=guild, user=member(102, [42]),
+                                    response=unknown_response,
+                                    followup=SimpleNamespace(send=AsyncMock()))
+        await unknown.on_submit(unknown_i)
+        assert 'مش ضمن ألعاب الأخبار المعتمدة' in unknown_response.send_message.await_args.args[0]
+        assert games.read(database, 1, 42) is None
+        view = components.ControlDynamicGameActions(102, 1, 730)
         await view.apply(i, 'enable')
-        assert not games.read(database, 1, 42)[2]
+        assert not games.read(database, 1, 730)[2]
         enable_confirmation = i.followup.send.await_args.kwargs['view']
         await enable_confirmation.confirm.callback(i)
-        assert games.read(database, 1, 42)[2]
+        assert games.read(database, 1, 730)[2]
         i.user.roles = []
         await view.apply(i, 'delete')
-        assert games.read(database, 1, 42)[2]
+        assert games.read(database, 1, 730)[2]
         i.user.roles = [SimpleNamespace(id=42)]
         await view.apply(i, 'disable')
-        assert not games.read(database, 1, 42)[2]
+        assert not games.read(database, 1, 730)[2]
         await view.apply(i, 'delete')
-        assert games.read(database, 1, 42) is not None
+        assert games.read(database, 1, 730) is not None
         delete_confirmation = i.followup.send.await_args.kwargs['view']
         await delete_confirmation.confirm.callback(i)
-        assert games.read(database, 1, 42) is None
+        assert games.read(database, 1, 730) is None
 
 
 def test_publisher_opt_in_dedup_and_disable_delete(database):

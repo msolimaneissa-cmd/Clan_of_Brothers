@@ -7,6 +7,7 @@ import asyncio
 import logging
 import secrets
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import discord
@@ -18,6 +19,66 @@ import runtime_cache
 import panel_publish_store
 
 log = logging.getLogger(__name__)
+
+
+# ════════════ إصلاح H27: ميزانية REST عامة لعمليات فحص اللوحات ════════════
+# حدود القناة الواحدة (_PANEL_AUDIT_LIMIT / _PANEL_ARCHIVE_LIMIT) مش كفاية —
+# سيرفر بألف+ قناة كان ممكن يتطلب آلاف طلبات REST في عملية واحدة. دلوقتي كل
+# عملية فحص ليها سقف قنوات وسقف زمني موحّد، مع خروج مبكر وملخص صريح للمفحوص/المتخطى.
+_PANEL_SCAN_MAX_CHANNELS = 300        # أقصى عدد قنوات يُفحص تاريخها في العملية الواحدة
+_PANEL_SCAN_DEADLINE_SECONDS = 60.0   # سقف زمني للعملية الواحدة قبل الإيقاف المبكر
+
+# إصلاح M33: مقياس "النسخ المكررة المنظّفة" في هذا الموديول صفر بنيويًا —
+# لا يوجد أي مسار dedup هنا (حذف النسخ المكتشفة محظور تمامًا بدون اعتماد إداري
+# صريح، والتنظيف الفعلي موجود في مسار الاستضافة فقط). عشان المقياس اللي بيوصل
+# للمالك في /setup يفضل صادق، بترجع الدوال الثابت أدناه بدل متغيّر شكلي يوحي
+# إنه بيتحدث.
+_PANELS_DEDUP_ACTIONS = 0   # صفر دائمًا: لا يوجد dedup في هذا الموديول بالتصميم
+
+
+class _PanelScanBudget:
+    """ميزانية REST موحّدة لعملية فحص واحدة (إصلاح H27).
+
+    تُستهلك "قناة" لكل قناة يُقرأ تاريخها، وتتوقف العملية مبكرًا عند بلوغ
+    السقف العددي أو انتهاء المهلة الزمنية؛ الباقي يُحسب متخطى ويُبلّغ عنه بصدق.
+    """
+
+    __slots__ = ("max_channels", "deadline", "scanned", "skipped", "stopped")
+
+    def __init__(self, *, max_channels=None, deadline_seconds=None):
+        self.max_channels = (_PANEL_SCAN_MAX_CHANNELS if max_channels is None
+                             else max(1, int(max_channels)))
+        seconds = (_PANEL_SCAN_DEADLINE_SECONDS if deadline_seconds is None
+                   else max(0.0, float(deadline_seconds)))
+        self.deadline = time.monotonic() + seconds
+        self.scanned = 0
+        self.skipped = 0
+        self.stopped = False
+
+    @property
+    def depleted(self):
+        if self.scanned >= self.max_channels:
+            return True
+        if time.monotonic() >= self.deadline:
+            return True
+        return False
+
+    def claim(self):
+        """حجز قناة واحدة للفحص؛ False عند نفاد الميزانية (حد أو وقت)."""
+        if self.depleted:
+            self.stopped = True
+            return False
+        self.scanned += 1
+        return True
+
+    def skip(self, count=1):
+        self.skipped += max(0, int(count))
+
+    def summary_line(self):
+        state = "انتهت ميزانية الفحص مبكرًا" if self.stopped else "اكتمل الفحص ضمن الميزانية"
+        return (f"📊 ميزانية الفحص (حد {_PANEL_SCAN_MAX_CHANNELS} قناة / "
+                f"{_PANEL_SCAN_DEADLINE_SECONDS:.0f}s): فحصنا {self.scanned} وتخطينا "
+                f"{self.skipped} — {state}.")
 
 
 class _Runtime:
@@ -65,6 +126,10 @@ def _make_components(runtime, _SafeView):
                 "Follow a creator for live alerts. Use the buttons to subscribe to news or general alerts; press again to unsubscribe.",
             ),
             color=0xE74C3C)
+        # إصلاح M33: قائمة متابعة الصنّاع لقطة ثابتة تُبنى وقت تحديث اللوحة (من قاعدة
+        # البيانات لحظة البناء) — الصانع المضاف/المحذوف بعدها لا يتغير في القائمة
+        # حتى مزامنة اللوحات القادمة؛ نوثّق ذلك بصدق في فوتر اللوحة بدل الوهم.
+        e3.set_footer(text="قائمة الصنّاع لقطة من آخر مزامنة للوحات؛ الجديد يظهر بعد التحديث القادم.")
         return [e1, e2, e3]
 
 
@@ -224,7 +289,12 @@ def _make_components(runtime, _SafeView):
 
 
     class StreamerFollowSelect(discord.ui.Select):
-        """قائمة صنّاع المحتوى — تتحدث تلقائيًا مع /streamer-admin add|remove."""
+        """قائمة صنّاع المحتوى — تتحدث تلقائيًا مع /streamer-admin add|remove.
+
+        إصلاح M33 توثيقًا للصدق: خيارات القائمة لقطة من قاعدة البيانات لحظة بناء
+        اللوحة (أو تسجيل العرض الثابت عند الإقلاع) — العنصر المضاف بعدها يظهر
+        في المزامنة القادمة للوحة، والضغطة نفسها تعيد التحقق من قاعدة البيانات.
+        """
 
         def __init__(self, guild: discord.Guild = None):
             opts = []
@@ -389,7 +459,8 @@ def _make_components(runtime, _SafeView):
         panels = cfg.setdefault("panels", {})
         entry = panels.get(key)
         tracked_msg = None
-        duplicates_cleaned = 0
+        # إصلاح M33: المقياس ثابت بنيويًا (لا dedup في هذا الموديول) — الشرح أعلاه عند التعريف.
+        duplicates_cleaned = _PANELS_DEDUP_ACTIONS
         if entry and isinstance(entry, dict) and entry.get("msg"):
             if entry.get("ch") and entry["ch"] != channel.id:
                 channel = runtime._recorded_panel_channel(guild, channel, entry["ch"])
@@ -504,8 +575,17 @@ def _make_components(runtime, _SafeView):
 
     async def _sync_roles_panels_locked(guild: discord.Guild, *, silent_fingerprint_only: bool = False,
                                        tracked_only: bool = True) -> tuple[int, int, list[str]]:
-        """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف."""
-        changed, cleaned, errs = 0, 0, []
+        """يعدّل لوحة الرتب المسجّلة في مكانها ويترك النسخ الملتبسة دون حذف.
+
+        إصلاح M33: مسار إنشاء الخانات الناقص (tracked_only=False) أُزيل — كل
+        المستدعين الفعليين في الاستضافة يستخدمون tracked_only=True، وإنشاء لوحة
+        جديدة يمر عبر مسار الاعتماد الصريح (/panel_publish) وليس المزامنة.
+        المعامل بقي مقبولًا للتوافق مع توقيع الاستدعاء القديم؛ أي قيمة False
+        تُعامل كوضع متتبّع فقط مع تسجيل تحذير صادق في السجل.
+        """
+        if not tracked_only:
+            log.warning("roles panels sync: إنشاء الخانات الناقص أُزيل؛ تم التنفيذ بوضع المتتبّع فقط")
+        changed, cleaned, errs = 0, _PANELS_DEDUP_ACTIONS, []
         roles_ch = runtime.find_text_channel(guild, C.CH_ROLES)
 
         cfg = runtime.get_cfg(guild.id)
@@ -551,37 +631,29 @@ def _make_components(runtime, _SafeView):
                 kept_ids.append(0)
         while len(final_hashes) < len(kept_ids):
             final_hashes.append("")
-        may_create_later_slots = True
 
+        # وضع المتتبّع فقط: الخانة غير المسجّلة تُتجاوز دون نشر نسخة. إنشاء الخانات
+        # الناقص أُزيل (إصلاح M33) — النشر الجديد يمر عبر /panel_publish والاعتماد
+        # الصريح، وليس عبر المزامنة الصامتة.
         for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
-            has_slot = idx < len(kept_ids)
-            message_id = kept_ids[idx] if has_slot else 0
-            if tracked_only and not message_id:
+            message_id = kept_ids[idx] if idx < len(kept_ids) else 0
+            if not message_id:
                 errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ تم تجاوزها دون نشر نسخة")
                 continue
-            if not tracked_only and not message_id and idx > len(kept_ids):
-                # لا ننشئ فجوة وسط المصفوفة؛ المحاولة التالية ستكمل من أول خانة ناقصة.
-                break
-            if not has_slot and not may_create_later_slots:
-                break
             recorded_channel = role_channels[idx] if idx < len(role_channels) else None
             slot_channel = runtime._recorded_panel_channel(guild, roles_ch, recorded_channel)
             if slot_channel is None:
                 errs.append(f"قناة لوحة الرتب #{idx + 1} غير متاحة | Recorded role channel unavailable")
-                may_create_later_slots = False
                 continue
 
-            message = None
-            if message_id:
-                try:
-                    slot_channel = await runtime._verify_active_panel_thread(guild, slot_channel)
-                    message = await slot_channel.fetch_message(message_id)
-                except discord.NotFound:
-                    message = None
-                except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                    errs.append(f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {ex}")
-                    may_create_later_slots = False
-                    continue
+            try:
+                slot_channel = await runtime._verify_active_panel_thread(guild, slot_channel)
+                message = await slot_channel.fetch_message(message_id)
+            except discord.NotFound:
+                message = None
+            except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
+                errs.append(f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                continue
 
             if message is not None:
                 own_id = getattr(getattr(runtime.bot, "user", None), "id", None)
@@ -594,84 +666,36 @@ def _make_components(runtime, _SafeView):
                     message = None
 
             if message is None:
-                if message_id:
-                    errs.append(f"مرجع لوحة الرتب #{idx + 1} غير متاح أو ليس للبوت؛ يحتاج مراجعة")
-                    continue
-                if tracked_only:
-                    errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ لم تُنشأ نسخة")
-                    continue
-                panel_key = ("roles_countries", "roles_ranks", "roles_alerts")[idx]
-                panel_meta = {"content": None, "embed": emb, "view": view,
-                              "image_name": "roles" if idx == 0 and roles_path else None,
-                              "img_sha": img_sha if idx == 0 and roles_path else ""}
-                try:
-                    exact_matches, identity_matches = await runtime._find_panel_history_matches(
-                        guild, slot_channel, panel_key, panel_meta)
-                except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                    errs.append(f"تعذر فحص لوحة الرتب #{idx + 1}: {ex}")
-                    may_create_later_slots = False
-                    continue
-                if exact_matches or identity_matches:
-                    errs.append(f"لوحة رتب محتملة #{idx + 1} تحتاج اعتمادًا إداريًا قبل النشر")
-                    may_create_later_slots = False
-                    continue
-
-            if message is not None and not has_slot:
-                while len(kept_ids) <= idx:
-                    kept_ids.append(0)
-                kept_ids[idx] = message.id
-                while len(final_hashes) <= idx:
-                    final_hashes.append("")
-
-            if message is not None:
-                has_roles_image = any(
-                    getattr(attachment, "filename", "") == "roles.gif"
-                    for attachment in getattr(message, "attachments", ())
-                )
-                need_file = bool(idx == 0 and roles_path and (not has_roles_image or prev_img_sha != img_sha))
-                content_matches = runtime._message_matches_panel(
-                    message, None, emb, "roles" if idx == 0 and roles_path else None, view,
-                )
-                if content_matches and not need_file:
-                    final_hashes[idx] = fingerprint
-                    continue
-
-                # نحافظ على المعرّف والتثبيت؛ لا ننشر بديلًا إذا فشل التعديل.
-                file_arg = None
-                try:
-                    file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-                    await message.edit(content=None, embed=emb, view=view,
-                                       attachments=[file_arg] if file_arg else [],
-                                       allowed_mentions=discord.AllowedMentions.none())
-                except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                    errs.append(f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {ex}")
-                    continue
-                finally:
-                    if file_arg is not None:
-                        file_arg.close()
-                final_hashes[idx] = fingerprint
-                changed += 1
+                errs.append(f"مرجع لوحة الرتب #{idx + 1} غير متاح أو ليس للبوت؛ يحتاج مراجعة")
                 continue
 
-            # الرسالة مفقودة/غير مملوكة للبوت، أو اللوحة جديدة: انشر بديلًا دون لمس رسالة العضو.
+            has_roles_image = any(
+                getattr(attachment, "filename", "") == "roles.gif"
+                for attachment in getattr(message, "attachments", ())
+            )
+            need_file = bool(idx == 0 and roles_path and (not has_roles_image or prev_img_sha != img_sha))
+            content_matches = runtime._message_matches_panel(
+                message, None, emb, "roles" if idx == 0 and roles_path else None, view,
+            )
+            if content_matches and not need_file:
+                final_hashes[idx] = fingerprint
+                continue
+
+            # نحافظ على المعرّف والتثبيت؛ لا ننشر بديلًا إذا فشل التعديل.
+            # إصلاح M33: بدون ملف جديد نمرر discord.utils.MISSING بدل مصفوفة فاضية —
+            # attachments=[] كانت تمسح صورة اللوحة القديمة عند تعديل النص/الإيمبد فقط.
             file_arg = None
             try:
                 file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
-                replacement = await slot_channel.send(embed=emb, view=view, file=file_arg,
-                                                      allowed_mentions=discord.AllowedMentions.none())
+                await message.edit(content=None, embed=emb, view=view,
+                                   attachments=[file_arg] if file_arg else discord.utils.MISSING,
+                                   allowed_mentions=discord.AllowedMentions.none())
             except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                errs.append(f"تعذر نشر لوحة الرتب #{idx + 1}: {ex}")
-                may_create_later_slots = False
+                errs.append(f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {ex}")
                 continue
             finally:
                 if file_arg is not None:
                     file_arg.close()
-            if has_slot:
-                kept_ids[idx] = replacement.id
-            else:
-                kept_ids.append(replacement.id)
-            while len(final_hashes) <= idx:
-                final_hashes.append("")
             final_hashes[idx] = fingerprint
             changed += 1
 
@@ -688,11 +712,13 @@ def _make_components(runtime, _SafeView):
         return changed, cleaned, errs
 
 
-    async def _panel_scan_channels(guild):
+    async def _panel_scan_channels(guild, budget=None):
         """Bounded read-only enumeration of channels, active and archived threads.
 
         Private archived enumeration requires manage_threads. A failure or any
         bound hit must be propagated so approval/publication can fail closed.
+        إصلاح H27: عند تمرير ميزانية عملية (_PanelScanBudget) يُوقف تعداد
+        الثريدات المؤرشفة مبكرًا عند انتهاء المهلة الزمنية للعملية.
         """
         channels, visited = [], {}
         failed = truncated = 0
@@ -732,6 +758,10 @@ def _make_components(runtime, _SafeView):
             truncated += 1
             parents = parents[:runtime._PANEL_SCAN_CHANNEL_LIMIT]
         for parent, modes in parents:
+            if isinstance(budget, _PanelScanBudget) and budget.depleted:
+                # إصلاح H27: انتهت ميزانية العملية الزمنية — نوقف تعداد المؤرشف مبكرًا.
+                budget.stopped = True
+                break
             for mode in modes:
                 try:
                     kwargs = {"limit": runtime._PANEL_ARCHIVE_LIMIT + 1}
@@ -777,15 +807,25 @@ def _make_components(runtime, _SafeView):
         return signatures
 
 
-    async def _audit_managed_messages(guild) -> tuple[list[tuple[str, int, int, bool]], int, int]:
-        """فحص محدود للقراءة فقط؛ لا يتبنى الرسائل ولا يعدّلها أو يحذفها."""
+    async def _audit_managed_messages(guild, budget=None) -> tuple[list[tuple[str, int, int, bool]], int, int]:
+        """فحص محدود للقراءة فقط؛ لا يتبنى الرسائل ولا يعدّلها أو يحذفها.
+
+        إصلاح H27: budget (اختياري) هو ميزانية العملية العامة — كل قناة تستهلك
+        وحدة واحدة قبل قراءة تاريخها، وعند النفاد يُوقف الفحص مبكرًا ويُحسب
+        الباقي متخطى ويُبلّغ عنه صادقًا (بدون حساب كذبي في الملخص).
+        """
         own_id = getattr(getattr(runtime.bot, "user", None), "id", None)
         if own_id is None:
             raise RuntimeError("تعذّر التحقق من هوية البوت | Bot identity unavailable")
         signatures = runtime._panel_audit_signatures(guild)
         results = []
-        channels, failed, archive_truncated = await runtime._panel_scan_channels(guild)
+        if not isinstance(budget, _PanelScanBudget):
+            budget = _PanelScanBudget()
+        channels, failed, archive_truncated = await runtime._panel_scan_channels(guild, budget=budget)
         for channel in channels:
+            if not budget.claim():
+                budget.skip()   # إصلاح H27: تخطٍ صريح بسبب نفاد الميزانية — يُبلّغ عنه.
+                continue
             matches = ambiguous = seen = 0
             try:
                 async for message in channel.history(limit=runtime._PANEL_AUDIT_LIMIT + 1):
@@ -829,8 +869,9 @@ def _make_components(runtime, _SafeView):
                 "⏳ الفحص شغّال | Audit already running.", ephemeral=True)
         async with lock:
             await interaction.response.defer(ephemeral=True, thinking=True)
+            budget = _PanelScanBudget()
             try:
-                results, failed, archive_truncated = await runtime._audit_managed_messages(guild)
+                results, failed, archive_truncated = await runtime._audit_managed_messages(guild, budget=budget)
             except Exception:
                 log.exception("Panel audit failed")
                 return await interaction.followup.send(
@@ -838,7 +879,9 @@ def _make_components(runtime, _SafeView):
                     allowed_mentions=discord.AllowedMentions.none())
             lines = ["🔎 **مرشّحات فقط — لم نعدّل أو نحذف شيئًا | Read-only candidates**",
                      f"حتى {runtime._PANEL_AUDIT_LIMIT} رسالة لكل قناة وثريد، وحتى {runtime._PANEL_ARCHIVE_LIMIT} مؤرشف لكل نوع وقناة.",
-                     "الثريدات الخاصة تحتاج صلاحية إدارتها؛ النتائج محدودة وليست إثبات ملكية."]
+                     "الثريدات الخاصة تحتاج صلاحية إدارتها؛ النتائج محدودة وليست إثبات ملكية.",
+                     # إصلاح H27: ملخص صادق بما فُحص وما تُخُطي بسبب الميزانية.
+                     budget.summary_line()]
             for name, count, ambiguous, limited in results:
                 safe_name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))[:80]
                 line = f"• {safe_name}: {count} مرشّح، {ambiguous} ملتبس" + (" ⚠️ سجل مقطوع" if limited else "")
@@ -894,8 +937,18 @@ def _make_components(runtime, _SafeView):
         return "ambiguous"
 
 
-    async def _scan_panel_candidates(guild, key):
-        """Read-only bounded scan; incomplete or inaccessible history is explicitly reported."""
+    async def _scan_panel_candidates(guild, key, budget=None, known=None):
+        """Read-only bounded scan; incomplete or inaccessible history is explicitly reported.
+
+        إصلاح H27: budget ميزانية العملية العامة للقنوات/الوقت، وknown يسمح
+        بإعادة استخدام نتائج الفحص الأول (مثل معاينة /panel_recover) بدل مسح
+        REST كامل ثانٍ في نفس العملية.
+        """
+        if known is not None:
+            # إصلاح H27: نتائج الفحص الأول تُمرّر كما هي؛ إعادة التحقق الموجّه
+            # للمرشّح المحدد تجري لاحقًا في _approve_panel_candidate.
+            candidates, failures, truncated = known
+            return candidates, failures, truncated
         signatures = runtime._panel_audit_signatures(guild)
         if key not in signatures or key.startswith("sticky_"):
             raise ValueError("مفتاح لوحة غير مدعوم | Unsupported panel key")
@@ -904,8 +957,13 @@ def _make_components(runtime, _SafeView):
             raise RuntimeError("هوية البوت غير متاحة | Bot identity unavailable")
         ids, title = signatures[key]
         results = []
-        channels, failures, truncated = await runtime._panel_scan_channels(guild)
+        if not isinstance(budget, _PanelScanBudget):
+            budget = _PanelScanBudget()
+        channels, failures, truncated = await runtime._panel_scan_channels(guild, budget=budget)
         for channel in channels:
+            if not budget.claim():
+                budget.skip()   # إصلاح H27: تخطٍ صريح بسبب نفاد الميزانية.
+                continue
             try:
                 seen = 0
                 async for message in channel.history(limit=runtime._PANEL_AUDIT_LIMIT + 1):
@@ -941,8 +999,13 @@ def _make_components(runtime, _SafeView):
 
 
     async def _approve_panel_candidate(guild, key, channel_id, message_id, expected_reference,
-                                       expected_attempt=None):
-        """Revalidate everything after confirmation; only the stored reference is changed."""
+                                       expected_attempt=None, *, scan_results=None):
+        """Revalidate everything after confirmation; only the stored reference is changed.
+
+        إصلاح H27: scan_results يسمح بإعادة استخدام فحص المعاينة بدل المسح
+        الثاني الكامل؛ الإعادة الموجّهة تبقى كاملة: جلب رسالة المرشّح نفسه
+        وإعادة التحقق من هويتها وعلامتها والمرجع المخزّن قبل أي اعتماد.
+        """
         lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             default_channel = runtime._panel_recovery_target(guild, key)
@@ -965,7 +1028,12 @@ def _make_components(runtime, _SafeView):
                     old_message = None
                 if old_message is not None:
                     raise RuntimeError("المرجع القديم موجود؛ لم نستبدله | Existing reference retained")
-            candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key)
+            if scan_results is not None:
+                # إصلاح H27: نتائج فحص المعاينة مُعاد استخدامها — نتحقق موجّهًا من
+                # المرشّح نفسه تحت (المالك والعلامة والهوية) بدل مسح REST كامل ثانٍ.
+                candidates, failed, truncated = scan_results
+            else:
+                candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key)
             if (failed or truncated or len(candidates) != 1
                     or candidates[0][:2] != (channel_id, message_id)
                     or candidates[0][2] not in ("marker", "legacy")):
@@ -999,11 +1067,14 @@ def _make_components(runtime, _SafeView):
 
 
     class PanelRecoveryConfirmView(_SafeView):
-        def __init__(self, guild_id, user_id, key, channel_id, message_id, reference, attempt_marker=None):
+        def __init__(self, guild_id, user_id, key, channel_id, message_id, reference, attempt_marker=None,
+                     scan_results=None):
             super().__init__(timeout=120)
             self.guild_id, self.user_id, self.key = guild_id, user_id, key
             self.channel_id, self.message_id, self.reference = channel_id, message_id, reference
             self.attempt_marker = attempt_marker
+            # إصلاح H27: نتائج فحص المعاينة تُمرّر للاعتماد بدل مسح REST ثانٍ كامل.
+            self.scan_results = scan_results
             self.used = False
 
         @discord.ui.button(label="اعتماد المرجع | Approve", style=discord.ButtonStyle.danger)
@@ -1020,7 +1091,8 @@ def _make_components(runtime, _SafeView):
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
                 await runtime._approve_panel_candidate(interaction.guild, self.key, self.channel_id,
-                                               self.message_id, self.reference, self.attempt_marker)
+                                               self.message_id, self.reference, self.attempt_marker,
+                                               scan_results=self.scan_results)
             except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
                 log.exception("Panel recovery failed")
                 return await interaction.followup.send("❌ لم يُعتمد المرجع؛ أعد الفحص وراجع الالتباس | Not approved.",
@@ -1038,6 +1110,7 @@ def _make_components(runtime, _SafeView):
     async def panel_recover_cmd(interaction: discord.Interaction, key: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
+        budget = _PanelScanBudget()
         try:
             default_channel = runtime._panel_recovery_target(guild, key)
             cfg = runtime.get_cfg(guild.id)
@@ -1045,12 +1118,14 @@ def _make_components(runtime, _SafeView):
             reference = runtime._panel_recovery_reference(panels, key)
             legacy_pending = cfg.get("panel_publish_pending", {})
             attempt = await runtime._panel_attempt_status(guild.id, key)
-            candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key)
+            candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key, budget=budget)
         except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
             return await interaction.followup.send("❌ تعذّر الفحص أو المفتاح غير صالح | Preview failed.",
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         lines = [f"🔎 `{key}`: مرشّحات فقط، بدون تعديل | Read-only candidates",
-                 "علامة CB-PANEL قرينة وليست إثباتًا. المؤرشف للمعاينة فقط؛ الخاص يحتاج صلاحيات إضافية."]
+                 "علامة CB-PANEL قرينة وليست إثباتًا. المؤرشف للمعاينة فقط؛ الخاص يحتاج صلاحيات إضافية.",
+                 # إصلاح H27: ملخص صادق بميزانية الفحص (ما فُحص وما تُخُطي).
+                 budget.summary_line()]
         labels = {"marker": "علامة ثابتة", "legacy": "قديم بقرائن", "ambiguous": "ملتبس"}
         for ch_id, msg_id, identity in candidates[:15]:
             lines.append(f"• {labels[identity]}: https://discord.com/channels/{guild.id}/{ch_id}/{msg_id} — `{msg_id}`")
@@ -1066,8 +1141,10 @@ def _make_components(runtime, _SafeView):
                                                 and attempt[0] == ch_id and attempt[2] == msg_id)
             legacy_allows = isinstance(legacy_pending, dict) and key not in legacy_pending
             if identity in ("marker", "legacy") and target is not None and ledger_allows and legacy_allows:
-                view = runtime.PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference)
-                lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق ولن نعدّل الرسالة. | Review before approval.")
+                # إصلاح H27: نتائج الفحص الأول تُمرّر للاعتماد — مفيش مسح REST تاني كامل.
+                view = runtime.PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference,
+                                                        scan_results=(candidates, failed, truncated))
+                lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق الموجّه ولن نعدّل الرسالة. | Review before approval.")
             elif (identity == "marker" and target is not None and legacy_allows and attempt
                   and attempt[1] == "pending" and attempt[0] == ch_id and attempt[3]
                   and not (reference and reference[1])):
@@ -1081,7 +1158,8 @@ def _make_components(runtime, _SafeView):
                     marker_matches = False
                 if marker_matches:
                     view = runtime.PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id,
-                                                    reference, attempt[3])
+                                                    reference, attempt[3],
+                                                    scan_results=(candidates, failed, truncated))
                     lines.append("⚠️ نتيجة نشر معلّقة: راجع الرابط والنسخ أولًا؛ التأكيد يسجّل المرجع فقط "
                                  "ولا يضمن عدم وجود نسخ أخرى | Review uncertain send before approval.")
         if view is None:
@@ -1206,6 +1284,9 @@ def _make_components(runtime, _SafeView):
                                         allowed_mentions=discord.AllowedMentions.none())
 
     return SimpleNamespace(
+        # إصلاح H27/M33: الميزانية والمقياس الصادق مكشوفان للاختبارات والمسارات الأخرى.
+        _PanelScanBudget=_PanelScanBudget,
+        _PANELS_DEDUP_ACTIONS=_PANELS_DEDUP_ACTIONS,
         roles_panel_embeds=roles_panel_embeds,
         _set_nation=_set_nation,
         _set_games=_set_games,

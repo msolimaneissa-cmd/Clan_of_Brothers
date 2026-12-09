@@ -94,7 +94,7 @@ async def test_owner_can_update_game_and_recheck_after_revocation(database):
     cls = bot._admin_subsystem.components.ControlGameActions
     i = interaction(member(102, [42]))
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        view = cls(102, 'cs2')
+        view = cls(102, 1, 'cs2')  # إصلاح L24: guild_id إلزامي
         await view.apply(i, True)
         assert read(database, 1, 'cs2') is True
         i.user.roles = []
@@ -119,17 +119,17 @@ async def test_source_toggle_rechecks_channel_and_fails_closed(database):
     i = interaction(member(102, [42]), guild)
     cls = bot._admin_subsystem.components.ControlSourceActions
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await cls(102, 'steamnews-cs2').apply(i, True)
+        await cls(102, 1, 'steamnews-cs2').apply(i, True)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
         confirmation = i.followup.send.await_args.kwargs['view']
         assert isinstance(confirmation, bot._admin_subsystem.components.ControlSourceConfirm)
         await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
         channel.permissions_for.return_value.embed_links = False
-        await cls(102, 'steamnews-cs2').apply(i, True)
+        await cls(102, 1, 'steamnews-cs2').apply(i, True)
         assert 'Destination unavailable' in i.followup.send.await_args.args[0]
         i.user.roles = []
-        await cls(102, 'steamnews-cs2').apply(i, False)
+        await cls(102, 1, 'steamnews-cs2').apply(i, False)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
 
 
@@ -145,16 +145,16 @@ async def test_control_epic_toggle_requires_current_authorization_and_configured
     i = interaction(member(102, [42]), guild)
     cls = bot._admin_subsystem.components.ControlSourceActions
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await cls(102, 'epic-free').apply(i, True)
+        await cls(102, 1, 'epic-free').apply(i, True)
         assert settings.read(database, 1, 'epic-free') == (None, 0)
         settings.configure_disabled(database, 1, 'epic-free', 500)
-        await cls(102, 'epic-free').apply(i, True)
+        await cls(102, 1, 'epic-free').apply(i, True)
         assert settings.read(database, 1, 'epic-free') == (500, 0)
         confirmation = i.followup.send.await_args.kwargs['view']
         await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
         i.user.roles = []
-        await cls(102, 'epic-free').apply(i, False)
+        await cls(102, 1, 'epic-free').apply(i, False)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
 
 
@@ -212,7 +212,7 @@ async def test_source_publish_confirmation_rechecks_fresh_state_and_authorizatio
     i = interaction(member(102, [42]), guild)
     components = bot._admin_subsystem.components
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
-        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        await components.ControlSourceActions(102, 1, 'steamnews-cs2').apply(i, True)
         confirmation = i.followup.send.await_args.kwargs['view']
         assert isinstance(confirmation, components.ControlSourceConfirm)
         changed = settings.read(database, 1, 'steamnews-cs2')
@@ -222,7 +222,7 @@ async def test_source_publish_confirmation_rechecks_fresh_state_and_authorizatio
         assert 'تغيّرت الوجهة أو حالة المصدر' in i.followup.send.await_args.args[0]
 
         settings.set_enabled(database, 1, 'steamnews-cs2', 500, False)
-        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        await components.ControlSourceActions(102, 1, 'steamnews-cs2').apply(i, True)
         confirmation = i.followup.send.await_args.kwargs['view']
         i.user.roles = []
         await confirmation.confirm.callback(i)

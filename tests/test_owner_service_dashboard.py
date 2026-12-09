@@ -104,7 +104,9 @@ def test_service_catalog_covers_six_categories_and_every_scheduled_loop():
         "temp_voice_cleanup", "smart_room_cleanup", "game_room_cleanup",
         "_rooms_subsystem.components.guarded_room_cleanup", "voice_xp_task",
         "F.session_scheduler_task", "auto_update_task", "stream_watch_task",
-        "free_games_task", "_moderation_subsystem.components.lockdown_watchdog",
+        # إصلاح L40: الناشر القديم للعروض المجانية (free_games_task) أُزيل من كتالوج
+        # اللوحة لأنه متوقف نهائيًا في الاستضافة — لم يعد عنصر لوحة.
+        "_moderation_subsystem.components.lockdown_watchdog",
         "stats_task", "auto_slow_task", "purge_expired_task", "daily_backup",
         "mvp_spotlight_task", "memory_janitor_task", "presence_rotator_task",
         "_admin_subsystem.components.daily_operations_task",
@@ -270,7 +272,10 @@ async def test_missing_or_drifted_schema_fails_closed_and_dashboard_does_not_mig
         assert inspect.call_count >= 1
 
         drift = _schema(overrides={"content_outbox": "review"})
-        assert components.service_schema_state(spec["required_schema"], drift) == "BLOCKED"
+        # إصلاح L3: تصدير service_schema_state أُزيل (بلا مستهلك حقيقي)؛ نتحقق من
+        # نفس السلوك عبر service_snapshot — حالة schema المنحرفة تعالج المهمة إلى BLOCKED.
+        drifted = components.service_snapshot(spec, interaction.guild, drift)
+        assert drifted["state"] == "BLOCKED"
 
 
 def test_dashboard_never_discloses_update_or_backup_secrets(database):
@@ -299,7 +304,9 @@ def test_every_catalog_service_reports_one_of_the_explicit_runtime_states():
     guild = SimpleNamespace(text_channels=[], categories=[])
     for spec in admin_module._CONTROL_SERVICES:
         snapshot = components.service_snapshot(spec, guild, _schema())
-        assert snapshot["state"] in admin_module._CONTROL_STATES, spec["key"]
+        # إصلاح L3: ثابت _CONTROL_STATES أُزيل من admin.py (كان بلا مستهلك حقيقي)؛
+        # الاختبار يحمل مجموعة الحالات الصريحة المعروفة هنا.
+        assert snapshot["state"] in {"ON", "OFF", "BLOCKED", "NEEDS MIGRATION", "UNKNOWN"}, spec["key"]
         assert isinstance(snapshot["reason"], str) and snapshot["reason"], spec["key"]
         assert isinstance(snapshot["last_result"], str) and snapshot["last_result"], spec["key"]
 
