@@ -92,18 +92,22 @@ def test_wipe_executor_fences_old_purchase_and_gift_interactions(database):
         kept.id = 1
         kept.mention = '#setup'
         kept.edit, kept.send = AsyncMock(), AsyncMock()
-        admin = SimpleNamespace(id=5, mention='admin', roles=[])
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.mention, admin.bot, admin.roles = 5, 'admin', False, []
         guild = SimpleNamespace(id=1, channels=[kept], text_channels=[kept], threads=[], roles=[], owner_id=9,
                                 default_role=object(), me=SimpleNamespace(roles=[], top_role=object()),
                                 get_member=lambda _: None, fetch_scheduled_events=AsyncMock(return_value=[]),
                                 fetch_automod_rules=AsyncMock(return_value=[]))
         wipe_interaction = SimpleNamespace(id=(10 << 22), guild=guild, channel=kept, user=admin,
                                            followup=SimpleNamespace(send=AsyncMock()))
+        admin.guild = guild
         with (patch.object(bot.C, 'DB_FILE', database),
+              patch.object(bot, 'staff_level', return_value=5),
               patch.dict(features.services, {'level_of': lambda _: 0})):
             await gift_cmd.callback(first_gift, member, 80)
             await shield.callback(first_purchase)
-            view_wipe = bot.WipeConfirmView(5)
+            view_wipe = bot.WipeConfirmView(5, guild.id)
+            view_wipe._started = True
             view_wipe.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view_wipe._execute_wipe(wipe_interaction)
             with sqlite3.connect(database) as conn:
@@ -158,10 +162,15 @@ def test_wipe_preflight_failure_stops_discord_changes(database):
             conn.execute('DROP TABLE xp_wipe_epochs')
         kept = MagicMock(spec=discord.TextChannel)
         kept.edit = AsyncMock()
-        interaction_obj = SimpleNamespace(id=(10 << 22), guild=SimpleNamespace(id=1), channel=kept,
+        guild = SimpleNamespace(id=1)
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.bot, admin.guild = 5, False, guild
+        interaction_obj = SimpleNamespace(id=(10 << 22), guild=guild, user=admin, channel=kept,
                                           followup=SimpleNamespace(send=AsyncMock()))
-        with patch.object(bot.C, 'DB_FILE', database):
-            view = bot.WipeConfirmView(5)
+        with (patch.object(bot.C, 'DB_FILE', database),
+              patch.object(bot, 'staff_level', return_value=5)):
+            view = bot.WipeConfirmView(5, guild.id)
+            view._started = True
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction_obj)
         kept.edit.assert_not_awaited()
@@ -294,10 +303,15 @@ def test_wipe_fails_closed_without_command_timestamp(database):
     async def run():
         kept = MagicMock(spec=discord.TextChannel)
         kept.edit = AsyncMock()
-        i = SimpleNamespace(id=10 << 22, guild=SimpleNamespace(id=1), channel=kept,
+        guild = SimpleNamespace(id=1)
+        admin = MagicMock(spec=discord.Member)
+        admin.id, admin.bot, admin.guild = 5, False, guild
+        i = SimpleNamespace(id=10 << 22, guild=guild, user=admin, channel=kept,
                             followup=SimpleNamespace(send=AsyncMock()))
-        with patch.object(bot.C, 'DB_FILE', database):
-            await bot.WipeConfirmView(5)._execute_wipe(i)
+        view = bot.WipeConfirmView(5, guild.id)
+        view._started = True
+        with patch.object(bot, 'staff_level', return_value=5):
+            await view._execute_wipe(i)
         kept.edit.assert_not_awaited()
         assert 'Invalid wipe timestamp' in i.followup.send.await_args.args[0]
     asyncio.run(run())

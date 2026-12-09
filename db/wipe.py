@@ -9,7 +9,8 @@ DISCORD_EPOCH_MS = 1420070400000
 TABLES = (
     'guild_cfg', 'warnings', 'xp', 'xp_month', 'xp_week', 'member_history',
     'welcome_greets', 'services', 'streamers', 'suggestions', 'temp_voices',
-    'smart_rooms', 'game_rooms', 'game_room_presets', 'invite_cache', 'invite_stats',
+    'smart_rooms', 'game_rooms', 'game_room_presets', 'room_instance_intents',
+    'invite_cache', 'invite_stats',
     'personal_invites', 'invite_members', 'intro_done', 'daily_streak', 'vouches',
     'verification_events', 'anti_nuke_events', 'admin_daily_summary_receipts',
     'ticket_lifecycle', 'ticket_rating_requests',

@@ -55,7 +55,7 @@ class MigrationRehearsalTests(unittest.TestCase):
         backup.create_backup(str(self.path), str(before), self.key)
         with sqlite3.connect(self.path) as conn:
             scripts = sorted(path.name for path in MIGRATIONS.glob('phase*.sql'))
-            self.assertEqual(scripts, ['phase11_dynamic_news.sql', 'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql', 'phase18_temp_voice_delete_intents.sql', 'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
+            self.assertEqual(scripts, ['phase11_dynamic_news.sql', 'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql', 'phase18_temp_voice_delete_intents.sql', 'phase19_member_content_notifications.sql', 'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
                                        'phase3_content_outbox.sql', 'phase4_content_settings.sql',
                                        'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
                                        'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',

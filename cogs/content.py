@@ -15,6 +15,7 @@ import content_publisher
 import epic_offers
 import game_room_identity
 import guild_content_settings
+import member_content_preferences
 import safe_source_fetch
 
 log = logging.getLogger(__name__)
@@ -157,6 +158,73 @@ def _make_components(runtime, _SafeView, _SafeModal):
         listing = ", ".join(f"`{game}`" for game in games) if games else "لا توجد ألعاب مختارة | None selected"
         return await interaction.followup.send(
             f"🎮 الألعاب المختارة: {listing}\nلا يُفعّل ذلك النشر وحده | Selection alone does not enable publishing.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    _member_game_labels = {
+        "cs2": "Counter-Strike 2", "pubg-battlegrounds": "PUBG Battlegrounds",
+        "apex-legends": "Apex Legends", "overwatch-2": "Overwatch 2",
+        "call-of-duty": "Call of Duty", "gta-v": "GTA V Legacy",
+    }
+    _member_game_choices = [
+        app_commands.Choice(name=_member_game_labels[game], value=game)
+        for game in sorted(safe_source_fetch.supported_news_games())
+    ]
+
+    @app_commands.command(name="content_interest", description="🔔 اشترك أو ألغِ رسائل أخبار وعروض اللعبة على الخاص")
+    @app_commands.guild_only()
+    @app_commands.describe(action="عرض أو إدارة اشتراكاتك الخاصة", game="لعبة تدعمها مصادر Steam")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="📋 عرض اشتراكاتي", value="status"),
+        app_commands.Choice(name="🔔 اشتراك لعبة", value="subscribe"),
+        app_commands.Choice(name="⏸️ إلغاء لعبة", value="unsubscribe"),
+        app_commands.Choice(name="🧹 إلغاء كل الاشتراكات", value="unsubscribe_all"),
+    ], game=_member_game_choices)
+    async def content_interest_cmd(interaction: discord.Interaction, action: str = "status",
+                                   game: str | None = None):
+        guild, user = interaction.guild, interaction.user
+        if (guild is None or type(getattr(guild, "id", None)) is not int or guild.id <= 0
+                or type(getattr(user, "id", None)) is not int or user.id <= 0
+                or getattr(user, "bot", True) is not False):
+            return await interaction.response.send_message(
+                "❌ الأمر متاح للأعضاء داخل السيرفر فقط | Human members in a server only.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if (action not in {"status", "subscribe", "unsubscribe", "unsubscribe_all"}
+                or (action in {"subscribe", "unsubscribe"}
+                    and game not in safe_source_fetch.supported_news_games())):
+            return await interaction.response.send_message(
+                "❌ اختر لعبة مدعومة أو إجراءً صحيحًا | Invalid game or action.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            if action == "subscribe":
+                inserted = await asyncio.to_thread(
+                    member_content_preferences.subscribe, C.DB_FILE, guild.id, user.id, game)
+                result = f"✅ {'تم الاشتراك' if inserted else 'أنت مشترك بالفعل'} في `{game}`."
+            elif action == "unsubscribe":
+                removed = await asyncio.to_thread(
+                    member_content_preferences.unsubscribe, C.DB_FILE, guild.id, user.id, game)
+                result = f"{'✅ أُلغي الاشتراك' if removed else 'لم يكن هناك اشتراك'} للعبة `{game}`."
+            elif action == "unsubscribe_all":
+                removed = await asyncio.to_thread(
+                    member_content_preferences.unsubscribe_all, C.DB_FILE, guild.id, user.id)
+                result = f"✅ أُلغي {removed} اشتراك/اشتراكات خاصة بك."
+            else:
+                games = await asyncio.to_thread(
+                    member_content_preferences.list_games, C.DB_FILE, guild.id, user.id)
+                listing = ", ".join(f"`{game_id}`" for game_id in games) or "لا توجد اشتراكات"
+                result = f"📋 اشتراكاتك الخاصة: {listing}."
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.warning("Member content preference unavailable or ambiguous")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد الإعداد؛ لم نرسل رسالة خاصة | Preference unavailable; no DM sent.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        state = ("التنبيهات الخاصة متوقفة حاليًا؛ اشتراكك محفوظ ولا تصلك رسائل حتى تفعيلها من الإدارة."
+                 if not C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED
+                 else "تعمل الرسائل فقط للألعاب التي اشتركت فيها بنفسك.")
+        return await interaction.followup.send(
+            f"{result}\n{state}\nالمصادر المدعومة: أخبار Steam وعروض Steam المطابقة لمعرّف اللعبة فقط. "
+            "للعروض الأخرى لا يوجد ربط موثوق بعد. | Use `/content_interest` to manage opt-in.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -762,9 +830,48 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def _wait_guarded_content_task():
         await runtime.bot.wait_until_ready()
 
+    member_notification_cursor = None
+
+    @tasks.loop(minutes=30)
+    async def member_content_notifications_task():
+        nonlocal member_notification_cursor
+        if not C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED:
+            return
+        bot_id = getattr(runtime.bot.user, "id", None)
+        guilds = list(runtime.bot.guilds)
+        if member_notification_cursor is not None:
+            guild_ids = [getattr(guild, "id", None) for guild in guilds]
+            if member_notification_cursor in guild_ids:
+                start = (guild_ids.index(member_notification_cursor) + 1) % len(guilds)
+                guilds = guilds[start:] + guilds[:start]
+        remaining = content_publisher.MAX_MEMBER_DMS_GLOBAL_PER_PASS
+        sent_total = 0
+        for guild in guilds[:content_publisher.MAX_MEMBER_GUILDS_PER_PASS]:
+            if not C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED:
+                return
+            if remaining <= 0:
+                break
+            member_notification_cursor = getattr(guild, "id", member_notification_cursor)
+            try:
+                result = await content_publisher.notify_guild_members(
+                    C.DB_FILE, guild, bot_id, enabled=lambda: C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED,
+                    max_notifications=min(content_publisher.MAX_MEMBER_DMS_PER_GUILD_PASS, remaining))
+                remaining -= result["attempted"]
+                sent_total += result["sent"]
+            except Exception:
+                log.exception("Member content notification pass failed; uncertain DMs are not retried")
+        if sent_total:
+            log.info("Member content notifications sent across guilds: %d", sent_total)
+
+    @member_content_notifications_task.before_loop
+    async def _wait_member_content_notifications_task():
+        await runtime.bot.wait_until_ready()
+
     return SimpleNamespace(
         guarded_content_task=guarded_content_task,
+        member_content_notifications_task=member_content_notifications_task,
         content_settings_cmd=content_settings_cmd,
+        content_interest_cmd=content_interest_cmd,
         content_game_cmd=content_game_cmd,
         content_games_cmd=content_games_cmd,
         content_preview_cmd=content_preview_cmd,
@@ -796,6 +903,20 @@ class Content(commands.Cog):
     async def cog_load(self):
         if C.CONTENT_AUTOPUBLISH_ENABLED:
             self.components.guarded_content_task.start()
+        if C.MEMBER_CONTENT_NOTIFICATIONS_ENABLED:
+            self.components.member_content_notifications_task.start()
 
     async def cog_unload(self):
         self.components.guarded_content_task.cancel()
+        self.components.member_content_notifications_task.cancel()
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member):
+        if getattr(member, "bot", True) is True:
+            return
+        try:
+            await asyncio.to_thread(
+                member_content_preferences.remove_member, C.DB_FILE,
+                member.guild.id, member.id)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            log.warning("Member content preferences could not be cleaned after departure")

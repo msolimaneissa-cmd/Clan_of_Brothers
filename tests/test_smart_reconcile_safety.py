@@ -69,7 +69,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.db = MagicMock()
         self.db.execute.return_value.fetchall.return_value = [(10,)]
         self.delete_room = AsyncMock(return_value=False)
-        self.delete_record = MagicMock()
         self.update_card = AsyncMock()
         self.patches = [
             patch.object(bot, "_db", self.db),
@@ -80,7 +79,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot.discord, "TextChannel", TextChannel),
             patch.object(bot, "_sr_row", return_value=self.room),
             patch.object(bot, "delete_smart_room", new=self.delete_room),
-            patch.object(bot, "_sr_delete", new=self.delete_record),
             patch.object(bot, "sr_update_card", new=self.update_card),
         ]
         for item in self.patches:
@@ -94,7 +92,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         self.voice.delete.assert_not_awaited()
         self.chat.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
     async def test_missing_registered_voice_keeps_record_and_category(self):
@@ -104,7 +101,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         self.chat.delete.assert_not_awaited()
         self.category.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
     async def test_orphaned_nonempty_voice_is_never_deleted_or_unrecorded(self):
@@ -115,7 +111,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         self.voice.delete.assert_not_awaited()
         self.category.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
     async def test_wrong_guild_or_wrong_category_resources_are_left_for_review(self):
@@ -126,7 +121,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.voice.delete.assert_not_awaited()
         self.chat.delete.assert_not_awaited()
         self.category.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
         self.voice.category_id = 10
@@ -136,7 +130,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.voice.delete.assert_not_awaited()
         self.chat.delete.assert_not_awaited()
         self.category.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
     async def test_extra_category_channel_blocks_reconciliation_cleanup(self):
@@ -148,7 +141,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         for channel in (self.voice, self.chat, extra, self.category):
             channel.delete.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.delete_room.assert_not_awaited()
 
     async def test_valid_empty_room_uses_confirmed_delete_path(self):
@@ -156,7 +148,6 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
 
         self.delete_room.assert_awaited_once_with(
             self.room, reason="اتلقت فاضية بعد إعادة التشغيل")
-        self.delete_record.assert_not_called()
         self.update_card.assert_not_awaited()
 
     async def test_valid_occupied_room_updates_card_without_delete(self):
@@ -165,5 +156,4 @@ class SmartReconcileSafetyTests(unittest.IsolatedAsyncioTestCase):
         await bot.smart_reconcile(self.guild)
 
         self.delete_room.assert_not_awaited()
-        self.delete_record.assert_not_called()
         self.update_card.assert_awaited_once_with(self.room, force=True)

@@ -275,7 +275,24 @@ def initialize_schema(db, platform_meta):
         status_text TEXT NOT NULL DEFAULT '',
         updated_at REAL NOT NULL,
         PRIMARY KEY (guild_id, user_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS room_instance_intents (
+        guild_id INTEGER NOT NULL CHECK (guild_id > 0),
+        owner_id INTEGER NOT NULL CHECK (owner_id > 0),
+        attempt_nonce TEXT NOT NULL CHECK (length(attempt_nonce) = 32),
+        game TEXT NOT NULL CHECK (length(game) BETWEEN 1 AND 100),
+        state TEXT NOT NULL CHECK (state IN (
+            'reserved', 'dispatching', 'unknown', 'recorded',
+            'deleting', 'delete_unknown')),
+        channel_id INTEGER CHECK (channel_id IS NULL OR channel_id > 0),
+        created_at REAL NOT NULL CHECK (created_at > 0),
+        updated_at REAL NOT NULL CHECK (updated_at >= created_at),
+        PRIMARY KEY (guild_id, owner_id),
+        UNIQUE (guild_id, attempt_nonce),
+        UNIQUE (guild_id, channel_id),
+        CHECK (state NOT IN ('recorded', 'deleting', 'delete_unknown') OR channel_id IS NOT NULL)
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS applied_updates (
+
         guild_id INTEGER NOT NULL,
         update_id TEXT NOT NULL,
         applied_at REAL NOT NULL,
@@ -312,6 +329,8 @@ def initialize_schema(db, platform_meta):
         "CREATE INDEX IF NOT EXISTS idx_invite_stats_top ON invite_stats(guild_id, uses DESC)",
         "CREATE INDEX IF NOT EXISTS idx_game_rooms_guild ON game_rooms(guild_id)",
         "CREATE INDEX IF NOT EXISTS idx_game_rooms_owner ON game_rooms(guild_id, owner_id)",
+        "CREATE INDEX IF NOT EXISTS idx_room_instance_state "
+        "ON room_instance_intents(guild_id, state, updated_at)",
     ):
         db.execute(_idx_ddl)
     db.commit()

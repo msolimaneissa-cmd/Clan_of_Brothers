@@ -1,5 +1,6 @@
 """No destructive Discord operations: wipe callbacks are mocked."""
 import importlib  # Deferred until the synthetic DB path is set.
+import asyncio
 import atexit
 import os
 import tempfile
@@ -20,12 +21,14 @@ class WipeConfirmationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.member = MagicMock(spec=discord.Member)
         self.member.id = 123
+        self.member.bot = False
         self.guild = SimpleNamespace(id=7, name="Test Server")
+        self.member.guild = self.guild
         self.response = SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(),
-                                        defer=AsyncMock(), is_done=lambda: True)
+                                        edit_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: True)
         self.interaction = SimpleNamespace(user=self.member, guild=self.guild, response=self.response,
                                            followup=SimpleNamespace(send=AsyncMock()))
-        self.view = bot.WipeConfirmView(123)
+        self.view = bot.WipeConfirmView(123, self.guild.id)
         self.view._execute_wipe = AsyncMock()
         self.modal = bot.WipeNameModal(self.view, 7)
         self.log_channel = SimpleNamespace(send=AsyncMock())
@@ -61,14 +64,15 @@ class WipeConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.log_channel.send.await_args.kwargs["allowed_mentions"].users)
         self.view._execute_wipe.assert_awaited_once()
 
-    async def test_missing_log_cancels_without_wipe(self):
+    async def test_missing_log_blocks_wipe_and_consumes_confirmation(self):
         self.modal.server_name.component._value = self.guild.name
         with (patch.object(bot, "staff_level", return_value=5),
               patch.object(bot, "log_channel", new=AsyncMock(return_value=None))):
             await self.modal.on_submit(self.interaction)
         self.view._execute_wipe.assert_not_awaited()
         self.interaction.followup.send.assert_awaited_once()
-        self.assertFalse(self.view._started)
+        self.assertTrue(self.view._started)
+        self.view._execute_wipe.assert_not_awaited()
 
     async def test_permission_change_cancels_before_logging(self):
         self.modal.server_name.component._value = self.guild.name
@@ -77,3 +81,40 @@ class WipeConfirmationTests(unittest.IsolatedAsyncioTestCase):
             await self.modal.on_submit(self.interaction)
         find_log.assert_not_awaited()
         self.view._execute_wipe.assert_not_awaited()
+        self.assertFalse(self.view._started)
+
+    async def test_concurrent_modal_submissions_claim_only_one_wipe(self):
+        self.modal.server_name.component._value = self.guild.name
+        log_started = asyncio.Event()
+        allow_log = asyncio.Event()
+
+        async def delayed_log(**_kwargs):
+            log_started.set()
+            await allow_log.wait()
+
+        self.log_channel.send.side_effect = delayed_log
+        second_response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(),
+                                          is_done=lambda: True)
+        second = SimpleNamespace(
+            user=self.member, guild=self.guild, response=second_response,
+            followup=SimpleNamespace(send=AsyncMock()))
+        with (patch.object(bot, "staff_level", return_value=5),
+              patch.object(bot, "log_channel", new=AsyncMock(return_value=self.log_channel))):
+            first_task = asyncio.create_task(self.modal.on_submit(self.interaction))
+            await asyncio.wait_for(log_started.wait(), timeout=1)
+            await self.modal.on_submit(second)
+            allow_log.set()
+            await first_task
+        self.log_channel.send.assert_awaited_once()
+        self.view._execute_wipe.assert_awaited_once_with(self.interaction)
+        second_response.send_message.assert_awaited_once()
+
+    async def test_modal_from_another_guild_is_rejected(self):
+        self.modal.server_name.component._value = self.guild.name
+        self.modal.guild_id = 8
+        with (patch.object(bot, "staff_level", return_value=5),
+              patch.object(bot, "log_channel", new=AsyncMock()) as find_log):
+            await self.modal.on_submit(self.interaction)
+        find_log.assert_not_awaited()
+        self.view._execute_wipe.assert_not_awaited()
+        self.assertFalse(self.view._started)

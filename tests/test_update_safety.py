@@ -113,7 +113,7 @@ class BidiFormattingTests(unittest.TestCase):
         self.assertIn(f"{C._LRI}<@12345>{C._PDI}", mention_only)
         self.assertTrue(C.bidi_fix("١٢٣").startswith(C._LRM))
 
-    def test_message_embed_footer_and_room_names_share_arabic_first_direction(self):
+    def test_message_embed_footer_are_direction_safe_and_room_names_are_ascii_slugs(self):
         source = "🎮 العربية | Sam Official #1_sam 42"
         message = C.bidi_fix(source)
         self.assertTrue(message.startswith(C._RLM))
@@ -134,13 +134,9 @@ class BidiFormattingTests(unittest.TestCase):
 
         room_name = bot._gr_channel_name("🎮", "General", "general")
         self.assertLessEqual(len(room_name), 100)
-        self.assertTrue(room_name.startswith(C._RLM))
-        self.assertIn(C._LRI, room_name)
-        self.assertIn("｜", room_name)
-        expected_room = f"{C.GAME_ROOM_MODES['general'][0]}・لعب عام ｜ {C.beautify_en('General')}"
-        self.assertEqual(C._BIDI_CLEAN_RX.sub("", room_name), expected_room)
-        self.assertEqual(C.normalize_discord_name(room_name),
-                         C.normalize_discord_name(expected_room))
+        self.assertEqual(room_name, "🎮・general-general")
+        self.assertTrue(room_name.removeprefix("🎮・").isascii())
+        self.assertEqual(C._BIDI_CLEAN_RX.sub("", room_name), room_name)
 
     def test_creator_signature_is_exact_idempotent_and_fits_footer_limit(self):
         signature = "صنع بـ ❤️ من Sam Official • #1_sam"

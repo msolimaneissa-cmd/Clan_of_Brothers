@@ -120,6 +120,10 @@ async def test_source_toggle_rechecks_channel_and_fails_closed(database):
     cls = bot._admin_subsystem.components.ControlSourceActions
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         await cls(102, 'steamnews-cs2').apply(i, True)
+        assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        assert isinstance(confirmation, bot._admin_subsystem.components.ControlSourceConfirm)
+        await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
         channel.permissions_for.return_value.embed_links = False
         await cls(102, 'steamnews-cs2').apply(i, True)
@@ -145,10 +149,109 @@ async def test_control_epic_toggle_requires_current_authorization_and_configured
         assert settings.read(database, 1, 'epic-free') == (None, 0)
         settings.configure_disabled(database, 1, 'epic-free', 500)
         await cls(102, 'epic-free').apply(i, True)
+        assert settings.read(database, 1, 'epic-free') == (500, 0)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
         i.user.roles = []
         await cls(102, 'epic-free').apply(i, False)
         assert settings.read(database, 1, 'epic-free') == (500, 1)
+
+
+@pytest.mark.asyncio
+async def test_dynamic_game_publish_and_delete_each_need_separate_confirmation(database):
+    import dynamic_news_games
+
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            "INSERT INTO guild_dynamic_news_games "
+            "(guild_id,app_id,game_name,channel_id,enabled,updated_at) "
+            "VALUES(1,730,'Synthetic Game',500,0,1)"
+        )
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, owner_id=100, me=object(), get_channel=lambda _id: channel)
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(
+        view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    components = bot._admin_subsystem.components
+    action = components.ControlDynamicGameActions(102, 1, 730)
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await action.apply(i, 'enable')
+        assert dynamic_news_games.read(database, 1, 730)[2] is False
+        publish_confirmation = i.followup.send.await_args.kwargs['view']
+        assert isinstance(publish_confirmation, components.ControlDynamicGameConfirm)
+        await publish_confirmation.confirm.callback(i)
+        assert dynamic_news_games.read(database, 1, 730)[2] is True
+
+        await action.apply(i, 'delete')
+        assert dynamic_news_games.read(database, 1, 730) is not None
+        delete_confirmation = i.followup.send.await_args.kwargs['view']
+        assert isinstance(delete_confirmation, components.ControlDynamicGameConfirm)
+        await delete_confirmation.confirm.callback(i)
+        assert dynamic_news_games.read(database, 1, 730) is None
+        await delete_confirmation.confirm.callback(i)
+        assert dynamic_news_games.read(database, 1, 730) is None
+
+
+@pytest.mark.asyncio
+async def test_source_publish_confirmation_rechecks_fresh_state_and_authorization(database):
+    import guild_content_settings as settings
+
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            "INSERT INTO guild_content_settings(guild_id,source,channel_id,enabled,updated_at) "
+            "VALUES(1,'steamnews-cs2',500,0,1)")
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 500
+    guild = SimpleNamespace(id=1, owner_id=100, me=object(), get_channel=lambda _id: channel)
+    channel.guild = guild
+    channel.permissions_for.return_value = SimpleNamespace(
+        view_channel=True, send_messages=True, embed_links=True)
+    i = interaction(member(102, [42]), guild)
+    components = bot._admin_subsystem.components
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
+        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        assert isinstance(confirmation, components.ControlSourceConfirm)
+        changed = settings.read(database, 1, 'steamnews-cs2')
+        settings.set_enabled(database, 1, 'steamnews-cs2', changed[0], True)
+        await confirmation.confirm.callback(i)
+        assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
+        assert 'تغيّرت الوجهة أو حالة المصدر' in i.followup.send.await_args.args[0]
+
+        settings.set_enabled(database, 1, 'steamnews-cs2', 500, False)
+        await components.ControlSourceActions(102, 'steamnews-cs2').apply(i, True)
+        confirmation = i.followup.send.await_args.kwargs['view']
+        i.user.roles = []
+        await confirmation.confirm.callback(i)
+        assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
+        assert 'Owner only' in i.response.send_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_update_confirmation_double_click_can_start_only_one_mutation(database):
+    import asyncio
+
+    user_a = member(102, [42])
+    user_b = member(102, [42])
+    guild = SimpleNamespace(id=1, owner_id=100)
+    first = interaction(user_a, guild)
+    second = interaction(user_b, guild)
+    with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', []),
+          patch.object(bot, 'preview_gateway_permissions', return_value=[]),
+          patch.object(bot, 'run_fixperms', new=AsyncMock(return_value=(1, []))) as fixperms):
+        await bot.update_cmd.callback(first, scope='perms')
+        confirm = first.followup.send.await_args.kwargs['view']
+        await asyncio.gather(
+            confirm.confirm.callback(first),
+            confirm.confirm.callback(second),
+        )
+        fixperms.assert_awaited_once()
+        assert first.response.defer.await_count + second.response.defer.await_count == 2
+        assert first.followup.send.await_count + second.followup.send.await_count == 2
+        assert first.response.send_message.await_count + second.response.send_message.await_count == 1
 
 
 @pytest.mark.asyncio

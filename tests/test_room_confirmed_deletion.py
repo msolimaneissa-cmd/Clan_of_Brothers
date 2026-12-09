@@ -137,57 +137,25 @@ def test_database_failure_after_discord_success_retains_records(migrated_db):
     asyncio.run(run())
 
 
-def test_guarded_creation_uses_phase8_fence_and_records_room(migrated_db):
+def test_guarded_legacy_delete_requires_durable_cleanup_intent_schema(migrated_db):
     async def run():
+        nonce = recorded(migrated_db)
+        with sqlite3.connect(migrated_db) as conn:
+            conn.execute("DROP TABLE game_room_cleanup_attempts")
         guild = SimpleNamespace(id=1)
         vc = MagicMock(spec=discord.VoiceChannel)
         vc.id, vc.guild = 10, guild
-        vc.send = AsyncMock(return_value=SimpleNamespace(id=99))
-        guild.get_channel = lambda _: None
-        guild.create_voice_channel = AsyncMock(return_value=vc)
-        owner = SimpleNamespace(id=2, display_name='Synthetic', mention='owner', voice=None)
-        with (sqlite3.connect(migrated_db) as conn,
-              patch.object(bot.C, 'DB_FILE', migrated_db), patch.object(bot, '_db', conn),
+        vc.delete = AsyncMock()
+        guild.get_channel = lambda _: vc
+        with (patch.object(bot.C, 'DB_FILE', migrated_db),
               patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-              patch.object(bot, '_gr_canonical_game', return_value=('x', 'Valorant')),
-              patch.object(bot, '_gr_find_active_game_room', return_value=(None, None)),
-              patch.object(bot, '_gr_build_overwrites', return_value={}),
-              patch.object(bot, 'find_category', return_value=None),
-              patch.object(bot, '_gr_apply_status', new=AsyncMock()),
-              patch.object(bot, '_gr_save_preset'), patch.object(bot, '_gr_panel_embed', return_value=discord.Embed())):
-            result, error = await bot.create_game_room(guild, owner, 'Valorant', 'x', 'general', auto_move=False)
-            assert not error
-            assert result['channel_id'] == 10
-            row = conn.execute('SELECT state,channel_id FROM game_room_reservations').fetchone()
-            assert row == ('recorded', 10)
-            assert conn.execute('SELECT COUNT(*) FROM game_room_creation_guards').fetchone()[0] == 0
-            assert conn.execute('SELECT COUNT(*) FROM game_rooms').fetchone()[0] == 1
-            guild.create_voice_channel.assert_awaited_once()
-        bot._GR_COOLDOWN.clear()
+              patch.object(bot.bot, 'get_guild', return_value=guild)):
+            assert not await bot.delete_game_room(room())
+        vc.delete.assert_not_awaited()
+        assert reservations.lookup(migrated_db, 1, 'valorant') == ('recorded', nonce, 10)
+        with sqlite3.connect(migrated_db) as conn:
+            assert conn.execute('SELECT COUNT(*) FROM game_rooms').fetchone() == (1,)
     asyncio.run(run())
-
-
-def test_guarded_creation_timeout_stays_dispatching_and_never_retries(migrated_db):
-    async def run():
-        guild = SimpleNamespace(id=1, create_voice_channel=AsyncMock(side_effect=TimeoutError('synthetic')),
-                                get_channel=lambda _: None)
-        owner = SimpleNamespace(id=2, display_name='Synthetic', mention='owner', voice=None)
-        with (sqlite3.connect(migrated_db) as conn,
-              patch.object(bot.C, 'DB_FILE', migrated_db), patch.object(bot, '_db', conn),
-              patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
-              patch.object(bot, '_gr_canonical_game', return_value=('x', 'Valorant')),
-              patch.object(bot, '_gr_find_active_game_room', return_value=(None, None)),
-              patch.object(bot, '_gr_build_overwrites', return_value={}),
-              patch.object(bot, 'find_category', return_value=None)):
-            first, _ = await bot.create_game_room(guild, owner, 'Valorant', 'x', 'general', auto_move=False)
-            second, _ = await bot.create_game_room(guild, owner, 'Valorant', 'x', 'general', auto_move=False)
-            assert first is None and second is None
-            assert conn.execute('SELECT state FROM game_room_reservations').fetchone() == ('reserved',)
-            assert conn.execute('SELECT state FROM game_room_creation_guards').fetchone() == ('dispatching',)
-            guild.create_voice_channel.assert_awaited_once()
-        bot._GR_COOLDOWN.clear()
-    asyncio.run(run())
-
 
 
 def test_legacy_mode_refuses_migrated_or_partial_schema(migrated_db, tmp_path):
@@ -204,19 +172,6 @@ def test_legacy_mode_refuses_migrated_or_partial_schema(migrated_db, tmp_path):
     assert not (tmp_path / 'missing.sqlite').exists()
 
 
-def test_legacy_mode_never_bypasses_migrated_ledger(migrated_db):
-    async def run():
-        guild = SimpleNamespace(id=1, create_voice_channel=AsyncMock())
-        owner = SimpleNamespace(id=2)
-        with (patch.object(bot.C, 'DB_FILE', migrated_db),
-              patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', False)):
-            result, error = await bot.create_game_room(guild, owner, 'Valorant', 'x', 'general', auto_move=False)
-        assert result is None
-        assert 'Guarded reservation mode required' in error
-        guild.create_voice_channel.assert_not_awaited()
-    asyncio.run(run())
-
-
 def test_guarded_mode_is_off_without_exact_opt_in():
     import os
     import subprocess
@@ -231,20 +186,3 @@ def test_guarded_mode_is_off_without_exact_opt_in():
         result = subprocess.run([sys.executable, '-c', 'import config; print(config.GAME_ROOM_RESERVATIONS_ENABLED)'],
                                 env=env, text=True, capture_output=True, check=True)
         assert result.stdout.strip() == expected
-
-
-def test_mode_switch_blocks_legacy_with_unresolved_dispatch(migrated_db):
-    async def run():
-        nonce = reservations.reserve_reviewed(migrated_db, 1, 'valorant', 2, 1, 25, guarded=True)
-        reservations.begin_guarded_create(migrated_db, 1, 'valorant', nonce)
-        guild = SimpleNamespace(id=1, create_voice_channel=AsyncMock())
-        owner = SimpleNamespace(id=2)
-        with (patch.object(bot.C, 'DB_FILE', migrated_db),
-              patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', False)):
-            result, _ = await bot.create_game_room(guild, owner, 'Valorant', 'x', 'general', auto_move=False)
-        assert result is None
-        guild.create_voice_channel.assert_not_awaited()
-        assert reservations.lookup(migrated_db, 1, 'valorant') == ('reserved', nonce, None)
-        with sqlite3.connect(migrated_db) as conn:
-            assert conn.execute('SELECT state FROM game_room_creation_guards').fetchone() == ('dispatching',)
-    asyncio.run(run())

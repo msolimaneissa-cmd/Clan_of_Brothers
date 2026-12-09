@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 
 import config as C
-from cogs.social import Social
+from cogs.social import Social, _central_game_room_entry
 
 
 class SafeView(discord.ui.View):
@@ -29,6 +29,25 @@ EXPECTED_STICKY_IDS = {
     'gaming': {'sg_when_open', 'sg_squad', 'sg_help_gaming'},
     'streams': {'sg_help_streams'},
 }
+
+
+def test_session_game_room_entry_requires_unique_channel_in_gaming():
+    channel = SimpleNamespace(name=C.CH_GAME_PLAY, category_id=10, mention='<#11>')
+    gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
+    guild = SimpleNamespace(text_channels=[channel], categories=[gaming])
+    assert _central_game_room_entry(guild) is channel
+
+    duplicate_channel = SimpleNamespace(name=C.CH_GAME_PLAY, category_id=10, mention='<#12>')
+    guild.text_channels = [channel, duplicate_channel]
+    assert _central_game_room_entry(guild) is None
+
+    guild.text_channels = [channel]
+    channel.category_id = 99
+    assert _central_game_room_entry(guild) is None
+
+    channel.category_id = 10
+    guild.categories = [gaming, SimpleNamespace(name=C.CAT_GAMING, id=20)]
+    assert _central_game_room_entry(guild) is None
 
 
 def test_registered_commands_and_persistent_custom_ids():

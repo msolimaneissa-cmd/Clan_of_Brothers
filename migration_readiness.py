@@ -19,7 +19,7 @@ _MIGRATIONS = (
     'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql', 'phase12_shop_control.sql',
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
     'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql',
-    'phase18_temp_voice_delete_intents.sql',
+    'phase18_temp_voice_delete_intents.sql', 'phase19_member_content_notifications.sql',
 )
 _MIGRATION_FILENAME = re.compile(r"phase([1-9][0-9]*)_[a-z0-9_]+\.sql")
 _BASE_OBJECTS = {"streamers", "streamer_channels", "streamer_platform_state"}
@@ -72,6 +72,11 @@ _OBJECTS = {
     'temp_voice_delete_intents': 'table',
     'temp_voice_delete_intents_channel_history': 'index',
     'temp_voice_delete_intents_open_channel': 'index',
+    'member_content_subscriptions': 'table',
+    'member_content_subscriptions_game': 'index',
+    'member_content_notification_receipts': 'table',
+    'member_content_notification_user_rate': 'index',
+    'member_content_notification_guild_rate': 'index',
 }
 
 

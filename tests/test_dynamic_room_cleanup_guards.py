@@ -32,11 +32,9 @@ class AutomaticRoomCleanupTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(bot, "_AUTO_ROOM_CLEANUP_ENABLED", False),
               patch.object(bot, "_db", db), patch.object(bot, "_sr_row", return_value=room),
               patch.object(bot, "_sr_voices", return_value=[voice]),
-              patch.object(bot, "_sr_delete") as delete_record,
               patch.object(bot, "delete_smart_room", new=AsyncMock()) as delete_room):
             await bot.smart_reconcile(guild)
         voice.delete.assert_not_awaited()
-        delete_record.assert_not_called()
         delete_room.assert_not_awaited()
 
     async def test_game_reconcile_and_member_leave_do_not_delete_unavailable_room(self):

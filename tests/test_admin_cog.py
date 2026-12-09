@@ -35,7 +35,7 @@ def test_admin_registration_and_command_metadata():
             assert len(bot.wipe_cmd.checks) == len(bot.update_cmd.checks) == 1
             assert issubclass(bot.WipeConfirmView, bot._SafeView)
             assert issubclass(bot.WipeNameModal, bot._SafeModal)
-            assert bot.WipeConfirmView(1).timeout == 120
+            assert bot.WipeConfirmView(1, 9).timeout == 120
         finally:
             await instance.close()
     asyncio.run(run())
