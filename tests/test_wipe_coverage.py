@@ -11,7 +11,7 @@ from pathlib import Path
 
 import migration_readiness
 
-from db import connection, schema, wipe
+from db import connection, wipe
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -81,12 +81,13 @@ def test_wipe_clear_sql_is_valid_against_the_complete_schema(tmp_path):
     # كل DELETE في clear() يجب أن ينجح على المخطط الكامل الفعلي (bootstrap + phase)
     # وجداول الأنظمة (stubs) — يمنع أسماء جداول غير موجودة أو أعمدة guild_id ناقصة.
     path = str(tmp_path / "wipe-coverage.sqlite")
-    with sqlite3.connect(path) as conn:
-        schema.initialize_schema(conn, {})
-        for name in wipe.TABLES:
-            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({name})")]
-            if not cols:
-                conn.execute(f"CREATE TABLE {name} (guild_id INTEGER)")
+    db = connection.open_runtime(path, {})   # المخطط الكامل بما فيه جداول phase
+    for name in wipe.TABLES:
+        cols = [r[1] for r in db.execute(f"PRAGMA table_info({name})")]
+        if not cols:
+            db.execute(f"CREATE TABLE {name} (guild_id INTEGER)")
+    db.commit()
+    db.close()
     wipe.clear(path, 1, 10 << 22)  # أي استثناء هنا = قائمة غير متسقة مع المخطط
     with sqlite3.connect(path) as conn:
         # جدول الحاجز يجب أن يبقى موجودًا مع صف السيرفر الممسوح
