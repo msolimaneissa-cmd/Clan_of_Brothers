@@ -1,4 +1,5 @@
 """Synthetic, isolated rehearsal only; never opens a configured application database."""
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -54,12 +55,20 @@ class MigrationRehearsalTests(unittest.TestCase):
         before = self.root / 'before.enc'
         backup.create_backup(str(self.path), str(before), self.key)
         with sqlite3.connect(self.path) as conn:
-            scripts = sorted(path.name for path in MIGRATIONS.glob('phase*.sql'))
-            self.assertEqual(scripts, ['phase11_dynamic_news.sql', 'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql', 'phase18_temp_voice_delete_intents.sql', 'phase19_member_content_notifications.sql', 'phase1_panel_publish_attempts.sql', 'phase20_shop_service_attempts_key.sql', 'phase2_room_reservations.sql',
-                                       'phase3_content_outbox.sql', 'phase4_content_settings.sql',
-                                       'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
-                                       'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
-                                       'phase9_room_cleanup_lfg.sql'])
+            # الترتيب التنفيذي رقمي بالـphase (الترتيب الأبجدي كان ينفّذ phase20/21 قبل phase2/3)
+            scripts = sorted((path.name for path in MIGRATIONS.glob('phase*.sql')),
+                             key=lambda n: int(re.match(r'phase(\d+)_', n).group(1)))
+            self.assertEqual(scripts, [
+                'phase1_panel_publish_attempts.sql', 'phase2_room_reservations.sql',
+                'phase3_content_outbox.sql', 'phase4_content_settings.sql',
+                'phase5_content_game_preferences.sql', 'phase6_gift_transfers.sql',
+                'phase7_xp_receipts_and_epoch.sql', 'phase8_room_recovery.sql',
+                'phase9_room_cleanup_lfg.sql', 'phase11_dynamic_news.sql',
+                'phase12_shop_control.sql', 'phase13_admin_reconciliation.sql',
+                'phase14_legacy_effect_intents.sql', 'phase15_streamer_effect_intents.sql',
+                'phase16_operations_and_ticket_feedback.sql', 'phase18_temp_voice_delete_intents.sql',
+                'phase19_member_content_notifications.sql', 'phase20_shop_service_attempts_key.sql',
+                'phase21_room_reservations_multi_team.sql'])
             for script in scripts:
                 run_migration(conn, script)
             self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone(), ('ok',))

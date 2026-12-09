@@ -1,5 +1,6 @@
 """Durable publication state with migrated synthetic SQLite and Discord doubles."""
 import asyncio
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ from epic_fixture import offer as epic_offer, payload as epic_payload
 @pytest.fixture
 def migrated_db(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
-    migrations = sorted(Path('migrations').glob('phase*.sql'))
+    migrations = sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1)))
     assert {p.name.split('_')[0] for p in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as db:
         for migration in migrations:

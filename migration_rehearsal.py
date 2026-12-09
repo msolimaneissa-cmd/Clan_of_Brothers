@@ -7,6 +7,7 @@ operations/ticket feedback, come from migration_readiness. The snapshot includes
 sensitive data in memory and may be paged to swap. Do not use on frozen evidence.
 """
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -73,13 +74,25 @@ def rehearse(path):
                 raise RehearsalError('Proposed schema incomplete')
             # An existing name is accepted only if type, case and SQL match the
             # trusted proposal exactly. Never infer compatibility from IF NOT EXISTS.
+            # إصلاح M32/L36 (وعي إعادة البناء): كائن قائم بـDDL قديم يُقبل فقط إذا كان
+            # هناك ترحيل معلّق يعيد بناءه صراحةً (DROP TABLE <name>) — إعادة البناء
+            # ستستبدله بالاقتراح النهائي، والفحص النهائي بعد التنفيذ يظل حكمًا مطلقًا.
             existing_rows = stage.execute(
                 'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
                 ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
                 tuple(migration_readiness._OBJECTS)).fetchall()
+            directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'
+            rebuild_targets = set()
+            for _mig in migrations:
+                _script = (directory / _mig).read_text(encoding='utf-8')
+                for _mt in re.finditer(r'DROP\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"\'\[`]*(\w+)',
+                                       _script, re.IGNORECASE):
+                    rebuild_targets.add(_mt.group(1).lower())
             existing = {}
             for name, kind, sql in existing_rows:
-                if name not in expected or (kind, sql) != expected[name]:
+                if name not in expected:
+                    raise RehearsalError('Existing proposed object differs; manual review required')
+                if (kind, sql) != expected[name] and name.lower() not in rebuild_targets:
                     raise RehearsalError('Existing proposed object differs; manual review required')
                 existing[name] = (kind, sql)
             directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'

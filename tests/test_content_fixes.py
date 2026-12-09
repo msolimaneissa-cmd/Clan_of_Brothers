@@ -7,6 +7,7 @@ import atexit
 import importlib  # Deferred until the synthetic DB path is set.
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -35,7 +36,7 @@ discord = importlib.import_module('discord')
 def migrated_db(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
     with sqlite3.connect(path) as db:
-        for migration in sorted(Path('migrations').glob('phase*.sql')):
+        for migration in sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == 'phase15_streamer_effect_intents.sql':
                 continue
             db.executescript(migration.read_text())

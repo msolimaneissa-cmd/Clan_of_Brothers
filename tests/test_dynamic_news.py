@@ -1,5 +1,6 @@
 """Dynamic news: isolated SQLite and mocked Discord/Steam only."""
 import asyncio
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from test_owner_control import interaction, member
 def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
-        for file in sorted(Path('migrations').glob('phase*.sql')):
+        for file in sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if file.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(file.read_text())

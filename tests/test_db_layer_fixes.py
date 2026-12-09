@@ -453,7 +453,7 @@ def test_orphan_objects_error_lists_objects_and_remediation():
 def test_phase20_migration_applies_on_fresh_runtime_and_is_idempotent():
     db = connection.open_runtime(":memory:", {}, auto_migrate=True)
     try:
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (18,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (19,)
         assert migration_runner.apply_pending(db) == ()
         ddl = db.execute("SELECT sql FROM sqlite_master WHERE name='shop_service_attempts'").fetchone()[0]
         assert "PRIMARY KEY (guild_id, attempt_id)" in ddl
@@ -495,7 +495,7 @@ def test_phase20_applies_after_phase12_was_already_recorded(tmp_path):
         assert "PRIMARY KEY (guild_id, attempt_id)" in ddl
         assert db.execute("SELECT attempt_id FROM shop_service_attempts").fetchone() == ("legacy-attempt",)
         assert migration_runner.apply_pending(db) == ()
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (18,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (19,)
     finally:
         db.close()
 

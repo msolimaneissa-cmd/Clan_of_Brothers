@@ -190,15 +190,19 @@ class GameRoomReservationsTests(unittest.TestCase):
         reservations.record(self.path, 1, 'cs2', stale, 14)
         reservations.reserve(self.path, 2, 'valorant')
         with sqlite3.connect(self.path) as conn:
+            # إصلاح M32: فريقان مسجلان لنفس اللعبة أصبحا ممكنين بالمفتاح الجديد —
+            # «المكرر» يُحتسب من نوايا recorded لا من تجميع الغرف (كان مكررًا وهميًا).
+            conn.execute("INSERT INTO game_room_reservations VALUES (1,'valorant','recorded',?,11,1)",
+                         ('c' * 32,))
             conn.executemany('INSERT INTO game_rooms VALUES (?, ?, ?)',
                              [(1, 10, 'Valorant'), (1, 11, 'valorant'), (1, 12, 'Unknown')])
             before_rooms = conn.execute('SELECT * FROM game_rooms').fetchall()
             before_intents = conn.execute('SELECT * FROM game_room_reservations').fetchall()
         counts, truncated = reservations.audit_ledger(self.path, 1)
         self.assertFalse(truncated)
-        self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 2,
+        self.assertEqual(counts, {'rooms': 3, 'reserved': 1, 'unknown': 1, 'recorded': 3,
                                   'invalid_intents': 0, 'unresolved_rooms': 1, 'duplicate_games': 1,
-                                  'untracked_rooms': 1, 'stale_recorded': 1, 'owner_locks': 0,
+                                  'untracked_rooms': 0, 'stale_recorded': 1, 'owner_locks': 0,
                                   'unpaired_pending': 2, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0})
         self.assertNotIn(first, str(counts))
         self.assertNotIn('Unknown', str(counts))

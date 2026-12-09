@@ -9,7 +9,7 @@ from db import connection, migration_runner
 import migration_readiness
 
 
-_EXPECTED_PHASES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 20]
+_EXPECTED_PHASES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21]
 
 
 def test_opt_in_startup_migrates_the_complete_ordered_inventory_idempotently():
@@ -27,7 +27,7 @@ def test_opt_in_startup_migrates_the_complete_ordered_inventory_idempotently():
         assert len(migration_readiness._proposed_schema()) == 51
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert migration_runner.apply_pending(db) == ()
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (18,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (19,)
     finally:
         db.close()
 
@@ -62,7 +62,7 @@ def test_existing_database_is_backed_up_before_startup_bootstrap_and_migrations(
                 "SELECT 1 FROM sqlite_master WHERE name='guild_cfg'").fetchone() is None
         assert db.execute("SELECT value FROM startup_sentinel").fetchall() == [("before-migration",)]
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='guild_cfg'").fetchone() is not None
-        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (18,)
+        assert db.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (19,)
     finally:
         db.close()
 

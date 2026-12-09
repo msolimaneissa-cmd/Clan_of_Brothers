@@ -1,4 +1,5 @@
 """Quick level snapshots against disposable migrated databases."""
+import re
 import sqlite3
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from db import profile_summary, schema
 def database(tmp_path):
     path = str(tmp_path / 'synthetic.sqlite')
     with sqlite3.connect(path) as conn:
-        for migration in sorted(Path('migrations').glob('*.sql')):
+        for migration in sorted(Path('migrations').glob('*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(migration.read_text(encoding='utf-8'))

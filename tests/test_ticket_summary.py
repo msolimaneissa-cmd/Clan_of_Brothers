@@ -1,5 +1,6 @@
 """Staff summary: isolated synthetic database and Discord doubles only."""
 import asyncio
+import re
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from db import ticket_summary
 def summary_db(tmp_path):
     path = tmp_path / 'summary.sqlite'
     with sqlite3.connect(path) as conn:
-        for migration in sorted(Path('migrations').glob('phase*.sql')):
+        for migration in sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == 'phase15_streamer_effect_intents.sql':
                 continue
             conn.executescript(migration.read_text())

@@ -5202,12 +5202,24 @@ async def _send_server_log(guild, title, desc, color):
     ch = await log_channel(guild, C.CH_SERVER_LOG)
     if ch is None:
         return
+    # إصلاح M10: خفض مع نافذة زمنية — كل حذف/تعديل رسالة كان يولّد إيمبدًا،
+    # في سجل مشغول يرفع الرسايل وتحرق rate limits. نصف ثانية لكل قناة كافية
+    # لتجميع الفيضان بلا فقدان سياق الحدث الأهم.
+    now = time.monotonic()
+    last = _SERVER_LOG_THROTTLE.get((guild.id, ch.id), 0.0)
+    if now - last < 0.5:
+        return
+    runtime_cache.bounded_store(_SERVER_LOG_THROTTLE, (guild.id, ch.id), now,
+                                max_entries=256)
     try:
         e = discord.Embed(title=title, description=desc, color=color,
                           timestamp=discord.utils.utcnow())
         await ch.send(embed=e)
     except Exception:
         pass
+
+
+_SERVER_LOG_THROTTLE: dict[tuple[int, int], float] = {}
 
 
 def _attach_image(e: discord.Embed, name: str):
@@ -9847,7 +9859,9 @@ async def on_message_delete(message: discord.Message):
     author = getattr(message, "author", None)
     if author is None or author.bot or message.guild is None:
         return
-    if message.channel.name == C.CH_TRAP:
+    # إصلاح M10: مقارنة قناة المصيدة بالتطبيع القياسي بدل الاسم الحرفي —
+    # قناة معاد تسميتها (بنفس الاسم بخط مضلّع/مسافات) كانت تتجاوز الفلتر.
+    if C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_TRAP):
         return  # مسح المصيدة متوقع — مش بيتسجل
     att = f"\n📎 {message.attachments[0].filename}" if message.attachments else ""
     await _send_server_log(

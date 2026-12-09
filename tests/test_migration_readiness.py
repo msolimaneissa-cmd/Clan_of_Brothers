@@ -15,7 +15,7 @@ class ReadinessTests(unittest.TestCase):
         actual = readiness.validate_migration_inventory()
         self.assertEqual(actual, readiness._MIGRATIONS)
         phases = [int(name.split('_', 1)[0][5:]) for name in actual]
-        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 20])
+        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21])
 
     def test_manifest_rejects_missing_and_unlisted_migration_files(self):
         with tempfile.TemporaryDirectory(prefix='cb-migration-manifest-') as directory:

@@ -90,7 +90,8 @@ def _transition(path, guild_id, game_id, nonce, state, channel_id):
                 raise RoomReservationConflict('Channel already belongs to another intent')
             conn.execute(
                 'UPDATE game_room_reservations SET state=?, channel_id=?, updated_at=? '
-                'WHERE guild_id=? AND game_id=?', (state, channel_id, time.time(), *key))
+                'WHERE guild_id=? AND game_id=? AND attempt_nonce=?',
+                (state, channel_id, time.time(), *key, nonce))
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -413,7 +414,7 @@ def audit_ledger(path, guild_id, *, limit=2000):
               'invalid_intents': 0, 'unresolved_rooms': 0, 'duplicate_games': 0,
               'untracked_rooms': 0, 'stale_recorded': 0, 'owner_locks': len(owners[:limit]),
               'unpaired_pending': 0, 'orphan_owner_locks': 0, 'invalid_owner_locks': 0}
-    room_pairs, intent_pairs, group_sizes = set(), set(), {}
+    room_pairs, intent_pairs = set(), set()
     pending_pairs, owner_pairs = set(), set()
     for channel_id, name in rooms[:limit]:
         try:
@@ -425,7 +426,6 @@ def audit_ledger(path, guild_id, *, limit=2000):
         except (TypeError, ValueError):
             counts['unresolved_rooms'] += 1
             continue
-        group_sizes[game_id] = group_sizes.get(game_id, 0) + 1
         room_pairs.add((game_id, channel_id))
     for game_id, state, channel_id, nonce in intents[:limit]:
         valid_channel = isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0
@@ -446,9 +446,16 @@ def audit_ledger(path, guild_id, *, limit=2000):
             counts['invalid_owner_locks'] += 1
             continue
         owner_pairs.add((game_id, nonce))
+    # إصلاح M32: «الألعاب المكررة» تُحسب من نوايا recorded المتعددة لنفس اللعبة
+    # (غرفة لكل فريق مشروعة ومتوقعة في المخطط الجديد) — التجميع السابق لصفوف
+    # game_rooms باللعبة كان يعلن مكررات وهمية لكل سيرفر فيه أكثر من فريق.
+    recorded_per_game = {}
+    for game_id, state, channel_id, nonce in intents[:limit]:
+        if state == 'recorded':
+            recorded_per_game[game_id] = recorded_per_game.get(game_id, 0) + 1
     counts['unpaired_pending'] = len(pending_pairs - owner_pairs)
     counts['orphan_owner_locks'] = len(owner_pairs - pending_pairs)
-    counts['duplicate_games'] = sum(size > 1 for size in group_sizes.values())
+    counts['duplicate_games'] = sum(size > 1 for size in recorded_per_game.values())
     counts['untracked_rooms'] = len(room_pairs - intent_pairs)
     counts['stale_recorded'] = len(intent_pairs - room_pairs)
     return counts, len(rooms) > limit or len(intents) > limit or len(owners) > limit

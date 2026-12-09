@@ -44,7 +44,7 @@ class RehearsalTests(unittest.TestCase):
 
     def test_all_migrations_run_in_memory_and_source_is_unchanged(self):
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 18, 'objects': 51})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 19, 'objects': 51})
         self.assertEqual(self.path.read_bytes(), before)
         with sqlite3.connect(self.path) as conn:
             self.assertEqual(conn.execute('SELECT * FROM example').fetchall(), [('fixture',)])
@@ -73,7 +73,7 @@ class RehearsalTests(unittest.TestCase):
 
         through_phase9 = [migration_dir / name for name in names if phase(name) <= 9]
         later = [migration_dir / name for name in names if phase(name) > 9]
-        self.assertEqual([phase(path.name) for path in later], [11, 12, 13, 14, 15, 16, 18, 19, 20])
+        self.assertEqual([phase(path.name) for path in later], [11, 12, 13, 14, 15, 16, 18, 19, 20, 21])
         with sqlite3.connect(self.path) as conn:
             for script in through_phase9:
                 apply_scripts(conn, [script])
@@ -136,24 +136,24 @@ class RehearsalTests(unittest.TestCase):
             conn.execute('PRAGMA journal_mode=WAL')
             conn.execute("INSERT INTO example VALUES ('wal fixture')")
             conn.commit()
-            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 18, 'objects': 51})
+            self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 19, 'objects': 51})
             self.assertEqual(conn.execute('SELECT count(*) FROM example').fetchone(), (2,))
             self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
 
     def test_partial_matching_schema_is_rehearsed_without_changing_source(self):
         directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
+        # إصلاح M32: prefix الجزئي يستخدم phase3 (كائن لم يُعَد بناؤه) — جدول phase2 القديم
+        # لم يعد يطابق الاقتراح النهائي بعد phase21 فرفضه التدقيق هو السلوك الصحيح.
         with sqlite3.connect(self.path) as conn:
-            conn.executescript((directory / 'phase1_panel_publish_attempts.sql').read_text())
-            conn.executescript((directory / 'phase2_room_reservations.sql').read_text())
-            conn.execute('DROP INDEX game_room_reservations_channel_unique')
-            conn.execute("INSERT INTO game_room_reservations VALUES (1,'cs2','recorded',?,5,0)", ('a'*32,))
+            conn.executescript((directory / 'phase3_content_outbox.sql').read_text())
+            conn.execute("INSERT INTO content_outbox VALUES (1,'src','x',9,'sent',?,10,1)", ('a' * 32,))
             conn.commit()
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 17, 'objects': 51})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 19, 'objects': 51})
         self.assertEqual(before, self.path.read_bytes())
         with sqlite3.connect(self.path) as conn:
-            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='content_outbox'").fetchone())
-            self.assertEqual(conn.execute('SELECT count(*) FROM game_room_reservations').fetchone(), (1,))
+            self.assertIsNone(conn.execute("SELECT name FROM sqlite_master WHERE name='gift_transfers'").fetchone())
+            self.assertEqual(conn.execute('SELECT count(*) FROM content_outbox').fetchone(), (1,))
 
     def test_partial_schema_conflicting_rows_prevent_unique_index(self):
         directory = Path(rehearsal.migration_readiness.__file__).parent / 'migrations'
@@ -177,7 +177,7 @@ class RehearsalTests(unittest.TestCase):
             for name in rehearsal.migration_readiness._MIGRATIONS:
                 conn.executescript((directory / name).read_text())
         before = self.path.read_bytes()
-        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 17, 'objects': 51})
+        self.assertEqual(rehearsal.rehearse(str(self.path)), {'migrations': 18, 'objects': 51})
         self.assertEqual(before, self.path.read_bytes())
 
     def test_partial_content_conflict_fails_without_changing_source(self):

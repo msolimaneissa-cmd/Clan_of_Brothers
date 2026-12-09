@@ -1,5 +1,6 @@
 """Guarded deletion records, exercised only on synthetic migrated SQLite."""
 import asyncio
+import re
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from db import schema
 @pytest.fixture
 def migrated_db(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
-    migrations = sorted(Path('migrations').glob('phase*.sql'))
+    migrations = sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1)))
     assert {p.name.split('_')[0] for p in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as conn:
         for migration in migrations:

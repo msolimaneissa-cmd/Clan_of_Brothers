@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+import re
 import pytest
 
 import bot
@@ -16,7 +17,7 @@ import cogs.admin as admin_module
 def database(tmp_path):
     path = str(tmp_path / "dashboard.sqlite")
     with sqlite3.connect(path) as conn:
-        for migration in sorted(Path("migrations").glob("*.sql")):
+        for migration in sorted(Path("migrations").glob("*.sql"), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1))):
             if migration.name == "phase15_streamer_effect_intents.sql":
                 continue
             conn.executescript(migration.read_text(encoding="utf-8"))

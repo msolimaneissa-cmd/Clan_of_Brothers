@@ -85,7 +85,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
-        need_xp = 50 * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
+        # إصلاح L4: عتبة المستوى من الدالة المركزية بدل إعادة كتابة المنحنى يدويًا
+        need_xp = runtime.next_level_xp(C.SHOP_MIN_LEVEL - 1)
         remain = max(need_xp - xp, 0)
         return discord.Embed(
             title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",

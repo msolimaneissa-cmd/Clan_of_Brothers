@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import discord
+import re
 import pytest
 from discord.ext import commands
 
@@ -17,7 +18,7 @@ from db import receipts
 @pytest.fixture
 def migrated_db(tmp_path):
     path = tmp_path / 'synthetic.sqlite'
-    migrations = sorted(Path('migrations').glob('phase*.sql'))
+    migrations = sorted(Path('migrations').glob('phase*.sql'), key=lambda p: int(re.match(r'phase(\d+)_', p.name).group(1)))
     assert {path.name.split('_', 1)[0] for path in migrations} >= {f'phase{i}' for i in range(1, 9)}
     with sqlite3.connect(path) as db:
         for migration in migrations:
