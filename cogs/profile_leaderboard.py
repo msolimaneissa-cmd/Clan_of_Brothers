@@ -36,7 +36,7 @@ class ProfileLeaderboard(commands.Cog):
                           (gid, uid)).fetchone()
         xp = row[0] if row else 0
         lvl = self._level_of(xp)
-        # إصلاح L4: عتبة المستوى الحالي من الدالة المركزية (next_level_xp(lvl-1) = 50·lvl²)
+        # إصلاح L4: عتبة المستوى الحالي من الدالة المركزية (next_level_xp(lvl-1) = 100·lvl²)
         # بدل إعادة كتابة المنحنى يدويًا — أي تعديل مستقبلي للمنحنى لا يكسر البروفايل.
         need, prev = self._next_level_xp(lvl), self._next_level_xp(lvl - 1) if lvl > 0 else 0
         rank_num = self._db().execute("SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?",

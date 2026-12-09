@@ -505,3 +505,20 @@ def test_schema_incomplete_fails_closed(tmp_path):
             str(path), 1, 11, "Valorant", channel_count=10,
             max_channels=475, max_active=400,
         )
+
+
+def test_identity_change_requires_exact_record_and_no_legacy_conflicts(tmp_path):
+    path = _database(tmp_path)
+    _create(path, 1, 11, 101, "Unknown game")
+    assert room_instances.identity_change_status(str(path), 1, 11, 101) is True
+    assert room_instances.identity_change_status(str(path), 1, 12, 101) is False
+    assert room_instances.identity_change_status(str(path), 1, 11, 999) is False
+    assert room_instances.identity_change_status(str(path), 1, 99, 999) is None
+    with sqlite3.connect(path) as db:
+        db.executescript(Path('migrations/phase2_room_reservations.sql').read_text())
+        db.execute("INSERT INTO game_room_reservations VALUES (1,'valorant','recorded','x',101,1)")
+    assert room_instances.identity_change_status(str(path), 1, 11, 101) is False
+    with sqlite3.connect(path) as db:
+        db.execute('DELETE FROM game_room_reservations')
+        db.execute("UPDATE room_instance_intents SET state='deleting' WHERE guild_id=1 AND owner_id=11")
+    assert room_instances.identity_change_status(str(path), 1, 11, 101) is False

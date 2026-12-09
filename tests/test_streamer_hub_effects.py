@@ -305,3 +305,31 @@ def test_failed_mapping_commit_rolls_back_and_fences_the_unknown_effect(database
     with sqlite3.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM streamer_channels").fetchone() == (0,)
     assert _intent_states(database, token) == [("unknown",)]
+
+
+def test_same_named_but_altered_trigger_blocks_all_streamer_effects(database):
+    snapshot = effects.creator_snapshot(database, 1, 2)
+    assert effects.protocol_ready(database)
+    with sqlite3.connect(database) as conn:
+        conn.execute('DROP TRIGGER streamer_effect_guard_streamers_update')
+        conn.execute('''CREATE TRIGGER streamer_effect_guard_streamers_update
+                        BEFORE UPDATE ON streamers BEGIN SELECT 1; END''')
+    assert not effects.protocol_ready(database)
+    with pytest.raises(effects.Conflict, match='protocol missing or altered'):
+        _insert_intent(database, snapshot)
+    with sqlite3.connect(database) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM streamer_effect_intents').fetchone() == (0,)
+
+
+@pytest.mark.asyncio
+async def test_corrupt_streamer_protocol_stops_before_discord_changes(database):
+    member = SimpleNamespace(display_name='creator', name='creator', roles=[])
+    guild = SimpleNamespace(id=1, get_member=lambda _: member, create_role=AsyncMock())
+    with sqlite3.connect(database) as conn:
+        conn.execute('DROP TRIGGER streamer_effect_guard_channels_delete')
+        conn.execute('''CREATE TRIGGER streamer_effect_guard_channels_delete
+                        BEFORE DELETE ON streamer_channels BEGIN SELECT 1; END''')
+    with patch.object(bot.C, 'DB_FILE', database):
+        result = await bot.create_streamer_hub(guild, 2)
+    assert 'لم نغيّر Discord' in result
+    guild.create_role.assert_not_awaited()

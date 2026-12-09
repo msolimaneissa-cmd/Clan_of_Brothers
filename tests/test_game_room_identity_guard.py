@@ -14,6 +14,7 @@ os.environ['DB_FILE'] = os.path.join(_dir.name, 'test.db')
 
 bot = importlib.import_module('bot')
 game_room_reservations = importlib.import_module('game_room_reservations')
+room_instances = importlib.import_module('db.room_instances')
 
 
 class RoomIdentityGuardTests(unittest.IsolatedAsyncioTestCase):
@@ -69,7 +70,7 @@ class RoomIdentityGuardTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
               patch.object(view, '_check_owner', new=AsyncMock(return_value=(vc, room))),
               patch.object(bot, '_gr_can_rename', return_value=(True, 0)),
-              patch.object(bot, '_gr_detect_member_game', return_value=('m', 'Minecraft')),
+              patch.object(bot, '_gr_majority_game', return_value=('m', 'Minecraft')),
               patch.object(bot, '_gr_save') as save):
             await view.more_menu.callback(interaction)
         vc.edit.assert_not_awaited()
@@ -77,3 +78,23 @@ class RoomIdentityGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(room['game'], 'Valorant')
         self.assertIn('يحتاج مراجعة', interaction.followup.send.await_args.args[0])
         self.assertTrue(interaction.followup.send.await_args.kwargs['ephemeral'])
+
+
+class InstanceIdentityGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_instance_rename_does_not_depend_on_known_game_list(self):
+        room = {'guild_id': 1, 'channel_id': 2, 'owner_id': 3, 'game': 'A new game'}
+        with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
+              patch.object(room_instances, 'identity_change_status', return_value=True),
+              patch.object(game_room_reservations, 'lookup') as lookup):
+            self.assertTrue(await bot._gr_identity_change_allowed(room, 'Another new game'))
+            lookup.assert_not_called()
+        with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
+              patch.object(room_instances, 'identity_change_status', return_value=False)):
+            self.assertFalse(await bot._gr_identity_change_allowed(room, 'Another new game'))
+
+    async def test_instance_schema_failure_fails_closed(self):
+        room = {'guild_id': 1, 'channel_id': 2, 'owner_id': 3, 'game': 'Any game'}
+        with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True),
+              patch.object(room_instances, 'identity_change_status',
+                           side_effect=room_instances.RoomInstanceConflict('missing schema'))):
+            self.assertFalse(await bot._gr_identity_change_allowed(room, 'Other game'))
