@@ -105,7 +105,7 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_error, "")
         self.assertEqual(second_error, "")
         self.assertEqual(first["game"], "PUBG Mobile")
-        self.assertEqual(second["game"], "PUBG Mobile")
+        self.assertEqual(second["game"], "PUBG: Battlegrounds")
         self.assertNotEqual(first["channel_id"], second["channel_id"])
         self.assertEqual(self.guild.create_voice_channel.await_count, 2)
         with sqlite3.connect(self.db_path) as db:
@@ -115,7 +115,7 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
                 "ORDER BY game_rooms.owner_id"
             ).fetchall(), [
                 (first_owner.id, "PUBG Mobile", "recorded"),
-                (second_owner.id, "PUBG Mobile", "recorded"),
+                (second_owner.id, "PUBG: Battlegrounds", "recorded"),
             ])
 
     async def test_one_owner_cannot_create_a_second_room_even_for_another_game(self):

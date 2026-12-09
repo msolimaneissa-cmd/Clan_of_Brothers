@@ -36,7 +36,7 @@ class ProfileLeaderboard(commands.Cog):
                           (gid, uid)).fetchone()
         xp = row[0] if row else 0
         lvl = self._level_of(xp)
-        need, prev = self._next_level_xp(lvl), 50 * lvl * lvl
+        need, prev = self._next_level_xp(lvl), C.LEVEL_XP_FACTOR * lvl * lvl
         rank_num = self._db().execute("SELECT COUNT(*) FROM xp WHERE guild_id=? AND xp>?",
                                (gid, xp)).fetchone()[0] + 1
         warns = self._db().execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",

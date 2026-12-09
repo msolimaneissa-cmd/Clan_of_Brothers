@@ -519,11 +519,11 @@ def need_level(level: int):
 
 
 def level_of(xp: int) -> int:
-    return int(math.sqrt(max(xp, 0) / 50))
+    return math.isqrt(max(xp, 0) // C.LEVEL_XP_FACTOR)
 
 
 def next_level_xp(lvl: int) -> int:
-    return 50 * (lvl + 1) ** 2
+    return C.LEVEL_XP_FACTOR * (lvl + 1) ** 2
 
 
 def member_level(guild_id: int, user_id: int) -> tuple[int, int]:
@@ -1812,11 +1812,7 @@ async def edit_role_positions(guild: discord.Guild, errors: list) -> int:
         r = get_role(guild, name)
         if r and r < me_top:
             wanted.append(r)
-    # رتب الألعاب ثم الجنسيات
-    for name in C.GAME_ROLE_NAMES:
-        r = get_role(guild, name)
-        if r and r < me_top:
-            wanted.append(r)
+    # الجنسيات؛ الرتب القديمة الخاصة بالألعاب لا تُنشأ أو تُعدّل هنا.
     for name in C.ALL_NATION_NAMES + [C.INTERNATIONAL_ROLE]:
         r = get_role(guild, name)
         if r and r < me_top:
@@ -3730,17 +3726,21 @@ async def _sync_streamer_platform_channels(
     previous_category = guild.get_channel(previous_category_id) if previous_category_id else None
     if not isinstance(previous_category, discord.CategoryChannel):
         previous_category = None
-    category = (
-        previous_category
-        if previous_category is not None
-        and C.normalize_discord_name(previous_category.name)
-        == C.normalize_discord_name(target_category_name)
-        else find_category(guild, target_category_name)
-    )
     matching_categories = [item for item in guild.categories
                            if C.normalize_discord_name(item.name) == C.normalize_discord_name(target_category_name)]
     if len(matching_categories) > 1:
         return ["أقسام الصانع متكررة؛ راجعها دون تعديل | Ambiguous creator categories"]
+    # A creator category embeds the full user ID. If only the display name changed,
+    # preserve its Discord identity and history instead of creating a second hub.
+    is_recorded_creator_category = (previous_category is not None
+                                    and _is_streamer_category_name(previous_category.name)
+                                    and previous_category.name.endswith(f" · {user_id}"))
+    if is_recorded_creator_category:
+        if matching_categories and matching_categories[0].id != previous_category.id:
+            return ["يوجد قسم آخر باسم الصانع الجديد؛ لم نغيّر الأقسام | Ambiguous creator category"]
+        category = previous_category
+    else:
+        category = matching_categories[0] if matching_categories else None
     if category is not None and await asyncio.to_thread(
         streamer_hub_sync.category_owned_by_other, C.DB_FILE, category.id, guild.id, user_id,
     ):
@@ -4026,7 +4026,7 @@ async def create_streamer_hub(
     try:
         ready = await asyncio.to_thread(streamer_hub_sync.protocol_ready, C.DB_FILE)
         if not ready:
-            return "⚠️ مزامنة الصانع متوقفة بأمان؛ migration phase15 المقترح غير مطبّق. لم نغيّر Discord."
+            return "⚠️ مزامنة الصانع متوقفة بأمان؛ مخطط phase15 مفقود أو مختلف ويحتاج مراجعة. لم نغيّر Discord."
         if await asyncio.to_thread(streamer_hub_sync.creator_blocked, C.DB_FILE, guild.id, user_id):
             return "⚠️ توجد محاولة Discord محجوزة أو نتيجتها مجهولة؛ لا إعادة تلقائية، راجعها يدويًا."
     except Exception as ex:
@@ -4065,6 +4065,8 @@ async def create_streamer_hub(
             streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
     except Exception as ex:
         return f"⚠️ تعذّر التحقق من الأدوار المسجلة؛ لم نغيّر Discord: {ex}"
+    if C.STREAMER_ROLE and streamer_role is None:
+        return "⚠️ رتبة صانع المحتوى غير موجودة؛ راجع إعداد السيرفر قبل الاعتماد. لم نغيّر Discord."
     if streamer_role:
         try:
             member = await guild.fetch_member(user_id)
@@ -4866,27 +4868,31 @@ async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]
     """سلّم الترقي التلقائي الذكي بالمستويات + الاستمرارية:
     🎮 Gamer (البداية عند التفعيل) ← ⚡ Active (L5 أو L3+استمرارية) ← 🔥 Veteran (L10 أو L8+استمرارية)
     ← 🦁 Brotherhood (L18 أو L15+استمرارية) ← 👑 Legend (L30 أو L25+استمرارية).
-    يمنح أعلى رتبة مستحقة ويزيل رتب السلّم الأقل للحفاظ على نظافة الرتب وإبراز اللون الأعلى."""
+    يحتفظ برتبة Gamer ويمنح أعلى رتبة مستحقة، ثم يزيل بقية رتب السلّم فقط."""
     if member.bot or member.guild is None:
         return []
     target_name, _days_in, _streak_n = _compute_progression_rank(member, new_level)
     target_role = get_role(member.guild, target_name)
-    if target_role is None:
-        return []
     me_top = member.guild.me.top_role if member.guild.me else None
-    if me_top and target_role >= me_top:
-        return []
     granted = []
-    if target_role not in member.roles:
+    # Gamer is a permanent base role, separate from the highest progression role.
+    base_role = get_role(member.guild, C.GAMER_ROLE)
+    for role, name in ((base_role, C.GAMER_ROLE), (target_role, target_name)):
+        if role is None or role in member.roles or name in granted or (me_top and role >= me_top):
+            continue
         try:
-            await member.add_roles(target_role, reason=f"سلّم الترقي التلقائي — مستوى {new_level}")
-            granted.append(target_name)
+            await member.add_roles(role, reason=f"سلّم الترقي التلقائي — مستوى {new_level}")
+            granted.append(name)
         except Exception:
-            pass
-    # إزالة رتب السلّم الأقل فقط (كل رتبة أعلى تحمل صلاحيات المراحل السابقة كاملة!)
+            log.exception("Unable to grant progression role %s", name)
+    # Never remove a previous role if the replacement is unavailable or failed.
+    if target_role is None or (me_top and target_role >= me_top):
+        return granted
+    if target_role not in member.roles and target_name not in granted:
+        return granted
     lower_to_remove = []
     for rname in C.PROGRESSION_ROLE_NAMES:
-        if rname == target_name:
+        if rname in (target_name, C.GAMER_ROLE):
             continue
         rr = get_role(member.guild, rname)
         if rr and rr in member.roles and (not me_top or rr < me_top):
@@ -4895,7 +4901,7 @@ async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]
         try:
             await member.remove_roles(*lower_to_remove, reason=f"ترقية سلّم المستوى إلى {target_name}")
         except Exception:
-            pass
+            log.exception("Unable to remove previous progression roles")
     return granted
 
 
@@ -8549,7 +8555,7 @@ def _build_quick_level_embed(guild: discord.Guild, member: discord.Member, *, su
         summary = profile_summary.quick_level(C.DB_FILE, gid, uid)
     xp, rank_num, streak = summary
     lvl = level_of(xp)
-    prev_xp = 50 * lvl * lvl
+    prev_xp = C.LEVEL_XP_FACTOR * lvl * lvl
     need_xp = next_level_xp(lvl)
     span = max(1, need_xp - prev_xp)
     cur_in = max(0, xp - prev_xp)

@@ -65,7 +65,7 @@ def test_staff_summary_is_ephemeral_and_rechecks_authorization(summary_db):
             assert interaction.response.defer.await_args.kwargs['ephemeral'] is True
             sent = interaction.followup.send.await_args.kwargs
             assert sent['ephemeral'] is True
-            assert [field.value for field in sent['embed'].fields] == ['3', 'نعم | Yes', '2', 'نعم | Yes']
+            assert [field.value for field in sent['embed'].fields] == [str(bot.level_of(450)), 'نعم | Yes', '2', 'نعم | Yes']
             assert sent['allowed_mentions'].to_dict()['parse'] == []
 
             channel.topic = 'not-a-ticket|2|support'

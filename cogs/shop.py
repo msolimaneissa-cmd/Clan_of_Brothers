@@ -57,7 +57,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def _shop_level_denied_embed(lvl: int, xp: int) -> discord.Embed:
-        need_xp = 50 * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
+        need_xp = C.LEVEL_XP_FACTOR * C.SHOP_MIN_LEVEL * C.SHOP_MIN_LEVEL
         remain = max(need_xp - xp, 0)
         return discord.Embed(
             title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",

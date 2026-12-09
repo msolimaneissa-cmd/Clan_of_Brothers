@@ -122,55 +122,10 @@ def _make_components(runtime, _SafeView):
 
 
     async def _set_games(interaction, values):
-        member = interaction.user
-        guild = interaction.guild
-        if guild is None or not isinstance(member, discord.Member):
-            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True)
-        chosen = [] if "__none__" in values else [v for v in values if v in C.GAME_ROLE_NAMES]
-        to_add, to_remove = [], []
-        for rname in C.GAME_ROLE_NAMES:
-            r = runtime.get_role(guild, rname)
-            if r is None:
-                continue
-            if rname in chosen and r not in member.roles:
-                to_add.append(r)
-            elif rname not in chosen and r in member.roles:
-                to_remove.append(r)
-        added, removed = [], []
-        if to_add:
-            try:
-                await member.add_roles(*to_add, reason="تحديث الألعاب")
-                added = [r.name for r in to_add]
-            except Exception:  # noqa: BLE001 - preserve Discord failure boundary
-                for r in to_add:
-                    try:
-                        await member.add_roles(r, reason="تحديث الألعاب")
-                        added.append(r.name)
-                    except Exception:
-                        log.exception("Unable to update an individual role")
-        if to_remove:
-            try:
-                await member.remove_roles(*to_remove, reason="تحديث الألعاب")
-                removed = [r.name for r in to_remove]
-            except Exception:  # noqa: BLE001 - preserve Discord failure boundary
-                for r in to_remove:
-                    try:
-                        await member.remove_roles(r, reason="تحديث الألعاب")
-                        removed.append(r.name)
-                    except Exception:
-                        log.exception("Unable to update an individual role")
-        if chosen:
-            msg = "🎮 ألعابك: " + "، ".join(chosen)
-        else:
-            msg = "🧹 اتشالت كل رتب الألعاب."
-        if added:
-            msg += "\n➕ جديد: " + ", ".join(added)
-        if removed:
-            msg += "\n➖ اتشالت: " + ", ".join(removed)
-        if chosen:
-            msg += "\n👀 افتح قايمة التشانلات — تشانلات الألعاب دي ظهرت ليك."
-        await interaction.followup.send(msg, ephemeral=True)
+        # Old persistent components can still be clicked; never assign per-game roles.
+        await interaction.response.send_message(
+            "🎮 الألعاب تُكتشف من نشاط Discord داخل الروم؛ لا توجد رتب منفصلة للألعاب.",
+            ephemeral=True)
 
 
     class ArabNationSelect(discord.ui.Select):
