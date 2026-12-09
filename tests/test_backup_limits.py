@@ -23,8 +23,9 @@ def _isolated_config_env(tmp_path):
 
 
 @pytest.mark.parametrize(("name", "value"), [
-    ("BACKUP_KEEP", "3"),
-    ("BACKUP_TOTAL_MAX_BYTES", str(20 * 1024 * 1024 + 1)),
+    ("BACKUP_KEEP", "8"),
+    ("BACKUP_TOTAL_MAX_BYTES", str(1024 * 1024 * 1024 + 1)),
+    ("BACKUP_MAX_BYTES", str(512 * 1024 * 1024 + 1)),
 ])
 def test_configuration_rejects_values_above_backup_policy(name, value, tmp_path):
     env = _isolated_config_env(tmp_path)
@@ -42,11 +43,14 @@ def test_configuration_rejects_values_above_backup_policy(name, value, tmp_path)
     assert name in result.stderr
 
 
-def test_configured_defaults_are_two_backups_and_twenty_mib_total(tmp_path):
+def test_configured_defaults_have_headroom_for_natural_growth(tmp_path):
+    # إصلاح C5: الافتراضيات القديمة (2 نسخة × 8MiB في مجلد 20MiB) كانت توقف النسخ
+    # بصمت بعد أي نمو طبيعي وتمنع الإقلاع عند تفعيل المigrations.
     env = _isolated_config_env(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c",
-         "import config; print(config.BACKUP_KEEP, config.BACKUP_TOTAL_MAX_BYTES)"],
+         "import config; print(config.BACKUP_KEEP, config.BACKUP_MAX_BYTES, "
+         "config.BACKUP_TOTAL_MAX_BYTES)"],
         cwd=_ROOT,
         env=env,
         capture_output=True,
@@ -55,4 +59,5 @@ def test_configured_defaults_are_two_backups_and_twenty_mib_total(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"2 {20 * 1024 * 1024}"
+    assert result.stdout.strip() == (
+        f"3 {256 * 1024 * 1024} {600 * 1024 * 1024}")

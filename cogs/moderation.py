@@ -568,7 +568,7 @@ def _make_components(runtime, _SafeView):
             # (النسخة القديمة كانت بتمسح آخر 50 عضو في السيرفر — ممكن تمس بريئين)
             wave_ids = {m for (_, m) in buf}
             buf.clear()
-            banned, timed = 0, 0
+            timed = 0
             for m in list(guild.members):
                 if m.id not in wave_ids or m.bot or runtime._is_exempt(guild, m):
                     continue

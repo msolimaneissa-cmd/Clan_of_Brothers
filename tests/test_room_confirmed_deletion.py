@@ -162,7 +162,7 @@ def test_legacy_mode_refuses_active_reservation_state(migrated_db, tmp_path):
     # إصلاح C3/C4: الجداول باتت جزءًا من المخطط الافتراضي، فالسقّة تعتمد حالة
     # البروتوكول الفعلية (صفوف) لا مجرد وجود الجداول.
     assert reservations.legacy_creation_permitted(migrated_db)   # جداول بلا صفوف = مسموح
-    nonce = recorded(migrated_db)                                # صف حجز فعلي = بروتوكول حي
+    recorded(migrated_db)                                        # صف حجز فعلي = بروتوكول حي
     assert not reservations.legacy_creation_permitted(migrated_db)
     with sqlite3.connect(migrated_db) as conn:
         conn.execute("DELETE FROM game_room_reservations")

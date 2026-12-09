@@ -70,12 +70,14 @@ def _project_path(path: str) -> str:
 DB_FILE = _project_path(os.environ.get("DB_FILE") or "clan_brothers.db")
 ASSETS_DIR = _project_path("assets")                  # ملفات GIF المحلية: warning/verify/rules/welcome/roles/shop/tickets
 BACKUP_DIR = _project_path(os.environ.get("BACKUP_DIR") or "backups")
-BACKUP_KEEP = settings.env_int("BACKUP_KEEP", 2, minimum=1, maximum=2)
+# إصلاح C5: السقوف القديمة (8MiB/16MiB/20MiB) كانت توقف النسخ اليومي بصمت وتمنع الإقلاع
+# مع النمو الطبيعي للقاعدة. السقوف الجديدة وافرة، والقيم الافتراضية متسقة (3 × 256MiB < 1GiB).
+BACKUP_KEEP = settings.env_int("BACKUP_KEEP", 3, minimum=1, maximum=7)
 BACKUP_MAX_BYTES = settings.env_int(
-    "BACKUP_MAX_BYTES", 8 * 1024 * 1024, minimum=1024 * 1024, maximum=16 * 1024 * 1024)
+    "BACKUP_MAX_BYTES", 256 * 1024 * 1024, minimum=1024 * 1024, maximum=512 * 1024 * 1024)
 BACKUP_TOTAL_MAX_BYTES = settings.env_int(
-    "BACKUP_TOTAL_MAX_BYTES", 20 * 1024 * 1024,
-    minimum=1024 * 1024, maximum=20 * 1024 * 1024)
+    "BACKUP_TOTAL_MAX_BYTES", 600 * 1024 * 1024,
+    minimum=1024 * 1024, maximum=1024 * 1024 * 1024)
 LOG_FILE = _project_path(os.environ.get("LOG_FILE") or os.path.join(".runtime", "bot.log"))
 LOG_MAX_BYTES = settings.env_int(
     "LOG_MAX_BYTES", 2 * 1024 * 1024, minimum=2 * 1024 * 1024, maximum=5 * 1024 * 1024)

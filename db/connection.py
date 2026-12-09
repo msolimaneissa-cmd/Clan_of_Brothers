@@ -195,19 +195,23 @@ def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
     existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
     db = open_shared(path)
     try:
+        from db import migration_runner
         if auto_migrate and existed:
-            if not backup_dir:
-                raise ValueError("An explicit migration backup directory is required")
-            from db import backup as db_backup
+            # إصلاح C5: النسخة قبل المigrations تُؤخذ فقط عندما توجد migrations معلقة فعليًا؛
+            # قاعدة مكمل المخطط لا تُمنع من الإقلاع بسبب امتلاء حصة النسخ.
+            pending = migration_runner.pending_names(db)
+            if pending:
+                if not backup_dir:
+                    raise ValueError("An explicit migration backup directory is required")
+                from db import backup as db_backup
 
-            db_backup.create_rotating_backup(
-                path, backup_dir, keep=backup_keep, max_bytes=backup_max_bytes,
-                total_max_bytes=backup_total_max_bytes,
-                encryption_key=backup_encryption_key,
-            )
+                db_backup.create_rotating_backup(
+                    path, backup_dir, keep=backup_keep, max_bytes=backup_max_bytes,
+                    total_max_bytes=backup_total_max_bytes,
+                    encryption_key=backup_encryption_key,
+                )
 
         schema.initialize_schema(db, platform_meta)
-        from db import migration_runner
         if auto_migrate:
             migration_runner.apply_pending(db)
         elif bootstrap_phase_schema and not migration_runner.has_any_migration_object(db):

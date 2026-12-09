@@ -192,6 +192,22 @@ def has_any_migration_object(db) -> bool:
     return bool(_object_rows(db))
 
 
+def pending_names(db, directory=None) -> tuple[str, ...]:
+    """Migration files not yet recorded in the ledger (read-only check).
+
+    إصلاح C5: يُستخدم لاتخاذ قرار النسخ الاحتياطي قبل المigrations — لا نسخة
+    قبل المigrations إلا إذا وُجدت migrations معلقة فعليًا، كي لا تمنع حصة النسخ
+    الممتلئة إقلاع قاعدة مطبَّق عليها كل شيء بالفعل. سجل غائب = كل الملفات معلقة.
+    """
+    migrations = load_migrations(directory)
+    has_ledger = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone()
+    if has_ledger is None:
+        return tuple(migration.name for migration in migrations)
+    recorded = {row[0] for row in db.execute("SELECT migration_name FROM schema_migrations")}
+    return tuple(migration.name for migration in migrations if migration.name not in recorded)
+
+
 def _expected_objects_by_migration(migrations, directory=None):
     """Determine each phase's created objects using an offline synthetic base."""
     directory = Path(directory) if directory is not None else Path(__file__).resolve().parents[1] / "migrations"
