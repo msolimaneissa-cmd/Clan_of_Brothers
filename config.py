@@ -42,6 +42,9 @@ STREAMER_AUTO_ARCHIVE_ENABLED = os.environ.get("STREAMER_AUTO_ARCHIVE_ENABLED", 
 LEGACY_CHANNEL_CLEANUP_ENABLED = os.environ.get("LEGACY_CHANNEL_CLEANUP_ENABLED", "").strip() == "1"
 BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "").strip() == "1"
 AUTO_MIGRATIONS_ENABLED = os.environ.get("AUTO_MIGRATIONS_ENABLED", "").strip() == "1"
+# إصلاح C3/C4: التثبيت الجديد يحصل على المخطط الكامل (جداول الاقتصاد والمحتوى و phase*) تلقائيًا،
+# عشان /daily و/gift والأوامر المعلنة كلها تشتغل من أول تشغيل. القيمة 0 تعيد السلوك القديم.
+PHASE_SCHEMA_BOOTSTRAP = os.environ.get("PHASE_SCHEMA_BOOTSTRAP", "1").strip().lower() not in ("0", "false", "no")
 PURGE_EXPIRED_ENABLED = os.environ.get("PURGE_EXPIRED_ENABLED", "").strip() == "1"
 BACKUP_ENCRYPTION_KEY = settings.env_hex_key("BACKUP_ENCRYPTION_KEY", 32)
 STRICT_GUILD_LOCK = os.environ.get("STRICT_GUILD_LOCK", "1").strip().lower() not in ("0", "false", "no")
@@ -978,8 +981,10 @@ MASS_SPAM_WINDOW = 15.0      # خلال 15 ثانية → وضع طوارئ
 LOCKDOWN_RELEASE_SECONDS = 900   # مراقب الطوارئ: 15 دقيقة هدوء تام = فك تلقائي
 
 JOIN_RAID_COUNT = 6          # 6 حسابات
-JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + حظر المشبوهين
+JOIN_RAID_WINDOW = 15.0      # خلال 15 ثانية → طوارئ + كتم المشبوهين مؤقتًا
 MIN_ACCOUNT_AGE_DAYS = 7     # حساب أقل من 7 أيام = مشبوه أثناء الطوارئ
+# إصلاح C1/H2: كتم مؤقت بدل الحظر الدائم — الحساب الجديد قد يكون عضوًا شرعيًا خلال فترة إعلان
+JOIN_RAID_TIMEOUT_HOURS = 24     # كتم مؤقت للحسابات الجديدة داخل الموجة وأثناء الطوارئ (مراجعة بشرية)
 
 ANTINUKE_OPS = 2             # عمليتان تدميريتان للبنية (حذف قناة/رتبة/ويب هوك/إضافة بوت)
 ANTINUKE_WINDOW = 30         # خلال 30 ثانية → سحب كل الرتب فورًا + تايم آوت 7 أيام + DM للمالك
@@ -989,6 +994,10 @@ NUKE_TIMEOUT_DAYS = 7        # مدة تايم آوت الـ Anti-Nuke
 
 INVITE_REPEAT_WINDOW = 3600  # تكرار رابط دعوة خلال ساعة → تايم آوت 24 ساعة
 INVITE_TIMEOUT_HOURS = 24
+
+# إصلاح H3: استجابة متدرجة لروابط الاحتيال (حذف+تحذير → كتم → حظر) بدل حظر دائم فوري
+SCAM_REPEAT_WINDOW = 7 * 86400   # ذاكرة المخالفات أسبوع كامل لتصعيد الاستجابة
+SCAM_TIMEOUT_HOURS = 24          # كتم المخالفة الثانية
 
 LIVE_COOLDOWN_SECONDS = 4 * 3600     # إعلان يدوي مستقل لكل منصة عبر لوحة /creator
 

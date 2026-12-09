@@ -36,7 +36,7 @@ def test_cog_registration_and_persistent_ids():
 
 
 @pytest.mark.parametrize('command,required', [('lock_cmd', 2), ('unlock_cmd', 2), ('clear_cmd', 3),
-                                               ('fixperms_cmd', 4), ('warn_cmd', 2)])
+                                               ('fixperms_cmd', 5), ('warn_cmd', 2)])  # fixperms ← C7: للمؤسس فقط
 def test_staff_check_at_command_execution(command, required):
     async def run():
         actor = MagicMock(spec=discord.Member)
@@ -135,9 +135,11 @@ def test_antinuke_threshold_and_owner_exemption(action, threshold):
 def test_join_raid_threshold_only_targets_wave_and_skips_verified():
     async def run():
         guild = SimpleNamespace(id=2, members=[], ban=AsyncMock())
+        # إصلاح C1/H2: الحسابات الجديدة داخل الموجة تُكتَم مؤقتًا بدل الحظر الدائم
         members = [SimpleNamespace(id=n, guild=guild, bot=False, roles=[],
                                    created_at=datetime.now(UTC) - timedelta(days=1),
-                                   display_avatar=SimpleNamespace(is_default=lambda: False))
+                                   avatar='https://cdn.example/custom.png',
+                                   mention=f'<@{n}>', edit=AsyncMock())
                    for n in range(1, bot.C.JOIN_RAID_COUNT + 1)]
         members[0].roles = [SimpleNamespace(name=bot.C.VERIFIED_ROLE)]
         outsider = SimpleNamespace(id=99, guild=guild, bot=False, roles=[],
@@ -145,15 +147,19 @@ def test_join_raid_threshold_only_targets_wave_and_skips_verified():
         guild.members = [*members, outsider]
         with (patch.object(bot, 'RAID_BUF', {}), patch.object(bot, 'get_cfg', return_value={}),
               patch.object(bot, '_is_exempt', return_value=False),
+              patch.object(bot, 'log_action', new=AsyncMock()),
               patch.object(bot, 'start_lockdown', new=AsyncMock()) as lockdown):
             for m in members[:-1]:
                 assert not await bot.handle_join_raid(m)
             guild.ban.assert_not_awaited()
             assert await bot.handle_join_raid(members[-1])
             lockdown.assert_awaited_once()
+            guild.ban.assert_not_awaited()          # لا حظر دائم إطلاقًا — كتم مؤقت فقط
             banned = [call.args[0] for call in guild.ban.await_args_list]
             assert members[0] not in banned and outsider not in banned
-            assert len(banned) == bot.C.JOIN_RAID_COUNT - 1
+            assert members[1].edit.await_count == 1   # الحسابات الجديدة اتحكمت
+            assert 'timed_out_until' in members[1].edit.await_args.kwargs
+            assert members[0].edit.await_count == 0  # الموثق ما اتلمس
     asyncio.run(run())
 
 

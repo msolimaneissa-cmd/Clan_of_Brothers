@@ -228,6 +228,7 @@ _db = connection.open_runtime(
     backup_max_bytes=C.BACKUP_MAX_BYTES,
     backup_total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
     backup_encryption_key=C.BACKUP_ENCRYPTION_KEY,
+    bootstrap_phase_schema=C.PHASE_SCHEMA_BOOTSTRAP,
 )
 
 # أقفال التزامن ومنع التكرار + وقت بدء التشغيل للـ /health
@@ -3091,14 +3092,16 @@ async def harden_guild(guild: discord.Guild, errors: list):
                 if edits:
                     try:
                         await r.edit(**edits, reason="harden: zero-betrayal staff perms & anti-mass-ping")
-                    except Exception:
-                        pass
+                    except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
+                        errors.append(f"🔒 رتبة الإدارة {r.name}: {ex}")
             continue
         keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(norm_r)
-        if keys:
-            want = discord.Permissions(**{k: True for k in keys})
-        else:
-            want = discord.Permissions.none()
+        if keys is None:
+            # إصلاح C7: التصفير الصفري يقتصر على رتب البوت المعروفة (سلّم المستويات) فقط —
+            # أي رتبة مخصصة غير معروفة تُترك كما هي؛ التعديل الأعمى كان يمسح رتب بوتات
+            # أخرى وتخصيصات المالك ولا يعرف عنها شيئًا.
+            continue
+        want = discord.Permissions(**{k: True for k in keys})
         if me_top and r >= me_top:
             continue
         try:
@@ -3109,9 +3112,9 @@ async def harden_guild(guild: discord.Guild, errors: list):
             if r.mentionable and r.name not in C.MENTIONABLE_ROLES:
                 edits["mentionable"] = False
             if edits:
-                await r.edit(**edits, reason="harden: level ladder / zero perms / anti-mass-ping")
-        except Exception:
-            pass
+                await r.edit(**edits, reason="harden: level ladder / anti-mass-ping")
+        except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
+            errors.append(f"🔒 رتبة {r.name}: {ex}")
     # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى
     # ملاحظة: mfa_level (إلزام 2FA) يرفضه Discord API للبوتات دائمًا (403 Missing Access) — يُفعّل من مالك السيرفر يدويًا
     try:

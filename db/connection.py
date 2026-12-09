@@ -171,17 +171,26 @@ def open_shared(path):
 
 def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
                  backup_keep=2, backup_max_bytes=8 * 1024 * 1024,
-                 backup_total_max_bytes=20 * 1024 * 1024, backup_encryption_key=None):
+                 backup_total_max_bytes=20 * 1024 * 1024, backup_encryption_key=None,
+                 bootstrap_phase_schema=True):
     """Open the runtime DB, optionally backing up before the opt-in SQL runner.
 
     ``auto_migrate`` is deliberately explicit and defaults off. If enabled, an
     existing non-empty database must be snapshotted before even the application
     bootstrap runs; a backup failure prevents startup and all schema changes.
+
+    ``bootstrap_phase_schema`` (C3/C4 fix) completes a fresh/pre-phase install to
+    the full audited phase schema (economy, content, tickets, anti-nuke, ...).
+    It only fires when the database owns none of the migration objects yet, so
+    legacy or partially-migrated databases keep the explicit opt-in behavior.
+    All phase SQL is additive (CREATE ... IF NOT EXISTS / indexes / triggers).
     """
     from db import schema
 
     if type(auto_migrate) is not bool:
         raise TypeError("auto_migrate must be a bool")
+    if type(bootstrap_phase_schema) is not bool:
+        raise TypeError("bootstrap_phase_schema must be a bool")
     path = os.fspath(path)
     existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
     db = open_shared(path)
@@ -198,9 +207,13 @@ def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
             )
 
         schema.initialize_schema(db, platform_meta)
+        from db import migration_runner
         if auto_migrate:
-            from db import migration_runner
-
+            migration_runner.apply_pending(db)
+        elif bootstrap_phase_schema and not migration_runner.has_any_migration_object(db):
+            # إصلاح C3/C4: التثبيت الافتراضي كان يترك جداول الاقتصاد والمحتوى غائبة
+            # (‎/daily يفشل بـ"no such table")؛ الآن الإقلاع يكمل المخطط المدقق كاملًا
+            # على القواعد الجديدة فقط، ويكتب سجل schema_migrations كي يظل المشغّل متسقًا.
             migration_runner.apply_pending(db)
     except BaseException:
         db.close()

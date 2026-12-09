@@ -545,14 +545,22 @@ def _make_components(runtime, _SafeView):
         lockdown = runtime.get_cfg(gid).get("lockdown", {})
         during = lockdown.get("active")
 
-        # أثناء الطوارئ: أي حساب أقل من 7 أيام يتحظر أول ما يدخل
+        # إصلاح H2: أثناء الطوارئ الحسابات الجديدة تُكتَم مؤقتًا لمراجعة بشرية بدل الحظر الدائم —
+        # مع استثناء الإدارة والتسجيل في punishment-log (6 حسابات مسيئة ما تتحولش لأداة حظر لأعضاء شرعيين).
         age = (now - member.created_at.replace(tzinfo=runtime.timezone.utc).timestamp())
         fresh = age < C.MIN_ACCOUNT_AGE_DAYS * 86400
-        if during and fresh:
+        if during and fresh and not runtime._is_exempt(guild, member):
+            until = discord.utils.utcnow() + runtime.timedelta(hours=C.JOIN_RAID_TIMEOUT_HOURS)
             try:
-                await guild.ban(member, reason="حساب جديد دخل أثناء وضع الطوارئ")
+                await member.edit(timed_out_until=until,
+                                  reason="حساب جديد دخل أثناء وضع الطوارئ — كتم مؤقت للمراجعة")
             except Exception:
                 log.exception("Moderation operation failed")
+            await runtime.log_action(guild, "🚪 دخول أثناء الطوارئ",
+                             f"{member.mention} حساب جديد أقل من {C.MIN_ACCOUNT_AGE_DAYS} أيام — "
+                             f"كتم مؤقت {C.JOIN_RAID_TIMEOUT_HOURS} ساعة بدل حظر دائم\n"
+                             f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                             0xE67E22)
             return True
 
         if len(buf) >= C.JOIN_RAID_COUNT:
@@ -567,15 +575,21 @@ def _make_components(runtime, _SafeView):
                 if C.VERIFIED_ROLE in [r.name for r in m.roles]:
                     continue                      # عدّى الكابتشا = إنسان مؤكد
                 acc_age = (now - m.created_at.replace(tzinfo=runtime.timezone.utc).timestamp())
+                # إصلاح C1: Asset.is_default غير موجودة في discord.py 2.x — الفحص الصحيح m.avatar is None
+                # إصلاح H2: كتم مؤقت موحّد بدل حظر دائم، مع تسجيل كل حالة في punishment-log
                 if acc_age < C.MIN_ACCOUNT_AGE_DAYS * 86400:
+                    until = discord.utils.utcnow() + runtime.timedelta(hours=C.JOIN_RAID_TIMEOUT_HOURS)
                     try:
-                        await guild.ban(m, reason="موجة دخول وهمية — حساب جديد جدًا")
-                        banned += 1
-                        continue
+                        await m.edit(timed_out_until=until,
+                                     reason="موجة دخول وهمية — حساب جديد: كتم مؤقت للمراجعة")
+                        timed += 1
                     except Exception:
                         log.exception("Moderation operation failed")
-                if m.display_avatar.is_default():
-                    # حساب قديم بدون صورة → تايم آوت مؤقت بدل الحظر
+                    await runtime.log_action(guild, "🚪 موجة دخول",
+                                     f"{m.mention} حساب جديد داخل الموجة — كتم مؤقت "
+                                     f"{C.JOIN_RAID_TIMEOUT_HOURS} ساعة للمراجعة", 0xE67E22)
+                elif m.avatar is None:
+                    # حساب قديم بدون صورة → تايم آوت مؤقت قصير بدل الحظر
                     try:
                         until = discord.utils.utcnow() + runtime.timedelta(minutes=30)
                         await m.edit(timed_out_until=until,
@@ -586,7 +600,7 @@ def _make_components(runtime, _SafeView):
             await runtime.start_lockdown(guild, "joinraid",
                                  f"🚪 **موجة دخول وهمية** | Join raid\n"
                                  f"{C.JOIN_RAID_COUNT} حسابات في {int(C.JOIN_RAID_WINDOW)} ثانية — "
-                                 f"اتحظر {banned} حساب جديد واتكتم {timed} والبوابة اتقفلت.")
+                                 f"اتكتم {timed} حساب للمراجعة والبوابة اتقفلت.")
             return member.id in wave_ids and age < C.MIN_ACCOUNT_AGE_DAYS * 86400
         return False
 
@@ -617,24 +631,70 @@ def _make_components(runtime, _SafeView):
                    any(rx.search(content) for rx in runtime.SCAM_RX)) or \
             any(rx.search(content) for rx in runtime.STRONG_SCAM_RX)
         if is_scam:
+            # إصلاح H3: استجابة متدرجة بدل حظر دائم فوري — عضو جديد يلصق نص فيه steam gift
+            # كان يُحظر نهائيًا من أول مرة. التدرج: حذف+تحذير ← كتم ← حظر، وكل فشل يُسجَّل بوضوح.
             try:
                 await message.delete()
             except Exception:
                 log.exception("Moderation operation failed")
-            # الخاص الأول — لأن بعد الحظر مش بيوصل أبدًا
+            now = runtime.time.time()
+            marks = runtime.get_cfg(guild.id).get("scam_marks", {})
+            mark = marks.get(str(member.id)) or [0, 0]
+            strikes = int(mark[1]) if len(mark) >= 2 else 0
+
+            def _upd_scam_marks(d):
+                sm = d.setdefault("scam_marks", {})
+                # تنظيف العلامات المنتهية حتى لا يتضخم guild_cfg
+                for k, v in list(sm.items()):
+                    if now - v[0] >= C.SCAM_REPEAT_WINDOW:
+                        sm.pop(k, None)
+                sm[str(member.id)] = [now, strikes + 1]
+
+            runtime.cfg_update(guild.id, _upd_scam_marks)
+            stage = strikes + 1  # 1 = تحذير، 2 = كتم، 3+ = حظر
+            if stage == 1:
+                try:
+                    await message.channel.send(
+                        f"🚨 {member.mention} الرابط اللي بعته شكله احتيال (نيترو وهمي/نصب) — "
+                        f"اتمسح. التكرار يؤدي للكتم ثم الحظر.",
+                        delete_after=8)
+                except Exception:
+                    log.exception("Moderation operation failed")
+                await runtime.log_action(guild, "🚨 صائد الاحتيال — تحذير",
+                                 f"{member.mention} مخالفة 1/3 — رابط احتيالي: `{content[:80]}`",
+                                 0xE67E22)
+                return True
+            if stage == 2:
+                until = discord.utils.utcnow() + runtime.timedelta(hours=C.SCAM_TIMEOUT_HOURS)
+                try:
+                    await member.edit(timed_out_until=until,
+                                      reason="تكرار رابط احتيالي خلال أسبوع")
+                except Exception:
+                    log.exception("Moderation operation failed")
+                await runtime.log_action(guild, "🚨 صائد الاحتيال — كتم",
+                                 f"{member.mention} مخالفة 2/3 — كتم {C.SCAM_TIMEOUT_HOURS} ساعة\n"
+                                 f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                                 0xE67E22)
+                return True
             try:
                 await member.send(
-                    "🚨 اتحظرت لإرسال رابط احتيالي (نيترو وهمي/نصب).\n"
-                    "Banned for posting a scam/fake-nitro link.")
+                    "🚨 اتحظرت لإرسال روابط احتيالية متكررة (نيترو وهمي/نصب).\n"
+                    "Banned for repeated scam/fake-nitro links.")
             except Exception:
                 log.exception("Moderation operation failed")
+            ban_ok = False
             try:
-                await guild.ban(member, reason="رابط احتيال/نيترو وهمي")
-            except Exception:
+                await guild.ban(member, reason="روابط احتيال متكررة/نيترو وهمي")
+                ban_ok = True
+            except Exception as ex:
                 log.exception("Moderation operation failed")
-            await runtime.log_action(guild, "🚨 صائد الاحتيال",
-                             f"{member.mention} حظر — رابط احتيالي: `{content[:80]}`",
-                             0xE74C3C)
+                await runtime.log_action(guild, "⚠️ صائد الاحتيال — فشل الحظر",
+                                 f"{member.mention} فشل الحظر ({ex}) — يحتاج تدخل يدوي فوري.",
+                                 0xE74C3C)
+            if ban_ok:
+                await runtime.log_action(guild, "🚨 صائد الاحتيال — حظر",
+                                 f"{member.mention} مخالفة {stage}/3 — حظر: `{content[:80]}`",
+                                 0xE74C3C)
             return True
 
         is_invite = any(rx.search(content) for rx in runtime.INVITE_RX)
@@ -686,7 +746,23 @@ def _make_components(runtime, _SafeView):
         if guild is None or entry.action not in runtime.DESTRUCTIVE:
             return
         actor = entry.user
-        if actor is None or actor.bot:
+        if actor is None:
+            return
+        # إصلاح H1: البوتات لم تعد معفاة صمتًا — بوت مخترق بصلاحيات إدارية هو أداة النوكة المفضلة.
+        # لا عقوبة آلية على البوتات (لتفادي مطابقة أدوات إدارة شرعية)، لكن الحدث يُسجَّل بصوت عالٍ
+        # في punishment-log وفي anti_nuke_events كي يراجعه المالك فورًا.
+        if actor.bot:
+            try:
+                await asyncio.to_thread(
+                    operations.record_anti_nuke, C.DB_FILE, guild.id,
+                    "infra" if entry.action in runtime.DESTRUCTIVE_INFRA else "mod",
+                    created_at=runtime.time.time())
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                log.warning("Anti-Nuke bot-actor event could not be stored")
+            await runtime.log_action(guild, "🤖 Anti-Nuke — نشاط بوت مشبوه",
+                             f"البوت {actor.mention} نفّذ عملية تدميرية "
+                             f"({getattr(entry.action, 'name', entry.action)}) — راجع صلاحياته فورًا.",
+                             0xE67E22)
             return
         # 🔒 Zero-Betrayal: Anti-Nuke يستثني المالك الحقيقي فقط (guild.owner_id / OWNER_IDS) — لا يستثني النائب ولا أي رتبة!
         if actor.id in C.OWNER_IDS or actor.id == guild.owner_id:
@@ -1194,7 +1270,9 @@ def _make_components(runtime, _SafeView):
 
     @app_commands.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
     @app_commands.default_permissions(ban_members=True)
-    @runtime.need_level(4)
+    # إصلاح C7: الأمر ينفّذ run_fixperms + harden_guild (تصفير كل الرتب غير المعروفة) —
+    # عملية مدمّرة مكافئة لـ/update الكامل، فبقت للمؤسس فقط بدل مستوى 4 بلا تأكيد.
+    @runtime.need_level(5)
     async def fixperms_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         fixed, errors = await runtime.run_fixperms(interaction.guild)

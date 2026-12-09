@@ -158,15 +158,24 @@ def test_guarded_legacy_delete_requires_durable_cleanup_intent_schema(migrated_d
     asyncio.run(run())
 
 
-def test_legacy_mode_refuses_migrated_or_partial_schema(migrated_db, tmp_path):
+def test_legacy_mode_refuses_active_reservation_state(migrated_db, tmp_path):
+    # إصلاح C3/C4: الجداول باتت جزءًا من المخطط الافتراضي، فالسقّة تعتمد حالة
+    # البروتوكول الفعلية (صفوف) لا مجرد وجود الجداول.
+    assert reservations.legacy_creation_permitted(migrated_db)   # جداول بلا صفوف = مسموح
+    nonce = recorded(migrated_db)                                # صف حجز فعلي = بروتوكول حي
+    assert not reservations.legacy_creation_permitted(migrated_db)
+    with sqlite3.connect(migrated_db) as conn:
+        conn.execute("DELETE FROM game_room_reservations")
+    assert reservations.legacy_creation_permitted(migrated_db)
+    with sqlite3.connect(migrated_db) as conn:
+        conn.execute("INSERT INTO game_room_creation_guards "
+                     "(guild_id, game_id, attempt_nonce, state) "
+                     "VALUES (1, 'valorant', ?, 'prepared')", ('a' * 32,))
     assert not reservations.legacy_creation_permitted(migrated_db)
     fresh = str(tmp_path / 'legacy.sqlite')
     with sqlite3.connect(fresh):
         pass
-    assert reservations.legacy_creation_permitted(fresh)
-    with sqlite3.connect(fresh) as conn:
-        conn.execute('CREATE TABLE game_room_creation_guards (id INTEGER)')
-    assert not reservations.legacy_creation_permitted(fresh)
+    assert reservations.legacy_creation_permitted(fresh)         # قاعدة قديمة بلا مخطط
     with pytest.raises(sqlite3.Error):
         reservations.legacy_creation_permitted(str(tmp_path / 'missing.sqlite'))
     assert not (tmp_path / 'missing.sqlite').exists()

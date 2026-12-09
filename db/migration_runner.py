@@ -182,6 +182,16 @@ def _object_rows(db):
     return {name: (kind, sql) for name, kind, sql in rows}
 
 
+def has_any_migration_object(db) -> bool:
+    """True when any migration-owned object already exists in the database.
+
+    Used by the runtime opener to distinguish a fresh/pre-phase install (safe to
+    bootstrap the full audited phase schema) from a legacy or partially-migrated
+    database (must stay on the explicit opt-in path).
+    """
+    return bool(_object_rows(db))
+
+
 def _expected_objects_by_migration(migrations, directory=None):
     """Determine each phase's created objects using an offline synthetic base."""
     directory = Path(directory) if directory is not None else Path(__file__).resolve().parents[1] / "migrations"

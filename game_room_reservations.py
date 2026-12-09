@@ -610,18 +610,24 @@ def record_confirmed_deletion(path, guild_id, game_id, channel_id, owner_id, non
 
 
 def legacy_creation_permitted(path):
-    """Allow legacy creates only when no reservation schema has been installed.
+    """Allow legacy room operations only when the reservation protocol is idle.
 
-    A migration must only be installed with every old worker stopped: this read
-    cannot fence binaries that do not participate in the reservation protocol.
+    إصلاح C3/C4: جداول الحجز أصبحت جزءًا من مخطط التثبيت الافتراضي، فوجود الجداول
+    وحده لم يعد دليلًا على تبنّي البروتوكول. السقّة تشتغل الآن على الحالة الفعلية:
+    أي صف في جداول الحجز أو الحراسة = البروتوكول استُخدم (أو ما زال حيًّا) → رفض
+    المسار القديم. جداول غائبة (قاعدة قديمة) أو فاضية (بروتوكول معطّل) = مسموح.
     A missing, inaccessible or malformed database is not evidence of safety.
     """
     if not isinstance(path, str) or not path or path == ':memory:':
         raise ValueError('An explicit existing database path is required')
     uri = 'file:' + quote(os.path.abspath(path), safe='/') + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
-        found = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name IN "
-            "('game_room_reservations', 'game_room_owner_reservations', 'game_room_creation_guards') LIMIT 1"
-        ).fetchone()
-    return found is None
+        for table in ('game_room_reservations', 'game_room_owner_reservations',
+                      'game_room_creation_guards'):
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
+            if exists is None:
+                continue  # قاعدة قديمة قبل المخطط الكامل — لا حالة بروتوكول أصلًا
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+                return False
+    return True

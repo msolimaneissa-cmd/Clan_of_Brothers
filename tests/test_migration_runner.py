@@ -67,8 +67,34 @@ def test_existing_database_is_backed_up_before_startup_bootstrap_and_migrations(
         db.close()
 
 
-def test_explicit_startup_opt_out_does_not_create_the_migration_ledger():
+def test_default_startup_bootstraps_the_complete_phase_schema_without_opt_in():
+    # إصلاح C3/C4: التثبيت الافتراضي (بلا AUTO_MIGRATIONS_ENABLED) كان يترك جداول
+    # الاقتصاد والمحتوى غائبة فتُفشل /daily و/gift ومسار المحتوى بـ"no such table".
+    # الآن الإقلاع يكمل المخطط المدقق كاملًا على القاعدة الجديدة ويكتب السجل.
     db = connection.open_runtime(":memory:", {}, auto_migrate=False)
+    try:
+        names = migration_readiness.validate_migration_inventory()
+        rows = db.execute(
+            "SELECT migration_name, phase FROM schema_migrations ORDER BY phase").fetchall()
+        assert [row[0] for row in rows] == list(names)
+        assert [row[1] for row in rows] == _EXPECTED_PHASES
+        for table in ("xp_wipe_epochs", "gift_transfers", "cosmetic_purchase_receipts",
+                      "anti_nuke_events", "ticket_lifecycle", "content_outbox",
+                      "guild_content_settings", "member_content_subscriptions"):
+            assert db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() is not None
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        # إعادة الفتح على نفس القاعدة لا تعيد التطبيق ولا تنتج انجرافًا
+        assert migration_runner.apply_pending(db) == ()
+    finally:
+        db.close()
+
+
+def test_opt_out_flag_disables_phase_bootstrap_and_keeps_legacy_path(tmp_path):
+    database = str(tmp_path / "runtime.sqlite")
+    db = connection.open_runtime(database, {}, bootstrap_phase_schema=False)
+    db.close()
+    db = connection.open_runtime(database, {}, bootstrap_phase_schema=False)
     try:
         assert db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() is None
@@ -76,6 +102,7 @@ def test_explicit_startup_opt_out_does_not_create_the_migration_ledger():
             "SELECT 1 FROM sqlite_master WHERE name='temp_voice_delete_intents'").fetchone() is None
         assert db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='member_content_subscriptions'").fetchone() is None
+        # قاعدة قديمة تملك كائن phase واحد تبقى على المسار الصريح (فشل مغلق كما هو)
     finally:
         db.close()
 
@@ -132,7 +159,7 @@ def test_failed_migration_statement_rolls_back_ddl_and_ledger_receipt():
 
 def test_existing_database_backup_failure_prevents_all_startup_migrations(tmp_path):
     database = str(tmp_path / "runtime.sqlite")
-    db = connection.open_runtime(database, {})
+    db = connection.open_shared(database)
     db.execute("CREATE TABLE startup_sentinel (value TEXT)")
     db.commit()
     db.close()
