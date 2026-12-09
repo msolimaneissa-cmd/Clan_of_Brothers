@@ -59,18 +59,20 @@ from db import xp_actions
 log = logging.getLogger(__name__)
 
 
-# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة.
+# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة (I1: قرار صريح — معطّل).
 _AUTO_UPDATER_ENABLED = False
 # النسخ الحالية خام أو gzip وليست مشفّرة، وقد تحذف نسخًا سابقة؛ لا تُفعّل قبل بديل مُتحقق.
 _LEGACY_PLAINTEXT_BACKUP_ENABLED = False
-# Automatic room cleanup is not safe until integration and recovery are verified.
-_AUTO_ROOM_CLEANUP_ENABLED = False
+# إصلاح I4: أعلام التنظيف التلقائي باتت مفاتيح بيئة مقروءة (بدل ثوابت كود صارمة) مع
+# الافتراضي 0 — تفعيلها يتطلب اختبار تكامل وتوثيق الاسترداد.
+_AUTO_ROOM_CLEANUP_ENABLED = os.environ.get("AUTO_ROOM_CLEANUP_ENABLED", "").strip() == "1"
 # Administrative room-ledger import requires separately approved staging first.
-_GAME_ROOM_BACKFILL_ENABLED = False
+_GAME_ROOM_BACKFILL_ENABLED = os.environ.get("GAME_ROOM_BACKFILL_ENABLED", "").strip() == "1"
 # The reservation-backed creation path requires reviewed migration and staging.
 _GAME_ROOM_RESERVATIONS_ENABLED = C.GAME_ROOM_RESERVATIONS_ENABLED
 # Legacy pending-offer retries cannot distinguish an uncertain successful send.
-_LEGACY_FREE_GAME_PUBLISH_ENABLED = False
+# إصلاح I2: المسار تحصّن شبكيًا (H29) لكنه يظل معطلًا افتراضيًا لحين مراجعة التسوية.
+_LEGACY_FREE_GAME_PUBLISH_ENABLED = os.environ.get("LEGACY_FREE_GAME_PUBLISH_ENABLED", "").strip() == "1"
 
 
 
@@ -2555,7 +2557,7 @@ async def _archive_streamer_channel(
 
 
 # لا يُفعّل تنظيف رسائل البوت القديمة تلقائيًا قبل تجربة معتمدة ومراجعة مستقلة.
-_LEGACY_MESSAGE_CLEANUP_ENABLED = False
+_LEGACY_MESSAGE_CLEANUP_ENABLED = os.environ.get("LEGACY_MESSAGE_CLEANUP_ENABLED", "").strip() == "1"
 
 
 async def _purge_stale_bot_panels(
