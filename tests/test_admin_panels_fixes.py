@@ -400,7 +400,7 @@ async def test_wipe_children_of_deleted_category_are_not_counted_as_preserved():
     with (patch.object(bot, '_db', MagicMock()),
           patch.object(wipe_store, 'preflight'), patch.object(wipe_store, 'clear'),
           patch.object(bot, 'staff_level', return_value=5)):
-        view = bot.WipeConfirmView(admin_id := 5, guild.id)
+        view = bot.WipeConfirmView(5, guild.id)
         view._started = True
         view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
         await view._execute_wipe(interaction)
@@ -521,7 +521,6 @@ async def test_control_source_actions_reject_cross_guild(database):
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         view = components.ControlSourceActions(102, 1, 'steamnews-cs2')
         await view.apply(interaction(member(102, [42]), guild), True)
-        confirmation = interaction(member(102, [42]), guild).followup.send
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
 
         # ضغطة من سيرفر آخر (نفس الطالب، وصلاحية المؤسس سارية هناك) تُرفض بالربط بالسيرفر.
