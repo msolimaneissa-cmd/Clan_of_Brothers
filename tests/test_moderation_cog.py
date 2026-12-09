@@ -50,22 +50,54 @@ def test_staff_check_at_command_execution(command, required):
     asyncio.run(run())
 
 
-def test_lock_and_unlock_apply_both_overwrites():
+def test_lock_and_unlock_save_and_restore_overwrites():
     async def run():
-        role, verified = object(), object()
-        guild = SimpleNamespace(id=1, default_role=role)
+        # إصلاح M8: القفل بيغطي everyone + كل الرتب العلوية مع حفظ الحالة،
+        # والفتح بيرجّع الـ overwrites المحفوظة بالظبط مش بس None لـ everyone/Verified.
+        everyone = MagicMock(id=1, name='@everyone', position=0)
+        everyone.is_default.return_value = True
+        top_role = MagicMock(id=2, name='Top', position=30)
+        top_role.is_default.return_value = False
+        low_role = MagicMock(id=3, name='Low', position=2)
+        low_role.is_default.return_value = False
+        guild = SimpleNamespace(id=1, default_role=everyone,
+                                roles=[everyone, top_role, low_role])
+        guild.get_role = lambda rid: {1: everyone, 2: top_role, 3: low_role}.get(rid)
         ch = MagicMock(spec=discord.TextChannel)
         ch.id, ch.name, ch.mention = 5, 'synthetic-chat', '#synthetic'
+        ch.edit = AsyncMock()
         ch.set_permissions = AsyncMock()
+        # رتبة علوية معاها allow كتابة مخصوص — القفل لازم يسدها والفتح يرجّعها
+        ch.overwrites = {top_role: discord.PermissionOverwrite(send_messages=True, embed_links=True)}
+        # overwrites_for حقيقية على الـ mock — عشان الـ pairs المحفوظة تبقى أرقام فعلية
+        def _ow_for(target):
+            out = discord.PermissionOverwrite()
+            for k, v in (ch.overwrites.get(target) or ()):
+                setattr(out, k, v)
+            return out
+        ch.overwrites_for = _ow_for
+        cfg_store = {}
         i = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
-        with (patch.object(bot, 'get_role', return_value=verified),
-              patch.object(bot, 'get_cfg', return_value={'media_channels': []}),
+        with (patch.object(bot, 'get_cfg', side_effect=lambda gid: cfg_store.setdefault(gid, {})),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(cfg_store.setdefault(gid, {}))),
+              patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, 'log_action', new=AsyncMock())):
             await bot.lock_cmd.callback(i)
-            assert [call.kwargs['send_messages'] for call in ch.set_permissions.await_args_list] == [False, False]
-            ch.set_permissions.reset_mock()
+            locked_ows = ch.edit.await_args.kwargs['overwrites']
+            assert locked_ows[everyone].send_messages is False
+            assert locked_ows[top_role].send_messages is False
+            assert locked_ows[top_role].embed_links is True   # القفل بيحافظ على باقي الـ allows الأصلية
+            state = cfg_store[1]['channel_locks']['5']
+            assert sorted(state['touched']) == [1, 2, 3]      # everyone + الرتب العلوية
+            assert state['overwrites']['2']['allow'] == discord.Permissions(send_messages=True, embed_links=True).value
+            ch.edit.reset_mock()
             await bot.unlock_cmd.callback(i)
-            assert [call.kwargs['send_messages'] for call in ch.set_permissions.await_args_list] == [None, None]
+            restored = ch.edit.await_args.kwargs['overwrites']
+            assert restored[top_role] == discord.PermissionOverwrite(send_messages=True, embed_links=True)
+            assert everyone not in restored                    # كان بيورث من القسم — القفل اترفع خالص
+            assert low_role not in restored                    # مفيش overwrite سابق — اللي ضافه القفل اتشال
+            assert cfg_store[1]['channel_locks'] == {}         # الحالة اتصفّرت بعد الفك الناجح
+            assert 'اتفتح' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -134,14 +166,16 @@ def test_antinuke_threshold_and_owner_exemption(action, threshold):
 
 def test_join_raid_threshold_only_targets_wave_and_skips_verified():
     async def run():
-        guild = SimpleNamespace(id=2, members=[], ban=AsyncMock())
+        # إصلاح M7: استثناء الموثّق بيتم برتبة حقيقية مفعولة عبر get_role — مش بمطابقة اسم حرفية
+        verified_role = SimpleNamespace(id=7, name=bot.C.VERIFIED_ROLE)
+        guild = SimpleNamespace(id=2, members=[], ban=AsyncMock(), roles=[verified_role])
         # إصلاح C1/H2: الحسابات الجديدة داخل الموجة تُكتَم مؤقتًا بدل الحظر الدائم
         members = [SimpleNamespace(id=n, guild=guild, bot=False, roles=[],
                                    created_at=datetime.now(UTC) - timedelta(days=1),
                                    avatar='https://cdn.example/custom.png',
                                    mention=f'<@{n}>', edit=AsyncMock())
                    for n in range(1, bot.C.JOIN_RAID_COUNT + 1)]
-        members[0].roles = [SimpleNamespace(name=bot.C.VERIFIED_ROLE)]
+        members[0].roles = [verified_role]
         outsider = SimpleNamespace(id=99, guild=guild, bot=False, roles=[],
                                    created_at=datetime.now(UTC) - timedelta(days=1))
         guild.members = [*members, outsider]
@@ -175,7 +209,8 @@ def test_mass_spam_lockdown_requires_distinct_attackers():
         with (patch.object(bot, 'SPAM_BUF', {}), patch.object(bot, '_CROSS_CH_SPAM', {}),
               patch.object(bot, 'SPAM_MARKS', {}), patch.object(bot, 'LOCKDOWN_ATTACKERS', {}),
               patch.object(bot, '_is_exempt', return_value=False), patch.object(bot, 'staff_level', return_value=0),
-              patch.object(bot, '_touch_lockdown'), patch.object(bot, 'log_action', new=AsyncMock()),
+              # إصلاح M2: _touch_lockdown بقت async تحت قفل الطوارئ — بتمرر بـ AsyncMock
+              patch.object(bot, '_touch_lockdown', new=AsyncMock()), patch.object(bot, 'log_action', new=AsyncMock()),
               patch.object(bot, 'start_lockdown', new=AsyncMock()) as lockdown):
             for user in users[:-1]:
                 assert await bot.handle_spam(msg(), user)

@@ -31,15 +31,25 @@ class _Runtime:
 
 def _make_components(runtime, _SafeView):
     """Bind shared state and Safe UI base without importing the bot."""
-    def _touch_lockdown(guild_id: int):
+    # إصلاح M5: مهل تنبيهات المصيدة لكل عضو — حساب بوت واحد ما يقدرش يغرق الخاص وسجل الإدارة.
+    _TRAP_ALERT_COOLDOWN_SEC = 60.0
+    _TRAP_ALERTS: dict[tuple[int, int], float] = {}
+
+    async def _touch_lockdown(guild_id: int):
         """كل مخالفة جديدة أثناء الطوارئ بتجدّد عدّاد الهدوء —
-        عشان الطوارئ ما تتفكش إمبرافطة والهجوم لسه شغّال."""
-        cfg = runtime.get_cfg(guild_id)
-        ld = cfg.get("lockdown", {})
-        if ld.get("active"):
-            ld["last_activity"] = runtime.time.time()
-            cfg["lockdown"] = ld
-            runtime.save_cfg(guild_id, cfg)
+        عشان الطوارئ ما تتفكش إمبرافطة والهجوم لسه شغّال.
+        إصلاح M2: التحديث بيعدي من نفس قفل الطوارئ بتاع start/end —
+        قراءة cfg ثم كتابتها خارج القفل كانت ممكن تروّس حالة طوارئ قديمة
+        فوق حالة أحدث (read-modify-write race) أو تضيّع تحديث داخل عملية جارية."""
+        lock = runtime_cache.get_or_create_lock(
+            runtime._LOCKDOWN_LOCKS, guild_id, max_entries=128)
+        async with lock:
+            cfg = runtime.get_cfg(guild_id)
+            ld = cfg.get("lockdown", {})
+            if ld.get("active"):
+                ld["last_activity"] = runtime.time.time()
+                cfg["lockdown"] = ld
+                runtime.save_cfg(guild_id, cfg)
 
 
     def _is_exempt(guild, member) -> bool:
@@ -263,30 +273,55 @@ def _make_components(runtime, _SafeView):
         except Exception:
             log.exception("Moderation operation failed")
         until = discord.utils.utcnow() + runtime.timedelta(days=C.TRAP_TIMEOUT_DAYS)
+        # إصلاح M5 (3): نتتبع نجاح/فشل التايم آوت — السجل يقول الحقيقة مش يزوّر نجاح
+        timeout_ok = False
         try:
             await member.edit(timed_out_until=until, reason="كتابة في مصيدة dont-type")
+            timeout_ok = True
         except Exception:
             log.exception("Moderation operation failed")
-        # رسالة خاصة بالعربي والإنجليزي
-        try:
-            await member.send(C.DM_TRAP_TEXT)
-        except Exception:
-            log.exception("Moderation operation failed")
-        # تنبيه سجل الإدارة بأزرار فك التايم آوت / الحظر
-        log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
-        if log_ch:
-            e = discord.Embed(
-                title="🚨 مصيدة dont-type — مخالفة",
-                description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
-                             f"⏱️ تايم آوت {C.TRAP_TIMEOUT_DAYS} أيام تلقائيًا "
-                             f"— ينتهي {C.discord_ts_full(until)}\n"
-                             f"**{member.name}** | id:{member.id}"),
-                color=0xE74C3C, timestamp=discord.utils.utcnow())
-            await log_ch.send(embed=e, view=runtime.TrapAlertView(member.id))
-        await runtime.log_action(guild, "🚨 مصيدة أمنية",
-                         f"{member.mention} اتايم-آوت {C.TRAP_TIMEOUT_DAYS} أيام — التقط المصيدة\n"
-                         f"⏳ ينتهي: {C.discord_ts_full(until)}",
-                         0xE74C3C)
+        # إصلاح M5 (1): مهل تنبيه لكل عضو — الحذف والتايم آوت دايمًا، بس الخاص/الإيمبد/اللوج
+        # مرة واحدة كل 60 ثانية عشان حساب بوت واحد ما يقدرش يغرق التنبيهات.
+        now_ts = runtime.time.time()
+        alert_key = (guild.id, member.id)
+        last_alert = _TRAP_ALERTS.get(alert_key)
+        alert_allowed = (last_alert is None
+                         or (now_ts - last_alert) >= _TRAP_ALERT_COOLDOWN_SEC)
+        if alert_allowed:
+            # قاموس محدود الحجم: أقدم إدخال يُطرد عند الامتلاء (runtime_cache)
+            runtime_cache.bounded_store(_TRAP_ALERTS, alert_key, now_ts, max_entries=512)
+        if alert_allowed:
+            # رسالة خاصة بالعربي والإنجليزي
+            try:
+                await member.send(C.DM_TRAP_TEXT)
+            except Exception:
+                log.exception("Moderation operation failed")
+            # تنبيه سجل الإدارة بأزرار فك التايم آوت / الحظر
+            log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+            if log_ch:
+                # إصلاح M5 (3): النص بيقول الحالة الحقيقية — نجاح التايم آوت أو فشله
+                if timeout_ok:
+                    outcome = (f"⏱️ تايم آوت {C.TRAP_TIMEOUT_DAYS} أيام تلقائيًا "
+                               f"— ينتهي {C.discord_ts_full(until)}")
+                else:
+                    outcome = ("⚠️ تعذّر تطبيق التايم آوت تلقائيًا — تحتاج مراجعة يدوية فورية")
+                e = discord.Embed(
+                    title="🚨 مصيدة dont-type — مخالفة",
+                    description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
+                                 f"{outcome}\n"
+                                 f"**{member.name}** | id:{member.id}"),
+                    color=0xE74C3C, timestamp=discord.utils.utcnow())
+                # إصلاح M5 (2): target_id متخزّن في الـ view عند الإنشاء —
+                # التحليل الاحتياطي بعد الريستارت بياخد آخر رقم id في الوصف
+                # (الرقم الحقيقي دايمًا في الآخر، بعيد عن اسم العضو اللي ممكن ينتحله).
+                await log_ch.send(embed=e, view=runtime.TrapAlertView(member.id))
+            await runtime.log_action(guild, "🚨 مصيدة أمنية",
+                             f"{member.mention} التقط المصيدة — "
+                             + (f"اتايم-آوت {C.TRAP_TIMEOUT_DAYS} أيام\n"
+                                f"⏳ ينتهي: {C.discord_ts_full(until)}"
+                                if timeout_ok else
+                                "⚠️ فشل تطبيق التايم آوت — تحتاج مراجعة يدوية"),
+                             0xE74C3C)
         return True
 
 
@@ -299,12 +334,15 @@ def _make_components(runtime, _SafeView):
         def _resolve(self, interaction) -> int:
             if self.target_id:
                 return self.target_id
-            # بعد restart: نقرأ الـ id من نص الإيمبد المحفوظ في الرسالة
+            # بعد restart: نقرأ الـ id من نص الإيمبد المحفوظ في الرسالة.
+            # إصلاح M5 (2): ناخد آخر تطابق مش أول واحد — اسم العضو (اللي جاي قبل الـ id)
+            # ممكن يكون انتحل صيغة "id:رقم" عشان يحوّل زرار الحظر على عضو بريء.
             try:
+                found = []
                 for e in interaction.message.embeds:
-                    m = runtime.re.search(r"id:(\d+)", e.description or "")
-                    if m:
-                        return int(m.group(1))
+                    found.extend(runtime.re.findall(r"id:(\d+)", e.description or ""))
+                if found:
+                    return int(found[-1])
             except Exception:
                 log.exception("Moderation operation failed")
             return 0
@@ -393,19 +431,43 @@ def _make_components(runtime, _SafeView):
         norm_txt = runtime.re.sub(r"\s+", " ", raw_content.strip().lower())
 
         # 1) منع جدران النص وإغراق السطور الفارغة (Wall-of-Text / Newline Flood)
+        # إصلاح M6: عقوبة متدرجة بذاكرة بدل تحذير بلا أثر — نسجّل مخالفة في جدول
+        # profanity_strikes (نفس مساعد الشتائم مع تصفيره التلقائي): الأولى مسح+تحذير،
+        # التانية كتم ساعة، التالتة كتم يوم كامل.
         if (raw_content.count("\n") >= C.SPAM_MAX_LINES or len(raw_content) > C.SPAM_MAX_CHARS) and runtime.staff_level(member) < 2:
             try:
                 await message.delete()
             except Exception:
                 log.exception("Moderation operation failed")
+            wall_strikes = runtime._record_profanity_strike(gid, uid, now)
+            if wall_strikes >= 3:
+                wall_mins = 1440                      # المخالفة الثالثة فما فوق: يوم كامل
+            elif wall_strikes == 2:
+                wall_mins = C.SPAM_FIRST_TIMEOUT_MIN  # المخالفة الثانية: كتم ساعة
+            else:
+                wall_mins = 0                         # أول مخالفة: مسح + تحذير بس
+            wall_until = None
+            if wall_mins:
+                wall_until = discord.utils.utcnow() + runtime.timedelta(minutes=wall_mins)
+                try:
+                    await member.edit(timed_out_until=wall_until,
+                                      reason=f"إغراق الشات — مخالفة #{wall_strikes}")
+                except Exception:
+                    log.exception("Moderation operation failed")
             try:
+                wall_extra = (f"\n🔇 اتكتمت **{'يوم كامل' if wall_mins == 1440 else 'ساعة'}**"
+                              f" (ينتهي {C.discord_ts(wall_until, 'R')})" if wall_mins else "")
                 await message.channel.send(
-                    f"⚠️ {member.mention} ممنوع إغراق الشات برسائل طويلة جدًا أو سطور فارغة كثيرة.\n"
+                    f"⚠️ {member.mention} ممنوع إغراق الشات برسائل طويلة جدًا أو سطور فارغة كثيرة.{wall_extra}\n"
                     "-# Please avoid walls of text or excessive empty lines.",
                     delete_after=6,
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
             except Exception:
                 log.exception("Moderation operation failed")
+            await runtime.log_action(guild, "📜 مانع جدران النص",
+                             f"{member.mention} مخالفة #{wall_strikes} — إغراق الشات"
+                             + (f" + كتم {wall_mins} دقيقة" if wall_mins else ""),
+                             0xE67E22)
             return True
 
         buf = runtime_cache.bounded_nested_value(
@@ -456,7 +518,9 @@ def _make_components(runtime, _SafeView):
         try:
             def _mine(m):
                 return m.author.id == uid
-            await message.channel.purge(limit=15, check=_mine, reason="صيد السبام")
+            # إصلاح M6: 15 رسالة كانت تغطي جزء صغير من الإغراق — 100 هو الحد الأقصى
+            # المسموح من ديسكورد لكل استدعاء purge (قيمة محدودة مش غير محدودة).
+            await message.channel.purge(limit=100, check=_mine, reason="صيد السبام")
         except Exception:  # noqa: BLE001 - preserve existing behavior
             try:
                 await message.delete()
@@ -474,7 +538,7 @@ def _make_components(runtime, _SafeView):
         runtime_cache.bounded_append(
             runtime.LOCKDOWN_ATTACKERS, gid, (now, uid), max_entries=64, max_values=128)
         # هجوم مستمر؟ نجدد عدّاد الهدوء عشان الطوارئ ما تتفكش امبرافطة
-        runtime._touch_lockdown(gid)
+        await runtime._touch_lockdown(gid)
 
         # ── أول مخالفة: Timeout ساعة — تكرار خلال 24 ساعة: DM قبل الحظر ثم Ban ──
         if repeat:
@@ -569,10 +633,13 @@ def _make_components(runtime, _SafeView):
             wave_ids = {m for (_, m) in buf}
             buf.clear()
             timed = 0
+            # إصلاح M7: المطابقة النصية لاسم الرتبة بتغلط لما الاسم يتكتب بصيغة تانية —
+            # بنستخدم مساعد get_role الموحّد (تطبيع الأسماء) بدل قائمة الأسماء الحرفية.
+            vr_raid = runtime.get_role(guild, C.VERIFIED_ROLE)
             for m in list(guild.members):
                 if m.id not in wave_ids or m.bot or runtime._is_exempt(guild, m):
                     continue
-                if C.VERIFIED_ROLE in [r.name for r in m.roles]:
+                if vr_raid is not None and vr_raid in m.roles:
                     continue                      # عدّى الكابتشا = إنسان مؤكد
                 acc_age = (now - m.created_at.replace(tzinfo=runtime.timezone.utc).timestamp())
                 # إصلاح C1: Asset.is_default غير موجودة في discord.py 2.x — الفحص الصحيح m.avatar is None
@@ -867,7 +934,10 @@ def _make_components(runtime, _SafeView):
         vr = runtime.get_role(guild, C.VERIFIED_ROLE)
         cr = runtime.get_role(guild, C.CLAN_ROLE)
         saved = {}
-        locked = []
+        # إصلاح M1: كل الـ snapshots بتتجمع وخطة التعديلات بتتجهز قبل أي API call —
+        # الحالة بتتكتب في cfg قبل تطبيق أي قفل، فلو العملية اتقطعت في نص اللوب
+        # (crash/cancel) السنابشوت محفوظ وفك الطوارئ يقدر يرجّع الرومات المقفولة.
+        plan = []
         # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
         public_norms = {C.normalize_discord_name(n) for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
         if C.GAME_SECTIONS_SEPARATE:
@@ -885,7 +955,9 @@ def _make_components(runtime, _SafeView):
                     or runtime._is_streamer_category_name(cat.name)):
                 for ch in cat.channels:
                     try:
-                        if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel)):
+                        # إصلاح M4: القفل بيغطي رومات الفورم والستيج كمان مش نصية/صوتية بس
+                        if not isinstance(ch, (discord.TextChannel, discord.VoiceChannel,
+                                               discord.ForumChannel, discord.StageChannel)):
                             continue
                         ch_norm = C.normalize_discord_name(ch.name)
                         if (ch.id == stats_cid or ch.name.startswith("👥・الأعضاء")
@@ -893,7 +965,6 @@ def _make_components(runtime, _SafeView):
                             continue  # البوابة لها قفل مخصص، والمصيدة/AFK/الإحصائيات لا تُقفل
                         entry = {}
                         new_ows = dict(ch.overwrites)
-                        is_text = isinstance(ch, discord.TextChannel)
                         targets = [guild.default_role] + ([vr] if vr else [])
                         if cr and ch_norm == clan_norm:
                             targets.append(cr)
@@ -903,12 +974,17 @@ def _make_components(runtime, _SafeView):
                             ow = ch.overwrites_for(role)
                             allow, deny = ow.pair()
                             entry[key] = {"allow": allow.value, "deny": deny.value}
-                            kw = ({"send_messages": False} if is_text
-                                  else {"connect": False})
+                            # إصلاح M4: الفورم بيتقفل بحقل send_messages (نشر بوستات)،
+                            # والستيج بيتقفل بالدخول + الكلام معًا، والصوتي بالدخول بس.
+                            if isinstance(ch, (discord.TextChannel, discord.ForumChannel)):
+                                kw = {"send_messages": False}
+                            elif isinstance(ch, discord.StageChannel):
+                                kw = {"connect": False, "send_messages": False}
+                            else:
+                                kw = {"connect": False}
                             new_ows[role] = runtime.ov(view_channel=ow.view_channel, **kw)
                         saved[str(ch.id)] = entry
-                        await ch.edit(overwrites=new_ows, reason="وضع الطوارئ")
-                        locked.append(ch.id)
+                        plan.append((ch, new_ows, "وضع الطوارئ"))
                     except Exception:
                         log.exception("Moderation operation failed")
         # إغلاق بوابة التفعيل مؤقتًا (الزائر + الموثّق)
@@ -924,20 +1000,31 @@ def _make_components(runtime, _SafeView):
                     entry[key] = {"allow": allow.value, "deny": deny.value}
                     new_ows[role] = runtime.ov(view_channel=False)
                 saved[str(verify_ch.id)] = entry
-                await verify_ch.edit(overwrites=new_ows,
-                                     reason="وضع الطوارئ — إغلاق البوابة")
-                locked.append(verify_ch.id)
+                plan.append((verify_ch, new_ows, "وضع الطوارئ — إغلاق البوابة"))
             except Exception:
                 log.exception("Moderation operation failed")
 
         now = runtime.time.time()
         cfg = runtime.get_cfg(guild.id)
+        # الحالة المحفوظة قبل أي تعديل فعلي — locked بتتحدّث بعد نجاح كل قفل
         cfg["lockdown"] = {
             "active": True, "kind": kind,
             "started": now, "last_activity": now,
-            "saved": saved, "locked": locked,
+            "saved": saved, "locked": [],
         }
         runtime.save_cfg(guild.id, cfg)
+        locked = []
+        for ch, new_ows, reason in plan:
+            try:
+                await ch.edit(overwrites=new_ows, reason=reason)
+                locked.append(ch.id)
+            except Exception:
+                log.exception("Moderation operation failed")
+        if locked:
+            cfg = runtime.get_cfg(guild.id)
+            if cfg.get("lockdown", {}).get("active"):
+                cfg["lockdown"]["locked"] = locked
+                runtime.save_cfg(guild.id, cfg)
 
         # إنذار عاجل للإدارة (منشن لرتبة رئيس الإدارة فقط — بدون @everyone) مع زر إنهاء الطوارئ
         alert_ch = None
@@ -971,10 +1058,12 @@ def _make_components(runtime, _SafeView):
 
 
     async def _end_lockdown_inner(guild: discord.Guild, by: str, manual: bool = True):
+        """يرجع 'ok' لو كل الاسترجاعات نجحت، أو 'partial' لو في رومات فشل استرجاعها
+        (الحالة تفضل مفعّلة لحد ما الإدارة تعيد المحاولة)، أو 'none' لو مفيش طوارئ."""
         cfg = runtime.get_cfg(guild.id)
         ld = cfg.get("lockdown", {})
         if not ld.get("active"):
-            return False
+            return "none"
         # استرجاع الصلاحيات المحفوظة بدقة + حراسة القنوات الحساسة (الميديا/الكلان/القراءة فقط)
         vr = runtime.get_role(guild, C.VERIFIED_ROLE)
         cr = runtime.get_role(guild, C.CLAN_ROLE)
@@ -1000,45 +1089,92 @@ def _make_components(runtime, _SafeView):
             else:
                 new_ows.pop(target, None)
 
-        for ch_id in ld.get("locked", []):
+        def _build_new_ows(ch, state: dict) -> dict:
+            """يبني الـ overwrites النهائية للفك:
+            إصلاح M3: الرجوع من الـ snapshot المحفوظ قبل القفل أولًا (حتى رومات
+            الميديا/الكلان — مش من القوالب الافتراضية اللي كانت بتكسر أي تخصيص)،
+            وبعدين تحصين الحد الأدنى الأمني فوق المرجوع."""
+            ch_norm = C.normalize_discord_name(ch.name)
+            if "allow" in state or "everyone" in state or "verified" in state or "clan" in state:
+                new_ows = dict(ch.overwrites)
+                if "allow" in state:      # الشكل القديم — everyone بس
+                    _restore(new_ows, guild.default_role, state)
+                else:
+                    if "everyone" in state:
+                        _restore(new_ows, guild.default_role, state["everyone"])
+                    if "verified" in state and vr is not None:
+                        _restore(new_ows, vr, state["verified"])
+                    if "clan" in state and cr is not None:
+                        _restore(new_ows, cr, state["clan"])
+            else:
+                # مفيش snapshot (حالة قديمة من نسخة سابقة أو قناة اتضافت بعد البدء)
+                # → نرجع للقوالب الافتراضية كحل أخير بس.
+                if ch_norm == clan_norm:
+                    return runtime.clan_chat_ows(guild)
+                if (ch_norm in media_norms or ch.id in custom_media) and isinstance(ch, discord.TextChannel):
+                    return runtime.media_ows(guild)
+                new_ows = dict(ch.overwrites)
+            # حراسة إضافية: قنوات القراءة فقط تبقى send_messages=False للأعضاء أبدًا
+            if ch_norm in readonly_norms and isinstance(ch, discord.TextChannel) and vr is not None:
+                cur = new_ows.get(vr) or runtime.ov(view_channel=True, read_message_history=True)
+                cur.send_messages = False
+                cur.mention_everyone = False
+                new_ows[vr] = cur
+            return new_ows
+
+        # إصلاح M1: الاسترجاع بيغطي كل قنوات الـ snapshot حتى لو locked ناقصة
+        # (بداية طوارئ اتقطعت في نص التعديلات) — وكل فشل بيتجمع وبنعيد المحاولة
+        # مرة واحدة قبل ما نقرر: نجاح كامل → تصفير الحالة، في فشل → الحالة تفضل
+        # مفعّلة والإدارة تعيد المحاولة (الاسترجاع idempotent فمش بيضر إعادة التطبيق).
+        restore_ids = list(dict.fromkeys(
+            list(ld.get("locked", []))
+            + [int(cid) for cid in ld.get("saved", {}) if str(cid).isdigit()]))
+        failed = []
+        for ch_id in restore_ids:
             ch = guild.get_channel(ch_id)
             state = ld.get("saved", {}).get(str(ch_id), {})
             if ch is None:
-                continue
+                continue  # القناة اتشالت أثناء الطوارئ — مفيش overwrite نرجّعه
             try:
-                ch_norm = C.normalize_discord_name(ch.name)
-                if ch_norm == clan_norm:
-                    new_ows = runtime.clan_chat_ows(guild)
-                elif (ch_norm in media_norms or ch.id in custom_media) and isinstance(ch, discord.TextChannel):
-                    new_ows = runtime.media_ows(guild)
-                else:
-                    new_ows = dict(ch.overwrites)
-                    if "allow" in state:      # الشكل القديم — everyone بس
-                        _restore(new_ows, guild.default_role, state)
-                    else:
-                        if "everyone" in state:
-                            _restore(new_ows, guild.default_role, state["everyone"])
-                        if "verified" in state and vr is not None:
-                            _restore(new_ows, vr, state["verified"])
-                        if "clan" in state and cr is not None:
-                            _restore(new_ows, cr, state["clan"])
-                    # حراسة إضافية: قنوات القراءة فقط تبقى send_messages=False للأعضاء أبدًا
-                    if ch_norm in readonly_norms and isinstance(ch, discord.TextChannel) and vr is not None:
-                        cur = new_ows.get(vr) or runtime.ov(view_channel=True, read_message_history=True)
-                        cur.send_messages = False
-                        cur.mention_everyone = False
-                        new_ows[vr] = cur
-                await ch.edit(overwrites=new_ows,
+                await ch.edit(overwrites=_build_new_ows(ch, state),
                               reason=f"فك الطوارئ بواسطة {by}")
             except Exception:
                 log.exception("Moderation operation failed")
+                failed.append(ch_id)
+        if failed:
+            # إعادة محاولة واحدة قبل تسليم الفشل للإدارة
+            still_failed = []
+            for ch_id in failed:
+                ch = guild.get_channel(ch_id)
+                state = ld.get("saved", {}).get(str(ch_id), {})
+                try:
+                    await ch.edit(overwrites=_build_new_ows(ch, state),
+                                  reason=f"فك الطوارئ (إعادة محاولة) بواسطة {by}")
+                except Exception:
+                    log.exception("Moderation operation failed")
+                    still_failed.append(ch_id)
+            failed = still_failed
+        if failed:
+            # مفيش تصفير للحالة والاسترجاعات فاشلة — عشان الرومات ما تفضلش مقفولة
+            # بلا سجل يرجّعها؛ الإدارة بتعيد المحاولة من نفس الحالة.
+            cfg = runtime.get_cfg(guild.id)
+            if cfg.get("lockdown", {}).get("active"):
+                cfg["lockdown"]["locked"] = failed
+                cfg["lockdown"]["last_activity"] = runtime.time.time()
+                runtime.save_cfg(guild.id, cfg)
+                names = " ".join(f"<#{cid}>" for cid in failed[:20])
+                await runtime.log_action(guild, "⚠️ فك الطوارئ — استرجاع ناقص",
+                                 f"فشل استرجاع صلاحيات {len(failed)} روم: {names}\n"
+                                 "الوضع لسه مفعّل — جرّب فك الطوارئ تاني أو راجع صلاحيات البوت.",
+                                 0xE67E22, C.CH_SERVER_LOG)
+            return "partial"
         cfg["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
                            "released": runtime.time.time()}
         runtime.save_cfg(guild.id, cfg)
         await runtime.log_action(guild, "🔓 فك الطوارئ",
                          f"اتفك وضع الطوارئ {'يدويًا' if manual else 'تلقائيًا (هدوء 15 دقيقة)'} "
                          f"— بواسطة {by}", 0x2ECC71, C.CH_SERVER_LOG)
-        return True
+        return "ok"
 
 
     class LockdownEndView(_SafeView):
@@ -1052,10 +1188,16 @@ def _make_components(runtime, _SafeView):
                 return await interaction.response.send_message("❌ للمشرف فما فوق.",
                                                                ephemeral=True)
             await interaction.response.defer(ephemeral=True)
-            ok = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
-            await interaction.followup.send(
-                "🔓 انتهى وضع الطوارئ." if ok else "مفيش طوارئ شغّال دلوقتي.",
-                ephemeral=True)
+            # إصلاح M1: النتيجة ممكن تكون 'partial' — استرجاعات فاشلة والحالة لسا مفعّلة
+            status = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
+            if status == "ok":
+                text = "🔓 انتهى وضع الطوارئ."
+            elif status == "partial":
+                text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
+                        "جرّب تاني أو راجع صلاحيات البوت (التفاصيل في سجل السيرفر).")
+            else:
+                text = "مفيش طوارئ شغّال دلوقتي."
+            await interaction.followup.send(text, ephemeral=True)
 
 
     @tasks.loop(seconds=60)
@@ -1299,9 +1441,16 @@ def _make_components(runtime, _SafeView):
                                  f"{interaction.user.mention}")
             await interaction.followup.send("🚨 تم تفعيل وضع الطوارئ.", ephemeral=True)
         else:
-            ok = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
-            await interaction.followup.send(
-                "🔓 تم فك الطوارئ." if ok else "مفيش طوارئ شغّال.", ephemeral=True)
+            # إصلاح M1: 'partial' يعني استرجاعات فشلت والحالة لسا شغّالة — مش "اتفتح"
+            status = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
+            if status == "ok":
+                text = "🔓 تم فك الطوارئ."
+            elif status == "partial":
+                text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
+                        "جرّب تاني (التفاصيل في سجل السيرفر).")
+            else:
+                text = "مفيش طوارئ شغّال."
+            await interaction.followup.send(text, ephemeral=True)
 
 
     @app_commands.command(name="warn", description="إنذار لعضو")
@@ -1526,6 +1675,11 @@ def _make_components(runtime, _SafeView):
         await interaction.followup.send(f"🧹 اتمسحت {len(deleted)} رسالة.")
 
 
+    # إصلاح M8: حدود ثابتة للقفل اليدوي — everyone + أعلى 25 رتبة بالمنصب كفاية
+    # لسدّ أي رتبة علوية بتتكتب، والسجل محدود بعدد قنوات (أقدم قفل يِتطرد).
+    _LOCK_MAX_ROLES = 25
+    _CHANNEL_LOCKS_MAX = 64
+
     @app_commands.command(name="lock", description="قفل الروم الحالي")
     @app_commands.guild_only()
     @app_commands.default_permissions(moderate_members=True)
@@ -1535,17 +1689,45 @@ def _make_components(runtime, _SafeView):
         if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
             return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
         await interaction.response.defer()
+        guild = interaction.guild
         try:
-            # قفل @everyone ورتبة Verified معًا لأن صلاحية الرتبة تغلب @everyone في ديسكورد
-            await ch.set_permissions(interaction.guild.default_role, send_messages=False,
-                                     reason=f"lock by {interaction.user}")
-            vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
-            if vr:
-                await ch.set_permissions(vr, send_messages=False,
-                                         reason=f"lock by {interaction.user}")
+            # إصلاح M8 (1): قفل everyone و Verified بس ما بيمنعش رتبة علوية معاها
+            # allow للكتابة (صلاحية الرتبة بتغلب everyone) — فبنقفل everyone +
+            # أعلى 25 رتبة، مع حفظ الـ overwrites الأصلية قبل أي تعديل عشان
+            # فك القفل يرجّعها بالظبط ومسّاريهاش (زي سنابشوت الطوارئ).
+            roles = [r for r in sorted(guild.roles, key=lambda r: r.position, reverse=True)
+                     if not r.is_default()][:_LOCK_MAX_ROLES]
+            targets = [guild.default_role] + roles
+            saved_ows = {}
+            touched_ids = []
+            new_ows = dict(ch.overwrites)
+            for role in targets:
+                touched_ids.append(role.id)
+                if role in ch.overwrites:
+                    ow = ch.overwrites_for(role)
+                    allow, deny = ow.pair()
+                    saved_ows[str(role.id)] = {"allow": allow.value, "deny": deny.value}
+                locked_ow = ch.overwrites_for(role)
+                locked_ow.send_messages = False
+                new_ows[role] = locked_ow
+
+            def _save_lock(d):
+                locks = d.setdefault("channel_locks", {})
+                # سجل محدود: أقدم قفل يِتطرد لما يتعدى الحد المسموح
+                while len(locks) >= _CHANNEL_LOCKS_MAX:
+                    locks.pop(next(iter(locks)))
+                locks[str(ch.id)] = {"touched": touched_ids, "overwrites": saved_ows}
+
+            # الحالة بتتخزن قبل التعديل — لو القفل اتقطع فك القفل يقدر يرجّع
+            runtime.cfg_update(guild.id, _save_lock)
+            await ch.edit(overwrites=new_ows, reason=f"lock by {interaction.user}")
         except discord.Forbidden:
             return await interaction.followup.send(
                 "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+        except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
+            log.exception("Moderation operation failed")
+            return await interaction.followup.send(
+                "❌ حصلت مشكلة وقت تنفيذ القفل — جرّب تاني.", ephemeral=True)
         await interaction.followup.send(f"🔒 اتقفل {ch.mention}.")
         await runtime.log_action(interaction.guild, "🔒 قفل روم",
                          f"{ch.mention} من {interaction.user.mention}", 0xE67E22)
@@ -1560,25 +1742,59 @@ def _make_components(runtime, _SafeView):
         if not isinstance(ch, discord.TextChannel) or interaction.guild is None:
             return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
         await interaction.response.defer()
+        guild = interaction.guild
+        state = runtime.get_cfg(guild.id).get("channel_locks", {}).get(str(ch.id))
         try:
-            await ch.set_permissions(interaction.guild.default_role, send_messages=None,
-                                     reason=f"unlock by {interaction.user}")
-            vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
-            if vr:
-                custom_media = runtime.get_cfg(interaction.guild.id).get("media_channels", [])
-                if ch.name in C.MEDIA_ONLY_CHANNELS or ch.id in custom_media:
-                    await ch.set_permissions(vr, send_messages=True,
-                                             attach_files=True, embed_links=True,
-                                             reason=f"unlock media by {interaction.user}")
-                elif ch.name in C.INHERIT_CHANNELS:
-                    await ch.set_permissions(vr, overwrite=None,
-                                             reason=f"unlock by {interaction.user}")
-                else:
-                    await ch.set_permissions(vr, send_messages=None,
-                                             reason=f"unlock by {interaction.user}")
+            if state:
+                # إصلاح M8 (2): الفك متماثل مع القفل — الرتب اللي كان ليها
+                # overwrite قبل القفل بترجع بالـ pair المحفوظ زي ما كانت (شاملة
+                # allows مخصوصة ما بتتمسحش)، والرتب اللي القفل هو اللي ضافها
+                # من غير حالة سابقة نشيل منهم الـ overwrite خالص.
+                saved_ows = state.get("overwrites", {})
+                new_ows = dict(ch.overwrites)
+                for rid in state.get("touched", []):
+                    role = guild.get_role(int(rid)) if str(rid).isdigit() else None
+                    if role is None:
+                        continue  # الرتبة اتشالت من السيرفر — مفيش حاجة نرجّعها
+                    st = saved_ows.get(str(rid))
+                    if st:
+                        new_ows[role] = discord.PermissionOverwrite.from_pair(
+                            discord.Permissions(st["allow"]),
+                            discord.Permissions(st["deny"]))
+                    else:
+                        new_ows.pop(role, None)
+                await ch.edit(overwrites=new_ows, reason=f"unlock by {interaction.user}")
+
+                def _drop_lock(d):
+                    locks = d.get("channel_locks")
+                    if locks:
+                        locks.pop(str(ch.id), None)
+                runtime.cfg_update(guild.id, _drop_lock)
+            else:
+                # فك قفل قديم اتعمل بنسخة قبل الإصلاح (مفيش حالة محفوظة) —
+                # سلوك قديم محدود: everyone و Verified بس.
+                await ch.set_permissions(guild.default_role, send_messages=None,
+                                         reason=f"unlock by {interaction.user}")
+                vr = runtime.get_role(guild, C.VERIFIED_ROLE)
+                if vr:
+                    custom_media = runtime.get_cfg(guild.id).get("media_channels", [])
+                    if ch.name in C.MEDIA_ONLY_CHANNELS or ch.id in custom_media:
+                        await ch.set_permissions(vr, send_messages=True,
+                                                 attach_files=True, embed_links=True,
+                                                 reason=f"unlock media by {interaction.user}")
+                    elif ch.name in C.INHERIT_CHANNELS:
+                        await ch.set_permissions(vr, overwrite=None,
+                                                 reason=f"unlock by {interaction.user}")
+                    else:
+                        await ch.set_permissions(vr, send_messages=None,
+                                                 reason=f"unlock by {interaction.user}")
         except discord.Forbidden:
             return await interaction.followup.send(
                 "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+        except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
+            log.exception("Moderation operation failed")
+            return await interaction.followup.send(
+                "❌ حصلت مشكلة وقت فتح الروم — جرّب تاني.", ephemeral=True)
         await interaction.followup.send(f"🔓 اتفتح {ch.mention}.")
         await runtime.log_action(interaction.guild, "🔓 فتح روم",
                          f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)
@@ -1604,6 +1820,8 @@ def _make_components(runtime, _SafeView):
 
     return SimpleNamespace(
         _touch_lockdown=_touch_lockdown,
+        _TRAP_ALERTS=_TRAP_ALERTS,
+        _TRAP_ALERT_COOLDOWN_SEC=_TRAP_ALERT_COOLDOWN_SEC,
         _is_exempt=_is_exempt,
         _strip_zw=_strip_zw,
         _ar_norm=_ar_norm,
