@@ -120,8 +120,13 @@ def reserve(path: str, guild_id: int, owner_id: int, game: str, *,
                 ).fetchone():
                     raise RoomInstanceConflict("Owner has an unresolved legacy reservation")
 
+            # إصلاح M27: السعة تشمل كل أنظمة الرومات المرصودة للسيرفر
+            # (game_rooms + smart_rooms + temp_voices) لا جدول واحد فقط.
             active_rooms = conn.execute(
-                "SELECT COUNT(*) FROM game_rooms WHERE guild_id=?", (guild_id,)
+                "SELECT (SELECT COUNT(*) FROM game_rooms WHERE guild_id=?) "
+                "+ (SELECT COUNT(*) FROM smart_rooms WHERE guild_id=?) "
+                "+ (SELECT COUNT(*) FROM temp_voices WHERE guild_id=?)",
+                (guild_id, guild_id, guild_id),
             ).fetchone()[0]
             pending_rooms = conn.execute(
                 "SELECT COUNT(*) FROM room_instance_intents WHERE guild_id=? "
@@ -811,7 +816,11 @@ def record_smart_deleted(path: str, guild_id: int, category_id: int,
 
 
 def audit(path: str, guild_id: int, *, limit: int = 200) -> tuple[dict, list[dict], bool]:
-    """Read-only bounded room-intent health summary; no channel/cache claims."""
+    """Read-only bounded room-intent health summary; no channel/cache claims.
+
+    إصلاح M27: العدادات تُحسب بتجميع COUNT كامل للسيرفر لا من عينة مقطوعة؛
+    قائمة الصفوف المعروضة تبقى عينة مقيدة بـ ``limit`` مع وسم القطع.
+    """
     if type(guild_id) is not int or guild_id <= 0 or type(limit) is not int or not 1 <= limit <= 500:
         raise ValueError("Invalid audit request")
     with closing(_connect(path)) as conn:
@@ -821,13 +830,15 @@ def audit(path: str, guild_id: int, *, limit: int = 200) -> tuple[dict, list[dic
             "FROM room_instance_intents WHERE guild_id=? ORDER BY updated_at DESC LIMIT ?",
             (guild_id, limit + 1),
         ).fetchall()
+        counts = {state: 0 for state in (
+            "reserved", "dispatching", "unknown", "recorded", "deleting", "delete_unknown")}
+        for state, total in conn.execute(
+                "SELECT state, COUNT(*) FROM room_instance_intents "
+                "WHERE guild_id=? GROUP BY state", (guild_id,)).fetchall():
+            if state in counts:
+                counts[state] = int(total)
     truncated = len(rows) > limit
     rows = rows[:limit]
-    counts = {state: 0 for state in (
-        "reserved", "dispatching", "unknown", "recorded", "deleting", "delete_unknown")}
-    for _owner, _game, state, _channel, _created, _updated in rows:
-        if state in counts:
-            counts[state] += 1
     return counts, [
         {"owner_id": row[0], "game": row[1], "state": row[2], "channel_id": row[3],
          "created_at": row[4], "updated_at": row[5]}
@@ -835,9 +846,91 @@ def audit(path: str, guild_id: int, *, limit: int = 200) -> tuple[dict, list[dic
     ], truncated
 
 
+def pending_intents(path: str, guild_id: int, *,
+                    states: tuple[str, ...] = _PENDING_STATES,
+                    older_than: float | None = None,
+                    now: float | None = None,
+                    limit: int = 200) -> list[dict]:
+    """Read-only bounded list of pending create intents for one guild.
+
+    ``older_than`` (seconds) filters on ``updated_at`` so callers can target
+    intents stuck since their last transition. No Discord I/O and no claims.
+    """
+    if type(guild_id) is not int or guild_id <= 0:
+        raise ValueError("Invalid guild")
+    if (not isinstance(states, tuple) or not states
+            or any(state not in _PENDING_STATES for state in states)):
+        raise ValueError("Invalid pending states")
+    if older_than is not None and (type(older_than) is not int
+                                   and type(older_than) is not float or older_than <= 0):
+        raise ValueError("Invalid stale age")
+    if type(limit) is not int or not 1 <= limit <= 500:
+        raise ValueError("Invalid pending limit")
+    if now is None:
+        now = time.time()
+    if type(now) not in (int, float) or not math.isfinite(now) or now <= 0:
+        raise ValueError("Invalid system clock")
+    placeholders = ",".join("?" for _ in states)
+    with closing(_connect(path)) as conn:
+        _required_schema(conn)
+        rows = conn.execute(
+            f"SELECT owner_id,attempt_nonce,game,state,channel_id,created_at,updated_at "
+            f"FROM room_instance_intents WHERE guild_id=? AND state IN ({placeholders}) "
+            f"ORDER BY updated_at LIMIT ?",
+            (guild_id, *states, limit),
+        ).fetchall()
+    out = []
+    for owner_id, nonce, game, state, channel_id, created_at, updated_at in rows:
+        if older_than is not None:
+            if type(updated_at) not in (int, float) or not math.isfinite(updated_at):
+                continue
+            if now - updated_at < older_than:
+                continue
+        out.append({"owner_id": owner_id, "attempt_nonce": nonce, "game": game,
+                    "state": state, "channel_id": channel_id,
+                    "created_at": created_at, "updated_at": updated_at})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def release_stuck_intent(path: str, guild_id: int, owner_id: int,
+                         attempt_nonce: str) -> None:
+    """حذف نية إنشاء عالقة (reserved/dispatching/unknown) بعد أن يؤكد المستدعي غياب القناة حيًا.
+
+    النتائج المؤكدة فقط (recorded/deleting/delete_unknown) لا تُمس هنا أبدًا؛
+    مسار الحذف الموثّق هو المسار الوحيد لتحريرها. أي تغيير متزامن يفشل العملية كاملة.
+    """
+    key = _identity(guild_id, owner_id)
+    attempt_nonce = _nonce(attempt_nonce)
+    with closing(_connect(path)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _required_schema(conn)
+            row = conn.execute(
+                "SELECT state FROM room_instance_intents "
+                "WHERE guild_id=? AND owner_id=? AND attempt_nonce=?",
+                (*key, attempt_nonce),
+            ).fetchone()
+            if row is None or row[0] not in _PENDING_STATES:
+                raise RoomInstanceConflict("Intent is missing or its outcome is already certain")
+            changed = conn.execute(
+                "DELETE FROM room_instance_intents WHERE guild_id=? AND owner_id=? "
+                "AND attempt_nonce=? AND state IN ('reserved','dispatching','unknown')",
+                (*key, attempt_nonce),
+            ).rowcount
+            if changed != 1:
+                raise RoomInstanceConflict("Intent changed during release")
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
 __all__ = [
     "RoomInstanceConflict", "reserve", "begin_create", "mark_create_unknown",
     "record_created", "transfer_owner", "transfer_legacy_owner", "for_channel", "prepare_delete",
     "mark_delete_unknown", "record_deleted", "prepare_smart_delete",
-    "record_smart_deleted", "audit",
+    "record_smart_deleted", "audit", "pending_intents", "release_stuck_intent",
 ]

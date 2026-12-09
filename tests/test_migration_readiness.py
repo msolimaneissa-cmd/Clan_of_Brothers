@@ -15,7 +15,7 @@ class ReadinessTests(unittest.TestCase):
         actual = readiness.validate_migration_inventory()
         self.assertEqual(actual, readiness._MIGRATIONS)
         phases = [int(name.split('_', 1)[0][5:]) for name in actual]
-        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19])
+        self.assertEqual(phases, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 20])
 
     def test_manifest_rejects_missing_and_unlisted_migration_files(self):
         with tempfile.TemporaryDirectory(prefix='cb-migration-manifest-') as directory:
@@ -27,7 +27,7 @@ class ReadinessTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'missing files'):
                 readiness.validate_migration_inventory(root)
             (root / 'phase15_streamer_effect_intents.sql').write_text('-- synthetic\n', encoding='utf-8')
-            (root / 'phase20_unregistered.sql').write_text('-- synthetic\n', encoding='utf-8')
+            (root / 'phase99_unregistered.sql').write_text('-- synthetic\n', encoding='utf-8')
             with self.assertRaisesRegex(RuntimeError, 'unlisted files'):
                 readiness.validate_migration_inventory(root)
 
@@ -51,7 +51,7 @@ class ReadinessTests(unittest.TestCase):
             source = Path(readiness.__file__).resolve().parent / 'migrations'
             for name in readiness._MIGRATIONS:
                 (root / name).write_text((source / name).read_text(encoding='utf-8'), encoding='utf-8')
-            extra = 'phase20_unlisted_test_object.sql'
+            extra = 'phase99_unlisted_test_object.sql'
             (root / extra).write_text('CREATE TABLE unlisted_test_object (id INTEGER);\n', encoding='utf-8')
             with (patch.object(readiness, '_MIGRATIONS', readiness._MIGRATIONS + (extra,)),
                   self.assertRaisesRegex(RuntimeError, 'unlisted')):

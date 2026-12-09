@@ -54,12 +54,13 @@ def test_knock_approval_checks_owner_then_updates_permissions():
         target = SimpleNamespace(voice=None)
         guild = SimpleNamespace(get_member=lambda _id: target)
         message = SimpleNamespace(embeds=[discord.Embed().set_footer(text='knock:10')], edit=AsyncMock())
-        room = {'owner_id': 2, 'permitted_ids': [], 'blocked_ids': [10],
-                'limit_n': 1, 'mode': 'solo', 'locked': True}
         user = SimpleNamespace(id=3, mention='user')
         i = interaction(user=user, guild=guild, channel=channel, message=message)
+        # إصلاح H11: وضع Solo عند الحد الأقصى (1) لا يتجاوز سقف الوضع أبدًا
+        solo_room = {'owner_id': 2, 'permitted_ids': [], 'blocked_ids': [10],
+                     'limit_n': 1, 'mode': 'solo', 'locked': True, 'game': 'Valorant'}
         view = bot.GameKnockApproveView()
-        with (patch.object(bot, '_gr_row', return_value=room), patch.object(bot, 'staff_level', return_value=0),
+        with (patch.object(bot, '_gr_row', return_value=solo_room), patch.object(bot, 'staff_level', return_value=0),
               patch.object(bot, '_gr_save') as save,
               patch.object(bot, '_gr_humans', return_value=[object()]),
               patch.object(bot, '_gr_build_overwrites', return_value={}),
@@ -70,11 +71,26 @@ def test_knock_approval_checks_owner_then_updates_permissions():
             channel.edit.assert_not_awaited()
             user.id = 2
             await view._handle(i, True)
-            assert room['permitted_ids'] == [10] and room['blocked_ids'] == []
-            assert room['limit_n'] == 2
-            save.assert_called_once_with(room)
+            assert solo_room['permitted_ids'] == [10] and solo_room['blocked_ids'] == []
+            assert solo_room['limit_n'] == 1  # سقف Solo = 1 — لا توسيع
+            save.assert_called_once_with(solo_room)
             channel.edit.assert_awaited_once()
             message.edit.assert_awaited_once()
+            assert 'الحد الأقصى للوضع ده وصل' in i.followup.send.await_args.args[0]
+        # وضع عام تحت السقف: التوسيع +1 فقط مع وجود طلب معلق فعليًا
+        general_room = {'owner_id': 2, 'permitted_ids': [], 'blocked_ids': [10],
+                        'limit_n': 1, 'mode': 'general', 'locked': True, 'game': 'Valorant'}
+        i2 = interaction(user=user, guild=guild, channel=channel, message=message)
+        with (patch.object(bot, '_gr_row', return_value=general_room), patch.object(bot, 'staff_level', return_value=0),
+              patch.object(bot, '_gr_save') as save,
+              patch.object(bot, '_gr_humans', return_value=[object()]),
+              patch.object(bot, '_gr_build_overwrites', return_value={}),
+              patch.object(bot, '_gr_refresh_panel', new=AsyncMock()),
+              patch.object(bot, '_gr_refresh_lfg', new=AsyncMock())):
+            await view._handle(i2, True)
+            assert general_room['limit_n'] == 2
+            save.assert_called_once_with(general_room)
+            assert '(تم توسيع السعة تلقائيًا إلى `2`)' in i2.followup.send.await_args.args[0]
     asyncio.run(run())
 
 

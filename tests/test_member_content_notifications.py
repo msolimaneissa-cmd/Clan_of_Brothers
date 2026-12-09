@@ -115,11 +115,17 @@ def test_user_rate_limit_is_global_and_unstarted_claim_can_be_released(database)
 
 
 def test_guild_hourly_dm_cap_blocks_a_forty_first_claim(database):
+    # إصلاح M16: ميزانية الساعة تعُدّ الإيصالات المُسلّمة فقط (sent)؛
+    # لذا يُسلّم الاختبار أول 40 مطالبة (mark_sent) قبل أن يُرفض الرقم 41.
     for user_id in range(1, preferences.MAX_PER_GUILD_PER_HOUR + 2):
         preferences.subscribe(database, 1, user_id, "cs2", now=1000)
         claim = preferences.claim_notification(
             database, 1, user_id, "cs2", "steamnews-cs2", str(10000 + user_id),
             published_at=2000, now=2001)
+        if user_id <= preferences.MAX_PER_GUILD_PER_HOUR and claim:
+            preferences.mark_sent(
+                database, 1, user_id, "cs2", "steamnews-cs2", str(10000 + user_id),
+                claim, 9999000 + user_id, now=2001)
         assert bool(claim) is (user_id <= preferences.MAX_PER_GUILD_PER_HOUR)
     assert preferences.list_recipients(
         database, 1, "cs2", "steamnews-cs2", str(10000 + preferences.MAX_PER_GUILD_PER_HOUR + 1),

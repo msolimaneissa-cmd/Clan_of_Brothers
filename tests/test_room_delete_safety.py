@@ -220,7 +220,14 @@ class RoomDeleteSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._smart_rows(), (None, None))
 
     async def test_game_unavailable_or_delete_failure_preserves_record(self):
+        # إصلاح H6: غياب الكاش وحده لم يعد يُثبت الحذف — الفشل غير المؤكد في fetch يحفظ السجل،
+        # بينما تأكيد discord.NotFound يصبح مسارًا كاملًا يُختبر في tests/test_rooms_fixes.py.
         self.resources.pop(self.voice.id)
+
+        async def uncertain_fetch(_channel_id):
+            raise OSError("synthetic network interruption")
+
+        self.guild.fetch_channel = uncertain_fetch
         with patch.object(bot, "_gr_delete_db") as remove_record:
             self.assertFalse(await bot.delete_game_room(self.game))
             self.resources[self.voice.id] = self.voice

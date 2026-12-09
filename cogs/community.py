@@ -18,6 +18,24 @@ import runtime_cache
 
 log = logging.getLogger(__name__)
 
+# ── H17: حدود آمنة للنصوص القادمة من مصادر خارجية قبل عرضها في الإيمبدات ──
+SUGGESTION_DESC_MAX = 200     # أقصى طول لنص الاقتراح داخل كارت التصويت
+SUGGESTION_THREAD_MAX = 90    # أقصى طول لاسم ثريد النقاش (L12)
+INVITE_NAME_MAX = 32          # أقصى طول لاسم العضو داخل رسائل الدعوة العامة (I13)
+
+
+def _safe_external_text(value, *, limit: int, collapse: bool = False) -> str:
+    """تنظيف أي نص من مصدر خارجي قبل وضعه في إيمبد/رسالة/اسم ثريد (H17):
+    تهريب الماركداون بـ discord.utils.escape_markdown، واختياريًا طي الأسطر الجديدة
+    (عشان ما تكسرش بنية الرسالة أو اسم الثريد)، ثم قص الطول على الحد المطلوب."""
+    text = str(value or "").strip()
+    if collapse:
+        text = " ".join(text.splitlines()).strip()
+    text = discord.utils.escape_markdown(text)
+    if limit and limit > 0:
+        text = text[:limit]
+    return text.strip()
+
 
 class _Runtime:
     def __init__(self, bindings):
@@ -33,9 +51,11 @@ class _Runtime:
 def _make_components(runtime, _SafeView):
     """Bind shared services and the existing Safe view base."""
     def suggest_card_embed(message: discord.Message):
+        # H17: نص الاقتراح جاي من عضو — تهريب الماركداون وقص الطول قبل وضعه في الكارت
+        safe_text = _safe_external_text(message.content, limit=SUGGESTION_DESC_MAX)
         e = discord.Embed(
             title="💡 اقتراح | Suggestion",
-            description=message.content or "*(بدون نص | no text)*",
+            description=safe_text or "*(بدون نص | no text)*",
             color=0xF1C40F, timestamp=discord.utils.utcnow())
         e.add_field(name="✍️ صاحب الاقتراح | Author",
                     value=message.author.mention, inline=True)
@@ -137,7 +157,7 @@ def _make_components(runtime, _SafeView):
         async def _toggle(self, interaction, key, other_key):
             row = self._row(interaction.message.id, interaction.guild_id)
             if row is None:
-                return await interaction.response.send_message("❌ غير موجود.", ephemeral=True)
+                return await interaction.followup.send("❌ غير موجود.", ephemeral=True)
             ups, downs = runtime.json.loads(row[0]), runtime.json.loads(row[1])
             uid = interaction.user.id
             bucket = ups if key == "up" else downs
@@ -162,16 +182,20 @@ def _make_components(runtime, _SafeView):
                     await interaction.message.edit(embed=e)
                 except Exception:
                     log.exception("Community operation failed")
-            await interaction.response.send_message("✅ اتسجل صوتك!", ephemeral=True)
+            await interaction.followup.send("✅ اتسجل صوتك!", ephemeral=True)
 
         @discord.ui.button(label="👍 موافق", style=discord.ButtonStyle.success,
                            custom_id="sug_up")
         async def up(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # L12: نعمل defer الأول — تعديل الرسالة قبل الرد كان بيووش نافذة الـ 3 ثواني
+            await interaction.response.defer(ephemeral=True, thinking=True)
             await self._toggle(interaction, "up", "down")
 
         @discord.ui.button(label="👎 معارض", style=discord.ButtonStyle.secondary,
                            custom_id="sug_down")
         async def down(self, interaction: discord.Interaction, button: discord.ui.Button):
+            # L12: نفس ترتيب زر الموافقة — defer قبل أي تعديل على الرسالة
+            await interaction.response.defer(ephemeral=True, thinking=True)
             await self._toggle(interaction, "down", "up")
 
         @discord.ui.button(label="✅ موافقة", style=discord.ButtonStyle.primary,
@@ -180,6 +204,8 @@ def _make_components(runtime, _SafeView):
             if runtime.staff_level(interaction.user) < 3:
                 return await interaction.response.send_message("❌ للمشرف فما فوق.",
                                                                ephemeral=True)
+            # L12: defer (ظاهر للعامة عشان قرار الإدارة بينزل في الشات) قبل تعديل الرسالة
+            await interaction.response.defer(ephemeral=False, thinking=True)
             await self._decide(interaction, "✅ اتوافق عليه | Accepted", 0x2ECC71)
 
         @discord.ui.button(label="❌ رفض", style=discord.ButtonStyle.danger,
@@ -188,15 +214,17 @@ def _make_components(runtime, _SafeView):
             if runtime.staff_level(interaction.user) < 3:
                 return await interaction.response.send_message("❌ للمشرف فما فوق.",
                                                                ephemeral=True)
+            # L12: نفس ترتيب زر الموافقة — defer قبل أي تعديل على الرسالة
+            await interaction.response.defer(ephemeral=False, thinking=True)
             await self._decide(interaction, "❌ اترفض | Rejected", 0xE74C3C)
 
         async def _decide(self, interaction, label, color):
             row = runtime._db.execute("SELECT status FROM suggestions WHERE guild_id=? AND message_id=?",
                               (interaction.guild_id, interaction.message.id)).fetchone()
             if row is None:
-                return await interaction.response.send_message("❌ غير موجود.", ephemeral=True)
+                return await interaction.followup.send("❌ غير موجود.", ephemeral=True)
             if row[0] == "done":
-                return await interaction.response.send_message(
+                return await interaction.followup.send(
                     "✅ الاقتراح ده اتحسم بالفعل — مفيش قرار تاني.", ephemeral=True)
             runtime._db.execute("UPDATE suggestions SET status=? WHERE guild_id=? AND message_id=?",
                         ("done", interaction.guild_id, interaction.message.id))
@@ -209,7 +237,7 @@ def _make_components(runtime, _SafeView):
                     await interaction.message.edit(embed=e, view=None)
                 except Exception:
                     log.exception("Community operation failed")
-            await interaction.response.send_message(f"{label} بواسطة {interaction.user.mention}")
+            await interaction.followup.send(f"{label} بواسطة {interaction.user.mention}")
             # إغلاق ثريد النقاش — الثريد بيتبني من رسالة الكارت نفسها
             try:
                 th = getattr(interaction.message, "thread", None)
@@ -651,23 +679,41 @@ def _make_components(runtime, _SafeView):
         if not message.content or message.author.bot:
             return True  # متجاهَلة
         card = runtime.suggest_card_embed(message)
+        # H18: بننشر الكارت الأول — لو النشر فشل بنسيب رسالة العضو عشان الاقتراح ما يضيعش،
+        # ومسح الرسالة الأصلية بيحصل بس بعد ما ينجح نشر الكارت.
+        try:
+            sent = await message.channel.send(embed=card, view=runtime.SuggestionView())
+        except Exception:  # noqa: BLE001 - preserve existing fallback
+            log.exception("Community operation failed")
+            return True
         try:
             await message.delete()
         except Exception:
             log.exception("Community operation failed")
-        try:
-            sent = await message.channel.send(embed=card, view=runtime.SuggestionView())
-        except Exception:  # noqa: BLE001 - preserve existing fallback
-            return True
-        runtime._db.execute("INSERT OR REPLACE INTO suggestions (guild_id, message_id, author_id) "
-                    "VALUES (?,?,?)", (message.guild.id, sent.id, message.author.id))
+        # L12: upsert محافظ على الأصوات — INSERT OR REPLACE كان بيمسح أصوات الاقتراح لو اتسجل تاني،
+        # فبنستخدم ON CONFLICT DO UPDATE ما بيلمسش أعمدة status/up_votes/down_votes/thread_id.
+        runtime._db.execute(
+            "INSERT INTO suggestions (guild_id, message_id, author_id) VALUES (?,?,?) "
+            "ON CONFLICT(guild_id, message_id) DO UPDATE SET author_id=excluded.author_id",
+            (message.guild.id, sent.id, message.author.id))
         runtime._db.commit()
-        # فتح ثريد نقاش أوتوماتيك
+        # فتح ثريد نقاش أوتوماتيك (L12: الاسم من نص عضو — تهريب + طي الأسطر + قص ≤90 حرف)
         try:
-            th = await sent.create_thread(
-                name=f"نقاش: {message.content[:40]}", auto_archive_duration=1440)
+            th_name = f"نقاش: {_safe_external_text(message.content, limit=SUGGESTION_THREAD_MAX, collapse=True)}"
+            th = await sent.create_thread(name=th_name, auto_archive_duration=1440)
+            # I9: حفظ معرّف الثريد في صف الاقتراح بعد نجاح الإنشاء
+            try:
+                runtime._db.execute(
+                    "UPDATE suggestions SET thread_id=? WHERE guild_id=? AND message_id=?",
+                    (th.id, message.guild.id, sent.id))
+                runtime._db.commit()
+            except sqlite3.Error:
+                log.exception("Community operation failed")
+            # L12: النشر في الثريد بدون أي منشن مفتوح (users/roles/everyone كلها مغلقة)
             await th.send(f"💬 اتناقشوا في الاقتراح ده — صاحبه {message.author.mention} "
-                          "| Discuss the suggestion here!")
+                          "| Discuss the suggestion here!",
+                          allowed_mentions=discord.AllowedMentions(
+                              users=False, roles=False, everyone=False))
         except Exception:
             log.exception("Community operation failed")
         return True
@@ -732,6 +778,19 @@ def _make_components(runtime, _SafeView):
         return dict(zip(keys, row, strict=False))
 
 
+    def _record_invite_card_pointer(guild_id: int, user_id: int, message_id: int, channel_id: int) -> None:
+        """L14: كتابة معرّف رسالة بطاقة الدعوة الشخصية وقناتها في personal_invites
+        بعد نجاح إرسال/تحديث البطاقة — الأعمدة دي كانت مش بتتكتب أبدًا."""
+        try:
+            runtime._db.execute(
+                "UPDATE personal_invites SET message_id=?, channel_id=?, updated_at=? "
+                "WHERE guild_id=? AND user_id=?",
+                (int(message_id or 0), int(channel_id or 0), runtime.time.time(), guild_id, user_id))
+            runtime._db.commit()
+        except sqlite3.Error:
+            log.exception("Community operation failed")
+
+
     def _invite_target_channel(guild: discord.Guild) -> discord.TextChannel | None:
         # توجيه الداخلين من رابط الدعوة مباشرة إلى القوانين/التفعيل (القناتين الوحيدتين الظاهرتين للغرباء!)
         for nm in (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_CHAT):
@@ -756,7 +815,14 @@ def _make_components(runtime, _SafeView):
             for inv in await guild.invites():
                 active_codes[inv.code] = inv
         except Exception:
+            # H19: لو فشلت قراءة الدعوات بنبطل مسار الإنشاء كله — إنشاء رابط جديد
+            # وإحنا مش عارفين حالة الأكواد النشطة بيقود لروابط دائمة تتراكم وتبقى غير قابلة للاسترجاع.
             log.exception("Community operation failed")
+            return None, "⚠️ تعذر قراءة الدعوات الحالية — جرب تاني بعد شوية"
+
+        # H19: لو الرابط المحفوظ لسه شغال بس مش دائم (ترقية مدة) بنقلب القديم
+        # بعد نجاح إنشاء الجديد؛ فشل السحب بيتسجل وما يمنعش الترقية.
+        stale_invite: discord.Invite | None = None
 
         if existing and existing["code"] in active_codes:
             cur_inv = active_codes[existing["code"]]
@@ -772,6 +838,7 @@ def _make_components(runtime, _SafeView):
                     existing["tier"] = tier
                     existing["updated_at"] = now
                 return existing, None
+            stale_invite = cur_inv
 
         target = runtime._invite_target_channel(guild)
         if target is None:
@@ -782,6 +849,15 @@ def _make_components(runtime, _SafeView):
                 reason=f"Personal permanent invite for {member} ({member.id})")
         except Exception as ex:  # noqa: BLE001 - preserve existing fallback
             return None, f"❌ تعذر إنشاء رابط الدعوة الشخصي: {ex}"
+
+        # H19: سحب الرابط القديم المؤقت بعد نجاح إنشاء الدائم (بدون إيقاف الترقية لو فشل)
+        if stale_invite is not None:
+            try:
+                await stale_invite.delete(
+                    reason=f"ترقية رابط الدعوة الشخصي للعضو {member.id} إلى دائم")
+            except Exception:
+                log.warning("تعذر سحب رابط الدعوة القديم (%s) للعضو %s — سيُنسى تلقائيًا لما تنتهي صلاحيته",
+                            getattr(stale_invite, "code", "?"), member.id)
 
         old_total = existing["total_joins"] if existing else 0
         old_real = existing["real_joins"] if existing else 0
@@ -850,7 +926,8 @@ def _make_components(runtime, _SafeView):
         meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
         dur = C.INVITE_DURATION_OPTIONS.get(duration_key, C.INVITE_DURATION_OPTIONS["permanent"])
         _, _, dur_ar, dur_en, _ = dur
-        name = member.display_name
+        # I13: اسم العضو نص خارجي — تهريب الماركداون وقصه لـ 32 حرف قبل حقنه في رسالة الدعوة العامة
+        name = _safe_external_text(member.display_name, limit=INVITE_NAME_MAX)
         msg_ar = meta["msg_ar"].format(name=name)
         msg_en = meta["msg_en"].format(name=name)
         url = f"https://discord.gg/{code}"
@@ -914,9 +991,11 @@ def _make_components(runtime, _SafeView):
             duration_key, C.INVITE_DURATION_OPTIONS["permanent"])
         code = row["code"]
         url = f"https://discord.gg/{code}"
-        title = meta["title_tpl"].format(name=member.display_name)[:256]
-        msg_ar = meta["msg_ar"].format(name=member.display_name)
-        msg_en = meta["msg_en"].format(name=member.display_name)
+        # I13: تهريب اسم العضو وقصّه قبل دخوله في عنوان/وصف بطاقة الدعوة
+        name = _safe_external_text(member.display_name, limit=INVITE_NAME_MAX)
+        title = meta["title_tpl"].format(name=name)[:256]
+        msg_ar = meta["msg_ar"].format(name=name)
+        msg_en = meta["msg_en"].format(name=name)
         fake_part = f"\n⚠️ دعوات مشبوهة: **`{row['fake_joins']}`**" if row.get("fake_joins", 0) > 0 else ""
 
         e = discord.Embed(
@@ -1081,8 +1160,21 @@ def _make_components(runtime, _SafeView):
             if err or not code:
                 return await interaction.followup.send(err or "❌ تعذر تحديث مدة الرابط.", ephemeral=True)
 
+            # H19: تغيير المدة بيستبدل الرابط المشترك — بعد نجاح إنشاء الجديد بنسحب القديم،
+            # وفشل السحب بيتسجل وما يمنعش الرابط الجديد.
+            old_code = self.code
             self.code = code
             self.duration_key = new_dur
+            if old_code and old_code != code:
+                try:
+                    old_invite = next(
+                        (i for i in await interaction.guild.invites() if i.code == old_code), None)
+                    if old_invite is not None:
+                        await old_invite.delete(
+                            reason=f"استبدال رابط دعوة العضو {member.id} بمدة ({new_dur})")
+                except Exception:
+                    log.warning("تعذر سحب رابط الدعوة القديم (%s) للعضو %s — الرابط الجديد شغال",
+                                old_code, member.id)
             stats = {
                 "code": code,
                 "real_joins": int(self.invite_stats.get("real_joins", 0)),
@@ -1213,7 +1305,7 @@ def _make_components(runtime, _SafeView):
         try:
             if image is not None:
                 file = discord.File(image, filename=filename)
-            await interaction.followup.send(
+            sent = await interaction.followup.send(
                 content=tools._build_content(member),
                 embed=embed,
                 file=file,
@@ -1226,6 +1318,20 @@ def _make_components(runtime, _SafeView):
                 file.close()
             if image is not None:
                 image.close()
+        # L14: تسجيل معرّف البطاقة المرسلة وقناتها بعد نجاح الإرسال (بس لو رجع المعرّف فعليًا)
+        sent_id = int(getattr(sent, "id", 0) or 0)
+        if sent_id:
+            ptr_gid, ptr_cid = _interaction_pointer_ids(interaction)
+            _record_invite_card_pointer(ptr_gid, member.id, sent_id, ptr_cid)
+
+
+    def _interaction_pointer_ids(interaction) -> tuple[int, int]:
+        """L14: استخراج (guild_id, channel_id) من التفاعل بأمان للدوبل القديمة في الاختبارات."""
+        gid = getattr(interaction, "guild_id", None) \
+            or getattr(getattr(interaction, "guild", None), "id", 0)
+        cid = getattr(interaction, "channel_id", None) \
+            or getattr(getattr(interaction, "channel", None), "id", 0)
+        return int(gid or 0), int(cid or 0)
 
 
     class InviteHubView(_SafeView):
@@ -1442,7 +1548,7 @@ def _make_components(runtime, _SafeView):
         try:
             if image is not None:
                 image_file = discord.File(image, filename=filename)
-            return await interaction.followup.send(
+            sent = await interaction.followup.send(
                 content=tools._build_content(interaction.user),
                 embed=e, file=image_file, view=tools, ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
@@ -1451,6 +1557,11 @@ def _make_components(runtime, _SafeView):
                 image_file.close()
             if image is not None:
                 image.close()
+        # L14: تسجيل معرّف البطاقة المرسلة وقناتها بعد نجاح الإرسال (بس لو رجع المعرّف فعليًا)
+        sent_id = int(getattr(sent, "id", 0) or 0)
+        if sent_id:
+            ptr_gid, ptr_cid = _interaction_pointer_ids(interaction)
+            _record_invite_card_pointer(ptr_gid, target.id, sent_id, ptr_cid)
 
 
     async def _refresh_invites(guild: discord.Guild):
@@ -1646,6 +1757,7 @@ def _make_components(runtime, _SafeView):
         _invite_btn_cd=_invite_btn_cd,
         _invite_tier_for_member=_invite_tier_for_member,
         _get_personal_invite_row=_get_personal_invite_row,
+        _record_invite_card_pointer=_record_invite_card_pointer,
         _invite_target_channel=_invite_target_channel,
         _ensure_personal_invite=_ensure_personal_invite,
         _create_timed_personal_invite=_create_timed_personal_invite,

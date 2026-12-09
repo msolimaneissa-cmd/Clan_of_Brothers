@@ -20,6 +20,7 @@ _MIGRATIONS = (
     'phase13_admin_reconciliation.sql', 'phase14_legacy_effect_intents.sql',
     'phase15_streamer_effect_intents.sql', 'phase16_operations_and_ticket_feedback.sql',
     'phase18_temp_voice_delete_intents.sql', 'phase19_member_content_notifications.sql',
+    'phase20_shop_service_attempts_key.sql',
 )
 _MIGRATION_FILENAME = re.compile(r"phase([1-9][0-9]*)_[a-z0-9_]+\.sql")
 _BASE_OBJECTS = {"streamers", "streamer_channels", "streamer_platform_state"}

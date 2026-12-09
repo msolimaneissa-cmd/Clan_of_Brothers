@@ -609,6 +609,54 @@ def record_confirmed_deletion(path, guild_id, game_id, channel_id, owner_id, non
             raise
 
 
+def release_stale_recorded(path, guild_id, game_id, channel_id, nonce):
+    """Release a recorded reservation whose game_rooms row is already gone.
+
+    إصلاح H7: مرجع 'recorded' بلا صف غرفة مطابق (stale_recorded) لا يمر عبر
+    بروتوكول الحذف المؤكد لأنه يتطلب صف غرفة حيًا. المستدعي يجب أن يؤكد أولًا
+    غياب القناة من ديسكورد حيًا (fetch_channel → 404)؛ هنا نتحقق من أن الصف
+    غائب فعلًا وأن الحجز مطابق بالضبط ولا توجد مطالبات تنظيف أو حراسة حية،
+    ثم نحذف الحجز اليتيم وحده تحت قفل كتابة واحد.
+    """
+    key = _key(guild_id, game_id)
+    if (type(channel_id) is not int or channel_id <= 0
+            or not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce)):
+        raise ValueError('Invalid stale reservation release')
+    with closing(_connect(path)) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            intent = conn.execute(
+                'SELECT state,attempt_nonce,channel_id FROM game_room_reservations '
+                'WHERE guild_id=? AND game_id=?', key).fetchone()
+            if intent is None or intent != ('recorded', nonce, channel_id):
+                raise RoomReservationConflict('Reservation changed or is not stale recorded')
+            if conn.execute('SELECT 1 FROM game_rooms WHERE guild_id=? AND channel_id=?',
+                            (guild_id, channel_id)).fetchone():
+                raise RoomReservationConflict(
+                    'Room record still exists; use the confirmed deletion protocol')
+            if (conn.execute('SELECT 1 FROM game_room_owner_reservations WHERE guild_id=? AND game_id=?',
+                             key).fetchone()
+                    or conn.execute('SELECT 1 FROM game_room_creation_guards WHERE guild_id=? AND game_id=?',
+                                    key).fetchone()):
+                raise RoomReservationConflict('Unresolved room guard requires review')
+            cleanup_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                         "AND name='game_room_cleanup_attempts'").fetchone()
+            if cleanup_table and conn.execute(
+                    'SELECT 1 FROM game_room_cleanup_attempts WHERE guild_id=? AND game_id=?',
+                    key).fetchone():
+                raise RoomReservationConflict('Unresolved cleanup attempt requires review')
+            removed = conn.execute(
+                "DELETE FROM game_room_reservations WHERE guild_id=? AND game_id=? "
+                "AND state='recorded' AND channel_id=? AND attempt_nonce=?",
+                (guild_id, game_id, channel_id, nonce)).rowcount
+            if removed != 1:
+                raise RoomReservationConflict('Reservation changed during release')
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def legacy_creation_permitted(path):
     """Allow legacy room operations only when the reservation protocol is idle.
 

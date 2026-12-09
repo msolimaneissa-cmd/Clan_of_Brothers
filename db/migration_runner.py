@@ -209,9 +209,16 @@ def pending_names(db, directory=None) -> tuple[str, ...]:
 
 
 def _expected_objects_by_migration(migrations, directory=None):
-    """Determine each phase's created objects using an offline synthetic base."""
+    """Determine each phase's created objects using an offline synthetic base.
+
+    إصلاح L36/M24: يعيد أيضًا لقطة المخطط التراكمي بعد كل مرحلة (snapshots) كي
+    يقارن التحقق أثناء التطبيق بالحالة المتوقعة "حتى هذه المرحلة"، لا بالمخطط
+    النهائي؛ إعادة البناء في phase20 تغيّر DDL كائن سبق إنشاؤه، والمقارنة النهائية
+    المبكرة كانت ستُفشل خطأً بعد تطبيق مرحلة 19 وقبل مرحلة 20.
+    """
     directory = Path(directory) if directory is not None else Path(__file__).resolve().parents[1] / "migrations"
     objects = {}
+    snapshots = {}
     try:
         with closing(sqlite3.connect(":memory:")) as stage:
             stage.executescript(_BASE_TABLES)
@@ -227,13 +234,26 @@ def _expected_objects_by_migration(migrations, directory=None):
                         "SELECT name FROM sqlite_master WHERE sql IS NOT NULL")
                 }
                 objects[migration.name] = (after - before) & set(migration_readiness._OBJECTS)
+                snapshots[migration.name] = {
+                    row[0]: (row[1], row[2]) for row in stage.execute(
+                        "SELECT name, type, sql FROM sqlite_master WHERE sql IS NOT NULL")
+                    if row[0] not in migration_readiness._BASE_OBJECTS
+                    and row[0] not in migration_readiness._SQLITE_INTERNAL_OBJECTS
+                }
     except sqlite3.Error as exc:
         raise MigrationError("Migration SQL failed in the synthetic inventory check") from exc
     expected = migration_readiness._proposed_schema(directory)
     created = set().union(*objects.values()) if objects else set()
     if created != set(expected):
         raise MigrationError("Migration object ownership does not match the audited inventory")
-    return objects, expected
+    return objects, expected, snapshots
+
+
+def _cumulative_snapshot(recorded, migrations, snapshots):
+    """Stage schema expected after the recorded (ordered) prefix of migrations."""
+    last = next((migration.name for migration in reversed(migrations)
+                 if migration.name in recorded), None)
+    return {} if last is None else snapshots[last]
 
 
 def _ledger_sql(db):
@@ -282,15 +302,27 @@ def _recorded_rows(db, migrations):
 
 
 def _validate_applied_objects(db, migrations, recorded, object_map, expected):
+    """Compare live objects with the cumulative stage expectation for ``recorded``.
+
+    إصلاح M24: مقارنة الأسماء غير حساسة لحالة الأحرف (بحث sqlite_master نفسه
+    COLLATE NOCASE)، ومقارنة الـ DDL تتم عبر تدفقات الرموز (_sql_tokens) بدل
+    مساواة النص الخام، كي لا يُفشل الإقلاع بسبب فروق مسافات/تعليقات فقط بين
+    المطبَّق والمقترح. أنواع الكائنات وبنية كل كائن يظلان مفحوصَين بالكامل.
+    """
     required = set().union(*(object_map[name] for name in recorded)) if recorded else set()
     actual = _object_rows(db)
-    if set(actual) != required:
-        extra = sorted(set(actual) - required)
-        missing = sorted(required - set(actual))
+    actual_ci = {name.casefold(): (kind, sql) for name, (kind, sql) in actual.items()}
+    required_ci = {name.casefold(): name for name in required}
+    if set(actual_ci) != set(required_ci):
+        extra = sorted(set(actual_ci) - set(required_ci))
+        missing = sorted(set(required_ci) - set(actual_ci))
         raise MigrationError(
             f"Migration schema drift: untracked objects={extra}, missing applied objects={missing}")
-    for name in required:
-        if actual[name] != expected[name]:
+    for folded, name in required_ci.items():
+        kind, sql = actual_ci[folded]
+        if kind != expected[name][0]:
+            raise MigrationError(f"Applied object type differs from its migration proposal: {name}")
+        if migration_readiness._sql_tokens(sql) != migration_readiness._sql_tokens(expected[name][1]):
             raise MigrationError(f"Applied object differs from its migration proposal: {name}")
 
 
@@ -301,14 +333,22 @@ def apply_pending(db, directory=None) -> tuple[str, ...]:
     state and block automatic startup; this runner never guesses/adopts them.
     """
     migrations = load_migrations(directory)
-    object_map, expected = _expected_objects_by_migration(migrations, directory)
+    object_map, expected, snapshots = _expected_objects_by_migration(migrations, directory)
     if _ledger_sql(db) is None:
-        if _object_rows(db):
+        orphans = _object_rows(db)
+        if orphans:
+            # فشل مغلق كما هو: كائنات مراحل بلا سجل لا تُتبنّى تلقائيًا أبدًا،
+            # لكن الرسالة تذكر الكائنات بالاسم وخطوة المعالجة الموثقة.
             raise MigrationError(
-                "Migration-created objects exist without schema_migrations; reconcile the legacy state manually")
+                "Migration-created objects exist without schema_migrations; automatic "
+                f"adoption is refused. Untracked objects={sorted(orphans)!r}. Remediation: "
+                "restore a verified pre-migration backup, or after manual review of every "
+                "object (compare each DDL with migration_readiness.inspect), record the "
+                "audited inventory in schema_migrations with operator approval.")
         _create_ledger(db)
     recorded = _recorded_rows(db, migrations)
-    _validate_applied_objects(db, migrations, recorded, object_map, expected)
+    stage_expected = _cumulative_snapshot(recorded, migrations, snapshots)
+    _validate_applied_objects(db, migrations, recorded, object_map, stage_expected)
 
     applied = []
     for migration in migrations:
@@ -332,7 +372,8 @@ def apply_pending(db, directory=None) -> tuple[str, ...]:
                 db.rollback()
             raise MigrationApplyError(f"Migration transaction rolled back: {migration.name}") from exc
         recorded[migration.name] = (migration.phase, migration.checksum)
-        _validate_applied_objects(db, migrations, recorded, object_map, expected)
+        stage_expected = snapshots[migration.name]
+        _validate_applied_objects(db, migrations, recorded, object_map, stage_expected)
         applied.append(migration.name)
     return tuple(applied)
 

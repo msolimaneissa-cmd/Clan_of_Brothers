@@ -2,9 +2,8 @@
 
 The scheduled path uses only caller-supplied database paths, writes a new
 snapshot off the event loop, validates it before publication, and retains only
-managed files. The legacy plaintext helper stays guarded for compatibility.
+managed files.
 """
-import gzip
 import logging
 import os
 import re
@@ -59,15 +58,34 @@ def _ensure_backup_dir(directory):
 
 
 def _scan_backup_dir(directory):
-    """Return regular directory entries and byte total without following links."""
+    """Return regular directory entries and byte total without following links.
+
+    إصلاح M25: العناصر الغريبة (رموز غير منتظمة/روابط/ملكية أخرى) التي لا تحمل
+    اسم نسخة مُدارة تُتخطى مع logging.warning بدل تعطيل كل النسخ بسبب ملف غريب
+    أنشأه المشغّل؛ لكن أي عنصر يحمل اسم نسخة مُدارة وغير آمن يظل فشلًا مغلقًا.
+    """
     entries = []
     total = 0
     with os.scandir(directory) as listing:
         for entry in listing:
-            info = entry.stat(follow_symlinks=False)
+            managed_name = _BACKUP_NAME.fullmatch(entry.name) is not None
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                if managed_name:
+                    raise BackupError(
+                        f"Managed backup entry could not be inspected safely: {entry.name}")
+                logging.getLogger(__name__).warning(
+                    "Skipping unreadable backup-directory entry: %s", entry.name)
+                continue
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or info.st_uid != os.geteuid()):
-                raise BackupError("Backup directory contains an unsafe or non-regular entry")
+                if managed_name:
+                    raise BackupError(
+                        f"Managed backup entry is unsafe or non-regular: {entry.name}")
+                logging.getLogger(__name__).warning(
+                    "Skipping unsafe or non-regular backup-directory entry: %s", entry.name)
+                continue
             entries.append((entry.path, info.st_size))
             total += info.st_size
     return entries, total
@@ -79,7 +97,9 @@ def _managed_backups(directory, entries):
         match = _BACKUP_NAME.fullmatch(os.path.basename(path))
         if match:
             managed.append((match.group(1), match.group(2), path))
-    return sorted(managed)
+    # إصلاح M25: الترتيب بالـ (stamp, path) لا (stamp, nonce) — الـ nonce عشوائي
+    # فيفسد ترتيب الملفات في نفس الثانية؛ اسم الملف داخل المجلد ترتيب حتمي ثابت.
+    return sorted(managed, key=lambda item: (item[0], item[2]))
 
 
 def rotate_backups(directory, keep):
@@ -206,7 +226,9 @@ def _create_rotating_backup_locked(source, directory, *, keep, max_bytes, total_
     # requested retention set. Older managed files are reclaimable; unknown
     # files are never deleted and remain part of the hard directory budget.
     managed = _managed_backups(directory, entries)
-    all_candidates = sorted([*managed, (stamp, nonce, target)])
+    # نفس مفتاح الترتيب الحتمي (stamp, path) المستخدم في _managed_backups
+    all_candidates = sorted([*managed, (stamp, nonce, target)],
+                            key=lambda item: (item[0], item[2]))
     retained = all_candidates[-keep:]
     if not any(path == target for _old_stamp, _old_nonce, path in retained):
         raise BackupError("Requested backup timestamp would be immediately rotated")
@@ -252,27 +274,3 @@ def _create_rotating_backup_locked(source, directory, *, keep, max_bytes, total_
         logging.getLogger(__name__).exception("Backup created but retention rotation failed")
         raise BackupError("Backup was written, but retention rotation needs manual review")
     return target
-
-
-def legacy_snapshot_and_compress(dest, compress_gz, directory, keep, snapshot_fn, *, enabled=False):
-    """Legacy plaintext helper; refuse writes or retention unless explicitly enabled."""
-    if not enabled:
-        raise RuntimeError("Plaintext backup and retention cleanup are disabled")
-    os.makedirs(directory, exist_ok=True)
-    snapshot_fn(dest)
-    files = sorted(f for f in os.listdir(directory) if f.endswith(".db"))
-    for name in files[:-keep]:
-        try:
-            os.remove(os.path.join(directory, name))
-        except Exception:  # noqa: BLE001 — preserve legacy failure boundary
-            logging.getLogger(__name__).warning("Legacy backup retention could not remove a file")
-    if not compress_gz:
-        return None
-    try:
-        with open(dest, "rb") as fh:
-            raw = fh.read()
-        compressed = gzip.compress(raw, compresslevel=6)
-        return compressed if len(compressed) <= 7_500_000 else None
-    except Exception:  # noqa: BLE001 — preserve legacy fallback
-        logging.getLogger(__name__).warning("Legacy backup compression failed")
-        return None

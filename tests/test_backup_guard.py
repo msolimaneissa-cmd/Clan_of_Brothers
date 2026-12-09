@@ -58,8 +58,6 @@ class PlaintextBackupGuardTests(unittest.IsolatedAsyncioTestCase):
         run_in_thread.assert_awaited_once_with(
             bot.maintenance.purge_expired, bot.C.DB_FILE, cutoff_day)
 
-    async def test_legacy_helper_cannot_delete_or_write_while_disabled(self):
-        with (patch.object(bot.os, "remove", side_effect=AssertionError("delete")),
-              self.assertRaisesRegex(RuntimeError, "disabled")):
-            bot.db_backup.legacy_snapshot_and_compress(
-                "synthetic.db", True, "synthetic-backups", 2, lambda _: None)
+    async def test_legacy_plaintext_helper_is_gone(self):
+        # إصلاح L39: المساعد القديم حُذف؛ لا يوجد مسار نسخ نصي بديل في bot.
+        self.assertFalse(hasattr(bot.db_backup, "legacy_snapshot_and_compress"))

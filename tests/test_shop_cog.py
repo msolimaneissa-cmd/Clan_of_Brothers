@@ -217,7 +217,8 @@ def test_dispute_only_staff_can_close_then_records_and_deletes(db):
         guild, _, _, channel = guild_and_category()
         insert_deal(db, channel.id)
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
-              patch.object(bot, 'staff_level', side_effect=lambda m: 2 if m.id == 8 else 1),
+              patch.object(bot, 'staff_level',
+                           side_effect=lambda m: 4 if m.id == 8 else (2 if m.id == 6 else 1)),
               patch.object(bot, 'log_action', new=AsyncMock()),
               patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
@@ -228,11 +229,19 @@ def test_dispute_only_staff_can_close_then_records_and_deletes(db):
             await button(bot.DealTicketView(), 'deal_close').callback(blocked)
             channel.delete.assert_not_awaited()
             assert db.execute('SELECT status FROM shop_deals').fetchone() == ('disputed',)
+            # [H12] الإغلاق أثناء النزاع يتطلب المستوى 4: مستوى 2 يُرفض، والمستوى 4 يسجل تجاوزًا.
+            mid_staff = interaction(guild, Member(6), channel)
+            await button(bot.DealTicketView(), 'deal_close').callback(mid_staff)
+            channel.delete.assert_not_awaited()
+            assert db.execute('SELECT status FROM shop_deals').fetchone() == ('disputed',)
+            assert 'المستوى 4' in mid_staff.response.send_message.await_args.args[0]
             admin = interaction(guild, Member(8), channel)
             await button(bot.DealTicketView(), 'deal_close').callback(admin)
             channel.delete.assert_awaited_once()
             assert db.execute('SELECT status FROM shop_deals').fetchone() == ('closed',)
             assert channel.id not in bot._CLOSING_CHANNELS
+            titles = ' '.join(str(call.args[1]) for call in bot.log_action.await_args_list)
+            assert 'نزاع' in titles and 'المستوى 4' in titles
     asyncio.run(run())
 
 
@@ -296,6 +305,9 @@ def test_vouch_insert_update_and_footer(db):
         guild, _, visible, _ = guild_and_category()
         db.execute("INSERT INTO services (id,guild_id,seller_id,title,message_id,channel_id) "
                    "VALUES (7,1,3,'test',20,30)")
+        # [H13] التقييم يتطلب صفقة مكتملة للمُقيّم على الخدمة نفسها.
+        db.execute("INSERT INTO shop_deals (guild_id,channel_id,service_id,buyer_id,seller_id,status) "
+                   "VALUES (1,44,7,2,3,'completed')")
         db.commit()
         embed = discord.Embed(title='test')
         message = SimpleNamespace(embeds=[embed], edit=AsyncMock())
@@ -311,6 +323,41 @@ def test_vouch_insert_update_and_footer(db):
             assert db.execute('SELECT buyer_id,stars FROM vouches').fetchall() == [(2, 3)]
             assert '3.0/5' in embed.footer.text
             assert message.edit.await_count == 2
+    asyncio.run(run())
+
+
+def test_vouch_requires_a_completed_deal_by_the_rater(db):
+    async def run():
+        guild, _, _, _ = guild_and_category()
+        db.execute("INSERT INTO services (id,guild_id,seller_id,title,message_id,channel_id) "
+                   "VALUES (7,1,3,'test',20,30)")
+        # صفقة مكتملة لمشترٍ آخر — لا تصلاح لتقييم عضو مختلف.
+        db.execute("INSERT INTO shop_deals (guild_id,channel_id,service_id,buyer_id,seller_id,status) "
+                   "VALUES (1,44,7,9,3,'completed')")
+        db.commit()
+        with patch.object(bot, '_db', db):
+            i = interaction(guild, Member(2))
+            view = bot.VouchStarsView(7, 3)
+            await type(view).pick(view, i, SimpleNamespace(values=['5']))
+            assert i.response.send_message.await_args.kwargs['ephemeral']
+            assert 'صفقة فعلية' in i.response.send_message.await_args.args[0]
+            assert db.execute('SELECT COUNT(*) FROM vouches').fetchone() == (0,)
+        # صفقة غير مكتملة (مفتوحة) لنفس المشتري — ترفض أيضًا.
+        db.execute("INSERT INTO shop_deals (guild_id,channel_id,service_id,buyer_id,seller_id,status) "
+                   "VALUES (1,45,7,2,3,'open')")
+        db.commit()
+        with patch.object(bot, '_db', db):
+            i = interaction(guild, Member(2))
+            await type(view).pick(view, i, SimpleNamespace(values=['5']))
+            assert db.execute('SELECT COUNT(*) FROM vouches').fetchone() == (0,)
+        # بعد إتمام الصفقة نفسها يُحفظ التقييم.
+        db.execute("UPDATE shop_deals SET status='completed' WHERE channel_id=45")
+        db.commit()
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_update_vouch_footer', new=AsyncMock())):
+            i = interaction(guild, Member(2))
+            await type(view).pick(view, i, SimpleNamespace(values=['5']))
+            assert db.execute('SELECT stars FROM vouches').fetchall() == [(5,)]
     asyncio.run(run())
 
 
@@ -429,8 +476,11 @@ def test_creation_failure_releases_inflight_guard(db):
 def test_deal_modal_submits_to_shared_creation_service():
     async def run():
         guild, _, _, _ = guild_and_category()
+        seller = Member(123456789012345678)
+        guild.get_member = lambda uid: seller if uid == seller.id else None
         modal = bot.TicketDealModal()
-        modal.seller_ref.component._value = 'someone'
+        # [M22] حل البائع بالمعرّف الرقمي فقط.
+        modal.seller_ref.component._value = str(seller.id)
         modal.details.component._value = 'details'
         modal.price_pay.component._value = '10'
         i = interaction(guild)
@@ -439,6 +489,17 @@ def test_deal_modal_submits_to_shared_creation_service():
             await modal.on_submit(i)
             create_deal.assert_awaited_once()
             assert create_deal.await_args.kwargs['service_id'] == 0
+            assert create_deal.await_args.kwargs['seller'] is seller
+            # مطابقة الأسماء المعروضة مرفوضة — بدون معرّف رقمي لا تُفتح صفقة.
+            modal = bot.TicketDealModal()
+            modal.seller_ref.component._value = 'someone'
+            modal.details.component._value = 'details'
+            modal.price_pay.component._value = '10'
+            i = interaction(guild)
+            await modal.on_submit(i)
+            create_deal.assert_awaited_once()
+            assert i.response.send_message.await_args.kwargs['ephemeral']
+            assert 'معرّف' in i.response.send_message.await_args.args[0]
     asyncio.run(run())
 
 

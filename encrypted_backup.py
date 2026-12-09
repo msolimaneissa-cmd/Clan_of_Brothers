@@ -104,6 +104,16 @@ def _new_file(path, contents):
         os.fsync(output.fileno())
 
 
+def _fsync_directory(path):
+    """Persist the directory entry itself after a final restore write (إصلاح M25)."""
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+    fd = os.open(_validate_path(path), flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _read_envelope(path):
     path = _validate_path(path)
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
@@ -214,3 +224,5 @@ def restore_backup(backup_path, restore_path, key):
     _verify_sqlite(restored)
     if restored != data:
         raise BackupError('Restored file differs from authenticated snapshot')
+    # إصلاح M25: تأكيد إدخال المجلد نفسه بعد اكتمال الاستعادة الناجحة
+    _fsync_directory(os.path.dirname(restore_path))

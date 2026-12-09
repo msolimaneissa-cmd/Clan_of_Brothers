@@ -1,17 +1,26 @@
 """Shared DB helper coverage with caller-owned in-memory synthetic SQLite."""
 import sqlite3
 
+import pytest
+
 from db import config_store, schema, update_store
 
 
-def test_config_round_trip_and_invalid_json_fallback():
+def test_config_round_trip_and_corrupt_json_fails_loud():
     with sqlite3.connect(':memory:') as db:
         schema.initialize_schema(db, {})
         assert config_store.get(db, 1) == {}
         config_store.save(db, 1, {'title': 'أهلاً'})
         assert config_store.get(db, 1) == {'title': 'أهلاً'}
         assert 'أهلاً' in db.execute('SELECT data FROM guild_cfg').fetchone()[0]
+        # إصلاح H21: JSON التالف يُرفع صراحةً بدل إرجاع {} الذي كان يمحو الإعدادات
         db.execute("UPDATE guild_cfg SET data='not-json'")
+        with pytest.raises(config_store.ConfigCorruptionError):
+            config_store.get(db, 1)
+        db.execute("UPDATE guild_cfg SET data='[1,2]'")
+        with pytest.raises(config_store.ConfigCorruptionError):
+            config_store.get(db, 1)
+        db.execute("DELETE FROM guild_cfg")
         assert config_store.get(db, 1) == {}
 
 

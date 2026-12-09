@@ -18,6 +18,11 @@ from urllib.parse import quote
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _BUCKETS = frozenset({"infra", "mod"})
 
+# إصلاح M26: حجز تقرير اليوم يحصل على مهلة إرسال؛ الحجز الذي تجاوز مهلته
+# (updated_at + المدة < الآن) يصبح قابلًا للاستعادة بمحاولة جديدة داخل
+# BEGIN IMMEDIATE. حالة unknown تبقى سورًا دائمًا بلا انتهاء.
+_SEND_LEASE_SECONDS = 300.0
+
 
 class SummaryConflict(RuntimeError):
     """A daily report or event changed and requires review."""
@@ -51,8 +56,18 @@ def _connect(path, *, readonly=False):
     if not isinstance(path, str) or not path or path == ":memory:":
         raise ValueError("An explicit existing database path is required")
     mode = "ro" if readonly else "rw"
-    uri = "file:" + quote(os.path.abspath(path), safe="/") + f"?mode={mode}"
-    return sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)
+    uri = "file:" + quote(os.path.abspath(path), safe="/") + f"?mode={mode}&immutable=0"
+    try:
+        return sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)
+    except sqlite3.OperationalError:
+        if not readonly:
+            raise
+        # إصلاح L37 — مسار توافق موثّق: على بعض الأنظمة/التركيبات فشل mode=ro
+        # للتخزين على WAL لأن SQLite يحتاج كتابة ملفي -shm/-wal حتى للقراءة.
+        # نعيد المحاولة باتصال قراءة-كتابة عادي؛ القراءات هنا لا تعدّل بيانات،
+        # والكتابة عبر هذا الاتصال غير مسموحة منطقيًا (استعلامات SELECT فقط).
+        uri_rw = "file:" + quote(os.path.abspath(path), safe="/") + "?mode=rw&immutable=0"
+        return sqlite3.connect(uri_rw, uri=True, isolation_level=None, timeout=5)
 
 
 def record_verification(path, guild_id, user_id, verified_at=None):
@@ -80,9 +95,15 @@ def record_anti_nuke(path, guild_id, bucket, created_at=None):
         raise ValueError("Invalid Anti-Nuke bucket")
     stamp = _timestamp(time.time() if created_at is None else created_at)
     with closing(_connect(path)) as conn:
-        conn.execute("INSERT INTO anti_nuke_events (guild_id,bucket,created_at) VALUES (?,?,?)",
-                     (guild_id, bucket, stamp))
-        conn.commit()
+        # إصلاح M26: الإدراج داخل معاملة BEGIN IMMEDIATE صريحة مثل باقي المساعدات
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("INSERT INTO anti_nuke_events (guild_id,bucket,created_at) VALUES (?,?,?)",
+                         (guild_id, bucket, stamp))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def read_summary(path, guild_id, since, until):
@@ -142,11 +163,19 @@ def read_summary(path, guild_id, since, until):
 
 
 def claim_daily_summary(path, guild_id, day_key, *, created_at=None):
-    """Claim one report per guild/local date before sending it to Discord."""
+    """Claim one report per guild/local date before sending it to Discord.
+
+    إصلاح M26: الحجز المحجوز له مهلة إرسال؛ صف reserved الذي تجاوز
+    updated_at + _SEND_LEASE_SECONDS الوقت الحالي يُستعاد بمحاولة جديدة داخل
+    المعاملة (بنمط lease_until في mvp_period_runs لكن على عمود updated_at
+    الموجود أصلًا بدل إضافة عمود). محاولة الإرسال القديمة تفشل عند CAS
+    (SummaryConflict) إن اكتملت بعد الاستعادة، لتُراجَع يدويًا.
+    """
     _identity(guild_id)
     day_key = _day(day_key)
     stamp = _timestamp(time.time() if created_at is None else created_at)
     attempt = secrets.token_hex(16)
+    lease_expired_before = stamp - _SEND_LEASE_SECONDS
     with closing(_connect(path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -156,8 +185,25 @@ def claim_daily_summary(path, guild_id, day_key, *, created_at=None):
                 "VALUES (?,?,'reserved',?,NULL,?,?)",
                 (guild_id, day_key, attempt, stamp, stamp),
             ).rowcount
+            if inserted == 1:
+                conn.commit()
+                return attempt
+            row = conn.execute(
+                "SELECT state,updated_at FROM admin_daily_summary_receipts "
+                "WHERE guild_id=? AND day_key=?", (guild_id, day_key),
+            ).fetchone()
+            if (row is None or row[0] != "reserved" or type(row[1]) not in (int, float)
+                    or row[1] >= lease_expired_before):
+                conn.commit()
+                return None
+            reclaimed = conn.execute(
+                "UPDATE admin_daily_summary_receipts SET state='reserved',attempt_id=?,"
+                "message_id=NULL,updated_at=? "
+                "WHERE guild_id=? AND day_key=? AND state='reserved' AND updated_at<?",
+                (attempt, stamp, guild_id, day_key, lease_expired_before),
+            ).rowcount
             conn.commit()
-            return attempt if inserted == 1 else None
+            return attempt if reclaimed == 1 else None
         except BaseException:
             conn.rollback()
             raise
