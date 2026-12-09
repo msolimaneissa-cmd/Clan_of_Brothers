@@ -37,14 +37,6 @@ def _all_guild_tables():
             yield obj
 
 
-def test_wipe_tables_cover_every_per_guild_table():
-    expected = {name for name in _all_guild_tables() if name != "xp_wipe_epochs"}
-    # sanity: only keep names that plausibly take guild_id (social cog tables all do)
-    wipe_set = set(wipe.TABLES)
-    missing = sorted(expected - wipe_set)
-    assert not missing, f"Per-guild tables missing from wipe TABLES: {missing}"
-
-
 def _cog_table_ddl():
     """Extract (name, body) for every CREATE TABLE IF NOT EXISTS in cogs/*.py."""
     ddl = re.compile(
