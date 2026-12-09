@@ -6,6 +6,10 @@ import migration_readiness
 from db import xp
 
 DISCORD_EPOCH_MS = 1420070400000
+# إصلاح C6: القائمة كانت تترك 27 جدول سجل/حالة لكل سيرفر دون مسح — اللوحات المسجلة
+# تظل محجوبة، والمحتوى يظل مفعّلًا نحو قنوات محذوفة، وحجوزات الغرف تمنع الإنشاء نهائيًا.
+# القائمة الآن مبنية من تعداد آلي لكل جدول يملك عمود guild_id في المخطط الكامل.
+# ملاحظة: xp_wipe_epochs ليس هنا عمدًا — صف الحاجز نفسه يجب أن يبقى ليعمل الجدار الزمني.
 TABLES = (
     'guild_cfg', 'warnings', 'xp', 'xp_month', 'xp_week', 'member_history',
     'welcome_greets', 'services', 'streamers', 'suggestions', 'temp_voices',
@@ -18,6 +22,19 @@ TABLES = (
     'after_action_gg_votes', 'daily_quests', 'gift_daily', 'gift_transfers',
     'cosmetic_purchase_receipts', 'salutes', 'scheduled_sessions', 'sticky_state',
     'user_cosmetics', 'mvp_period_runs', 'voice_pairs',
+    # سجلات «تم التطبيق/المُرسل» والحالة لكل سيرفر (كانت غائبة — C6)
+    'applied_updates', 'trusted_staff_roles', 'panel_publish_attempts',
+    'admin_reconciliation_audit', 'shop_service_controls', 'shop_service_attempts',
+    'streamer_applications', 'streamer_channels', 'streamer_platform_state',
+    'streamer_effect_intents', 'legacy_effect_intents',
+    'temp_voice_delete_intents',
+    'content_outbox', 'guild_content_settings', 'guild_content_game_preferences',
+    'member_content_subscriptions', 'member_content_notification_receipts',
+    'guild_dynamic_news_games',
+    'free_game_sync_state', 'free_game_posts',
+    'game_room_reservations', 'game_room_owner_reservations',
+    'game_room_creation_guards', 'game_room_cleanup_attempts', 'game_room_recovery_audit',
+    'lfg_interests', 'lfg_notification_receipts',
 )
 
 
