@@ -3,9 +3,6 @@ import config as C
 
 
 def test_category_and_channel_aliases_are_intentional():
-    assert C.CAT_CLAN == C.CAT_STREAMS
-    assert C.CAT_VOICE == C.CAT_GAMING
-    assert C.CH_ENGLISH_CHAT == C.CH_CHAT
     assert len(C.MAIN_CATEGORIES) == len(set(C.MAIN_CATEGORIES))
     assert C.MAIN_CATEGORIES.index(C.CAT_NEWS) < C.MAIN_CATEGORIES.index(C.CAT_STREAMS)
     assert C.MAIN_CATEGORIES.index(C.CAT_STREAMS) < C.MAIN_CATEGORIES.index(C.CAT_GENERAL)

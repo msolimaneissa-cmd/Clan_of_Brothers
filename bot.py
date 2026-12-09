@@ -627,6 +627,18 @@ async def reply_with_asset(interaction, embed, asset):
 
 
 # ══════════════════════ حماية التفاعلات (قاعدة الثلاث ثواني) ══════════════════════
+_STALE_REPLY_TASKS: set[asyncio.Task] = set()
+
+
+async def _reply_stale_click(interaction):
+    """محاولة رد ephemeral على ضغطة متأخرة (خلف المهلة) — فشلها متوقع ومسجّل فقط."""
+    try:
+        await interaction.response.send_message(
+            "⏳ الضغطة وصلت متأخرة — اضغط الزر تاني، لسه شغال.", ephemeral=True)
+    except Exception:
+        log.debug("Stale interaction could not be answered (likely expired)")
+
+
 def _stale_click(interaction) -> bool:
     """True لو الضغطة وصلت للبوت بعد انتهاء صلاحيتها.
     ديسكورد بيسمح بالرد خلال 3 ثواني من الضغطة بس — لو الجهاز كان مشغول
@@ -638,7 +650,15 @@ def _stale_click(interaction) -> bool:
     except Exception:
         return False
     if age > 3.0:
-        print(f"⚠️ ضغطة وصلت متأخرة ({age:.1f} ثانية) — تجاهلتها بأمان، اضغط تاني.")
+        # إصلاح M12: رسالة للمستخدم بدل إسكات الضغطة — تُرسل من مهمة خلفية لأن
+        # الفحص متزامن، والفشل متوقع لو التفاعل عدى لـ404 فيُسجَّل ولا يظهر للمستخدم.
+        log.info("ضغطة متأخرة (%.1f ثانية) — تجاهلها بأمان", age)
+        try:
+            task = asyncio.create_task(_reply_stale_click(interaction))
+            _STALE_REPLY_TASKS.add(task)
+            task.add_done_callback(_STALE_REPLY_TASKS.discard)
+        except RuntimeError:
+            pass  # لا حلقة أحداث جارية (مسارات متزامنة/اختبارات) — لا رد ممكن أصلًا
         return True
     return False
 
@@ -1648,16 +1668,18 @@ class SamBot(commands.Bot):
             gobj = discord.Object(id=C.GUILD_ID)
             self.tree.copy_global_to(guild=gobj)
             await self.tree.sync(guild=gobj)
-            # حذف أي أوامر عالمية قديمة من ديسكورد دون لمس self.tree في الذاكرة
+            # إصلاح M29 — سياسة معلنة صراحةً: البوت مُقَيد بسيرفر واحد (GUILD_ID + STRICT_GUILD_LOCK)،
+            # فالأوامر العالمية تُمسح في كل إقلاع لمنع التكرار. لو احتاج التطبيق العمل في أكثر
+            # من سيرفر مستقبلًا: شيل الشرط ده وفعّل المسار العالمي أدناه بدل المسح.
             if self.application_id:
                 try:
                     await self.http.bulk_upsert_global_commands(self.application_id, [])
                 except Exception as ex:
-                    print(f"⚠️ تعذّر تنظيف الأوامر العالمية المكررة: {ex}")
-            print(f"✅ الأوامر اتسّنت للسيرفر {C.GUILD_ID} فورًا (بدون تكرار)")
+                    log.warning("تعذّر تنظيف الأوامر العالمية المكررة: %s", ex)
+            log.info("الأوامر اتسّنت للسيرفر %s فورًا (بدون تكرار)", C.GUILD_ID)
         else:
             await self.tree.sync()
-            print("✅ الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
+            log.info("الأوامر اتسّنت عالميًا (من دقيقة لساعة)")
         # مهام الخلفية
         lockdown_watchdog.start()
         if _AUTO_ROOM_CLEANUP_ENABLED:
@@ -1681,6 +1703,17 @@ class SamBot(commands.Bot):
             auto_update_task.start()
 
     async def close(self):
+        # إصلاح L34: إيقاف مرتّب للمهام الدورية قبل checkpoint وإغلاق الاتصال —
+        # كي لا تستخدم مهمة جارية اتصالًا مقفل أثناء الإيقاف.
+        for _task in (voice_xp_task, auto_update_task, stats_task, auto_slow_task,
+                      purge_expired_task, daily_backup, mvp_spotlight_task,
+                      memory_janitor_task, presence_rotator_task,
+                      lockdown_watchdog, temp_voice_cleanup, smart_room_cleanup,
+                      game_room_cleanup, stream_watch_task, free_games_task):
+            try:
+                _task.stop()
+            except Exception:
+                pass
         try:
             connection.checkpoint_and_close(_db)
         except Exception:
@@ -4951,7 +4984,13 @@ async def voice_xp_task():
         for guild in list(bot.guilds):
             try:
                 for vc in list(guild.voice_channels):
-                    if vc.name in (C.CH_AFK, C.CH_TEMP_VOICE) or vc == guild.afk_channel:
+                    # إصلاح L33: استثناء AFK بالمعرّف + بوابات الفويس المؤقت بالمعرّف المسجّل
+                    # (الاسم احتياط فقط للسيرفرات القديمة قبل التعلّم)
+                    _gcfg = get_cfg(guild.id)
+                    _tv_join_id = _gcfg.get("temp_voice_join_channel_id")
+                    if (vc == guild.afk_channel
+                            or vc.name in (C.CH_AFK, C.CH_TEMP_VOICE)
+                            or (_tv_join_id is not None and vc.id == _tv_join_id)):
                         continue
                     eligible = []
                     for m in vc.members:
@@ -4980,9 +5019,9 @@ async def voice_xp_task():
                             except Exception:
                                 pass
             except Exception as ex:
-                print(f"[voice-xp] {guild.id}: {ex}")
+                log.warning("[voice-xp] guild %s: %s", guild.id, ex)
     except Exception as ex:
-        print(f"[voice-xp] {ex}")
+        log.exception("[voice-xp] cycle failed: %s", ex)
 
 
 @voice_xp_task.before_loop
@@ -9827,9 +9866,22 @@ async def on_voice_state_update(member: discord.Member, before,
     _rooms_subsystem.components.invalidate_cleanup_voice_observations(before, after)
     # إنشاء الفويس المؤقت السريع (ادخل الروم → اتولد لك فويس)
     if after.channel and before.channel != after.channel:
-        if after.channel.name == C.CH_TEMP_VOICE:
+        # إصلاح L33: البوابات بالمعرّفات المسجّلة في guild_cfg بدل الاسم الحرفي —
+        # إعادة تسمية القناة ما تعطلش الميزة؛ المعرف يتعلّم من أول استخدام بالاسم.
+        _gid_cfg = get_cfg(after.guild.id)
+        _tv_gate = _gid_cfg.get("temp_voice_join_channel_id")
+        _gj_gate = _gid_cfg.get("game_join_channel_id")
+        if _tv_gate is None and after.channel.name == C.CH_TEMP_VOICE:
+            cfg_update(after.guild.id,
+                       lambda d, _id=after.channel.id: d.setdefault("temp_voice_join_channel_id", _id))
+            _tv_gate = after.channel.id
+        if _gj_gate is None and after.channel.name == C.CH_GAME_JOIN:
+            cfg_update(after.guild.id,
+                       lambda d, _id=after.channel.id: d.setdefault("game_join_channel_id", _id))
+            _gj_gate = after.channel.id
+        if after.channel.id == _tv_gate:
             await handle_temp_voice_join(member, after.channel)
-        elif after.channel.name == C.CH_GAME_JOIN:
+        elif after.channel.id == _gj_gate:
             await handle_game_join_voice(member, after.channel)
     # مزامنة قفل شات الفويس المؤقت عند دخول/خروج أعضاء (لو مقفولة أو ممتلئة العدد)
     if before.channel != after.channel:
@@ -9843,12 +9895,12 @@ async def on_voice_state_update(member: discord.Member, before,
     try:
         await game_voice_track(member, before, after)
     except Exception as ex:
-        print(f"[game-room] {ex}")
+        log.warning("[game-room] %s", ex)
     # الروومات الذكية: كارت حي + ذروة + إشعار استلام + حذف تلقائي عند الفراغ
     try:
         await smart_voice_track(member, before, after)
     except Exception as ex:
-        print(f"[smart-room] {ex}")
+        log.warning("[smart-room] %s", ex)
     # نقاط الفويس بتتحسب في المهمة الدورية (voice_xp_task)
 
 
@@ -9857,7 +9909,7 @@ async def on_command_error(ctx, error):
     """تجاهل CommandNotFound الصامت حتى لا يمتلئ السجل بأخطاء رسائل تبدأ بـ !."""
     if isinstance(error, commands.CommandNotFound):
         return
-    print(f"[prefix-cmd-error] {error}")
+    log.warning("[prefix-cmd-error] %s", error)
 
 
 @bot.event
@@ -9870,7 +9922,7 @@ async def on_app_command_error(interaction: discord.Interaction, error):
         except Exception:
             pass
         return
-    print(f"[cmd-error] {error}")
+    log.exception("[cmd-error] %s", error)
     try:
         msg = "❌ حصل خطأ غير متوقع — جرّب تاني."
         if interaction.response.is_done():
@@ -10078,6 +10130,8 @@ async def on_ready():
             if not auth_errors:
                 runtime_cache.bounded_add(_STAFF_AUTH_RECONCILED, g.id, max_entries=512)
         await _refresh_invites(g)
+        # إصلاح M30: الدعوات وقايمة الستريمرز عمل REST ثقيل — يشتغلوا مرة واحدة عند
+        # الإقلاع الأول فقط، مش في كل on_ready بعد كل قطع اتصال قصير.
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
         await refresh_streamer_select(g)
         # الروومات الذكية + روومات الألعاب: تنظيف اليتيمة مرة واحدة عند الإقلاع (ليس عند كل reconnect)

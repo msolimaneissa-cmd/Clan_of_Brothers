@@ -283,7 +283,10 @@ ROLE_HIERARCHY = [
 
 # رتب التنبيهات — mentionable=False لحماية السيرفر من Mass-Ping الأعضاء العاديين؛
 # البوت (Administrator) والإدارة العليا (mention_everyone) يعملوا لها منشن حقيقي بأمان
-MENTIONABLE_ROLES = []
+# إصلاح L2: القائمة البيضاء لأسماء الرتب المسموح إبقاؤها mentionable — كانت فارغة ميتة؛
+# الآن تُقرأ من البيئة (أسماء مفصولة بفواصل). الافتراضي فارغ = منع المنشن لكل الرتب (السلوك الحالي).
+MENTIONABLE_ROLES = tuple(
+    name.strip() for name in os.environ.get("MENTIONABLE_ROLES", "").split(",") if name.strip())
 
 # رتب الإدارة: (الاسم، اللون، hoist، صلاحيات مفتاحية)
 # 🔒 تحصين كامل ضد الخيانة والغدر (Zero-Betrayal):
@@ -365,7 +368,9 @@ LEVEL_ROLE_PERMS = {
     BROTHER_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links"],
     LEGEND_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links", "create_public_threads"],
 }
-REQUIRE_2FA = True        # أي حد عنده صلاحيات إشراف لازم يفعّل التحقق بخطوتين
+# إصلاح L1: حُذف REQUIRE_2FA — كان إعدادًا ميتًا؛ Discord API يرفض إلزام 2FA من البوت
+# (mfa_level يرفض 403). إلزام 2FA للطاقم يُفعّل يدويًا من إعدادات السيرفر، والفحص الدوري
+# للرتب الطاقم بلا 2FA (I12) يجري في الفحص النصي للرتب في harden_guild لا عبر هذا الإعداد.
 VERIFY_LEVEL = "medium"   # عضو جديد: إيميل مؤكد + حساب قديم شوية (ضد الحسابات الوهمية)
 CONTENT_FILTER = "all_members"  # فحص المحتوى لكل الرسايل
 
@@ -428,11 +433,9 @@ GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 CAT_GATEWAY = "🚪 ┇ Gateway"
 CAT_NEWS = "📣 ┇ News & Achievements"
 CAT_STREAMS = "📺 ┇ Creators"
-CAT_CLAN = CAT_STREAMS   # موضع أقسام مستقلة لكل صانع محتوى معتمد
 CAT_GENERAL = "💬 ┇ General"
 CAT_COMMUNITY = "🌐 ┇ Community"
 CAT_GAMING = "🎮 ┇ Gaming"
-CAT_VOICE = CAT_GAMING   # توافق داخلي؛ قناة الصوت العامة أصبحت في General
 CAT_SHOP = "🛒 ┇ Market & Support"
 CAT_OPS = "🔐 ┇ Staff Ops"
 
@@ -486,7 +489,6 @@ CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway
 CH_ANNOUNCE = "📢・announcements"
 CH_LEVELUP = "⭐・level-ups"
 CH_CHAT = "💬・general-chat"
-CH_ENGLISH_CHAT = CH_CHAT
 CH_COMMANDS = "⌨️・commands"
 CH_INVITES = "🎟️・invites"
 CH_INTRO = "👋・introductions"
@@ -499,7 +501,6 @@ CH_STREAM_TWITCH   = "🟣・twitch-live"
 CH_STREAM_KICK     = "🟢・kick-live"
 CH_STREAM_TIKTOK   = "⚫・tiktok-live"
 CH_STREAM_FACEBOOK = "🔵・facebook-live"
-CH_SERVER_STREAMS  = CH_STREAM_YOUTUBE
 LEGACY_STREAM_PLATFORM_CHANNELS = [
     CH_STREAM_YOUTUBE, CH_STREAM_TWITCH, CH_STREAM_KICK,
     CH_STREAM_TIKTOK, CH_STREAM_FACEBOOK,
@@ -572,7 +573,8 @@ CH_SERVER_LOG = "👁️・server-log"
 CH_ADMIN_VOICE = "🔊・staff-voice"
 SETUP_CHANNEL = "🔧・setup"
 CH_STATS = "👥・member-count"
-STATS_INTERVAL = 360           # تحديث كل 6 دقايق — مضمون تحت حد ديسكورد (تعديلان/10د) حتى مع الريستارت
+STATS_INTERVAL = 900           # إصلاح M11: كل 15 دقيقة بدل 6 — المسح الكامل للأعضاء أثقل من اللازم،
+                                   # ولا يزال تحت حد ديسكورد (تعديلان/10د) وبعيدًا عنه
 
 # ══════════════════════ أنظمة التنشيط ══════════════════════
 INTRO_XP_BONUS = 50            # مكافأة أول تعريف في روم كسر الجليد

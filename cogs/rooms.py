@@ -34,6 +34,12 @@ ROOM_STUCK_INTENT_AGE_SECONDS = 600
 # إصلاح L11: الحد الأقصى للروومات المعروضة في قائمة الاستئذان (حد ديسكورد للقوائم)
 ROOM_KNOCK_LIST_LIMIT = 25
 
+# إصلاح M31: هل جدول temp_voices يملك صفوفًا؟ نبدأ متشائمًا (نستعلم) ونكشف الواقع
+# كل 60 ثانية — لا يوجد مسار إنتاجي يملأ الجدول، فالقيمة ستستقر على False ويُتخطى
+# الاستعلام لكل حدث صوتي.
+_TEMP_VOICE_ROWS_CHECKED_AT = 0.0
+_TEMP_VOICE_HAS_ROWS = True
+
 
 def _spawn_background(coroutine):
     """تشغيل مهمة خلفية مع الاحتفاظ بمرجع حي لها حتى انتهائها (إصلاح L9)."""
@@ -151,6 +157,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def _tv_sync_overwrites(ch: discord.VoiceChannel, *, locked: bool | None = None,
                                   reason: str = "temp voice sync"):
         """مزامنة صلاحيات شات الفويس المؤقت عند القفل/الفتح/تغيير العدد/الدخول/الخروج."""
+        # إصلاح M31: النظام القديم للفويس المؤقت لم يعد يُملأ من أي مسار إنتاجي،
+        # وكان الاستعلام يتنفذ مرتين لكل حدث صوتي بلا فائدة. نتحقق من وجود صفوف
+        # في temp_voices كل 60 ثانية فقط؛ بلا صفوف → نتخطى الاستعلام تمامًا.
+        global _TEMP_VOICE_ROWS_CHECKED_AT, _TEMP_VOICE_HAS_ROWS
+        _now = runtime.time.time()
+        if _now - _TEMP_VOICE_ROWS_CHECKED_AT > 60.0:
+            _TEMP_VOICE_ROWS_CHECKED_AT = _now
+            try:
+                _TEMP_VOICE_HAS_ROWS = runtime._db.execute(
+                    "SELECT 1 FROM temp_voices LIMIT 1").fetchone() is not None
+            except sqlite3.Error:
+                _TEMP_VOICE_HAS_ROWS = True  # فشل مغلق: نكمل بالسلوك القديم
+        if not _TEMP_VOICE_HAS_ROWS:
+            return
         row = runtime._db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
                           (ch.id,)).fetchone()
         if not row:
