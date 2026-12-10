@@ -251,8 +251,12 @@ def _create_rotating_backup_locked(source, directory, *, keep, max_bytes, total_
                 raise BackupError(
                     "Encrypted backups require the optional requirements-backup.txt dependencies") from exc
 
+            # إصلاح الإنتاج: max_bytes سقف قرصي لملف النسخة، بينما _MAX_DB_SIZE سقف ذاكرة
+            # لقطة داخل وحدة التشفير (64MiB) — تمرير الأكبر كان يرفض كل نسخة مشفّرة
+            # عندما يتجاوز البوت سقف القرص الافتراضي (256MiB) سقف الذاكرة الصارم.
             encrypted_backup.create_backup(
-                os.fspath(source), stage, encryption_key, max_db_size=max_bytes)
+                os.fspath(source), stage, encryption_key,
+                max_db_size=min(max_bytes, encrypted_backup._MAX_DB_SIZE))
             if os.path.getsize(stage) > max_bytes + _ENCRYPTED_OVERHEAD:
                 raise BackupError("Encrypted snapshot exceeds its configured size limit")
             _fsync_file(stage)

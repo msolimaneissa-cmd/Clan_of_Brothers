@@ -75,6 +75,21 @@ def test_encrypted_backup_reports_missing_optional_dependencies(tmp_path, monkey
             source, destination, keep=1, max_bytes=_MAX_BYTES, encryption_key=b"k" * 32)
 
 
+def test_encrypted_backup_accepts_disk_budget_above_memory_snapshot_cap(tmp_path):
+    """إصلاح الإنتاج: سقف القرص (256MiB) أكبر من سقف الذاكرة الصارم للوحدة (64MiB)
+    كان يرفض كل نسخة مشفّرة — يجب استخدام السقف الفعّال والنجاح بقاعدة صغيرة."""
+    source = tmp_path / "synthetic.sqlite"
+    destination = tmp_path / "backups"
+    _make_database(source)
+    disk_budget = 256 * 1024 * 1024  # نفس الافتراضي الإنتاجي BACKUP_MAX_BYTES
+
+    created = Path(backup.create_rotating_backup(
+        source, destination, keep=1, max_bytes=disk_budget, encryption_key=b"k" * 32))
+
+    assert created.is_file()
+    assert created.stat().st_size > 0
+
+
 def test_create_rotating_backup_writes_verified_snapshot_and_preserves_unknown_files(tmp_path):
     source = tmp_path / "synthetic.sqlite"
     destination = tmp_path / "backups"
