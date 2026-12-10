@@ -3439,10 +3439,16 @@ async def run_setup(guild: discord.Guild, progress=None):
     # ── 10.5) AutoMod أصلي — طبقة تحمي السيرفر حتى لو البوت وقع مؤقتًا ──
     try:
         existing_rules = {r.name for r in await guild.fetch_automod_rules()}
-        staff_ids = [role.id for _name, _level, role in _trusted_staff_roles(guild)]
-        upper_staff_ids = [
-            role.id for _name, level, role in _trusted_staff_roles(guild, min_level=4)
+        # إصلاح إنتاجي: create_automod_rule يتوقّع كائنات Snowflake (رتب) وليس أرقامًا —
+        # مررنا ints فكان يفشل بـ 'int' object has no attribute 'id' في كل /setup.
+        staff_role_objs = [role for _name, _level, role in _trusted_staff_roles(guild)]
+        upper_staff_role_objs = [
+            role for _name, level, role in _trusted_staff_roles(guild, min_level=4)
         ]
+        # لا رتب موثوقة مسجّلة بعد (قاعدة جديدة) → لا إعفاءات إطلاقًا؛ الأدمن يستثني نفسه
+        # تلقائيًا لأن قواعد AutoMod لا تنطبق على من يملك manage_guild.
+        staff_role_objs = [r for r in staff_role_objs if getattr(r, "id", None)]
+        upper_staff_role_objs = [r for r in upper_staff_role_objs if getattr(r, "id", None)]
         if "🛡️・منشن فيضاني | Mention flood" not in existing_rules:
             await guild.create_automod_rule(
                 name="🛡️・منشن فيضاني | Mention flood",
@@ -3452,7 +3458,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     mention_limit=C.SPAM_MENTION_MAX_ALLOWED),
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
-                exempt_roles=staff_ids, enabled=True,
+                exempt_roles=staff_role_objs, enabled=True,
                 reason="/setup — AutoMod backstop (max 3 mentions)")
         if "🔕・منع منشن الجميع | Block @everyone/@here" not in existing_rules:
             await guild.create_automod_rule(
@@ -3463,7 +3469,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     keyword_filter=["*@everyone*", "*@here*"]),
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
-                exempt_roles=upper_staff_ids, enabled=True,
+                exempt_roles=upper_staff_role_objs, enabled=True,
                 reason="/setup — AutoMod block @everyone/@here for non-upper-staff")
         if "🚫・بذاءة | Slurs backstop" not in existing_rules:
             await guild.create_automod_rule(
@@ -3488,7 +3494,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     ]),
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
-                exempt_roles=staff_ids, enabled=True,
+                exempt_roles=staff_role_objs, enabled=True,
                 reason="/setup — AutoMod scam & external invite backstop")
     except Exception as ex:
         errors.append(f"AutoMod: {ex}")
@@ -6520,7 +6526,10 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     try:
         existing_am = {r.name for r in await guild.fetch_automod_rules()}
         if "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites" not in existing_am:
-            staff_ids = [role.id for _name, _level, role in _trusted_staff_roles(guild)]
+            # إصلاح إنتاجي: كائنات Role وليس أرقام — create_automod_rule يقرأ .id بنفسه
+            staff_role_objs = [
+                role for _name, _level, role in _trusted_staff_roles(guild)
+                if getattr(role, "id", None)]
             await guild.create_automod_rule(
                 name="🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites",
                 event_type=discord.AutoModRuleEventType.message_send,
@@ -6533,7 +6542,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                     ]),
                 actions=[discord.AutoModRuleAction(
                     type=discord.AutoModRuleActionType.block_message)],
-                exempt_roles=staff_ids, enabled=True,
+                exempt_roles=staff_role_objs, enabled=True,
                 reason="/update — AutoMod scam & external invite backstop")
     except Exception:
         pass
@@ -7448,8 +7457,11 @@ panel_audit_cmd = _panels_subsystem.components.panel_audit_cmd
 bot.tree.add_command(panel_audit_cmd)
 
 
-# نشر جديد يظل معطّلًا حتى مراجعة الترحيل واختبار تكامل بموافقة منفصلة.
-_PANEL_NEW_PUBLICATION_ENABLED = False
+# نشر اللوحات الجديدة: مسار الاعتماد الصريح (/panel_publish بمعاينة + تأكيد منفصل
+# + حجز ledger قبل الإرسال) — مكتب بالاختبارات التكاملية (test_panel_publication_integration
+# / test_panel_publish_store) واعتُمد للتشغيل الفعلي؛ إعدامه كان يترك السيرفر الجديد
+# بدون لوحات نهائيًا بعد /wipe + /setup.
+_PANEL_NEW_PUBLICATION_ENABLED = True
 # Stable footer markers identify newer panels; older panels use conservative heuristics.
 _PANEL_ROLE_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
 
@@ -8859,7 +8871,10 @@ async def stats_task():
                 continue
             online = sum(1 for m in guild.members
                          if not m.bot and str(m.status) != "offline")
-            name = f"👥・الأعضاء: {guild.member_count} ┇ متصلين: {online}"
+            # اسم ثنائي اللغة (عربي | إنجليزي) — البادئة "👥・الأعضاء" ثابتة
+            # لتعمل المطابقة الاحتياطية بالبادئة في setup وstats_task.
+            name = (f"👥・الأعضاء: {guild.member_count} ┇ متصلين: {online}"
+                    f"｜Members: {guild.member_count} ┇ Online: {online}")
             if ch.name != name:
                 await ch.edit(name=name, reason="stats: members + online")
         except Exception:
@@ -9898,15 +9913,17 @@ async def on_voice_state_update(member: discord.Member, before,
     if after.channel and before.channel != after.channel:
         # إصلاح L33: البوابات بالمعرّفات المسجّلة في guild_cfg بدل الاسم الحرفي —
         # إعادة تسمية القناة ما تعطلش الميزة؛ المعرف يتعلّم من أول استخدام بالاسم.
-        _gid_cfg = get_cfg(after.guild.id)
+        # إصلاح إنتاجي: VoiceState لا يملك .guild — المصدر الصحيح هو member.guild
+        # (كان يفشل بـ AttributeError على كل حدث فويس ويغرق الكونسول).
+        _gid_cfg = get_cfg(member.guild.id)
         _tv_gate = _gid_cfg.get("temp_voice_join_channel_id")
         _gj_gate = _gid_cfg.get("game_join_channel_id")
         if _tv_gate is None and after.channel.name == C.CH_TEMP_VOICE:
-            cfg_update(after.guild.id,
+            cfg_update(member.guild.id,
                        lambda d, _id=after.channel.id: d.setdefault("temp_voice_join_channel_id", _id))
             _tv_gate = after.channel.id
         if _gj_gate is None and after.channel.name == C.CH_GAME_JOIN:
-            cfg_update(after.guild.id,
+            cfg_update(member.guild.id,
                        lambda d, _id=after.channel.id: d.setdefault("game_join_channel_id", _id))
             _gj_gate = after.channel.id
         if after.channel.id == _tv_gate:

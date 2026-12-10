@@ -1898,16 +1898,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def _gr_channel_name(emoji: str, game: str, mode: str, *,
                          name_style: str = "game", owner_name: str = "",
                          owner_id: int = 0) -> str:
-        """Use a stable English slug, never an Arabic/bidi channel label."""
+        """اسم ثنائي اللغة (عربي | إنجليزي) بطلب صريح من مالك السيرفر.
+        الهوية الفعلية للروم تُدار بالمعرّفات في قاعدة البيانات (game_room_identity
+        والحجوزات) — الاسم للعرض فقط، والـ slug الإنجليزي يبقى ثابتًا في الاسم
+        للمطابقة الاحتياطية ولن يُفقد أبدًا."""
         _m_icon, mode_en, _, _, _ = runtime._gr_mode_meta(mode)
+        mode_ar = runtime._GR_MODE_AR_SHORT.get(mode, "عام")
         if name_style == "owner":
             fallback = f"member-{owner_id}" if owner_id else "team-room"
-            label = f"room-{_gr_ascii_slug(owner_name, fallback)}"
-        else:
-            game_slug = _gr_ascii_slug(game, "game")
-            mode_slug = _gr_ascii_slug(mode_en, "team")
-            label = f"{game_slug}-{mode_slug}"
-        return f"{(emoji or '🎮')[:16]}・{label}"[:100]
+            slug = _gr_ascii_slug(owner_name, fallback)
+            owner_ar = C.bidi_name(str(owner_name or "").strip(), 24) or "المالك"
+            return f"{(emoji or '🏠')[:16]}・روم {owner_ar}｜room-{slug}"[:100]
+        game_slug = _gr_ascii_slug(game, "game")
+        mode_slug = _gr_ascii_slug(mode_en, "team")
+        label = f"{game_slug}-{mode_slug}"
+        game_display = C.proper_english_case(str(game or "").strip())[:20] or "Gaming"
+        return f"{(emoji or '🎮')[:16]}・روم {game_display} {mode_ar}｜{label}"[:100]
 
 
     def _gr_default_status(game: str, mode: str, limit_n: int) -> str:

@@ -1070,10 +1070,34 @@ def _make_components(runtime, _SafeView):
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+    def _panel_publish_keys():
+        """المفاتيح الصالحة للنشر/الاعتماد — نفس مجموعة _panel_recovery_target
+        (trap_warn + الثابتة + الأدلة + لوحات الرتب الثلاث) بدون sticky_keys."""
+        keys = ["trap_warn"]
+        keys.extend(name for _ch, name, *_rest in runtime._get_static_panel_specs())
+        keys.extend(name for _ch, name, *_rest in runtime._get_guide_panel_specs())
+        keys.extend(runtime._PANEL_ROLE_KEYS)
+        seen: set[str] = set()
+        ordered = []
+        for k in keys:
+            if k and k not in seen and not k.startswith("sticky_"):
+                seen.add(k)
+                ordered.append(k)
+        return ordered
+
+
+    async def _panel_key_autocomplete(interaction: discord.Interaction, current: str):
+        current_l = (current or "").strip().lower()
+        keys = _panel_publish_keys()
+        matched = [k for k in keys if current_l in k.lower()] if current_l else keys
+        return [app_commands.Choice(name=k, value=k) for k in matched[:25]]
+
+
     @app_commands.command(name="panel_recover", description="🔎 معاينة مرشّح لوحة مفقودة واعتماده يدويًا")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(key="مفتاح اللوحة مثل gate | Panel key")
+    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة | Panel key — tap for suggestions")
+    @app_commands.autocomplete(key=_panel_key_autocomplete)
     @runtime.need_level(4)
     async def panel_recover_cmd(interaction: discord.Interaction, key: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1222,7 +1246,8 @@ def _make_components(runtime, _SafeView):
     @app_commands.command(name="panel_publish", description="➕ نشر لوحة جديدة بعد معاينة وتأكيد منفصل")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(key="مفتاح اللوحة مثل gate | Panel key")
+    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة | Panel key — tap for suggestions")
+    @app_commands.autocomplete(key=_panel_key_autocomplete)
     @runtime.need_level(4)
     async def panel_publish_cmd(interaction: discord.Interaction, key: str):
         if not runtime._PANEL_NEW_PUBLICATION_ENABLED:
@@ -1286,6 +1311,8 @@ def _make_components(runtime, _SafeView):
         _approve_panel_candidate=_approve_panel_candidate,
         PanelRecoveryConfirmView=PanelRecoveryConfirmView,
         panel_recover_cmd=panel_recover_cmd,
+        _panel_publish_keys=_panel_publish_keys,
+        _panel_key_autocomplete=_panel_key_autocomplete,
         _prepare_new_panel=_prepare_new_panel,
         _publish_new_panel=_publish_new_panel,
         PanelPublishConfirmView=PanelPublishConfirmView,

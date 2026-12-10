@@ -135,8 +135,10 @@ class BidiFormattingTests(unittest.TestCase):
 
         room_name = bot._gr_channel_name("🎮", "General", "general")
         self.assertLessEqual(len(room_name), 100)
-        self.assertEqual(room_name, "🎮・general-general")
-        self.assertTrue(room_name.removeprefix("🎮・").isascii())
+        self.assertEqual(room_name, "🎮・روم General عام｜general-general")
+        # الاسم ثنائي اللغة (عربي | إنجليزي) — والـ slug الإنجليزي الثابت موجود دايمًا
+        self.assertIn("general-general", room_name)
+        self.assertIn("عام", room_name)
         self.assertEqual(C._BIDI_CLEAN_RX.sub("", room_name), room_name)
 
     def test_creator_signature_is_exact_idempotent_and_fits_footer_limit(self):

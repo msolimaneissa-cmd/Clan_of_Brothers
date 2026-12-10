@@ -3534,8 +3534,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def _wipe_channel_webhooks(channel):
         """إصلاح L27: حذف ويبهوكس القناة قبل مسحها — يعيد عدد المحذوف.
-        يُستدعى داخل try/except عند الاستدعاء؛ الفشل لا يمنع حذف القناة."""
-        webhooks = await channel.webhooks()
+        يُستدعى داخل try/except عند الاستدعاء؛ الفشل لا يمنع حذف القناة.
+        إصلاح إنتاجي: التصنيفات (CategoryChannel) لا تملك webhooks أصلًا —
+        كانت تُغرق الكونسول بـ AttributeError لكل قسم أثناء المسح."""
+        webhooks_method = getattr(channel, "webhooks", None)
+        if not callable(webhooks_method):
+            return 0
+        try:
+            webhooks = await webhooks_method()
+        except (discord.HTTPException, OSError):
+            log.exception("تعذر جلب ويبهوكس القناة %s أثناء المسح", getattr(channel, "id", "?"))
+            return 0
         count = 0
         for webhook in webhooks:
             try:
@@ -3948,6 +3957,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         wipe_cmd=wipe_cmd,
         WipeConfirmView=WipeConfirmView,
         WipeNameModal=WipeNameModal,
+        _wipe_channel_webhooks=_wipe_channel_webhooks,
     )
 
 
