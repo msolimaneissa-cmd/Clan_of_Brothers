@@ -64,10 +64,13 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "_asset_file_sha1", return_value=""),
               patch.object(bot, "_find_panel_history_matches", new=AsyncMock(return_value=([], []))),
               patch.object(bot, "_panel_fingerprint", return_value="fingerprint")):
-            changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=True)
+            with self.assertLogs(level="INFO") as captured:
+                changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=True)
 
+        # الخانات غير المنشورة تُتجاوز وتُبلَّغ كمعلومة (وليست خطأ برتقاليًا) — ولا يُنشر أي بديل.
         self.assertEqual((changed, cleaned), (0, 0))
-        self.assertEqual(len(errors), 3)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("غير منشورة بعد" in line for line in captured.output))
         self.assertEqual(channel.send.await_count, 0)
         self.assertEqual(cfg["panels"], {})
 
@@ -119,10 +122,13 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
               patch.object(bot, "_message_matches_panel",
                            side_effect=lambda message, _content, embed, *_: message.role_index == embed.role_index)):
-            changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=False)
+            with self.assertLogs(level="INFO") as captured:
+                changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=False)
 
+        # المرشّحات غير المعتمدة تُتجاوز وتُبلَّغ كمعلومة — لا تبنٍ صامت ولا نشر.
         self.assertEqual((changed, cleaned), (0, 0))
-        self.assertTrue(errors)
+        self.assertEqual(errors, [])
+        self.assertTrue(any("غير منشورة بعد" in line for line in captured.output))
         self.assertEqual(channel.send.await_count, 0)
         self.assertEqual(cfg["panels"], {})
         for message in existing:

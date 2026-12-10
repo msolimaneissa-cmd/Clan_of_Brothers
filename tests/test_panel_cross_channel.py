@@ -168,7 +168,8 @@ class CrossChannelPanelTests(unittest.IsolatedAsyncioTestCase):
             self.message.edit = AsyncMock(return_value=self.message)
             changed, cleaned, errors = await bot._sync_roles_panels(self.guild, tracked_only=True)
         self.assertEqual((changed, cleaned), (1, 0))
-        self.assertEqual(len(errors), 2)
+        # الخانتان غير المنشورتين تُتجاوزان كمعلومة وليس خطأ؛ اللوحة المسجّلة تُعدَّل في مكانها.
+        self.assertEqual(errors, [])
         self.assertEqual(self.cfg["panels"]["roles_multi_channels"], [20])
         self.message.edit.assert_awaited_once()
         self.message.delete.assert_not_awaited()

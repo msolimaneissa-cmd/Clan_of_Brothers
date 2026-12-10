@@ -595,10 +595,13 @@ def _make_components(runtime, _SafeView):
         # وضع المتتبّع فقط: الخانة غير المسجّلة تُتجاوز دون نشر نسخة. إنشاء الخانات
         # الناقص أُزيل (إصلاح M33) — النشر الجديد يمر عبر /panel_publish والاعتماد
         # الصريح، وليس عبر المزامنة الصامتة.
+        unregistered_slots: list[int] = []
         for idx, (emb, view, fingerprint) in enumerate(zip(ems, views, new_hashes, strict=False)):
             message_id = kept_ids[idx] if idx < len(kept_ids) else 0
             if not message_id:
-                errs.append(f"لوحة الرتب #{idx + 1} غير مسجلة؛ تم تجاوزها دون نشر نسخة")
+                # الحالة المتوقعة على قاعدة جديدة قبل أول /panel_publish — ليست خطأ،
+                # فلا تُرسل إلى errs (كانت تُسجّل كتحذير برتقالي متكرر عند كل إقلاع).
+                unregistered_slots.append(idx + 1)
                 continue
             recorded_channel = role_channels[idx] if idx < len(role_channels) else None
             slot_channel = runtime._recorded_panel_channel(guild, roles_ch, recorded_channel)
@@ -668,6 +671,11 @@ def _make_components(runtime, _SafeView):
             elif prev_img_sha:
                 panels_ids["roles_img_sha"] = prev_img_sha
             runtime.save_cfg(guild.id, cfg)
+
+        if unregistered_slots:
+            log.info(
+                "خانات لوحات الرتب %s غير منشورة بعد في السيرفر %s — تُنشر عبر /panel_publish ثم تُتتبَّع تلقائيًا",
+                unregistered_slots, guild.id)
 
         return changed, cleaned, errs
 
