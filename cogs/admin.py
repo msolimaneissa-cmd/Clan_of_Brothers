@@ -742,7 +742,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         entry is a candidate only and must never be used to auto-create resources.
         """
         categories = [C.CAT_GATEWAY, C.CAT_NEWS, C.CAT_GENERAL, C.CAT_COMMUNITY,
-                      C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS]
+                      C.CAT_GAMING, C.CAT_SHOP, C.CAT_OPS, C.CAT_AFK]
         separate_game_categories = {
             f"{emoji} {name}" for emoji, name in C.GAMES
         } if C.GAME_SECTIONS_SEPARATE else set()
@@ -752,17 +752,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             (C.CAT_GATEWAY, "text", name) for name in
             (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
         ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
-        specs += [(C.CAT_GENERAL, "text", C.CH_CHAT),
-                  (C.CAT_GENERAL, "voice", C.CH_VOICE_MAIN)]
+        specs += [(C.CAT_GENERAL, "text", C.CH_CHAT)]
         specs += [(C.CAT_COMMUNITY, "text", name) for name in
                   (C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
-                   C.CH_SUGGESTIONS, C.CH_CLAN_CHAT)]
-        specs += [(C.CAT_COMMUNITY, "voice", name) for name in
-                  (C.CH_TEMP_VOICE, C.CH_AFK, C.CH_STATS)]
+                   C.CH_SUGGESTIONS, C.CH_SMART_ROOM)]
+        specs += [(C.CAT_COMMUNITY, "voice", C.CH_STATS)]
         specs += [(C.CAT_GAMING, "text", name) for name in
-                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS,
-                   C.GAM_FREE_GAMES, C.GAM_CLIPS)]
-        specs.append((C.CAT_GAMING, "voice", C.CH_GAME_JOIN))
+                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES)]
         if C.GAME_SECTIONS_SEPARATE:
             for game_category in sorted(separate_game_categories):
                 specs += [(game_category, "text", name)
@@ -770,13 +766,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
         specs += [(C.CAT_OPS, "text", name) for name in
                   (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
-        specs.append((C.CAT_OPS, "voice", C.CH_ADMIN_VOICE))
+        specs += [(C.CAT_AFK, "voice", C.CH_AFK)]
 
         roles = list(guild.roles)
         cached_categories = list(guild.categories)
         channels = list(guild.channels)
-        if any(channel.name == C.CH_SMART_ROOM for channel in channels):
-            specs.append((C.CAT_COMMUNITY, "text", C.CH_SMART_ROOM))
         findings = []
         for name in [*(item[0] for item in C.STAFF_ROLE_DEFS),
                      *(item[0] for item in C.SPECIAL_ROLE_DEFS), *C.ALL_NATION_NAMES]:
@@ -822,7 +816,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 findings.append((kind, name, "review"))
         general_matches = [category for category in cached_categories if category.name == C.CAT_GENERAL]
         if len(general_matches) == 1:
-            expected_general_names = {C.CH_CHAT, C.CH_VOICE_MAIN}
+            expected_general_names = {C.CH_CHAT}
             for channel in channels:
                 if (isinstance(channel, (discord.TextChannel, discord.VoiceChannel))
                         and getattr(channel, "category_id", None) == general_matches[0].id
@@ -831,10 +825,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         gaming_matches = [category for category in cached_categories if category.name == C.CAT_GAMING]
         if len(gaming_matches) == 1:
             expected_gaming_text = {
-                C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES, C.GAM_CLIPS,
+                C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES,
             }
             misplaced_utility_voices = {
-                C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_AFK, C.CH_STATS, C.CH_ADMIN_VOICE,
+                C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN, C.CH_ADMIN_VOICE,
+                C.CH_AFK, C.CH_STATS,
             }
             for channel in channels:
                 in_gaming = getattr(channel, "category_id", None) == gaming_matches[0].id
@@ -3719,15 +3714,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 pass
 
             # ── 2) مسح كل الرومات بكل الأنواع ما عدا روم الإبقاء ──
-            # إصلاح H28: حذف قسم بيحذف أولاده معاه؛ بنعد الولاد اللي قسمهم اتحذف من
-            # القائمة قبل محاولة حذفهم — بدل ما يفشلوا ويُحسبوا "عناصر محفوظة" كذبًا.
-            deleted_category_ids: set[int] = set()
+            # إصلاح جوهري (يصحح إصلاح H28 الخاطئ): ديسكورد لا يحذف أولاد القسم عند حذف القسم.
+            # التوثيق الرسمي لـ Discord API: "Deleting a category does not delete its child
+            # channels; they will have their parent_id removed" — الاعتماد القديم على الحذف
+            # المتتالي كان يترك قنوات يتيمة على السيرفر (سباق مع أحداث CHANNEL_UPDATE).
+            # الحذف الآن على مرحلتين: أولاً كل القنوات غير الأقسام حذفًا صريحًا واحدًا واحدًا
+            # (مع ويبهوكساتها)، ثم الأقسام نفسها — بلا أي افتراضات ولا تخطٍّ مبني على كاش.
             deleted_channel_ids: set[int] = set()
             webhooks_deleted = 0
-            for ch in [item for item in list(guild.channels) if item.id != kept_id]:
-                parent_id = getattr(ch, "category_id", None)
-                if parent_id is not None and parent_id in deleted_category_ids:
-                    continue   # اتحذف مع قسمه — لا فشل ولا "حفظ"
+            try:
+                webhooks_deleted += await _wipe_channel_webhooks(kept)
+            except (discord.HTTPException, OSError, AttributeError, TypeError, ValueError):
+                log.exception("تعذر حذف ويبهوكس روم الإبقاء %s أثناء المسح", kept_id)
+            channels_to_delete = [item for item in list(guild.channels) if item.id != kept_id]
+            non_categories = [c for c in channels_to_delete
+                              if not isinstance(c, discord.CategoryChannel)]
+            categories_to_delete = [c for c in channels_to_delete
+                                    if isinstance(c, discord.CategoryChannel)]
+            for ch in [*non_categories, *categories_to_delete]:
                 # إصلاح L27: ويبهوكس القناة تتشال صراحةً قبل حذف القناة نفسها.
                 try:
                     webhooks_deleted += await _wipe_channel_webhooks(ch)
@@ -3737,14 +3741,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     await ch.delete(reason="wipe")
                     deleted += 1
                     deleted_channel_ids.add(ch.id)
-                    if isinstance(ch, discord.CategoryChannel):
-                        deleted_category_ids.add(ch.id)
                 except Exception:  # noqa: BLE001 — preserved legacy behavior
                     skipped += 1
-            # الثريدز النشطة كمان (القديمة بتموت مع روماتها — دي اللي فاضلة)
-            for th in list(getattr(guild, "threads", [])):
-                if getattr(th, "parent_id", None) in deleted_channel_ids:
-                    continue   # الثريد بيموت مع رومه — ما نحاولش حذفه ولا نحسبه
+            # الثريدز: نجلِب الثريدات النشطة فعليًا من ديسكورد (وليس الكاش فقط —
+            # الكاش بعد إعادة تشغيل أو ثريدات خاصة قد يكون ناقصًا).
+            # الثريد المؤرشف بيموت مع رومه الأب، والنشط يُحذف صراحةً.
+            try:
+                threads_result = await guild.fetch_active_threads()
+                active_threads = list(getattr(threads_result, "threads", []))
+            except Exception:  # noqa: BLE001 — الكاش احتياط لو فشل الجلب
+                active_threads = list(getattr(guild, "threads", []))
+            for th in active_threads:
+                parent_id = getattr(th, "parent_id", None)
+                if parent_id == kept_id or parent_id in deleted_channel_ids:
+                    continue   # ثريد روم الإبقاء يبقى؛ والثريد بيموت مع رومه المحذوف
                 try:
                     await th.delete(reason="wipe")
                     deleted += 1
@@ -3771,21 +3781,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass
 
-            # ── 4) الرتب: نحافظ على رتبتك ورتبة المالك ورتب البوت فقط ──
-            keep_ids = set()
-            owner_members = [guild.get_member(oid) for oid in C.OWNER_IDS]
-            for member in [interaction.user, guild.get_member(guild.owner_id), guild.me, *owner_members]:
-                try:
-                    if member:
-                        keep_ids |= {r.id for r in member.roles}
-                except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
-                    pass
+            # ── 4) الرتب: مسح شامل صارم — كل الرتب تُعاد من /setup بعد المسح ──
+            # يُحذف كل ما يمكن حذفه تحت رتبة البوت: @everyone ورتب التكاملات (managed)
+            # ثابتة بطبيعتها في ديسكورد، وأي رتبة أعلى من رتبة البوت يرفضها الـ API تقنيًا (403).
+            # رتب صاحب الأمر/المالك/OWNER_IDS لم تعد تُحفظ: /setup يعيد بناء الرتب كاملة
+            # ويعيّن المؤسس تلقائيًا من OWNER_IDS ورتبة البوت من إعداداته.
             me_top = guild.me.top_role
             for role in list(guild.roles):
                 if role.is_default() or role.managed:
                     continue                      # @everyone ورتب البوت/التكامل — ثابتة
-                if role >= me_top or role.id in keep_ids:
-                    skipped += 1                  # فوق البوت أو رتب الإبقاء
+                if role >= me_top:
+                    skipped += 1                  # فوق البوت — الـ API يرفض حذفها
                     continue
                 try:
                     await role.delete(reason="wipe")
@@ -3815,8 +3821,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     f"{kept.mention}\n"
                     f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
                     f"🕸️ ويبهوكس اتمسح صراحةً: **{webhooks_deleted}**.\n"
-                    f"🛡️ اتحافظ على **{skipped}** (رتبتك + رتبة المالك + رتب البوت "
-                    f"+ أي حاجة فوق صلاحيات البوت).\n"
+                    f"🛡️ اتحافظ على **{skipped}** عنصر تقنيًا ماينفعش يتلمس "
+                    f"(رتب فوق صلاحيات البوت + رتب البوتات/التكاملات).\n"
                     "ℹ️ الإيموجي والستيكرز والتكاملات (integrations) متحافظ عليهم عمدًا — "
                     "المسح مايمسحهمش؛ أدِرها يدويًا من إعدادات السيرفر بعد البناء من جديد.")
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior

@@ -212,32 +212,45 @@ def discord_ts_full(dt_or_ts) -> str:
 
 # ══════════════════════ الرتب — هوية Clan of Brothers الفخمة ══════════════════════
 # ── تصميم أنيق موحّد: إيموجي ┇ عربي · English Bold ──
+# كل رتبة بإيموجي مختلف تمامًا — لا تكرار إيموجي بين أي رتبتين في السيرفر
 FOUNDER_ROLE = "👑 ┇ المؤسس · 𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
-CO_FOUNDER_ROLE = "⚜️ ┇ النائب · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
+CO_FOUNDER_ROLE = "⚜️ ┇ نائب المؤسس · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
 HEAD_ADMIN_ROLE = "🛡️ ┇ رئيس الإدارة · 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻"
 MODERATOR_ROLE = "⚔️ ┇ مشرف · 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿"
 SUPPORT_ROLE = "🎧 ┇ الدعم الفني · 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
 
 CLAN_ROLE = "🔥 ┇ أخوة الكلان · 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿"
-VIP_ROLE = "💎 ┇ النخبة · 𝗩𝗜𝗣"
+VIP_ROLE = "💎 ┇ نخبة السيرفر · 𝗩𝗜𝗣"
 STREAMER_ROLE = "🎥 ┇ صانع محتوى · 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿"
 PRINCESS_ROLE = "🌸 ┇ أميرات الكلان · 𝗟𝗮𝗱𝗶𝗲𝘀"
-LEGEND_ROLE = "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱"            # Level 30+ (أو L25 + 60 يوم استمرارية) — القمة
+LEGEND_ROLE = "🌟 ┇ أسطورة الكلان · 𝗟𝗲𝗴𝗲𝗻𝗱"      # Level 30+ (أو L25 + 60 يوم استمرارية) — القمة
 BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 18+ (أو L15 + 30 يوم استمرارية) — قلب الكلان
-VETERAN_ROLE = "🔥 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻"            # Level 10+ (أو L8 + 14 يوم استمرارية) — لاعب متمرّس
+VETERAN_ROLE = "🎯 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻"            # Level 10+ (أو L8 + 14 يوم استمرارية) — لاعب متمرّس
 ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+  (أو L3 + 7 أيام استمرارية) — أول ترقية
 GAMER_ROLE = "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿"                  # Level 0+  — رتبة البداية التلقائية فور التفعيل
 VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
-PRO_BOT_ROLE = "⚡ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁"   # رتبة البوت الرسمي الفخمة (تظهر بارزة عاليمين)
-BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"
-ENGLISH_ROLE = "🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗵"
+PRO_BOT_ROLE = "⚙️ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁"   # رتبة البوت الرسمي — تحت المؤسس مباشرة ومخفية (hoist=False)
+BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"                 # مخفية أيضًا (hoist=False) — البوتات المتصلة تظهر كأعضاء عاديين
 INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
+# ENGLISH_ROLE (🌐 إنجليزي) أُلغيت نهائيًا — تُحذف تلقائيًا من السيرفرات الحية في /update
 
 NEWS_ROLE = "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀"
 PING_ROLE = "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀"
 
 # خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup أو /update (بدون تكرار)
 LEGACY_ROLE_RENAMES = {
+    # الجيل الحالي (فواصل ·) بعد تغيير الأسماء/الإيموجي المعتمدة — بدون تكرار ولا فقدان أعضاء
+    "⚜️ ┇ النائب · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
+    "💎 ┇ النخبة · 𝗩𝗜𝗣": VIP_ROLE,
+    "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱": LEGEND_ROLE,
+    "🔥 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻": VETERAN_ROLE,
+    "⚡ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁": PRO_BOT_ROLE,
+    # الجيل الأقدم (فواصل ・ و ｜)
+    "⚜️・النائب｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
+    "💎・النخبة｜𝗩𝗜𝗣": VIP_ROLE,
+    "👑・أسطورة｜𝗟𝗲𝗴𝗲𝗻𝗱": LEGEND_ROLE,
+    "🔥・محترف｜𝗩𝗲𝘁𝗲𝗿𝗮𝗻": VETERAN_ROLE,
+    "⚡・نظام الكلان｜𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁": PRO_BOT_ROLE,
     "👑・المؤسس｜𝗙𝗼𝘂𝗻𝗱𝗲𝗿": FOUNDER_ROLE,
     "⚜️・شريك التأسيس｜𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
     "🛡️・رئيس الإدارة｜𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻": HEAD_ADMIN_ROLE,
@@ -267,11 +280,13 @@ STAFF_LEVELS = {
 }
 
 # الهرم كما يُرتَّب تلقائيًا تحت رتبة البوت (من فوق لتحت)
+# ⚙️ نظام الكلان (رتبة البوت) تحت المؤسس مباشرة وقبل نائب المؤسس — لكن hoist=False فمخفية من العمود اليمين
 ROLE_HIERARCHY = [
     # الإدارة (يدوية فقط من المؤسس/الإدارة)
-    FOUNDER_ROLE, CO_FOUNDER_ROLE, HEAD_ADMIN_ROLE, MODERATOR_ROLE, SUPPORT_ROLE,
-    # بوت الكلان الرسمي (بارز بشكل فخم على اليمين مباشرة تحت الإدارة)
+    FOUNDER_ROLE,
+    # بوت الكلان الرسمي: الموضع الهرمي تحت المؤسس مباشرة — ظهور مخفي
     PRO_BOT_ROLE,
+    CO_FOUNDER_ROLE, HEAD_ADMIN_ROLE, MODERATOR_ROLE, SUPPORT_ROLE,
     # الكلان والرتب الخاصة (تُمنح يدويًا فقط بعد المراجعة — لا تُختار من لوحة الرتب)
     CLAN_ROLE, VIP_ROLE, STREAMER_ROLE, PRINCESS_ROLE,
     # سلّم الترقي التلقائي بالمستويات والاستمرارية (من القمة للبداية: Legend ← Brotherhood ← Veteran ← Active ← Gamer)
@@ -317,7 +332,7 @@ STAFF_ROLE_DEFS = [
 ]
 
 SPECIAL_ROLE_DEFS = [
-    (PRO_BOT_ROLE, 0xFF8C2A, True),
+    (PRO_BOT_ROLE, 0xFF8C2A, False),   # مخفية (hoist=False) — الموضع الهرمي فقط تحت المؤسس
     (CLAN_ROLE, 0xC0392B, True),
     (VIP_ROLE, 0x00D1FF, True),
     (STREAMER_ROLE, 0x9146FF, True),
@@ -328,7 +343,7 @@ SPECIAL_ROLE_DEFS = [
     (ACTIVE_ROLE, 0x2ECC71, True),
     (GAMER_ROLE, 0x5865F2, True),
     (VERIFIED_ROLE, 0x2ECC71, False),
-    (BOTS_ROLE, 0x00D4FF, True),
+    (BOTS_ROLE, 0x00D4FF, False),      # مخفية — البوتات تظهر كأعضاء عاديين (حد ديسكورد)
     (INTERNATIONAL_ROLE, None, False),
     (NEWS_ROLE, 0x1ABC9C, False),
     (PING_ROLE, 0xF1C40F, False),
@@ -438,6 +453,7 @@ CAT_COMMUNITY = "🌐 ┇ Community"
 CAT_GAMING = "🎮 ┇ Gaming"
 CAT_SHOP = "🛒 ┇ Market & Support"
 CAT_OPS = "🔐 ┇ Staff Ops"
+CAT_AFK = "🔇 ┇ AFK"   # آخر قسم في السيرفر — روم AFK الصوتية وحدها داخله
 
 LEGACY_CATEGORY_RENAMES = {
     "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
@@ -477,7 +493,7 @@ LEGACY_STREAM_CATEGORY_PREFIXES = {
 }
 MAIN_CATEGORIES = [
     CAT_GATEWAY, CAT_NEWS, CAT_STREAMS, CAT_GENERAL, CAT_COMMUNITY,
-    CAT_GAMING, CAT_SHOP, CAT_OPS,
+    CAT_GAMING, CAT_SHOP, CAT_OPS, CAT_AFK,
 ]
 
 # Channel/category names use clear English slugs; bilingual guidance stays in topics/messages.
@@ -492,8 +508,10 @@ CH_CHAT = "💬・general-chat"
 CH_COMMANDS = "⌨️・commands"
 CH_INVITES = "🎟️・invites"
 CH_INTRO = "👋・introductions"
-CH_MEDIA = "🖼️・media"
+CH_MEDIA = "🖼️・media-hub"          # القناة المدمجة: صور + فيديوهات + لقطات الألعاب
+CH_SMART_ROOM = "🏠・hangout-rooms"   # لوحة الروومات الترفيهية (Hangout/Cinema) في قسم Community
 CH_SUGGESTIONS = "💡・suggestions"
+# ⚔️ clan-chat أُلغيت ودمجت في general-chat (LEGACY_CHANNEL_RENAMES) — الثابت بقي للتعرف على القديمة فقط
 CH_CLAN_CHAT = "⚔️・clan-chat"
 # Legacy platform channels are recognized for safe migration only; not recreated.
 CH_STREAM_YOUTUBE  = "🔴・youtube-live"
@@ -546,31 +564,41 @@ LEGACY_CHANNEL_RENAMES = {
     "👋・𝗜𝗻𝘁𝗿𝗼-عرف-نفسك": CH_INTRO,
     "🖼️・𝗠𝗲𝗱𝗶𝗮-صور-وفيديو": CH_MEDIA,
     "💡・𝗦𝘂𝗴𝗴𝗲𝘀𝘁𝗶𝗼𝗻𝘀-الاقتراحات": CH_SUGGESTIONS,
-    "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان": CH_CLAN_CHAT,
+    # دمج clan-chat في general-chat: /update يعيد تسمية القديمة فقط لو general-chat مش موجودة
+    # (حفظ سجل الرسايل) — وإلا تبقى كما هي وتُسجل كملاحظة
+    "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان": CH_CHAT,
+    "⚔️・clan-chat": CH_CHAT,
     "🛒・𝗦𝗵𝗼𝗽-السوق": "🛒・shop",
     "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر": "🎫・support-tickets",
     "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة": "🔐・staff-chat",
     "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات": "🛠️・manage-rooms",
     "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات": "🔨・punishment-log",
     "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر": "👁️・server-log",
-    "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية": "🏠・room-panel-legacy",
+    "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية": CH_SMART_ROOM,
+    "🏠・room-panel-legacy": CH_SMART_ROOM,
     "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب": "🎮・game-rooms",
     "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب": "💬・gaming-chat",
     "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب": "📰・gaming-news",
     "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية": "🎁・free-games",
-    "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب": "🎬・gaming-clips",
+    # دمج gaming-clips في media-hub: إعادة تسمية فقط لو media-hub مش موجودة
+    "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب": CH_MEDIA,
+    "🎬・gaming-clips": CH_MEDIA,
 }
 
+# ── الفويس الثابت أُلغي نهائيًا (صوت عند الطلب فقط) ──
+# الأسماء التالية بقيت كثوابت تعرّف لتنظيف القنوات القديمة من السيرفرات الحية في /update:
+# general-voice / community-voice / gaming-lobby / staff-voice تُحذف تلقائيًا ويبقى AFK + الروومات الديناميكية
 CH_VOICE_MAIN = "🔊・general-voice"
-CH_AFK = "🔇・afk"
 CH_TEMP_VOICE = "🎧・community-voice"
+CH_GAME_JOIN = "🎧・gaming-lobby"
+CH_ADMIN_VOICE = "🔊・staff-voice"
+CH_AFK = "🔇・afk"
 CH_SHOP = "🛒・shop"
 CH_TICKETS = "🎫・support-tickets"
 CH_ADMIN = "🔐・staff-chat"
 CH_ADMIN_ROOMS = "🛠️・manage-rooms"
 CH_PUNISH_LOG = "🔨・punishment-log"
 CH_SERVER_LOG = "👁️・server-log"
-CH_ADMIN_VOICE = "🔊・staff-voice"
 SETUP_CHANNEL = "🔧・setup"
 CH_STATS = "👥・member-count"
 STATS_INTERVAL = 900           # إصلاح M11: كل 15 دقيقة بدل 6 — المسح الكامل للأعضاء أثقل من اللازم،
@@ -590,7 +618,7 @@ LFG_RANKS = [
 ]
 
 # ── الروومات الذكية (Smart Rooms) — رومات مؤقتة كاملة تتولد بالضغطة ──
-CH_SMART_ROOM = "🏠・room-panel-legacy"   # قناة تاريخية؛ إنشاء الغرف ينتقل إلى game-rooms
+# CH_SMART_ROOM (hangout-rooms) معرّف فوق مع ثوابت القنوات
 SMART_EMPTY_GRACE = 10     # ثواني بعد ما الفويس يفضى ← حذف تلقائي (على طول تقريبًا)
 SMART_MIN_LIFE = 90        # روم محدش دخل فويسها خالص بتتحذف بعد كده (ضد المهجور)
 SMART_COOLDOWN = 45        # ثواني بين كل إنشاء وآخر لنفس العضو
@@ -615,11 +643,11 @@ EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
 # The sole room-creation entry is a text channel; gaming-lobby is ordinary voice.
 CH_GAME_PLAY = "🎮・game-rooms"
-CH_GAME_JOIN = "🎧・gaming-lobby"
 GAM_CHAT = "💬・gaming-chat"
 GAM_NEWS = "📰・gaming-news"
 GAM_FREE_GAMES = "🎁・free-games"
-GAM_CLIPS = "🎬・gaming-clips"
+# 🎬 gaming-clips دُمجت في media-hub — الثابت بقى اسمًا مستعارًا لتوافق المراجع القديمة
+GAM_CLIPS = CH_MEDIA
 GAM_LFG = GAM_CHAT
 
 # GamerPower مصدر اكتشاف فقط؛ تُنشر العروض عند التحقق من رابط متجر رسمي معروف.
@@ -714,28 +742,22 @@ CHANNEL_SPECS = {
     CH_CHAT:     ("💬 الشات العام للجميع — احترام الجميع أولًا ｜ General Chat", 3),
     CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /invites /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
     CH_INVITES:  ("🎟️ بوابة الدعوات الشخصية — استخرج رابطك الدائم وبطاقة دعوتك المصممة حسب رتبتك وتابع عدد من دعوتهم تلقائيًا ｜ Personal Invite Links & Rank Cards", 0),
-    CH_MEDIA:    ("🖼️ قناة الصور والفيديوهات والميمز فقط (النص الفاضي يُحذف تلقائيًا) ｜ Photos & Videos Only", 5),
+    CH_MEDIA:    ("🖼️ صور وفيديوهات ولقطات ألعاب وميمز فقط — كل الميديا في مكان واحد (النص الفاضي يُحذف تلقائيًا) ｜ Photos, Videos, Game Clips & Memes Only", 5),
     CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
     CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
-    CH_CLAN_CHAT: ("⚔️ سرّي لرتبة الكلان فقط ｜ Clan Members & Staff Only", 3),
-    CH_VOICE_MAIN: ("🔊 قناة الصوت العامة ｜ General Voice", 0),
-    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
-    CH_TEMP_VOICE: ("🎧 صوت مجتمعي عادي؛ لم يعد ينشئ غرفًا تلقائيًا ｜ Community voice lobby; no automatic room creation", 0),
+    CH_SMART_ROOM: ("🏠 رومات ترفيهية عند الطلب: دردشة وسينما وأجواء هادئة — الروم بتتولد بالضغطة وبتتقفل تلقائيًا ｜ Hangout & Cinema Rooms On-Demand", 0),
     CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),
     CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر ｜ Open Support, Application, Or Deal Ticket", 0),
-    CH_SMART_ROOM: ("🏠 روومات ذكية مؤقتة — مدمجة الآن في ساحة الألعاب والصوت ｜ Smart Rooms", 0),
     CH_ADMIN:    ("🔐 غرفة العمليات وشات الإدارة — دليل الأوامر الإدارية ومصفوفة الحماية مثبّتان هنا ｜ Staff Operations Room", 0),
     CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا ｜ Staff Room Manager", 0),
     CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
     CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
-    CH_ADMIN_VOICE: ("🔊 فويس الإدارة ｜ Staff Voice", 0),
+    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
     CH_GAME_PLAY: ("🎮 اختر لعبتك وحجم الفريق والاسم (اللعبة أو المالك). كل فريق له قناة صوت منفصلة بحد أعضاء واضح ｜ Create one team room; choose game, team size, and room name", 0),
-    CH_GAME_JOIN: ("🎧 مساحة صوتية عادية للألعاب؛ إنشاء الغرف من game-rooms فقط ｜ Ordinary gaming voice lobby; create rooms only in game-rooms", 0),
     GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
     GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
     GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),
-    GAM_CLIPS:   ("🎬 قناة ثابتة للقطات وفيديوهات الألعاب فقط — النص الفاضي يُحذف ｜ Gaming Clips Only", 5),
     GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
     GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
     SCH_LIVE:    ("🔴 إشعارات البث المباشر — للستريمر فقط ｜ Live Stream Alerts Only", 0),
@@ -1160,7 +1182,7 @@ AUTO_SLOW_NAMES = [CH_CHAT, GAM_CHAT, GCH_CHAT]
 AUTO_SLOW_RULES = [(40, 5), (20, 3)]   # (رسائل/دقيقة → ثواني slowmode) — تنازلي
 AUTO_SLOW_INTERVAL = 60
 
-MEDIA_ONLY_CHANNELS = [CH_MEDIA, GAM_CLIPS, GCH_CLIPS]
+MEDIA_ONLY_CHANNELS = [CH_MEDIA, GCH_CLIPS]
 SUGGESTIONS_CHANNEL = CH_SUGGESTIONS
 
 # ══════════════════════ نصوص ثنائية اللغة (AR | EN) ══════════════════════
