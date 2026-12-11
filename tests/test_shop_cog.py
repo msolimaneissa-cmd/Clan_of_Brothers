@@ -3,7 +3,7 @@ import asyncio
 import sqlite3
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
@@ -168,10 +168,12 @@ def test_max_open_deals_limit_includes_disputed(db):
     asyncio.run(run())
 
 
-def test_cached_missing_channels_are_closed_before_new_deal(db):
+def test_confirmed_missing_channels_are_closed_before_new_deal(db):
+    """[H6] الغياب بيتأكد بـfetch_channel (NotFound مؤكد) قبل إغلاق الصفقة المفتوحة."""
     async def run():
         guild, category, visible, channel = guild_and_category()
         insert_deal(db, 40, status='disputed')
+        guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(MagicMock(), None))
         i = interaction(guild)
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot, 'ov', return_value=object()), patch.object(bot, 'staff_ows', return_value={}),
@@ -182,6 +184,25 @@ def test_cached_missing_channels_are_closed_before_new_deal(db):
         assert category.create_text_channel.await_args.kwargs['topic'] == 'deal|2|0|7'
         assert isinstance(channel.send.await_args.kwargs['view'], bot.DealTicketView)
         assert not visible
+    asyncio.run(run())
+
+
+def test_uncertain_fetch_keeps_deals_open_and_blocks_new_deal(db):
+    """نتيجة الغياب المجهولة (خطأ شبكة) تُبقي الصفقة مفتوحة وتُحسب ضمن الحد."""
+    async def run():
+        guild, category, _, _ = guild_and_category()
+        insert_deal(db, 40, service_id=9, status='disputed')
+        insert_deal(db, 41, service_id=9, status='disputed')
+        guild.fetch_channel = AsyncMock(side_effect=discord.HTTPException(MagicMock(), 'boom'))
+        i = interaction(guild)
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'ov', return_value=object()), patch.object(bot, 'staff_ows', return_value={}),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await create(i)
+        assert db.execute('SELECT channel_id,status FROM shop_deals ORDER BY id').fetchall() == [
+            (40, 'disputed'), (41, 'disputed')]
+        category.create_text_channel.assert_not_awaited()
+        assert 'تذاكر صفقات مفتوحة' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 

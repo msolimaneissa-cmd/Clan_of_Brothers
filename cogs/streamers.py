@@ -5,6 +5,8 @@ import os
 import re
 import sqlite3
 import ssl
+import urllib.error
+import urllib.parse
 import urllib.request
 from types import SimpleNamespace
 
@@ -17,6 +19,37 @@ import runtime_cache
 
 log = logging.getLogger(__name__)
 _TLS = ssl.create_default_context()
+
+
+class _SameOriginHTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    """إعادة توجيه مقيّدة للجلب الخارجي: https فقط وبنفس المضيف، بحد 3 قفزات.
+
+    سلوك urllib الافتراضي يتبع أي إعادة توجيه حتى نطاق آخر؛ هذا المعالج يفشل
+    مغلقًا (HTTPError) عند أي قفزة خارج الأصل أو نحو http — فشل الفحص يُعامل
+    كمعدل فاشل عادي في حلقة المراقبة (STREAM_FAILS) بلا سلوك جديد.
+    """
+
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        origin = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(newurl)
+        if (origin.scheme != "https" or target.scheme != "https"
+                or target.netloc.lower() != origin.netloc.lower()):
+            raise urllib.error.HTTPError(
+                newurl, code,
+                f"redirect outside origin blocked: {target.netloc or '?'}", headers, fp)
+        redirect_count = getattr(req, "_cb_redirect_count", 0) + 1
+        if redirect_count > self.max_redirections:
+            raise urllib.error.HTTPError(newurl, code, "too many redirects", headers, fp)
+        new_request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_request is not None:
+            new_request._cb_redirect_count = redirect_count
+        return new_request
+
+
+_FETCH_OPENER = urllib.request.build_opener(
+    _SameOriginHTTPSRedirect(), urllib.request.HTTPSHandler(context=_TLS))
 
 # ── L16: معرّف عميل GQL العام بتاع موقع تويتش (مش سر) — المشغّل يقدر يحدّد نسخته
 # الخاصة من متغير البيئة TWITCH_GQL_CLIENT_ID بدل الافتراضي بتاع موقعهم. ──
@@ -359,17 +392,25 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if not ok:
                     return await interaction.followup.send(
                         "⚠️ تعذّر النشر في قناة هذه المنصة؛ تحقّق من صلاحيات البوت.", ephemeral=True)
-                runtime._db.execute(
-                    "INSERT INTO streamer_platform_state "
-                    "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
-                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                    "is_live=1,auto_live=0,live_until=excluded.live_until",
-                    (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
-                )
-                runtime._refresh_streamer_live_summary(guild.id, member.id)
-                runtime._db.commit()
-                # H20: إعلان يدوي جديد ناجح = أي علم stale قديم للمنصة دي بقى ملوش لازمة
-                _STALE_LIVE.pop((guild.id, member.id, self.platform_key), None)
+                try:
+                    runtime._db.execute(
+                        "INSERT INTO streamer_platform_state "
+                        "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
+                        "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                        "is_live=1,auto_live=0,live_until=excluded.live_until",
+                        (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
+                    )
+                    runtime._refresh_streamer_live_summary(guild.id, member.id)
+                    runtime._db.commit()
+                    # H20: إعلان يدوي جديد ناجح = أي علم stale قديم للمنصة دي بقى ملوش لازمة
+                    _STALE_LIVE.pop((guild.id, member.id, self.platform_key), None)
+                except Exception:
+                    # الإعلان اتنشر فعلًا — منع تكراره بكولداون داخل العملية لحد ما
+                    # الحالة تتحفظ؛ فشل الحفظ مش مسموح يرجّع الإعلان نفسه تاني.
+                    log.exception("Live announcement state could not be saved after publish")
+                    runtime_cache.bounded_store(
+                        runtime.STREAM_DUE, (guild.id, member.id, self.platform_key),
+                        now + C.LIVE_COOLDOWN_SECONDS, max_entries=STREAM_CACHE_MAX)
                 await interaction.followup.send(
                     f"🚀 نُشر إعلان **{platform_name}** في قناته المخصصة لك: {ch.mention}.",
                     ephemeral=True,
@@ -415,8 +456,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def _go():
             req = urllib.request.Request(url, data=data,
                                          headers={**runtime._HTTP_UA, **(headers or {})})
-            with urllib.request.urlopen(req, timeout=req_timeout,
-                                        context=_TLS) as r:
+            with _FETCH_OPENER.open(req, timeout=req_timeout) as r:
                 return r.read(runtime._MAX_HTTP_BYTES).decode("utf-8", "ignore")
         return await asyncio.to_thread(_go)
 
@@ -846,21 +886,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             guild, user_id, followers_role_id, platform, probe,
                         )
                         if ok:
-                            runtime._db.execute(
-                                "INSERT INTO streamer_platform_state "
-                                "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
-                                "VALUES(?,?,?,1,1,?,?) "
-                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                "is_live=1,auto_live=1,live_until=excluded.live_until, "
-                                "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
-                                (guild_id, user_id, platform, now + 12 * 3600,
-                                 probe.get("video_id")),
-                            )
-                            runtime._refresh_streamer_live_summary(guild_id, user_id)
-                            runtime._db.commit()
-                            is_live, auto_live = 1, 1
-                            # H20: إعلان جديد ناجح يسقط أي علم stale قديم
-                            _STALE_LIVE.pop(due_key, None)
+                            try:
+                                runtime._db.execute(
+                                    "INSERT INTO streamer_platform_state "
+                                    "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+                                    "VALUES(?,?,?,1,1,?,?) "
+                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                    "is_live=1,auto_live=1,live_until=excluded.live_until, "
+                                    "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
+                                    (guild_id, user_id, platform, now + 12 * 3600,
+                                     probe.get("video_id")),
+                                )
+                                runtime._refresh_streamer_live_summary(guild_id, user_id)
+                                runtime._db.commit()
+                                is_live, auto_live = 1, 1
+                                # H20: إعلان جديد ناجح يسقط أي علم stale قديم
+                                _STALE_LIVE.pop(due_key, None)
+                            except Exception:
+                                # الإعلان نُشر فعلًا — منع إعادة الإعلان في الدورة الجاية
+                                # بكولداون داخل العملية لحد ما حالة القاعدة تتحفظ.
+                                log.exception("Auto live state could not be saved after publish")
+                                runtime_cache.bounded_store(
+                                    runtime.STREAM_DUE, due_key,
+                                    now + C.LIVE_COOLDOWN_SECONDS, max_entries=STREAM_CACHE_MAX)
                     elif action == "live_off":
                         if auto_live:
                             await runtime._post_off(guild, user_id, platform, last_video_id)

@@ -14,7 +14,7 @@ def test_legacy_plaintext_helper_was_removed():
     assert not hasattr(backup, 'legacy_snapshot_and_compress')
 
 
-def test_streamer_fetch_uses_mocked_urlopen_and_bounded_read():
+def test_streamer_fetch_uses_restricted_opener_and_bounded_read():
     async def run():
         response = MagicMock()
         response.__enter__.return_value = response
@@ -22,9 +22,12 @@ def test_streamer_fetch_uses_mocked_urlopen_and_bounded_read():
         bindings = {'need_level': lambda _: lambda func: func, '_HTTP_UA': {'User-Agent': 'test'},
                     '_MAX_HTTP_BYTES': 4096}
         subsystem = streamers.Streamers(bindings, discord.ui.View, discord.ui.Modal)
-        with patch.object(streamers.urllib.request, 'urlopen', return_value=response) as request:
+        # الجلب الخارجي بيمر عبر فتّاح مقيّد: إعادة توجيه https بنفس المضيف فقط وبحد قفزات.
+        assert any(isinstance(handler, streamers._SameOriginHTTPSRedirect)
+                   for handler in streamers._FETCH_OPENER.handlers)
+        with patch.object(streamers, '_FETCH_OPENER') as opener:
+            opener.open.return_value = response
             assert await subsystem.components._fetch_text('https://example.test/path') == 'ok'
-        request.assert_called_once()
+        opener.open.assert_called_once()
         response.read.assert_called_once_with(4096)
-        assert request.call_args.kwargs['context'] is streamers._TLS
     asyncio.run(run())

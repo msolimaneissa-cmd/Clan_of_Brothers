@@ -3724,6 +3724,24 @@ def _creator_platform_channel_name(platform: str, kind: str) -> str:
 _STREAMER_AUTO_ARCHIVE_ENABLED = C.STREAMER_AUTO_ARCHIVE_ENABLED
 
 
+async def _recorded_channel_missing(guild: discord.Guild, channel_id: int) -> bool | None:
+    """تأكيد الغياب الفعلي عبر fetch_channel (معيار H6): دقة الكاش ليست دليلًا.
+
+    ترجع True فقط عند تأكيد discord.NotFound، وFalse إذا المورد موجود، وNone
+    إذا كانت النتيجة مجهولة (خطأ شبكة/HTTP) — المجهول يوقف المزامنة بأمان
+    بدل إنشاء بديل مكرر فوق مورد ما زال موجودًا.
+    """
+    if guild.get_channel(channel_id) is not None:
+        return False
+    try:
+        await guild.fetch_channel(channel_id)
+    except discord.NotFound:
+        return True
+    except Exception:
+        return None
+    return False
+
+
 async def _sync_streamer_platform_channels(
     guild: discord.Guild,
     user_id: int,
@@ -3753,12 +3771,22 @@ async def _sync_streamer_platform_channels(
     existing_rows = tuple(
         (saved[2], saved[3], saved[4], saved[5]) for saved in snapshot[1]
     )
-    if previous_category_id and not isinstance(guild.get_channel(previous_category_id), discord.CategoryChannel):
-        return ["قسم الصانع المسجل غير ظاهر؛ لم نُنشئ بديلًا | Recorded category unavailable"]
+    if previous_category_id:
+        category_missing = await _recorded_channel_missing(guild, previous_category_id)
+        if category_missing is None:
+            return ["قسم الصانع المسجل غير ظاهر ونتيجته مجهولة؛ لم نُنشئ بديلًا | Recorded category outcome unknown"]
+        if category_missing is False and not isinstance(
+                guild.get_channel(previous_category_id), discord.CategoryChannel):
+            return ["قسم الصانع المسجل نوعه غير متوقع؛ راجعه دون تعديل | Recorded category type mismatch"]
+        # NotFound مؤكد → نكمل: المزامنة ستنشئ القسم البديل وتصلح المرجع في القاعدة.
     recorded_ids = {channel_id for _platform, _kind, channel_id, _active in existing_rows}
     recorded_ids.update(value for value in (previous_live_id, previous_yt_id, previous_fans_id) if value)
-    if any(not isinstance(guild.get_channel(channel_id), discord.TextChannel) for channel_id in recorded_ids):
-        return ["قناة صانع مسجلة غير ظاهرة؛ لم نُنشئ بديلًا | Recorded channel unavailable"]
+    for channel_id in sorted(recorded_ids):
+        channel_missing = await _recorded_channel_missing(guild, channel_id)
+        if channel_missing is None:
+            return ["قناة صانع مسجلة غير ظاهرة ونتيجتها مجهولة؛ لم نُنشئ بديلًا | Recorded channel outcome unknown"]
+        if channel_missing is False and not isinstance(guild.get_channel(channel_id), discord.TextChannel):
+            return ["قناة صانع مسجلة نوعها غير متوقع؛ راجعها دون تعديل | Recorded channel type mismatch"]
     member = member or guild.get_member(user_id)
     if member is None:
         try:
@@ -4064,17 +4092,24 @@ async def _sync_streamer_platform_channels(
 async def create_streamer_hub(
     guild: discord.Guild, user_id: int, *, refresh_select: bool = True,
 ) -> str:
-    """Register a creator and synchronize roles/channels through durable intents."""
+    """Register a creator and synchronize roles/channels through durable intents.
+
+    عقد النتائج:
+    - البادئة "❌" = لم يُعدَّل شيء في Discord قبل الفشل — من الآمن إعادة الطلب
+      إلى pending وإعادة المحاولة لاحقًا (مثال: مخطط phase15 مفقود، رتبة الصانع غير موجودة).
+    - البادئة "⚠️" = نتيجة غير مؤكدة أو حجزًا قائمًا — يبقى الطلب approving للمراجعة
+      اليدوية ولا يُعاد تلقائيًا لتجنب تكرار آثار Discord جزئية.
+    """
     if guild is None:
         return "❌ الأمر متاح داخل السيرفر فقط."
     try:
         ready = await asyncio.to_thread(streamer_hub_sync.protocol_ready, C.DB_FILE)
         if not ready:
-            return "⚠️ مزامنة الصانع متوقفة بأمان؛ مخطط phase15 مفقود أو مختلف ويحتاج مراجعة. لم نغيّر Discord."
+            return "❌ مزامنة الصانع متوقفة بأمان؛ مخطط phase15 مفقود أو مختلف ويحتاج مراجعة. لم نغيّر Discord ويمكن إعادة الاعتماد بعد إصلاح المخطط."
         if await asyncio.to_thread(streamer_hub_sync.creator_blocked, C.DB_FILE, guild.id, user_id):
             return "⚠️ توجد محاولة Discord محجوزة أو نتيجتها مجهولة؛ لا إعادة تلقائية، راجعها يدويًا."
     except Exception as ex:
-        return f"⚠️ تعذّرت قراءة حالة مزامنة الصانع؛ لم نغيّر Discord: {ex}"
+        return f"❌ تعذّرت قراءة حالة مزامنة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {ex}"
     member = guild.get_member(user_id)
     if member is None:
         try:
@@ -4087,7 +4122,7 @@ async def create_streamer_hub(
             streamer_hub_sync.creator_snapshot, C.DB_FILE, guild.id, user_id,
         )
     except Exception as ex:
-        return f"⚠️ تعذّرت قراءة snapshot الصانع؛ لم نغيّر Discord: {ex}"
+        return f"❌ تعذّرت قراءة snapshot الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {ex}"
     previous_role_id = role_snapshot[0][2] if role_snapshot[0] else 0
     display_name = (member.display_name or member.name or f"creator-{user_id}").strip()
     role_slug = re.sub(r"[^\w-]+", "-", display_name, flags=re.UNICODE).strip("-")[:18]
@@ -4108,14 +4143,14 @@ async def create_streamer_hub(
                 role_catalog = await _fetch_guild_roles(guild)
             streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
     except Exception as ex:
-        return f"⚠️ تعذّر التحقق من الأدوار المسجلة؛ لم نغيّر Discord: {ex}"
+        return f"❌ تعذّر التحقق من الأدوار المسجلة؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {ex}"
     if C.STREAMER_ROLE and streamer_role is None:
-        return "⚠️ رتبة صانع المحتوى غير موجودة؛ راجع إعداد السيرفر قبل الاعتماد. لم نغيّر Discord."
+        return "❌ رتبة صانع المحتوى غير موجودة؛ راجع إعداد السيرفر قبل الاعتماد. لم يُعدّل شيء في Discord ويمكن إعادة المحاولة بعد إنشاء الرتبة."
     if streamer_role:
         try:
             member = await guild.fetch_member(user_id)
         except Exception as ex:
-            return f"⚠️ تعذّر تحديث حالة العضو قبل منح رتبة الصانع؛ لم نغيّر Discord: {ex}"
+            return f"❌ تعذّر تحديث حالة العضو قبل منح رتبة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {ex}"
 
     resource_keys = [f"creator:{user_id}"]
     if previous_role_id:
@@ -4128,7 +4163,7 @@ async def create_streamer_hub(
     except streamer_hub_sync.Conflict as ex:
         return f"⚠️ تغيّر سجل الصانع أو توجد محاولة غير محسومة؛ لم نكرر Discord: {ex}"
     except Exception as ex:
-        return f"⚠️ لم يبدأ تسجيل الرتبة؛ راجع migration phase15 أولًا، ولم نغيّر Discord: {ex}"
+        return f"❌ لم يبدأ تسجيل الرتبة ولا أي تعديل Discord؛ راجع migration phase15 أولًا ثم أعد المحاولة: {ex}"
 
     async def leave_role_unknown(reason: str) -> None:
         try:
@@ -4908,6 +4943,24 @@ def _compute_progression_rank(member: discord.Member, cur_level: int) -> tuple[s
     return chosen, days_in, streak_n
 
 
+def _progression_roles_to_remove(held_names, target_name):
+    """أسماء رتب السلّم التي تُزال عند بلوغ العضو target_name.
+
+    تُزال فقط الرتب الأدنى من الهدف في ترتيب السلّم. رتبة يحملها العضو أعلى من
+    الهدف المحسوب (مثلًا بعد رفع صعوبة منحنى XP فانخفض مستواه المحسوب) تُحفظ —
+    مزامنة الرتب لا تشطب تقدمًا مكتسبًا بشكل مشروع، والإزالة تبقى قرارًا
+    إداريًا يدويًا عند الحاجة. Gamer رتبة أساسية دائمة ولا تُزال أبدًا.
+    """
+    order = C.PROGRESSION_ROLE_NAMES
+    if target_name not in order:
+        return []
+    target_idx = order.index(target_name)
+    if target_idx <= 0:
+        return []
+    return [name for name in order[:target_idx]
+            if name != C.GAMER_ROLE and name in held_names]
+
+
 async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]:
     """سلّم الترقي التلقائي الذكي بالمستويات + الاستمرارية:
     🎮 Gamer (البداية عند التفعيل) ← ⚡ Active (L5 أو L3+استمرارية) ← 🔥 Veteran (L10 أو L8+استمرارية)
@@ -4935,9 +4988,8 @@ async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]
     if target_role not in member.roles and target_name not in granted:
         return granted
     lower_to_remove = []
-    for rname in C.PROGRESSION_ROLE_NAMES:
-        if rname in (target_name, C.GAMER_ROLE):
-            continue
+    held_names = {role.name for role in member.roles}
+    for rname in _progression_roles_to_remove(held_names, target_name):
         rr = get_role(member.guild, rname)
         if rr and rr in member.roles and (not me_top or rr < me_top):
             lower_to_remove.append(rr)

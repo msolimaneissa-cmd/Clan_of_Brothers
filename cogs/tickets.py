@@ -758,27 +758,33 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
                 # [M23+I14] يجلب أحدث الرسائل ثم يرتّبها زمنيًا (كان يجلب الأقدم 500
                 # فيفقد أحدث الأدلة) ويحفظ روابط المرفقات نصيًا مثل سجل الصفقات.
-                try:
-                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
-                    transcript = "\n".join(lines) or "(فارغة)"
-                    log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
-                    if log_ch:
-                        buf = io.BytesIO(transcript.encode("utf-8"))
-                        f = None
-                        try:
-                            f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
-                            e = discord.Embed(
-                                title=f"📄 Transcript — {ch.name}",
-                                description=(f"التذكرة اتقفلت من {member.mention}\n"
-                                             f"🕒 {C.discord_ts_full(time.time())}"),
-                                color=0x95A5A6, timestamp=discord.utils.utcnow())
-                            await log_ch.send(embed=e, file=f)
-                        finally:
-                            if f is not None:
-                                f.close()
-                            buf.close()
-                except Exception:
-                    log.exception("Unable to save ticket transcript")
+                for _transcript_attempt in range(2):
+                    try:
+                        lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                        transcript = "\n".join(lines) or "(فارغة)"
+                        log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+                        if log_ch:
+                            buf = io.BytesIO(transcript.encode("utf-8"))
+                            f = None
+                            try:
+                                f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
+                                e = discord.Embed(
+                                    title=f"📄 Transcript — {ch.name}",
+                                    description=(f"التذكرة اتقفلت من {member.mention}\n"
+                                                 f"🕒 {C.discord_ts_full(time.time())}"),
+                                    color=0x95A5A6, timestamp=discord.utils.utcnow())
+                                await log_ch.send(embed=e, file=f)
+                            finally:
+                                if f is not None:
+                                    f.close()
+                                buf.close()
+                        break
+                    except Exception:
+                        if _transcript_attempt == 0:
+                            log.warning("Ticket transcript save failed; retrying once before deletion")
+                            await asyncio.sleep(1)
+                        else:
+                            log.exception("Unable to save ticket transcript after retry")
                 await asyncio.sleep(3)
                 deleted = False
                 try:

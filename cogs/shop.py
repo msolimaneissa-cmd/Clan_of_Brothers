@@ -26,6 +26,26 @@ log = logging.getLogger(__name__)
 TRANSCRIPT_MESSAGE_LIMIT = 500
 
 
+async def confirm_missing_channels(guild, channel_ids):
+    """تأكيد الغياب الفعلي للقنوات عبر fetch_channel قبل أي مسح للحالة (معيار H6).
+
+    دقة الكاش ليست دليلًا — القناة الغائبة من الكاش قد تكون موجودة فعلًا أثناء
+    إعادة الاتصال. تُرجع (معرّفات محذوفة مؤكدة بـdiscord.NotFound، معرّفات غير
+    مؤكدة)؛ غير المؤكدة تُترك كما هي ولا تُغلق حالتها، والمجهول يُحسب مفتوحًا
+    تحسبًا لتجاوز حد الصفقات المفتوحة.
+    """
+    confirmed_missing = []
+    uncertain = []
+    for channel_id in channel_ids:
+        try:
+            await guild.fetch_channel(channel_id)
+        except discord.NotFound:
+            confirmed_missing.append(channel_id)
+        except Exception:
+            uncertain.append(channel_id)
+    return confirmed_missing, uncertain
+
+
 def _format_transcript_lines(messages):
     """يبني سطور السجل من رسائل مرتبة زمنيًا تصاعديًا مع روابط المرفقات.
 
@@ -564,32 +584,63 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         "⚠️ تغيّرت الخدمة؛ افتح نموذجًا جديدًا | Listing changed; reopen.", ephemeral=True,
                         allowed_mentions=discord.AllowedMentions.none())
             # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد.
-            def check_open_deals(db):
+            # [H6] دقة الكاش ليست دليلًا: القراءة تمرّ بمرحلتين — قراءة الحالة،
+            # ثم تأكيد الغياب الفعلي بـfetch_channel، ثم إغلاق المؤكد المحذوف فقط.
+            def read_open_deals(db):
                 duplicate_channel = None
+                duplicate_candidate = None
                 if service_id:
                     duplicate = db.execute(
                         "SELECT channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
                         "AND service_id=? AND status IN ('open', 'disputed')",
                         (guild.id, buyer.id, service_id),
                     ).fetchone()
-                    if duplicate and guild.get_channel(duplicate[0]):
-                        duplicate_channel = duplicate[0]
+                    if duplicate:
+                        if guild.get_channel(duplicate[0]):
+                            duplicate_channel = duplicate[0]
+                        else:
+                            duplicate_candidate = duplicate[0]
                 open_rows = db.execute(
                     "SELECT id, channel_id FROM shop_deals WHERE guild_id=? AND buyer_id=? "
                     "AND status IN ('open', 'disputed')",
                     (guild.id, buyer.id),
                 ).fetchall()
                 alive_open = []
+                cache_missing = []
                 for deal_id, channel_id in open_rows:
                     if guild.get_channel(channel_id):
                         alive_open.append(channel_id)
                     else:
+                        cache_missing.append((deal_id, channel_id))
+                return duplicate_channel, duplicate_candidate, alive_open, cache_missing
+
+            (duplicate_channel, duplicate_candidate, alive_open,
+             cache_missing) = runtime.connection.run_serialized(runtime._db, read_open_deals)
+            confirm_ids = {channel_id for _deal_id, channel_id in cache_missing}
+            if duplicate_candidate is not None:
+                confirm_ids.add(duplicate_candidate)
+            confirmed_ids, _uncertain_ids = await confirm_missing_channels(
+                guild, sorted(confirm_ids))
+            confirmed_ids = set(confirmed_ids)
+            if duplicate_candidate is not None and duplicate_candidate not in confirmed_ids:
+                # موجودة فعلًا بالفيتش أو نتيجتها مجهولة → تُحسب مفتوحة ويمنع التكرار.
+                duplicate_channel = duplicate_candidate
+
+            def close_confirmed_missing(db):
+                for deal_id, channel_id in cache_missing:
+                    if channel_id in confirmed_ids:
                         db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (deal_id,))
                 db.commit()
-                return duplicate_channel, len(alive_open)
+                return len(alive_open)
 
-            duplicate_channel, open_count = runtime.connection.run_serialized(
-                runtime._db, check_open_deals)
+            if cache_missing:
+                open_count = runtime.connection.run_serialized(
+                    runtime._db, close_confirmed_missing)
+            else:
+                open_count = len(alive_open)
+            # الصفقات غير المؤكدة غيابها تبقى open وتُحسب ضمن الحد تحسبًا للكاش المتذبذب.
+            open_count += sum(1 for _deal_id, channel_id in cache_missing
+                              if channel_id not in confirmed_ids)
             if duplicate_channel is not None:
                 return await interaction.followup.send(
                     f"📍 عندك تذكرة صفقة مفتوحة بالفعل للخدمة دي: <#{duplicate_channel}>",
@@ -633,7 +684,26 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 db.commit()
                 return cursor.lastrowid
 
-            deal_id = runtime.connection.run_serialized(runtime._db, insert_deal)
+            try:
+                deal_id = runtime.connection.run_serialized(runtime._db, insert_deal)
+            except Exception:
+                log.exception("Deal record could not be saved; removing the record-less channel")
+                channel_removed = False
+                try:
+                    await ch.delete(reason="تعذّر حفظ سجل الصفقة؛ حذف القناة بلا سجل")
+                    channel_removed = True
+                except discord.NotFound:
+                    channel_removed = True
+                except Exception:
+                    log.exception("Unable to delete the record-less deal channel")
+                if channel_removed:
+                    safe_to_finish = True
+                    return await interaction.followup.send(
+                        "❌ تعذّر حفظ سجل الصفقة؛ حُذفت القناة بأمان — حاول مرة أخرى.",
+                        ephemeral=True)
+                return await interaction.followup.send(
+                    "⚠️ تعذّر حفظ سجل الصفقة وتبقّت القناة بلا سجل؛ راجع الإدارة قبل أي إعادة.",
+                    ephemeral=True)
             safe_to_finish = True
             try:
                 if await asyncio.to_thread(ticket_lifecycle.schema_installed, C.DB_FILE):

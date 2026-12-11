@@ -49,6 +49,10 @@ def _spawn_background(coroutine):
     return task
 
 
+# قنوات لها إعادة تسمية مؤجلة مجدولة بالفعل — تمنع تكديس مهام متكررة لنفس الروم.
+_RENAME_RETRY_PENDING: set = set()
+
+
 class _Runtime:
     def __init__(self, bindings):
         self._bindings = bindings
@@ -1947,6 +1951,47 @@ def _make_components(runtime, _SafeView, _SafeModal):
         lst[:] = [t for t in lst if now - t < C.GAME_ROOM_RENAME_WINDOW]
 
 
+    def _gr_schedule_deferred_rename(guild: discord.Guild, channel_id: int, wait_s: int):
+        """جدولة تطبيق الاسم التلقائي بعد انتهاء كولداون ديسكورد.
+
+        عند تطبيق تغيير (وضع/لعبة) أثناء منع إعادة التسمية كان الاسم يبقى قديمًا
+        حتى حدث آخر بلا أي إعادة محاولة؛ هذه المحاولة المؤجلة تطبق الاسم المستحق
+        مرة واحدة بأمان بعد انتهاء النافذة، ولا تفعل شيئًا لو اتغير الوضع بعدها.
+        """
+        if channel_id in _RENAME_RETRY_PENDING or wait_s <= 0:
+            return
+        wait_s = min(int(wait_s) + 5, C.GAME_ROOM_RENAME_WINDOW + 30)
+        if not runtime_cache.bounded_add(_RENAME_RETRY_PENDING, channel_id, max_entries=512):
+            return
+
+        async def _apply_deferred_rename():
+            try:
+                await asyncio.sleep(wait_s)
+                deferred_room = runtime._gr_row(channel_id)
+                if deferred_room is None or deferred_room["name_pinned"]:
+                    return
+                deferred_vc = guild.get_channel(channel_id)
+                if not isinstance(deferred_vc, discord.VoiceChannel):
+                    return
+                ok, _ = runtime._gr_can_rename(channel_id)
+                if not ok:
+                    return
+                new_name = runtime._gr_channel_name(
+                    deferred_room["emoji"], deferred_room["game"], deferred_room["mode"])
+                if getattr(deferred_vc, "name", None) == new_name:
+                    return
+                try:
+                    await deferred_vc.edit(
+                        name=new_name, reason="auto-rename retry after Discord cooldown")
+                    runtime._gr_record_rename(channel_id)
+                except Exception:
+                    log.exception("Deferred room rename retry failed")
+            finally:
+                _RENAME_RETRY_PENDING.discard(channel_id)
+
+        _spawn_background(_apply_deferred_rename())
+
+
     def _gr_match_game_name(raw_name: str) -> tuple[str, str]:
         """مطابقة اسم لعبة من Presence مع ألعاب السيرفر (أو استخدام اسم اللعبة نفسها)."""
         clean = " ".join((raw_name or "").split())[:30] or "General"
@@ -2973,17 +3018,28 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Could not move the room owner into the new room")
 
-            try:
-                panel = await vc.send(
-                    content=f"🎮 {owner.mention} — your team room is ready.",
-                    embed=runtime._gr_panel_embed(room, vc),
-                    view=runtime.GameRoomPanelView(),
-                    allowed_mentions=discord.AllowedMentions(users=[owner], everyone=False, roles=False),
-                )
+            panel = None
+            for _panel_attempt in range(2):
+                try:
+                    panel = await vc.send(
+                        content=f"🎮 {owner.mention} — your team room is ready.",
+                        embed=runtime._gr_panel_embed(room, vc),
+                        view=runtime.GameRoomPanelView(),
+                        allowed_mentions=discord.AllowedMentions(users=[owner], everyone=False, roles=False),
+                    )
+                    break
+                except Exception:
+                    if _panel_attempt == 0:
+                        log.warning("Team-room controls publish failed; retrying once")
+                        await asyncio.sleep(1)
+                    else:
+                        log.exception("Could not publish the team-room controls")
+            if panel is not None:
                 room["panel_msg_id"] = panel.id
-                runtime._gr_save(room)
-            except Exception:
-                log.exception("Could not publish the team-room controls")
+                try:
+                    runtime._gr_save(room)
+                except Exception:
+                    log.exception("Could not save the team-room panel message id")
             await _notify_room_open_lfg(guild, vc, room)
             return room, ""
         finally:
@@ -4218,9 +4274,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     runtime._gr_record_rename(vc.id)
                 except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                     return await interaction.followup.send(f"❌ تعذر تحديث اسم الروم: {ex}", ephemeral=True)
-                room["status_text"] = runtime._gr_default_status(gn, room["mode"], room["limit_n"])
-                runtime._gr_save(room)
-                await runtime._gr_apply_status(vc, room["status_text"])
+                new_status = runtime._gr_default_status(gn, room["mode"], room["limit_n"])
+                # إصلاح: القراءة ثم انتظار تعديل Discord ثم حفظ نسخة كاملة كان يسمح
+                # بفقدان تعديل متوازٍ — ندمج الحقول المتغيرة فقط على أحدث صف من
+                # القاعدة قبل الحفظ، والحذف المتزامن يفشل بأمان عبر حارس الحفظ.
+                fresh = runtime._gr_row(vc.id)
+                if fresh is None:
+                    return await interaction.followup.send(
+                        "⚠️ الروم اتقفلت أثناء التحديث؛ لم نحفظ شيئًا.", ephemeral=True)
+                fresh["emoji"] = em
+                fresh["game"] = gn
+                fresh["name_pinned"] = False
+                fresh["status_text"] = new_status
+                runtime._gr_save(fresh)
+                room = fresh
+                await runtime._gr_apply_status(vc, new_status)
                 await runtime._gr_refresh_panel(room, vc)
                 return await interaction.followup.send(
                     C.bidi_fix(f"⚡ تم سحب اللعبة المفتوحة وتحديث اسم الروم إلى **{em} {gn}** بنجاح!"),
@@ -4299,16 +4367,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 room["permitted_ids"], room["blocked_ids"],
                 limit_n=new_limit, vc=vc)
             edits = {"overwrites": ows, "user_limit": new_limit or None}
+            deferred_rename_wait = 0
             if not room["name_pinned"]:
-                ok, _ = runtime._gr_can_rename(vc.id)
+                ok, rename_wait = runtime._gr_can_rename(vc.id)
                 if ok:
                     edits["name"] = runtime._gr_channel_name(room["emoji"], room["game"], new_mode)
+                else:
+                    deferred_rename_wait = rename_wait
             try:
                 await vc.edit(**edits, reason=f"mode switch → {new_mode}")
                 if "name" in edits:
                     runtime._gr_record_rename(vc.id)
             except Exception:
                 log.exception("Room operation failed")
+            if deferred_rename_wait:
+                # الوضع اتطبق والاسم اتفوّت بسبب كولداون ديسكورد — نطبقه تلقائيًا بعدها
+                # بدل ما يفضل قديمًا لحد حدث آخر.
+                runtime._gr_schedule_deferred_rename(guild, vc.id, deferred_rename_wait)
             await runtime._gr_apply_status(vc, room["status_text"])
             await runtime._gr_refresh_panel(room, vc)
             await runtime._gr_refresh_lfg(room, vc)
@@ -5580,6 +5655,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _gr_default_status=_gr_default_status,
         _gr_can_rename=_gr_can_rename,
         _gr_record_rename=_gr_record_rename,
+        _gr_schedule_deferred_rename=_gr_schedule_deferred_rename,
         _gr_match_game_name=_gr_match_game_name,
         _gr_canonical_game=_gr_canonical_game,
         _gr_find_active_game_room=_gr_find_active_game_room,
