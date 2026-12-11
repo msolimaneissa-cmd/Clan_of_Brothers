@@ -346,7 +346,7 @@ async def test_delete_confirm_rechecks_requester_and_critical_name():
         ch.delete.assert_awaited_once_with(reason=f'AdminRoomManager delete by {owner.user}')
 
 
-# ══════════════════════ H28: أولاد القسم المحذوف + رفض مسح القاعدة بلا حذف ══════════════════════
+# ══════════════════════ إصلاح جوهري: أولاد القسم يُحذفون صراحةً (سلوك API الحقيقي) ══════════════════════
 
 def _wipe_guild(channels, *, threads=()):
     return SimpleNamespace(
@@ -373,7 +373,7 @@ def _wipe_interaction(guild, kept):
 
 
 @pytest.mark.asyncio
-async def test_wipe_children_of_deleted_category_are_not_counted_as_preserved():
+async def test_wipe_deletes_category_children_explicitly_without_cascade_assumption():
     import importlib
     wipe_store = importlib.import_module('db.wipe')
     kept = MagicMock(spec=discord.TextChannel)
@@ -407,11 +407,12 @@ async def test_wipe_children_of_deleted_category_are_not_counted_as_preserved():
         await view._execute_wipe(interaction)
     category.delete.assert_awaited_once_with(reason='wipe')
     standalone.delete.assert_awaited_once_with(reason='wipe')
-    # الولاد اتحذفوا مع قسمهم — بدون محاولات حذف ولا عدّهم "محفوظ".
-    child1.delete.assert_not_awaited()
-    child2.delete.assert_not_awaited()
+    # ديسكورد لا يحذف أولاد القسم عند حذف القسم (توثيق API الرسمي) —
+    # المسح يجب أن يحذفهم صراحةً واحدًا واحدًا ولا يتركهم يتامى على السيرفر.
+    child1.delete.assert_awaited_once_with(reason='wipe')
+    child2.delete.assert_awaited_once_with(reason='wipe')
     summary = interaction.followup.send.await_args.args[0]
-    assert 'اتمسح **2** عنصر' in summary
+    assert 'اتمسح **4** عنصر' in summary
     assert 'اتحافظ على **0**' in summary
 
 

@@ -1306,6 +1306,11 @@ def _make_components(runtime, _SafeView):
         canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
         canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
         for old_nm, new_nm in C.LEGACY_CHANNEL_RENAMES.items():
+            # حارس الدمج الآمن: الاسم القديم (مثل clan-chat/gaming-clips) لا يُعاد تسميته
+            # إلى هدفه الموحّد إذا كانت القناة الهدف موجودة أصلًا — وإلا لُبّس تسمية مكرر.
+            # الدمج الفعلي يحدُث في /update فقط عندما يكون الهدف غير موجود.
+            if runtime.find_text_channel(guild, new_nm) is not None:
+                continue
             canonical_by_norm[C.normalize_discord_name(old_nm)] = new_nm
         fixed = 0
         for name, ows in cat_defs.items():

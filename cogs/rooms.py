@@ -4754,7 +4754,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 row = (r2["channel_id"],)
         if row is None:
             return await interaction.response.send_message(
-                f"❌ معندكش روم لعبة نشطة — اعمل واحدة من `{C.CH_GAME_PLAY}` أو ادخل `{C.CH_GAME_JOIN}`.",
+                f"❌ معندكش روم لعبة نشطة — اعمل واحدة من `{C.CH_GAME_PLAY}` أولًا.",
                 ephemeral=True)
         room = runtime._gr_row(row[0])
         vc = interaction.guild.get_channel(row[0])

@@ -250,9 +250,13 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
             findings = bot.preview_server_structure(guild)
         self.assertIn(("text", C.GAM_FREE_GAMES, "missing"), findings)
         self.assertIn(("text", C.GAM_NEWS, "missing"), findings)
-        self.assertIn(("text", C.GAM_CLIPS, "missing"), findings)
         self.assertIn(("text", C.CH_GAME_PLAY, "missing"), findings)
-        self.assertIn(("voice", C.CH_GAME_JOIN, "missing"), findings)
+        # خطة 26 قناة: لقطات الألعاب دُمجت في media-hub (Community) — فلا دخول منفصل
+        # للـ clips داخل Gaming، ولا فويس ثابت في الألعاب
+        self.assertEqual(
+            [name for kind, name, status in findings
+             if kind == "text" and status == "missing"].count(C.CH_MEDIA), 1)
+        self.assertNotIn(("voice", C.CH_GAME_JOIN, "missing"), findings)
 
     def test_separate_game_categories_do_not_treat_sibling_labels_as_duplicates(self):
         class FakeText:
@@ -525,13 +529,12 @@ class SetupOrderContractTests(unittest.TestCase):
                 groups.append([item.id for item in node.args[0].elts if isinstance(item, ast.Name)])
         self.assertIn(['rules_ch', 'verify_ch', 'welcome_ch', 'roles_ch', 'trap'], groups)
         self.assertIn(['n_ann', 'n_lvl'], groups)
-        self.assertIn(['ch_chat', 'v_main'], groups)
-        self.assertIn(['ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg', 'ch_clan',
-                       'legacy_room_panel', 'afk_v', 'community_voice', 'stats_v'], groups)
+        self.assertIn(['ch_chat'], groups)
+        self.assertIn(['ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg',
+                       'hangout_ch', 'stats_v'], groups)
         self.assertIn(['tickets_ch', 'shop_ch'], groups)
-        self.assertIn(['op_chat', 'admin_rooms_ch', 'op_plog', 'op_slog', 'op_voice'], groups)
-        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips'], groups)
-        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games', 'g_clips', 'g_join'], groups)
+        self.assertIn(['op_chat', 'admin_rooms_ch', 'op_plog', 'op_slog'], groups)
+        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games'], groups)
         self.assertIn(['game_chat', 'game_clips'], groups)
 
     def test_separate_game_categories_are_ordered_after_the_gaming_category(self):
