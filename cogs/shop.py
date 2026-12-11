@@ -323,8 +323,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message("❌ دي مش خدمتك.",
                                                                ephemeral=True)
 
-            # [M22] الحذف يرفض أي خدمة عليها صفقات مفتوحة أو في نزاع، والفحص والحذف
-            # في معاملة واحدة (BEGIN IMMEDIATE) حتى لا تتسرب صفقة بين الفحص والحذف.
+            # [M22+R4] الحذف يرفض أي خدمة عليها صفقات مفتوحة أو في نزاع، أو حجز
+            # صفقة قيد الإنشاء (shop_service_attempts — نفس حراسة مسار التعديل)،
+            # والفحص والحذف في معاملة واحدة (BEGIN IMMEDIATE) حتى لا تتسرب صفقة
+            # بين الفحص والحذف.
             def delete_service(db):
                 db.execute("BEGIN IMMEDIATE")
                 try:
@@ -335,15 +337,31 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ).fetchone()[0]
                     if open_count:
                         db.rollback()
-                        return open_count
+                        return open_count, 0
+                    inflight_count = 0
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='shop_service_attempts'").fetchone():
+                        inflight_count = db.execute(
+                            "SELECT COUNT(*) FROM shop_service_attempts "
+                            "WHERE guild_id=? AND service_id=?",
+                            (interaction.guild.id, service_id),
+                        ).fetchone()[0]
+                    if inflight_count:
+                        db.rollback()
+                        return open_count, inflight_count
                     db.execute("DELETE FROM services WHERE id=?", (service_id,))
                     db.commit()
-                    return 0
+                    return 0, 0
                 except BaseException:
                     db.rollback()
                     raise
 
-            open_count = runtime.connection.run_serialized(runtime._db, delete_service)
+            open_count, inflight_count = runtime.connection.run_serialized(
+                runtime._db, delete_service)
+            if inflight_count:
+                return await interaction.response.send_message(
+                    "⏳ في طلب صفقة قيد الإنشاء على الخدمة دي دلوقتي — استنى ثواني وجرب "
+                    "الحذف تاني (أو راجع الإدارة لو استمر).", ephemeral=True)
             if open_count:
                 return await interaction.response.send_message(
                     f"⚠️ مينفعش تحذف الخدمة دي — عليها {open_count} صفقة مفتوحة أو في نزاع "
@@ -352,7 +370,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 await interaction.message.delete()
             except Exception:
+                # [R5] فشل حذف رسالة البطاقة: نجرد أزرارها بدل ترك بطاقة ميتة
+                # الأزرار فيها بتقول "غير موجودة" لكل من يضغطها.
                 log.exception("Unable to delete service listing message")
+                try:
+                    await interaction.message.edit(view=None)
+                except Exception:
+                    log.exception("Unable to strip the stale service card buttons")
 
 
     class ServiceLookupView(_SafeView):
@@ -969,34 +993,44 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         f"🕒 {C.discord_ts_full(time.time())}",
                         0xE67E22, C.CH_PUNISH_LOG)
                 await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
-                # [M22] نسخ السجل (النسخة الاحتياطية للأدلة) يحدث قبل تسجيل إغلاق الصفقة —
+                # [M22+R3] نسخ السجل (النسخة الاحتياطية للأدلة) يحدث قبل تسجيل إغلاق الصفقة —
                 # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
-                try:
-                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
-                    transcript = "\n".join(lines) or "(فارغة)"
-                    log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
-                    if log_ch:
-                        buf = io.BytesIO(transcript.encode("utf-8"))
-                        f = None
-                        try:
-                            f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
-                            e = discord.Embed(
-                                title=f"📄 سجل صفقة #{did} — {ch.name}",
-                                description=(f"المشتري: <@{buyer_id}> • البائع: "
-                                             f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
-                                             f"اتقفلت بواسطة {member.mention}\n"
-                                             f"🕒 {C.discord_ts_full(time.time())}"),
-                                color=0x95A5A6, timestamp=discord.utils.utcnow())
-                            await log_ch.send(embed=e, file=f)
-                        finally:
-                            if f is not None:
-                                f.close()
-                            buf.close()
-                except Exception:
-                    log.exception("Unable to save deal transcript")
+                # [R3] إعادة محاولة واحدة (مطابقة لمسار تذاكر الدعم) قبل الاستسلام للفشل.
+                for _transcript_attempt in range(2):
+                    try:
+                        lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                        transcript = "\n".join(lines) or "(فارغة)"
+                        log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
+                        if log_ch:
+                            buf = io.BytesIO(transcript.encode("utf-8"))
+                            f = None
+                            try:
+                                f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                                e = discord.Embed(
+                                    title=f"📄 سجل صفقة #{did} — {ch.name}",
+                                    description=(f"المشتري: <@{buyer_id}> • البائع: "
+                                                 f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
+                                                 f"اتقفلت بواسطة {member.mention}\n"
+                                                 f"🕒 {C.discord_ts_full(time.time())}"),
+                                    color=0x95A5A6, timestamp=discord.utils.utcnow())
+                                await log_ch.send(embed=e, file=f)
+                            finally:
+                                if f is not None:
+                                    f.close()
+                                buf.close()
+                        break
+                    except Exception:
+                        if _transcript_attempt == 0:
+                            log.warning("Deal transcript save failed; retrying once")
+                            await asyncio.sleep(1)
+                        else:
+                            log.exception("Unable to save deal transcript after retry")
+                # [R3] completed حالة نهائية للأعمال — الإغلاق التشغيلي للقناة لا يمحوها
+                # (كان يمسحها فتضيع أهلية تقييم البائع [H13] بعد إغلاق التذكرة).
                 if did:
                     def mark_deal_closed(db):
-                        db.execute("UPDATE shop_deals SET status='closed' WHERE id=?", (did,))
+                        db.execute("UPDATE shop_deals SET status='closed' "
+                                   "WHERE id=? AND status != 'completed'", (did,))
                         db.commit()
 
                     runtime.connection.run_serialized(runtime._db, mark_deal_closed)
@@ -1007,6 +1041,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     deleted = True
                 except Exception:
                     log.exception("Unable to delete closed deal ticket")
+                # [R3] فشل حذف القناة: الحالة تسجل closed والقناة لسه موجودة —
+                # لازم الإدارة تشوف التحذير بدل سطر كونسول بس.
+                if not deleted:
+                    try:
+                        await interaction.followup.send(
+                            f"⚠️ سجل الصفقة #{did} اتقفل لكن تعذّر حذف القناة {ch.mention} — "
+                            "امسحها يدويًا بعد مراجعة السجل.", ephemeral=True)
+                    except Exception:
+                        log.exception("Unable to warn about the undeleted deal channel")
+                    await runtime.log_action(
+                        interaction.guild, "⚠️ إغلاق صفقة — القناة لم تُحذف",
+                        f"الصفقة #{did}: السجل اتحفظ والحالة اتحطت closed "
+                        f"لكن القناة {ch.mention} فشل حذفها — مراجعة يدوية.",
+                        0xE67E22, C.CH_SERVER_LOG)
                 lifecycle_closed = False
                 if tracking_started:
                     try:

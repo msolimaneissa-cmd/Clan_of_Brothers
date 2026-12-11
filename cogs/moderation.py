@@ -162,8 +162,10 @@ def _make_components(runtime, _SafeView):
         mins, strip_verified, ar_lbl, en_lbl = runtime.profanity_penalty(strikes)
 
         # 1) مسح الرسالة فورًا
+        deleted_ok = False
         try:
             await message.delete()
+            deleted_ok = True
         except Exception:
             log.exception("Moderation operation failed")
 
@@ -178,8 +180,10 @@ def _make_components(runtime, _SafeView):
 
         # 3) كتم متصاعد (دقايق → ساعة → أيام)
         until = discord.utils.utcnow() + runtime.timedelta(minutes=mins)
+        muted_ok = False
         try:
             await member.timeout(until, reason=f"شتيمة متدرجة #{strikes} ({ar_lbl}): {hit}")
+            muted_ok = True
         except Exception:
             log.exception("Moderation operation failed")
 
@@ -204,11 +208,19 @@ def _make_components(runtime, _SafeView):
                     log.exception("Moderation operation failed")
 
         # 5) تحذير مسجّل في قاعدة البيانات
-        actions_ar = ["مسح الرسالة", f"كتم {ar_lbl}"]
+        # [R2] السجل بيقول الحقيقة: نوثّق فقط ما نجح فعلًا (مسح/كتم)، وفشل أي إجراء
+        # يظهر باسمه بدل افتراض نجاح كل شيء.
+        actions_ar = []
+        if deleted_ok:
+            actions_ar.append("مسح الرسالة")
+        if muted_ok:
+            actions_ar.append(f"كتم {ar_lbl}")
         if kicked_voice:
             actions_ar.append("طرد من الفويس")
         if verified_stripped:
             actions_ar.append("سحب رتبة Verified")
+        if not actions_ar:
+            actions_ar.append("فشلت كل الإجراءات التلقائية — مراجعة يدوية")
         runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
                     "VALUES (?,?,?,?,?)",
                     (message.guild.id, member.id,
@@ -221,20 +233,26 @@ def _make_components(runtime, _SafeView):
         try:
             extra_ch = " + سحب رتبة التوثيق" if verified_stripped else ""
             voice_ch = " + طرد من الفويس" if kicked_voice else ""
-            await message.channel.send(
-                f"⚠️ {member.mention} **تحذير #{strikes}** — ممنوع الألفاظ البذيئة! "
-                f"(كتم **{ar_lbl}**{voice_ch}{extra_ch} — ينتهي {C.discord_ts(until, 'R')})",
-                delete_after=8)
+            if muted_ok:
+                chat_txt = (f"⚠️ {member.mention} **تحذير #{strikes}** — ممنوع الألفاظ البذيئة! "
+                            f"(كتم **{ar_lbl}**{voice_ch}{extra_ch} — ينتهي {C.discord_ts(until, 'R')})")
+            else:
+                chat_txt = (f"⚠️ {member.mention} **تحذير #{strikes}** — ممنوع الألفاظ البذيئة! "
+                            "(تعذّر الكتم تلقائيًا — مراجعة الإدارة)")
+            await message.channel.send(chat_txt, delete_after=8)
         except Exception:
             log.exception("Moderation operation failed")
         try:
             _next_mins, next_strip, next_ar, _ = runtime.profanity_penalty(strikes + 1)
-            next_note = (f"المخالفة الجاية: كتم **{next_ar}**"
+            next_note = (f"المخالفة الجاية: كتم **{next_ar}"
                          + (" + سحب رتبة Verified" if next_strip else ""))
             dm_lines = [
                 f"⚠️ **تحذير #{strikes}** — ألفاظ بذيئة في `{message.channel.name}`",
-                f"🔇 اتكتمت **{ar_lbl}** — ينتهي: {until_ts}",
             ]
+            if muted_ok:
+                dm_lines.append(f"🔇 اتكتمت **{ar_lbl}** — ينتهي: {until_ts}")
+            else:
+                dm_lines.append("⚠️ تعذّر تطبيق الكتم تلقائيًا — الإدارة هتراجع المخالفة يدويًا.")
             if kicked_voice:
                 dm_lines.append("🔊 تم طردك من الروم الصوتي تلقائيًا.")
             if verified_stripped:
@@ -244,7 +262,10 @@ def _make_components(runtime, _SafeView):
             dm_lines.append("───────────────")
             dm_lines.append(
                 f"Strike **#{strikes}**: muted **{en_lbl}** (ends {until_ts})."
-                + (" Disconnected from voice." if kicked_voice else "")
+                if muted_ok else
+                f"Strike **#{strikes}**: mute **{en_lbl}** could NOT be applied — manual review.")
+            dm_lines.append(
+                (" Disconnected from voice." if kicked_voice else "")
                 + (" Verified role removed due to repeat offenses." if verified_stripped else ""))
             await member.send("\n".join(dm_lines))
         except Exception:
@@ -255,7 +276,8 @@ def _make_components(runtime, _SafeView):
             f"{member.mention} في {message.channel.mention}\n"
             f"الرسالة: `{(message.content or '')[:120]}`\n"
             f"⚡ الإجراء: **{' + '.join(actions_ar)}**\n"
-            f"⏳ ينتهي الكتم: {until_ts}",
+            + (f"⏳ ينتهي الكتم: {until_ts}" if muted_ok else
+               "⚠️ تعذّر تطبيق الكتم تلقائيًا — مراجعة يدوية فورية"),
             0xE74C3C)
         return True
 
@@ -548,34 +570,75 @@ def _make_components(runtime, _SafeView):
                     "You were banned for repeating spam within 24 hours.")
             except Exception:
                 log.exception("Moderation operation failed")
+            ban_ok = False
+            fallback_ok = False
             try:
                 await guild.ban(discord.Object(id=uid),
                                 reason="تكرار السبام خلال 24 ساعة")
+                ban_ok = True
             except Exception:  # noqa: BLE001 - preserve existing behavior
+                fallback_ok = False
                 try:
                     until = discord.utils.utcnow() + runtime.timedelta(days=C.NUKE_TIMEOUT_DAYS)
                     await member.edit(timed_out_until=until,
                                       reason="تكرار السبام (فشل الحظر؛ طُبّق كتم 7 أيام)")
+                    fallback_ok = True
                 except Exception:
                     log.exception("Moderation operation failed")
-            await runtime.log_action(guild, "🔨 سبام متكرر",
-                             f"{member.mention} اتحظر — تكرار خلال 24 ساعة", 0xE74C3C)
+                # [R2] العضو لسه في السيرفر (الحظر فشل) — نصحّح رسالة الحظر
+                # المبكرة بما حدث فعلًا بدل تركها زائفة.
+                try:
+                    if fallback_ok:
+                        await member.send(
+                            "⚠️ تعذر تنفيذ الحظر الدائم — طُبّق بدله كتم 7 أيام. "
+                            "The ban failed; a 7-day timeout was applied instead.")
+                    else:
+                        await member.send(
+                            "⚠️ تعذّر تنفيذ الحظر والكتم البديل — المخالفة معلّقة لمراجعة الإدارة. "
+                            "Both the ban and the fallback timeout failed; staff will review.")
+                except Exception:
+                    log.exception("Moderation operation failed")
+            # [R2] السجل بيقول الحقيقة: نوثّق النتيجة الفعلية (حظر/كتم بديل/فشل كلي).
+            if ban_ok:
+                await runtime.log_action(guild, "🔨 سبام متكرر",
+                                 f"{member.mention} اتحظر — تكرار خلال 24 ساعة", 0xE74C3C)
+            elif fallback_ok:
+                await runtime.log_action(guild, "🔨 سبام متكرر",
+                                 f"{member.mention} فشل الحظر — طُبّق كتم {C.NUKE_TIMEOUT_DAYS} أيام بدلًا منه "
+                                 "(مراجعة الحظر يدويًا)", 0xE74C3C)
+            else:
+                await runtime.log_action(guild, "🔨 سبام متكرر",
+                                 f"{member.mention} فشل الحظر والكتم البديل — "
+                                 "مراجعة يدوية فورية", 0xE74C3C)
         else:
             until = discord.utils.utcnow() + runtime.timedelta(minutes=C.SPAM_FIRST_TIMEOUT_MIN)
+            timeout_ok = False
             try:
                 await member.edit(timed_out_until=until,
                                   reason=f"سبام ({C.SPAM_FIRST_TIMEOUT_MIN} دقيقة)")
+                timeout_ok = True
             except Exception:
                 log.exception("Moderation operation failed")
             try:
-                await message.channel.send(
-                    f"🔇 {member.mention} اتكتم ساعة بسبب السبام (ينتهي {C.discord_ts(until, 'R')}) "
-                    "| muted for spamming.", delete_after=15)
+                if timeout_ok:
+                    await message.channel.send(
+                        f"🔇 {member.mention} اتكتم ساعة بسبب السبام (ينتهي {C.discord_ts(until, 'R')}) "
+                        "| muted for spamming.", delete_after=15)
+                else:
+                    await message.channel.send(
+                        f"⚠️ {member.mention} سبام — تعذّر الكتم تلقائيًا، مراجعة الإدارة. "
+                        "Spam detected; the mute failed and needs manual review.", delete_after=15)
             except Exception:
                 log.exception("Moderation operation failed")
-            await runtime.log_action(guild, "🔇 صائد السبام",
-                             f"{member.mention} تايم آوت ساعة (أول مخالفة)\n"
-                             f"⏳ ينتهي: {C.discord_ts_full(until)}", 0xE67E22)
+            # [R2] سجل الإدارة يوثّق النتيجة الفعلية للكتم.
+            if timeout_ok:
+                await runtime.log_action(guild, "🔇 صائد السبام",
+                                 f"{member.mention} تايم آوت ساعة (أول مخالفة)\n"
+                                 f"⏳ ينتهي: {C.discord_ts_full(until)}", 0xE67E22)
+            else:
+                await runtime.log_action(guild, "🔇 صائد السبام",
+                                 f"{member.mention} (أول مخالفة) — تعذّر تطبيق الكتم تلقائيًا؛ "
+                                 "مراجعة يدوية", 0xE67E22)
 
         # ── الهجوم الجماعي: 3 مهاجمين مختلفين في 15 ثانية → وضع طوارئ ──
         win = [(t, u) for t, u in runtime.LOCKDOWN_ATTACKERS.get(gid, [])
