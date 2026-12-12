@@ -266,11 +266,8 @@ def save_cfg(guild_id: int, data: dict):
 
 
 def cfg_update(guild_id: int, fn):
-    """يعدّل الـ cfg ويعيد الحفظ في خطوة واحدة."""
-    data = get_cfg(guild_id)
-    fn(data)
-    save_cfg(guild_id, data)
-    return data
+    """Mutate guild config inside the database's immediate write transaction."""
+    return config_store.cfg_update(_db, guild_id, fn)
 
 # ══════════════════════ مساعدات عامة ══════════════════════
 
