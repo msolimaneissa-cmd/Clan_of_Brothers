@@ -740,3 +740,10 @@ reservation can have an ambiguous commit outcome, so operators may still need
 to inspect the lifecycle record before retrying. An intentionally absent schema
 continues to use the legacy non-durable path; it does not offer cross-process
 fencing.
+
+Ticket and deal closure now reads up to 501 messages and refuses deletion if
+more than 500 exist, rather than silently archiving only the most recent 500.
+The lifecycle is marked unknown when available and an operator must manually
+archive and reconcile. This is a safety stop, not full archival: attachment
+URLs can expire, embeds are not fully exported, and new messages can arrive
+between the history read and deletion. No production channels were touched.

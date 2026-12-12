@@ -53,6 +53,14 @@ async def _latest_transcript_messages(channel, limit=None):
     return messages
 
 
+async def _complete_transcript_messages(channel):
+    """Reject oversized histories rather than deleting a channel with a partial log."""
+    messages = await _latest_transcript_messages(channel, limit=TRANSCRIPT_MESSAGE_LIMIT + 1)
+    if len(messages) > TRANSCRIPT_MESSAGE_LIMIT:
+        raise ValueError("Transcript exceeds safe message limit; manual archival required")
+    return messages
+
+
 def _parse_ticket_topic(topic):
     """Parse only the exact legacy topic format; malformed or ambiguous data fails closed."""
     if not isinstance(topic, str):
@@ -737,12 +745,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
-                # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
+                # سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
                 # [M23+I14] يجلب أحدث الرسائل ثم يرتّبها زمنيًا (كان يجلب الأقدم 500
                 # فيفقد أحدث الأدلة) ويحفظ روابط المرفقات نصيًا مثل سجل الصفقات.
                 transcript_saved = False
                 try:
-                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                    lines = _format_transcript_lines(await _complete_transcript_messages(ch))
                     transcript = "\n".join(lines) or "(فارغة)"
                     log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
                     if log_ch:

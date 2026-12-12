@@ -371,14 +371,14 @@ def test_ticket_close_transcript_saves_newest_messages_and_attachments(tmp_path)
                             if item.custom_id == 'ticket_close')
         with (patch.object(bot.C, 'DB_FILE', path),
               patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', False),
-              patch.object(tickets_module, 'TRANSCRIPT_MESSAGE_LIMIT', 2),
+              patch.object(tickets_module, 'TRANSCRIPT_MESSAGE_LIMIT', 3),
               patch.object(bot, 'log_channel', new=AsyncMock(return_value=log_channel)),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             await close_button.callback(i)
         channel.delete.assert_awaited_once()
         content = captured['text']
-        # [M23] أحدث رسالتين فقط (الحد المستبدل = 2) — الأقدم يسقط بالتصميم الجديد.
-        assert 'رسالة-1' in content and 'رسالة-2' in content and 'رسالة-0' not in content
+        # Exactly-at-limit histories must be saved in full.
+        assert all(f'رسالة-{i}' in content for i in range(3))
         # [I14] روابط المرفقات محفوظة نصيًا قبل حذف القناة.
         assert 'https://cdn.example/proof-2.png' in content
         assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'closed'
@@ -645,4 +645,57 @@ def test_ticket_lifecycle_error_aborts_before_transcript_and_delete(tmp_path):
         log_channel.assert_not_awaited()
         assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'open'
         assert 'لم تُحذف القناة' in i.response.send_message.await_args.args[0]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('module', [shop_module, tickets_module])
+def test_complete_transcript_rejects_histories_over_limit(module):
+    async def run():
+        with patch.object(module, 'TRANSCRIPT_MESSAGE_LIMIT', 2):
+            exact = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(2)])
+            assert [m.content for m in await module._complete_transcript_messages(exact)] == ['0', '1']
+            over = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(3)])
+            with pytest.raises(ValueError, match='manual archival'):
+                await module._complete_transcript_messages(over)
+            assert over.calls == [3]
+    asyncio.run(run())
+
+
+def test_ticket_close_retains_channel_when_history_exceeds_limit(tmp_path):
+    async def run():
+        path = str(tmp_path / 'ticket.sqlite')
+        with sqlite3.connect(path) as conn:
+            conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+        ticket_lifecycle.record_open(path, 1, 44, 2, 'support', opened_at=100)
+        ch = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(3)])
+        ch.id, ch.name, ch.topic, ch.delete = 44, 'ticket', 'ticket|2|support', AsyncMock()
+        member = Member(2)
+        guild = SimpleNamespace(id=1, get_member=lambda uid: member if uid == 2 else None)
+        i = interaction(guild, member, ch)
+        log_channel = AsyncMock()
+        with (patch.object(bot.C, 'DB_FILE', path), patch.object(bot, 'log_channel', log_channel),
+              patch.object(tickets_module, 'TRANSCRIPT_MESSAGE_LIMIT', 2)):
+            await button(bot.TicketCloseView(), 'ticket_close').callback(i)
+        ch.delete.assert_not_awaited()
+        log_channel.assert_not_awaited()
+        assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'unknown'
+    asyncio.run(run())
+
+
+def test_deal_close_retains_channel_when_history_exceeds_limit(db):
+    async def run():
+        guild = shop_guild()
+        insert_deal(db, 44)
+        ch = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(3)])
+        ch.id, ch.name, ch.delete = 44, 'deal', AsyncMock()
+        i = interaction(guild, Member(2), ch)
+        log_channel = AsyncMock()
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=1), patch.object(bot, 'log_channel', log_channel),
+              patch.object(shop_module, 'TRANSCRIPT_MESSAGE_LIMIT', 2)):
+            await button(bot.DealTicketView(), 'deal_close').callback(i)
+        ch.delete.assert_not_awaited()
+        log_channel.assert_not_awaited()
+        assert db.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
+        assert ticket_lifecycle.read_ticket(bot.C.DB_FILE, 1, 44)[4] == 'unknown'
     asyncio.run(run())

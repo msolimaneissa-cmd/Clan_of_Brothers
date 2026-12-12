@@ -70,6 +70,14 @@ async def _latest_transcript_messages(channel, limit=None):
     return messages
 
 
+async def _complete_transcript_messages(channel):
+    """Reject oversized histories rather than deleting a channel with a partial log."""
+    messages = await _latest_transcript_messages(channel, limit=TRANSCRIPT_MESSAGE_LIMIT + 1)
+    if len(messages) > TRANSCRIPT_MESSAGE_LIMIT:
+        raise ValueError("Transcript exceeds safe message limit; manual archival required")
+    return messages
+
+
 def shop_panel_embed():
     return discord.Embed(
         title="🛒 سوق الخدمات",
@@ -994,7 +1002,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
                 transcript_saved = False
                 try:
-                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                    lines = _format_transcript_lines(await _complete_transcript_messages(ch))
                     transcript = "\n".join(lines) or "(فارغة)"
                     log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
                     if log_ch:
