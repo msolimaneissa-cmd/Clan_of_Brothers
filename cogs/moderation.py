@@ -1619,31 +1619,57 @@ def _make_components(runtime, _SafeView):
             embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-    @app_commands.command(name="clearwarn", description="حذف إنذار (بالرقم أو كله)")
-    @app_commands.describe(member="العضو", warn_id="رقم الإنذار (اتركه فارغًا لحذف الكل)")
+    @app_commands.command(name="clearwarn", description="حذف إنذار أو الكل | Clear one or all warnings")
+    @app_commands.describe(member="العضو | Member", warn_id="رقم الإنذار؛ 0 يحذف الكل ويصفر مخالفات الألفاظ | ID; 0 clears all and profanity strikes")
     @app_commands.default_permissions(kick_members=True)
     @runtime.need_level(3)
     async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
-                            warn_id: int = 0):
+                            warn_id: app_commands.Range[int, 0] = 0):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message(
-                "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى.", ephemeral=True)
-        if warn_id:
-            cur = runtime._db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
-                              (interaction.guild_id, member.id, warn_id))
-        else:
-            cur = runtime._db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
-                              (interaction.guild_id, member.id))
-            runtime._db.execute("DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
-                        (interaction.guild_id, member.id))
-        runtime._db.commit()
-        await interaction.response.send_message(
-            f"🧹 تم حذف {cur.rowcount} إنذار/إنذارات من سجل العضو المحدد.",
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        await runtime.log_action(interaction.guild, "🧹 مسح إنذارات",
-                         f"{member.mention} من {interaction.user.mention} — {cur.rowcount}",
+                "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى. | Cannot modify a peer or higher-ranked member.",
+                ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        # Both deletions must commit together, including on autocommit connections.
+        db = runtime._db
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except Exception:
+            log.exception("Could not begin warning deletion")
+            return await interaction.followup.send(
+                "❌ تعذّر بدء حذف الإنذارات؛ لم يُنفّذ الأمر. | Could not start deletion.", ephemeral=True)
+        try:
+            if warn_id:
+                cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
+                                 (interaction.guild_id, member.id, warn_id))
+                strikes_cleared = False
+            else:
+                cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
+                                 (interaction.guild_id, member.id))
+                strikes_cleared = bool(db.execute(
+                    "DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, member.id)).rowcount)
+            count = cur.rowcount
+            db.commit()
+        except Exception:
+            log.exception("Warning deletion failed or commit outcome uncertain")
+            try:
+                db.rollback()
+            except Exception:
+                log.exception("Warning deletion rollback failed")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد نتيجة الحذف؛ راجع السجل قبل إعادة المحاولة. "
+                "| Deletion outcome uncertain; check records before retrying.", ephemeral=True)
+        extra = (" تم أيضًا تصفير سجل مخالفات الألفاظ." if strikes_cleared else
+                 " لم يكن هناك سجل مخالفات ألفاظ لتصفيره.") if not warn_id else ""
+        english = (" Profanity strike record cleared." if strikes_cleared else
+                   " No profanity strike record to clear.") if not warn_id else ""
+        await interaction.followup.send(
+            f"🧹 تم حذف {count} إنذار/إنذارات.{extra} | Deleted {count} warning(s).{english}",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await runtime.log_action(interaction.guild, "🧹 مسح إنذارات | Warnings cleared",
+                         f"{member.mention} من {interaction.user.mention} — {count} • "
+                         f"all={not bool(warn_id)} • profanity_record_cleared={strikes_cleared}",
                          0x2ECC71)
 
 

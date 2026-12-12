@@ -868,3 +868,14 @@ that read configuration and later use whole-document `save_cfg`; those can
 still overwrite newer state. Discord edits remain separate from SQLite and
 stuck applying/releasing states still need operator reconciliation. No live
 Discord, production database, or migration was used.
+
+### Warning deletion review
+
+`/clearwarn` retains its previous behavior: zero or an omitted warning ID clears
+all the selected member's warnings **and** their profanity strike record in the
+current guild; a specific ID clears only that warning. The option description,
+result and best-effort staff log now make the distinction explicit. The two
+all-clear deletions use one SQLite transaction, with rollback on failure, and
+an uncertain commit is not reported as success. The command does not have a
+separate confirmation prompt or durable audit; an operator must check records
+before retrying an uncertain result. Tests use synthetic data only.
