@@ -897,3 +897,21 @@ before the review flag is saved can leave an uncertain edit without the flag,
 and multiple bot processes are not fenced. Existing restore behavior and manual
 retry may overwrite later channel permission changes. No live Discord test,
 production database change, or migration was performed.
+
+### Further lockdown recovery changes
+
+Lockdown start now reserves its snapshot via transactional config mutation and
+will not overwrite an already-active snapshot. Completion and partial-release
+bookkeeping mutate the current config instead of saving an old whole document;
+if the lockdown record changed during an operation, they retain it and report a
+partial outcome rather than declaring success. Before a release request reaches
+Discord, a persisted review flag blocks the watchdog from automatically replaying
+an interrupted release. The watchdog rechecks the quiet interval after acquiring
+the process-local lock. A confirmed partial release records failed channels, so a
+later manual retry avoids reapplying overwrites to channels that already succeeded.
+
+These checks do not fence concurrent manual actions across multiple bot processes,
+Discord edits are not atomic with SQLite, and legacy whole-document config writes
+elsewhere can still overwrite records. A failed snapshot/bookkeeping write or
+manual retry needs operator review; replay may overwrite later permission changes
+on a failed/uncertain channel. No live Discord or production migration was run.
