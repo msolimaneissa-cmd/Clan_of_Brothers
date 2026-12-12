@@ -641,3 +641,44 @@ def test_stream_poll_threshold_sets_cooldown():
         asyncio.run(bot.stream_watch_task.coro())
     assert fails[key] == bot.C.STREAM_FAIL_LIMIT
     assert due[key] >= now + bot.C.STREAM_FAIL_COOLDOWN
+
+
+def test_personal_invite_upgrade_never_revokes_old_before_database_commit():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        db.execute("CREATE TRIGGER reject_cache BEFORE INSERT ON invite_cache "
+                   "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        db.commit()
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5, delete=AsyncMock())
+        new = SimpleNamespace(code='new', uses=0)
+        guild, target = _upgrade_guild(old, new)
+        member = SimpleNamespace(id=UID, bot=False)
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            with pytest.raises(sqlite3.IntegrityError):
+                await bot._ensure_personal_invite(guild, member)
+        old.delete.assert_not_awaited()
+        assert not db.in_transaction
+        assert db.execute('SELECT code FROM personal_invites').fetchone() == ('old',)
+        db.close()
+    asyncio.run(run())
+
+
+def test_personal_invite_upgrade_commits_replacement_before_revoking_old():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        async def verify_committed(**_kwargs):
+            assert not db.in_transaction
+            assert db.execute('SELECT code FROM personal_invites').fetchone() == ('new',)
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5,
+                              delete=AsyncMock(side_effect=verify_committed))
+        guild, target = _upgrade_guild(old, SimpleNamespace(code='new', uses=0))
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            row, err = await bot._ensure_personal_invite(guild, SimpleNamespace(id=UID, bot=False))
+        assert err is None and row['code'] == 'new'
+        old.delete.assert_awaited_once()
+        db.close()
+    asyncio.run(run())

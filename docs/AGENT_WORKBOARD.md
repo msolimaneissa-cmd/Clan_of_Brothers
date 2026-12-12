@@ -747,3 +747,10 @@ The lifecycle is marked unknown when available and an operator must manually
 archive and reconcile. This is a safety stop, not full archival: attachment
 URLs can expire, embeds are not fully exported, and new messages can arrive
 between the history read and deletion. No production channels were touched.
+
+Personal invite upgrades now commit the replacement and cache update before
+attempting to revoke the old invite. Failed SQL statements roll back, retaining the old
+link rather than revoking it first; a commit error may be ambiguous. Discord creation and SQLite cannot be made
+atomic: a created replacement may remain untracked if the database operation
+fails, and concurrent processes can still race; operator reconciliation and a
+durable creation fence remain needed.
