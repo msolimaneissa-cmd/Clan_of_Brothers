@@ -854,3 +854,17 @@ success. Both commands now have bilingual descriptions and responses. These are
 not durable cross-process operation fences, staff-log delivery is not guaranteed,
 and Discord tests use doubles only; no production changes were made. The full
 command and bilingual review remains incomplete.
+
+### Correction: runtime config updates and manual lock reservation
+
+The earlier manual-lock note said the snapshot was reserved atomically. That
+was not accurate for the runtime wrapper: `bot.cfg_update` still used a
+separate read and save despite the transactional `db.config_store.cfg_update`
+existing. Concurrent writers could replace each other's snapshots. The wrapper
+now invokes the transactional implementation using `BEGIN IMMEDIATE`; synthetic
+tests exercise the actual bot wrapper, rollback, and competing SQLite
+connections. This protects cooperating `cfg_update` calls, not legacy callers
+that read configuration and later use whole-document `save_cfg`; those can
+still overwrite newer state. Discord edits remain separate from SQLite and
+stuck applying/releasing states still need operator reconciliation. No live
+Discord, production database, or migration was used.
