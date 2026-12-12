@@ -13,7 +13,7 @@ from discord.ext import commands, tasks
 
 import config as C
 import runtime_cache
-from db import operations
+from db import operations, profanity
 
 log = logging.getLogger(__name__)
 
@@ -48,12 +48,15 @@ def _make_components(runtime, _SafeView):
         lock = runtime_cache.get_or_create_lock(
             runtime._LOCKDOWN_LOCKS, guild_id, max_entries=128)
         async with lock:
-            cfg = runtime.get_cfg(guild_id)
-            ld = cfg.get("lockdown", {})
-            if ld.get("active"):
-                ld["last_activity"] = runtime.time.time()
-                cfg["lockdown"] = ld
-                runtime.save_cfg(guild_id, cfg)
+            # Re-read inside the write transaction so this heartbeat cannot
+            # replace unrelated settings or a newer manual-lock snapshot.
+            if not runtime.get_cfg(guild_id).get("lockdown", {}).get("active"):
+                return
+            def touch(cfg):
+                ld = cfg.get("lockdown", {})
+                if ld.get("active"):
+                    ld["last_activity"] = runtime.time.time()
+            runtime.cfg_update(guild_id, touch)
 
 
     def _is_exempt(guild, member) -> bool:
@@ -133,21 +136,8 @@ def _make_components(runtime, _SafeView):
     def _record_profanity_strike(guild_id: int, user_id: int, now: float | None = None) -> int:
         """يسجّل مخالفة شتيمة في SQLite مع تصفير تلقائي بعد PROFANITY_DECAY_DAYS يوم التزام."""
         now = runtime.time.time() if now is None else now
-        row = runtime._db.execute(
-            "SELECT strikes, last_offense FROM profanity_strikes "
-            "WHERE guild_id=? AND user_id=?",
-            (guild_id, user_id)).fetchone()
-        if row and (now - row[1]) < C.PROFANITY_DECAY_DAYS * 86400:
-            strikes = row[0] + 1
-        else:
-            strikes = 1
-        runtime._db.execute(
-            "INSERT INTO profanity_strikes (guild_id, user_id, strikes, last_offense) "
-            "VALUES (?,?,?,?) ON CONFLICT(guild_id, user_id) DO UPDATE SET "
-            "strikes=excluded.strikes, last_offense=excluded.last_offense",
-            (guild_id, user_id, strikes, now))
-        runtime._db.commit()
-        return strikes
+        return profanity.record_strike(
+            runtime._db, guild_id, user_id, now, C.PROFANITY_DECAY_DAYS * 86400)
 
 
     async def handle_profanity(message: discord.Message, member: discord.Member) -> bool:
@@ -1137,6 +1127,8 @@ def _make_components(runtime, _SafeView):
         ld = cfg.get("lockdown", {})
         if not ld.get("active"):
             return "none"
+        if not manual and ld.get("release_review_required"):
+            return "partial"
         # استرجاع الصلاحيات المحفوظة بدقة + حراسة القنوات الحساسة (الميديا/الكلان/القراءة فقط)
         vr = runtime.get_role(guild, C.VERIFIED_ROLE)
         cr = runtime.get_role(guild, C.CLAN_ROLE)
@@ -1196,9 +1188,8 @@ def _make_components(runtime, _SafeView):
             return new_ows
 
         # إصلاح M1: الاسترجاع بيغطي كل قنوات الـ snapshot حتى لو locked ناقصة
-        # (بداية طوارئ اتقطعت في نص التعديلات) — وكل فشل بيتجمع وبنعيد المحاولة
-        # مرة واحدة قبل ما نقرر: نجاح كامل → تصفير الحالة، في فشل → الحالة تفضل
-        # مفعّلة والإدارة تعيد المحاولة (الاسترجاع idempotent فمش بيضر إعادة التطبيق).
+        # (بداية طوارئ اتقطعت في نص التعديلات). لا نكرر الطلب الفاشل آليًا؛
+        # قد يكون نجح وضاعت الاستجابة، فتبقى الحالة محفوظة للمراجعة.
         restore_ids = list(dict.fromkeys(
             list(ld.get("locked", []))
             + [int(cid) for cid in ld.get("saved", {}) if str(cid).isdigit()]))
@@ -1217,34 +1208,21 @@ def _make_components(runtime, _SafeView):
             except Exception:
                 log.exception("Moderation operation failed")
                 failed.append(ch_id)
-        if failed:
-            # إعادة محاولة واحدة قبل تسليم الفشل للإدارة
-            still_failed = []
-            for ch_id in failed:
-                ch = guild.get_channel(ch_id)
-                state = ld.get("saved", {}).get(str(ch_id), {})
-                if ch is None:
-                    still_failed.append(ch_id)
-                    continue
-                try:
-                    await ch.edit(overwrites=_build_new_ows(ch, state),
-                                  reason=f"فك الطوارئ (إعادة محاولة) بواسطة {by}")
-                except Exception:
-                    log.exception("Moderation operation failed")
-                    still_failed.append(ch_id)
-            failed = still_failed
+        # A lost Discord response can mean the edit succeeded. A second edit can
+        # overwrite subsequent administrator changes; preserve the snapshot for review.
         if failed:
             # مفيش تصفير للحالة والاسترجاعات فاشلة — عشان الرومات ما تفضلش مقفولة
             # بلا سجل يرجّعها؛ الإدارة بتعيد المحاولة من نفس الحالة.
             cfg = runtime.get_cfg(guild.id)
             if cfg.get("lockdown", {}).get("active"):
                 cfg["lockdown"]["locked"] = failed
+                cfg["lockdown"]["release_review_required"] = True
                 cfg["lockdown"]["last_activity"] = runtime.time.time()
                 runtime.save_cfg(guild.id, cfg)
                 names = " ".join(f"<#{cid}>" for cid in failed[:20])
                 await runtime.log_action(guild, "⚠️ فك الطوارئ — استرجاع ناقص",
                                  f"فشل استرجاع صلاحيات {len(failed)} روم: {names}\n"
-                                 "الوضع لسه مفعّل — جرّب فك الطوارئ تاني أو راجع صلاحيات البوت.",
+                                 "الوضع لسه مفعّل — راجع القنوات وحالة الصلاحيات قبل إعادة المحاولة.",
                                  0xE67E22, C.CH_SERVER_LOG)
             return "partial"
         cfg["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
@@ -1273,7 +1251,7 @@ def _make_components(runtime, _SafeView):
                 text = "🔓 انتهى وضع الطوارئ."
             elif status == "partial":
                 text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
-                        "جرّب تاني أو راجع صلاحيات البوت (التفاصيل في سجل السيرفر).")
+                        "راجع القنوات والسجل قبل إعادة المحاولة. | Review channels before retrying.")
             else:
                 text = "مفيش طوارئ شغّال دلوقتي."
             await interaction.followup.send(text, ephemeral=True)
@@ -1288,7 +1266,8 @@ def _make_components(runtime, _SafeView):
                 try:
                     cfg = runtime.get_cfg(guild.id)
                     ld = cfg.get("lockdown", {})
-                    if ld.get("active") and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS:
+                    if (ld.get("active") and not ld.get("release_review_required")
+                            and now - ld.get("last_activity", now) >= C.LOCKDOWN_RELEASE_SECONDS):
                         await runtime.end_lockdown(guild, "المراقب الزمني", manual=False)
                 except Exception as ex:  # noqa: BLE001 - preserve existing behavior
                     print(f"[lockdown-watchdog] {guild.id}: {ex}")
@@ -1508,7 +1487,7 @@ def _make_components(runtime, _SafeView):
         await interaction.followup.send(msg)
 
 
-    @app_commands.command(name="raidmode", description="وضع الطوارئ يدويًا (قفل/فتح الرومات)")
+    @app_commands.command(name="raidmode", description="تفعيل أو إنهاء الطوارئ | Start or release lockdown")
     @app_commands.describe(mode="اختار الحالة")
     @app_commands.choices(mode=[
         app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
@@ -1538,13 +1517,13 @@ def _make_components(runtime, _SafeView):
                 text = "🔓 تم فك الطوارئ."
             elif status == "partial":
                 text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
-                        "جرّب تاني (التفاصيل في سجل السيرفر).")
+                        "راجع القنوات والسجل قبل إعادة المحاولة. | Review channels before retrying.")
             else:
                 text = "مفيش طوارئ شغّال."
             await interaction.followup.send(text, ephemeral=True)
 
 
-    @app_commands.command(name="warn", description="إنذار لعضو")
+    @app_commands.command(name="warn", description="إنذار لعضو | Warn a member")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
@@ -1591,7 +1570,7 @@ def _make_components(runtime, _SafeView):
                          0xE67E22)
 
 
-    @app_commands.command(name="warnings", description="عرض إنذارات عضو")
+    @app_commands.command(name="warnings", description="عرض إنذارات عضو | View member warnings")
     @app_commands.describe(member="العضو")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)

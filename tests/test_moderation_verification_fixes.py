@@ -124,7 +124,7 @@ def test_touch_lockdown_serializes_through_the_lockdown_lock():
 
         with (patch.object(bot, '_LOCKDOWN_LOCKS', locks),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None)):
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid]))):
             task = asyncio.create_task(holder())
             await asyncio.sleep(0.001)
             await touch()
@@ -139,7 +139,7 @@ def test_touch_lockdown_ignores_inactive_lockdown():
         store = {4: {}}
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg') as save):
+              patch.object(bot, 'cfg_update') as save):
             await bot._touch_lockdown(4)
             save.assert_not_called()    # مفيش طوارئ = مفيش كتابة cfg
     asyncio.run(run())
@@ -218,8 +218,11 @@ def test_lockdown_release_failure_keeps_state_and_reports_channels():
             ld = store[9]['lockdown']
             # الحالة ما اتصفّرتش — عشان الروم ما تفضلش مقفولة بلا سجل استرجاع
             assert ld['active'] is True
-            assert ld['locked'] == [77]        # إعادة المحاولة على الفاشل بس
-            assert ch.edit.await_count == 2    # محاولة + إعادة واحدة
+            assert ld['locked'] == [77]
+            assert ld['release_review_required'] is True
+            assert ch.edit.await_count == 1
+            assert await bot._end_lockdown_inner(guild, 'watchdog', manual=False) == 'partial'
+            assert ch.edit.await_count == 1
             assert 'استرجاع ناقص' in la.await_args.args[1]
             assert '<#77>' in la.await_args.args[2]
     asyncio.run(run())
@@ -576,4 +579,32 @@ def test_raidmode_response_reflects_lockdown_outcome(status, expected):
         with patch.object(bot, 'start_lockdown', new=AsyncMock(return_value=status)):
             await bot.raidmode_cmd.callback(i, SimpleNamespace(value='on'))
         assert expected in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_lockdown_touch_rechecks_state_and_preserves_newer_config():
+    async def run():
+        stale = {'lockdown': {'active': True, 'last_activity': 1}}
+        current = {'lockdown': {'active': False}, 'channel_locks': {'5': {'phase': 'applying'}}}
+        with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
+              patch.object(bot, 'get_cfg', return_value=stale),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(current)),
+              patch.object(bot, 'save_cfg', side_effect=AssertionError('stale full write'))):
+            await bot._touch_lockdown(4)
+        assert current == {'lockdown': {'active': False}, 'channel_locks': {'5': {'phase': 'applying'}}}
+    asyncio.run(run())
+
+
+def test_watchdog_skips_lockdowns_flagged_for_release_review():
+    async def run():
+        guilds = [SimpleNamespace(id=7), SimpleNamespace(id=8)]
+        configs = {7: {'lockdown': {'active': True, 'last_activity': 0,
+                                    'release_review_required': True}},
+                   8: {'lockdown': {'active': True, 'last_activity': 0}}}
+        fake_bot = SimpleNamespace(guilds=guilds)
+        with (patch.object(bot, 'bot', fake_bot),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: configs[gid]),
+              patch.object(bot, 'end_lockdown', new=AsyncMock()) as end):
+            await bot.lockdown_watchdog.coro()
+        end.assert_awaited_once_with(guilds[1], 'المراقب الزمني', manual=False)
     asyncio.run(run())
