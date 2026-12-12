@@ -269,3 +269,87 @@ def test_forged_staff_name_does_not_pass_command_guard():
             assert not await bot.lock_cmd.checks[0](i)
             i.response.send_message.assert_awaited_once()
     asyncio.run(run())
+
+
+def _manual_lock_fixture():
+    everyone = MagicMock(id=1, name='@everyone', position=0)
+    everyone.is_default.return_value = True
+    guild = SimpleNamespace(id=1, default_role=everyone, roles=[everyone], get_role=lambda rid: everyone)
+    ch = MagicMock(spec=discord.TextChannel)
+    ch.id, ch.name, ch.mention = 5, 'chat', '#chat'
+    ch.overwrites = {}
+    ch.overwrites_for = lambda _: discord.PermissionOverwrite()
+    ch.edit = AsyncMock()
+    ch.set_permissions = AsyncMock()
+    return guild, ch
+
+
+def test_repeated_lock_does_not_replace_original_snapshot():
+    async def run():
+        guild, ch = _manual_lock_fixture()
+        cfg = {1: {}}
+        i = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        with (patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(cfg[gid])),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: cfg[gid]),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await bot.lock_cmd.callback(i)
+            snapshot = dict(cfg[1]['channel_locks']['5'])
+            await bot.lock_cmd.callback(i)
+        assert cfg[1]['channel_locks']['5'] == snapshot
+        ch.edit.assert_awaited_once()
+        assert 'لم نكرر القفل' in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_lock_capacity_never_evicts_existing_snapshots():
+    async def run():
+        guild, ch = _manual_lock_fixture()
+        existing = {str(100 + n): {'phase': 'locked', 'touched': [], 'overwrites': {}} for n in range(64)}
+        cfg = {1: {'channel_locks': dict(existing)}}
+        i = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        with patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(cfg[gid])):
+            await bot.lock_cmd.callback(i)
+        ch.edit.assert_not_awaited()
+        assert cfg[1]['channel_locks'] == existing
+    asyncio.run(run())
+
+
+def test_unlock_does_not_race_lock_application():
+    async def run():
+        guild, ch = _manual_lock_fixture()
+        cfg = {1: {}}
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def delayed_edit(**_):
+            entered.set()
+            await resume.wait()
+        ch.edit.side_effect = delayed_edit
+        first = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        second = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        with (patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(cfg[gid])),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: cfg[gid]),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            task = asyncio.create_task(bot.lock_cmd.callback(first))
+            await entered.wait()
+            await bot.unlock_cmd.callback(second)
+            assert 'يحتاج مراجعة' in second.followup.send.await_args.args[0]
+            assert cfg[1]['channel_locks']['5']['phase'] == 'applying'
+            resume.set()
+            await task
+        ch.edit.assert_awaited_once()
+        assert cfg[1]['channel_locks']['5']['phase'] == 'locked'
+    asyncio.run(run())
+
+
+def test_unlock_failure_keeps_reservation_and_blocks_blind_retry():
+    async def run():
+        guild, ch = _manual_lock_fixture()
+        ch.edit.side_effect = OSError('uncertain response')
+        cfg = {1: {'channel_locks': {'5': {'phase': 'locked', 'touched': [1], 'overwrites': {}}}}}
+        i = interaction(guild=guild, user=SimpleNamespace(mention='staff'), channel=ch)
+        with (patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(cfg[gid])),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: cfg[gid])):
+            await bot.unlock_cmd.callback(i)
+            await bot.unlock_cmd.callback(i)
+        assert cfg[1]['channel_locks']['5']['phase'] == 'releasing'
+        ch.edit.assert_awaited_once()
+    asyncio.run(run())

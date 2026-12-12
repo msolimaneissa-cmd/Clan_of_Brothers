@@ -18,6 +18,10 @@ from db import operations
 log = logging.getLogger(__name__)
 
 
+class _ChannelLockConflict(Exception):
+    """A saved manual lock must be reconciled before another transition."""
+
+
 class _Runtime:
     def __init__(self, bindings):
         self._bindings = bindings
@@ -982,7 +986,7 @@ def _make_components(runtime, _SafeView):
         lock = runtime_cache.get_or_create_lock(
             runtime._LOCKDOWN_LOCKS, guild.id, max_entries=128)
         async with lock:
-            await runtime._start_lockdown_inner(guild, kind, desc)
+            return await runtime._start_lockdown_inner(guild, kind, desc)
 
 
     async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
@@ -990,7 +994,7 @@ def _make_components(runtime, _SafeView):
         if cfg.get("lockdown", {}).get("active"):
             cfg["lockdown"]["last_activity"] = runtime.time.time()
             runtime.save_cfg(guild.id, cfg)
-            return
+            return "already"
         # حفظ صلاحيات الرومات الحالية قبل القفل — لـ @everyone ورتبة الموثّق
         # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
         #  الكتابة عن الموثّقين — والحفظ pair كامل عشان الاسترجاع مضمون)
@@ -1001,6 +1005,7 @@ def _make_components(runtime, _SafeView):
         # الحالة بتتكتب في cfg قبل تطبيق أي قفل، فلو العملية اتقطعت في نص اللوب
         # (crash/cancel) السنابشوت محفوظ وفك الطوارئ يقدر يرجّع الرومات المقفولة.
         plan = []
+        preparation_failed = False
         # الأقسام العامة اللي بتتقفل — غرفة العمليات ما بتتقفلش في الطوارئ
         public_norms = {C.normalize_discord_name(n) for n in C.MAIN_CATEGORIES if n != C.CAT_OPS}
         if C.GAME_SECTIONS_SEPARATE:
@@ -1049,6 +1054,7 @@ def _make_components(runtime, _SafeView):
                         saved[str(ch.id)] = entry
                         plan.append((ch, new_ows, "وضع الطوارئ"))
                     except Exception:
+                        preparation_failed = True
                         log.exception("Moderation operation failed")
         # إغلاق بوابة التفعيل مؤقتًا (الزائر + الموثّق)
         verify_ch = runtime.find_text_channel(guild, C.CH_VERIFY)
@@ -1065,6 +1071,7 @@ def _make_components(runtime, _SafeView):
                 saved[str(verify_ch.id)] = entry
                 plan.append((verify_ch, new_ows, "وضع الطوارئ — إغلاق البوابة"))
             except Exception:
+                preparation_failed = True
                 log.exception("Moderation operation failed")
 
         now = runtime.time.time()
@@ -1089,6 +1096,8 @@ def _make_components(runtime, _SafeView):
                 cfg["lockdown"]["locked"] = locked
                 runtime.save_cfg(guild.id, cfg)
 
+        outcome = "partial" if preparation_failed or not plan or len(locked) != len(plan) else "ok"
+
         # إنذار عاجل للإدارة (منشن لرتبة رئيس الإدارة فقط — بدون @everyone) مع زر إنهاء الطوارئ
         alert_ch = None
         for nm in (C.CH_ADMIN, C.CH_PUNISH_LOG, C.CH_ANNOUNCE):
@@ -1096,7 +1105,9 @@ def _make_components(runtime, _SafeView):
             if alert_ch:
                 break
         if alert_ch:
-            full_desc = (f"{desc}\n\n🕒 بدأ: {C.discord_ts_full(now)}\n"
+            warning = ("⚠️ التطبيق جزئي أو غير مؤكد؛ راجع القنوات. | "
+                       "Lockdown is partial or uncertain; review channels.\n" if outcome == "partial" else "")
+            full_desc = (f"{desc}\n\n{warning}🕒 بدأ: {C.discord_ts_full(now)}\n"
                          f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
             e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
             ha = runtime._trusted_staff_role(guild, C.HEAD_ADMIN_ROLE)
@@ -1106,11 +1117,10 @@ def _make_components(runtime, _SafeView):
                     embed=e, view=runtime.LockdownEndView(),
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False, users=False, roles=[ha] if ha else False))
-            except Exception:  # noqa: BLE001 - preserve existing behavior
-                try:
-                    await alert_ch.send(embed=e, view=runtime.LockdownEndView())
-                except Exception:
-                    log.exception("Moderation operation failed")
+            except Exception:
+                # A failed response may follow a delivered alert; do not resend blindly.
+                log.exception("Lockdown alert delivery uncertain")
+        return outcome
 
 
     async def end_lockdown(guild: discord.Guild, by: str, manual: bool = True):
@@ -1510,10 +1520,17 @@ def _make_components(runtime, _SafeView):
                            mode: app_commands.Choice[str]):
         await interaction.response.defer(ephemeral=True)
         if mode.value == "on":
-            await runtime.start_lockdown(interaction.guild, "manual",
+            status = await runtime.start_lockdown(interaction.guild, "manual",
                                  f"🚨 **طوارئ يدوي** | Manual lockdown بواسطة "
                                  f"{interaction.user.mention}")
-            await interaction.followup.send("🚨 تم تفعيل وضع الطوارئ.", ephemeral=True)
+            if status == "ok":
+                text = "🚨 تم تطبيق وضع الطوارئ على القنوات المحددة. | Lockdown applied."
+            elif status == "already":
+                text = "ℹ️ وضع الطوارئ مسجل بالفعل؛ راجع حالة القنوات. | Lockdown already active; review channels."
+            else:
+                text = ("⚠️ تطبيق الطوارئ جزئي أو غير مؤكد؛ راجع القنوات والسجل. "
+                        "| Lockdown partial or uncertain; review channels.")
+            await interaction.followup.send(text, ephemeral=True)
         else:
             # إصلاح M1: 'partial' يعني استرجاعات فشلت والحالة لسا شغّالة — مش "اتفتح"
             status = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
@@ -1787,21 +1804,34 @@ def _make_components(runtime, _SafeView):
 
             def _save_lock(d):
                 locks = d.setdefault("channel_locks", {})
-                # سجل محدود: أقدم قفل يِتطرد لما يتعدى الحد المسموح
-                while len(locks) >= _CHANNEL_LOCKS_MAX:
-                    locks.pop(next(iter(locks)))
-                locks[str(ch.id)] = {"touched": touched_ids, "overwrites": saved_ows}
+                if str(ch.id) in locks:
+                    raise _ChannelLockConflict("already reserved")
+                if len(locks) >= _CHANNEL_LOCKS_MAX:
+                    raise _ChannelLockConflict("capacity")
+                locks[str(ch.id)] = {"touched": touched_ids, "overwrites": saved_ows,
+                                     "phase": "applying"}
 
-            # الحالة بتتخزن قبل التعديل — لو القفل اتقطع فك القفل يقدر يرجّع
+            # Reserve atomically before Discord; never overwrite a prior snapshot.
             runtime.cfg_update(guild.id, _save_lock)
             await ch.edit(overwrites=new_ows, reason=f"lock by {interaction.user}")
+
+            def _mark_locked(d):
+                entry = d.get("channel_locks", {}).get(str(ch.id))
+                if not entry or entry.get("phase") != "applying":
+                    raise _ChannelLockConflict("reservation changed")
+                entry["phase"] = "locked"
+            runtime.cfg_update(guild.id, _mark_locked)
+        except _ChannelLockConflict:
+            return await interaction.followup.send(
+                "⚠️ يوجد قفل أو عملية غير محسومة، أو سجل الأقفال ممتلئ؛ لم نكرر القفل، راجع الحالة. "
+                "| Lock exists, needs review, or capacity reached.", ephemeral=True)
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة. | Review the lock state.", ephemeral=True)
         except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
-                "❌ حصلت مشكلة وقت تنفيذ القفل — جرّب تاني.", ephemeral=True)
+                "⚠️ لم نتأكد من نتيجة القفل؛ راجع الإدارة قبل إعادة المحاولة. | Lock outcome requires review.", ephemeral=True)
         await interaction.followup.send(f"🔒 اتقفل {ch.mention}.")
         await runtime.log_action(interaction.guild, "🔒 قفل روم",
                          f"{ch.mention} من {interaction.user.mention}", 0xE67E22)
@@ -1820,6 +1850,14 @@ def _make_components(runtime, _SafeView):
         state = runtime.get_cfg(guild.id).get("channel_locks", {}).get(str(ch.id))
         try:
             if state:
+                # Claim the release before Discord; applying/releasing means an
+                # in-flight or interrupted operation that must not be retried.
+                def _claim_release(d):
+                    current = d.get("channel_locks", {}).get(str(ch.id))
+                    if not current or current != state or current.get("phase", "locked") != "locked":
+                        raise _ChannelLockConflict("release already in progress or state changed")
+                    current["phase"] = "releasing"
+                runtime.cfg_update(guild.id, _claim_release)
                 # إصلاح M8 (2): الفك متماثل مع القفل — الرتب اللي كان ليها
                 # overwrite قبل القفل بترجع بالـ pair المحفوظ زي ما كانت (شاملة
                 # allows مخصوصة ما بتتمسحش)، والرتب اللي القفل هو اللي ضافها
@@ -1841,8 +1879,9 @@ def _make_components(runtime, _SafeView):
 
                 def _drop_lock(d):
                     locks = d.get("channel_locks")
-                    if locks:
-                        locks.pop(str(ch.id), None)
+                    if not locks or locks.get(str(ch.id), {}).get("phase") != "releasing":
+                        raise _ChannelLockConflict("release reservation changed")
+                    locks.pop(str(ch.id))
                 runtime.cfg_update(guild.id, _drop_lock)
             else:
                 # فك قفل قديم اتعمل بنسخة قبل الإصلاح (مفيش حالة محفوظة) —
@@ -1862,13 +1901,17 @@ def _make_components(runtime, _SafeView):
                     else:
                         await ch.set_permissions(vr, send_messages=None,
                                                  reason=f"unlock by {interaction.user}")
+        except _ChannelLockConflict:
+            return await interaction.followup.send(
+                "⚠️ القفل قيد التنفيذ أو يحتاج مراجعة؛ لم نكرر فتح القناة. "
+                "| Lock transition requires review.", ephemeral=True)
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ البوت مش معاه صلاحية تعديل الروم ده.", ephemeral=True)
+                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة. | Review the lock state.", ephemeral=True)
         except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
-                "❌ حصلت مشكلة وقت فتح الروم — جرّب تاني.", ephemeral=True)
+                "⚠️ لم نتأكد من نتيجة فتح الروم؛ راجع الإدارة قبل إعادة المحاولة. | Unlock outcome requires review.", ephemeral=True)
         await interaction.followup.send(f"🔓 اتفتح {ch.mention}.")
         await runtime.log_action(interaction.guild, "🔓 فتح روم",
                          f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)

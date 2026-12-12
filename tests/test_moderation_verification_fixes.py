@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+import pytest
 
 import bot
 import runtime_cache
@@ -541,4 +542,38 @@ def test_lockdown_release_missing_cache_preserves_snapshot():
         assert status == 'partial'
         assert store[9]['lockdown']['active'] is True
         assert '77' in store[9]['lockdown']['saved']
+    asyncio.run(run())
+
+
+def test_lockdown_partial_failures_are_reported_and_alert_is_not_retried():
+    async def run():
+        first, second = _text_channel(77), _text_channel(78)
+        second.edit.side_effect = OSError('response lost')
+        guild = _lockdown_guild([first, second])
+        store = {9: {}}
+        alert = SimpleNamespace(send=AsyncMock(side_effect=OSError('uncertain alert')))
+        with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
+              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'get_role', return_value=None),
+              patch.object(bot, '_trusted_staff_role', return_value=None),
+              patch.object(bot, 'find_text_channel', side_effect=lambda g, name: alert if name == bot.C.CH_ADMIN else None)):
+            result = await bot._start_lockdown_inner(guild, 'manual', 'test')
+        assert result == 'partial'
+        assert store[9]['lockdown']['locked'] == [77]
+        alert.send.assert_awaited_once()
+        assert 'partial' in alert.send.await_args.kwargs['embed'].description
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(('status', 'expected'), [('ok', 'تم تطبيق'), ('partial', 'جزئي'),
+                                                 ('already', 'بالفعل'), (None, 'غير مؤكد')])
+def test_raidmode_response_reflects_lockdown_outcome(status, expected):
+    async def run():
+        i = SimpleNamespace(guild=SimpleNamespace(id=1), user=SimpleNamespace(mention='staff'),
+                            response=SimpleNamespace(defer=AsyncMock()),
+                            followup=SimpleNamespace(send=AsyncMock()))
+        with patch.object(bot, 'start_lockdown', new=AsyncMock(return_value=status)):
+            await bot.raidmode_cmd.callback(i, SimpleNamespace(value='on'))
+        assert expected in i.followup.send.await_args.args[0]
     asyncio.run(run())

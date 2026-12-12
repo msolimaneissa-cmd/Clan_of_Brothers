@@ -559,7 +559,7 @@ def _make_components(runtime, _SafeView):
             description=C.bilingual_text(
                 "**المؤسس — المستوى 5**\n"
                 "صلاحيات المالك وأوامر الإعداد والصيانة الكاملة.\n"
-                "`/setup` • `/wipe` • `/selfupdate` • `/fixperms` • `/backup`\n\n"
+                "`/setup` • `/wipe` • `/fixperms` • `/backup` (التحديث الذاتي معطّل للمراجعة)\n\n"
                 "**الإدارة العليا — المستوى 4**\n"
                 "أوامر الإدارة المسجّلة فقط؛ لا يمكن حذف السيرفر أو تعديل الرتب الأعلى.\n"
                 "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup`\n\n"
@@ -602,13 +602,13 @@ def _make_components(runtime, _SafeView):
                 title="📋 أوامر كل رتبة إدارية بالتفصيل",
                 description=(
                     "**🎧 الدعم الفني (L2):**\n"
-                    "`/warn` • `/warnings` • `/mute` • `/unmute` • `/lock` • `/unlock` • `/slowmode` • `/clear`\n\n"
+                    "`/warn` • `/warnings` • `/mute` • `/unmute` • `/lock` • `/unlock` • `/slowmode`\n\n"
                     "**🛡️ المشرف (L3):**\n"
-                    "كل أوامر الدعم + `/clearwarn` • `/kick` • `/giverank` • `/takerank` • `/streamer-admin add/remove` • `/managerooms`\n\n"
+                    "كل أوامر الدعم + `/clear` • `/clearwarn` • `/kick` • `/giverank` • `/takerank` • `/streamer-admin add/remove` • `/managerooms`\n\n"
                     "**⚔️ رئيس الإدارة والنائب (L4):**\n"
-                    "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/fixperms` • `/health` • `/backup` • `/testwelcome`\n\n"
+                    "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/health` • `/backup` • `/testwelcome`\n\n"
                     "**👑 المؤسس / المالك (L5):**\n"
-                    "كل الأوامر + `/setup` • `/wipe` • `/selfupdate`"
+                    "كل الأوامر + `/setup` • `/wipe` • `/fixperms` (التحديث الذاتي معطّل للمراجعة)"
                 ),
                 color=0xF1C40F)
             await interaction.response.send_message(embed=e, ephemeral=True)
@@ -620,8 +620,8 @@ def _make_components(runtime, _SafeView):
             title="🔐 دليل الإدارة",
             description=C.bilingual_text(
                 "**الصلاحيات حسب المستوى**\n"
-                "• **الدعم الفني:** التذاكر، التحذير، الكتم، ومسح الرسائل.\n"
-                "• **المشرف:** صلاحيات الدعم، إضافة إلى الطرد وإدارة رومات اللعب.\n"
+                "• **الدعم الفني:** التذاكر، التحذير والكتم.\n"
+                "• **المشرف:** صلاحيات الدعم، إضافة إلى مسح الرسائل والطرد وإدارة رومات اللعب.\n"
                 "• **الإدارة العليا:** الحظر والإعلانات وأدوات إدارة السيرفر المتاحة عبر البوت.\n"
                 "• **المؤسس:** الإعداد والصيانة الكاملة.\n\n"
                 "**طريقة العرض**\n"
@@ -965,7 +965,7 @@ def _make_components(runtime, _SafeView):
             f"✦ **من:** {name}  •  **الفئة:** {meta['label_ar']}\n\n"
             f"💬 {msg_ar}\n\n"
             f"🎯 **إيه اللي مستنيك جوّه السيرفر؟**\n"
-            f"◈ مجتمع عربي وعالمي راقٍ ومحمي بالكامل 24/7\n"
+            f"◈ مجتمع عربي وعالمي مع أدوات إشراف وحماية\n"
             f"◈ رومات صوتية ذكية للألعاب والسكوادات بضغطة زر\n"
             f"◈ سلّم ترقيات تلقائي ومكافآت يومية وفعاليات مستمرة\n\n"
             f"⏳ **صلاحية الرابط:** {dur_ar}\n"
@@ -978,7 +978,7 @@ def _make_components(runtime, _SafeView):
             f"✦ **From:** {name}  •  **Server:** {C.SERVER_NAME_PLAIN}\n\n"
             f"💬 {msg_en}\n\n"
             f"🎯 **What awaits you inside?**\n"
-            f"• Active, friendly & 24/7 protected AR/EN community\n"
+            f"• An Arabic and international community with moderation and safety tools\n"
             f"• One-click smart voice & gaming rooms for your squad\n"
             f"• Auto-leveling ladder (Gamer → Legend), daily rewards & events\n\n"
             f"⏳ **Link Validity:** {dur_en}\n"

@@ -4273,8 +4273,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 try:
                     await vc.edit(name=new_name, reason="auto-detect game rename")
                     runtime._gr_record_rename(vc.id)
-                except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
-                    return await interaction.followup.send(f"❌ تعذر تحديث اسم الروم: {ex}", ephemeral=True)
+                except Exception:
+                    log.exception("Game room rename outcome uncertain")
+                    return await interaction.followup.send(
+                        "⚠️ تعذّر تأكيد تغيير اسم الروم؛ راجع الاسم قبل إعادة المحاولة. "
+                        "| Rename outcome uncertain; check the room before retrying.", ephemeral=True)
                 new_status = runtime._gr_default_status(gn, room["mode"], room["limit_n"])
                 # إصلاح: القراءة ثم انتظار تعديل Discord ثم حفظ نسخة كاملة كان يسمح
                 # بفقدان تعديل متوازٍ — ندمج الحقول المتغيرة فقط على أحدث صف من
