@@ -824,11 +824,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 every = C.POLL_EVERY.get(platform, 120)
                 if now < runtime.STREAM_DUE.get(due_key, 0):
                     continue
-                fails = runtime.STREAM_FAILS.get(due_key, 0)
-                if fails >= C.STREAM_FAIL_LIMIT:
-                    runtime_cache.bounded_store(
-                        runtime.STREAM_DUE, due_key, now + C.STREAM_FAIL_COOLDOWN, max_entries=STREAM_CACHE_MAX)
-                    continue
+                # STREAM_DUE already enforces the cooldown. Once it expires, probe
+                # again rather than extending the deadline forever.
                 checks.append((guild, guild_id, user_id, followers_role_id, platform,
                                key, bool(is_live), bool(auto_live), last_video_id, due_key, every))
         if not checks:
@@ -861,14 +858,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 fails = runtime.STREAM_FAILS.get(due_key, 0)
                 runtime_cache.bounded_store(
                     runtime.STREAM_FAILS, due_key, fails + 1, max_entries=STREAM_CACHE_MAX)
+                delay = (C.STREAM_FAIL_COOLDOWN if fails + 1 >= C.STREAM_FAIL_LIMIT
+                         else every * 2)
                 runtime_cache.bounded_store(
-                    runtime.STREAM_DUE, due_key, now + every * 2, max_entries=STREAM_CACHE_MAX)
+                    runtime.STREAM_DUE, due_key, now + delay, max_entries=STREAM_CACHE_MAX)
                 if runtime.STREAM_FAILS[due_key] == C.STREAM_FAIL_LIMIT:
                     log.warning(
                         "stream-watch %s:%s — %s (هدوء %s دقايق)",
                         platform, key, failure, C.STREAM_FAIL_COOLDOWN // 60,
                     )
                 continue
+            runtime.STREAM_FAILS.pop(due_key, None)
             runtime_cache.bounded_store(
                 runtime.STREAM_DUE, due_key, now + every, max_entries=STREAM_CACHE_MAX)
             actions = runtime._stream_decide(is_live, last_video_id, probe, platform)

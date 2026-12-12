@@ -268,7 +268,7 @@ def test_confirmed_ticket_close_sends_private_star_prompt_only_after_lifecycle_c
             bot._CLOSING_CHANNELS.discard(channel.id)
             with (patch.object(bot.C, 'DB_FILE', db_path),
                   patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', True),
-                  patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+                  patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
                   patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
                 await close_button.callback(interaction)
             return member, channel
@@ -331,7 +331,7 @@ def test_ticket_close_uses_durable_identity_when_topic_is_missing_or_changed(tmp
         with (patch.object(bot.C, 'DB_FILE', path),
               patch.object(bot, 'staff_level', return_value=1),
               patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', False),
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             await close_button.callback(i)
         channel.delete.assert_awaited_once()
@@ -375,7 +375,7 @@ def test_legacy_ticket_close_recorded_owner_beats_overwrite_inference(applicatio
         with (patch.object(bot, '_db', application_db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot.C, 'DB_FILE', str(path)), patch.object(bot, 'staff_level', return_value=1),
               patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', True),
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             await close_button.callback(i)
         if owner_id == 2:
@@ -422,7 +422,7 @@ def test_legacy_ticket_topic_fallback_when_channel_has_no_overwrites(application
         with (patch.object(bot, '_db', application_db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot.C, 'DB_FILE', str(path)), patch.object(bot, 'staff_level', return_value=1),
               patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', False),
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             await close_button.callback(i)
         channel.delete.assert_awaited_once()

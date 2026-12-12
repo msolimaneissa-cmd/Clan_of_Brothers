@@ -851,17 +851,9 @@ def _make_components(runtime, _SafeView):
             inv = await target.create_invite(
                 max_age=0, max_uses=0, temporary=False, unique=True,
                 reason=f"Personal permanent invite for {member} ({member.id})")
-        except Exception as ex:  # noqa: BLE001 - preserve existing fallback
-            return None, f"❌ تعذر إنشاء رابط الدعوة الشخصي: {ex}"
-
-        # H19: سحب الرابط القديم المؤقت بعد نجاح إنشاء الدائم (بدون إيقاف الترقية لو فشل)
-        if stale_invite is not None:
-            try:
-                await stale_invite.delete(
-                    reason=f"ترقية رابط الدعوة الشخصي للعضو {member.id} إلى دائم")
-            except Exception:
-                log.warning("تعذر سحب رابط الدعوة القديم (%s) للعضو %s — سيُنسى تلقائيًا لما تنتهي صلاحيته",
-                            getattr(stale_invite, "code", "?"), member.id)
+        except Exception:
+            log.exception("Unable to create personal invite")
+            return None, "❌ تعذر إنشاء رابط الدعوة الشخصي؛ راجع الإدارة."
 
         old_total = existing["total_joins"] if existing else 0
         old_real = existing["real_joins"] if existing else 0
@@ -880,17 +872,33 @@ def _make_components(runtime, _SafeView):
             if prev and prev[0] > 0:
                 old_total = old_real = int(prev[0])
 
-        runtime._db.execute(
-            "INSERT OR REPLACE INTO personal_invites "
-            "(guild_id, user_id, code, message_id, channel_id, tier, "
-            "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (guild.id, member.id, inv.code, old_msg, old_ch, tier,
-             old_total, old_real, old_left, old_fake, old_ms, old_cr, now))
-        runtime._db.execute(
-            "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-            (guild.id, inv.code, inv.uses or 0, member.id))
-        runtime._db.commit()
+        # Keep the replacement and cache pointer in one rollback-safe transaction.
+        with runtime._db:
+            saved = runtime._db.execute(
+                "INSERT INTO personal_invites "
+                "(guild_id, user_id, code, message_id, channel_id, tier, "
+                "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(guild_id,user_id) DO UPDATE SET "
+                "code=excluded.code,tier=excluded.tier,updated_at=excluded.updated_at "
+                "WHERE personal_invites.code=?",
+                (guild.id, member.id, inv.code, old_msg, old_ch, tier,
+                 old_total, old_real, old_left, old_fake, old_ms, old_cr, now,
+                 existing["code"] if existing else None))
+            if saved.rowcount != 1:
+                raise sqlite3.IntegrityError("Personal invite changed while creating replacement")
+            runtime._db.execute(
+                "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                (guild.id, inv.code, inv.uses or 0, member.id))
+        # Revoke the old link only after the replacement is committed.
+        if stale_invite is not None:
+            try:
+                await stale_invite.delete(
+                    reason=f"ترقية رابط الدعوة الشخصي للعضو {member.id} إلى دائم")
+            except Exception:
+                log.warning("تعذر سحب رابط الدعوة القديم (%s) للعضو %s — سيُنسى تلقائيًا لما تنتهي صلاحيته",
+                            getattr(stale_invite, "code", "?"), member.id)
+
         return runtime._get_personal_invite_row(guild.id, member.id), None
 
 
@@ -909,8 +917,9 @@ def _make_components(runtime, _SafeView):
             inv = await target.create_invite(
                 max_age=max_age, max_uses=max_uses, temporary=False, unique=True,
                 reason=f"Timed invite ({duration_key}) for {member} ({member.id})")
-        except Exception as ex:  # noqa: BLE001 - preserve existing fallback
-            return None, f"❌ تعذر إنشاء رابط الدعوة المؤقت: {ex}"
+        except Exception:
+            log.exception("Unable to create timed invite")
+            return None, "❌ تعذر إنشاء رابط الدعوة المؤقت؛ راجع الإدارة."
         runtime._db.execute(
             "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
             (guild.id, inv.code, inv.uses or 0, member.id))

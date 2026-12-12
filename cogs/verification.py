@@ -61,19 +61,24 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if state and now < state["locked_until"]:
             return "locked", None
         if state is None and len(_CAPTCHA_STATES) >= _CAPTCHA_MAX_STATES:
-            # إصلاح H5: امتلاء الجدول مش سبب نرفض عضو شرعي — بنطرد أقدم حالة
-            # (الأقدم إدراجًا وغالبًا الأقدم انتهاءً) وبنكمل بإصدار الكود عادي؛
-            # الـ dict محدود الحجم دايمًا فمش بيكبر غير محدود.
-            _CAPTCHA_STATES.pop(next(iter(_CAPTCHA_STATES)), None)
+            # Reclaim only an inactive, unlocked entry without failed attempts.
+            # Never evict a live challenge or lockout to make room: if none can
+            # safely be reclaimed, ask the new user to retry later.
+            reclaim = next((k for k, entry in _CAPTCHA_STATES.items()
+                            if now >= entry.get("locked_until", 0)
+                            and not entry.get("failures", 0)
+                            and (not entry.get("code") or now >= entry.get("expires_at", 0))), None)
+            if reclaim is None:
+                return "capacity", None
+            _CAPTCHA_STATES.pop(reclaim, None)
         if state and now < state["issued_at"] + _CAPTCHA_COOLDOWN:
             return "cooldown", None
         if state is None:
             state = {"failures": 0, "locked_until": 0.0}
             _CAPTCHA_STATES[key] = state
         code = "".join(secrets.choice(_CAPTCHA_ALPHABET) for _ in range(5))
-        # إصلاح H5: عدّاد المحاولات الغلط بيتصفّر مع كل كود جديد — محاولات الكود
-        # القديم المنتهي ما تحسبش ضد الكود الجديد (كانت بيقفل عضو شرعي 10 دقايق ظلمًا).
-        state["failures"] = 0
+        # Reissuing must not bypass the attempt limit. Failures age out when
+        # the retained state expires, or after successful verification.
         state.update(code=code, guild_id=guild_id, challenge_id=secrets.token_hex(16),
                      issued_at=now, expires_at=now + _CAPTCHA_LIFETIME,
                      retain_until=now + _CAPTCHA_LOCKOUT)
@@ -243,10 +248,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if role not in member.roles:
                 try:
                     await member.add_roles(role, reason="كابتشا ناجح")
-                except Exception as ex:
+                except Exception:
                     log.exception("Unable to grant verified role")
                     return await interaction.followup.send(
-                        f"⚠️ تعذّر منح رتبة التفعيل — تأكد إن رتبة البوت أعلى من `{C.VERIFIED_ROLE}` ({ex})",
+                        f"⚠️ تعذّر منح رتبة التفعيل — تأكد إن رتبة البوت أعلى من `{C.VERIFIED_ROLE}`.",
                         ephemeral=True)
             try:
                 await asyncio.to_thread(

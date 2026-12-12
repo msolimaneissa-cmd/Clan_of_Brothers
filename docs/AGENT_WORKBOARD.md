@@ -674,3 +674,100 @@ The original request included complete isolation of the 16 remaining textual sit
 - Streamer sync now reuses and renames a recorded ID-marked creator category when the creator changes display name; a conflicting target category blocks the change. It does not automatically resolve missing resources or uncertain intents. Synthetic-only tests; no live operation.
 - Streamer phase15 readiness and each new reservation now compare the actual definitions of all twelve safety objects with the checked-in migration, not just their names. An altered/no-op guard blocks before Discord mutation. This checks the SQLite snapshot at reservation; it cannot fence an already-running older binary or make Discord and SQLite atomic. Old unknown effects remain unresolved and no real database or Discord was touched.
 - Instance identity checks also reject a legacy channel if its owner has another or pending instance, before attempting a Discord edit. Existing legacy per-game identities still need a separate, safely fenced migration or review; no automatic reservation release was introduced.
+
+## Current follow-up: partial review remediation (not complete)
+
+Based on `main` e5a9eb26b391cf743061b8e040c030956811f0fc. The requested
+47-item review is **not fully remediated**. This increment fixes the streamer
+failure cooldown so polling resumes after the delay and successful probes clear
+the failure count; keeps lockdown snapshots when a channel is absent from
+cache; prevents automatic retirement of occupied or membership-unknown voice
+channels; avoids creating an unawaited stale-click coroutine without a running
+loop; sanitizes the reviewed invite and verification failure responses; and
+corrects the XP concurrency test to accept both serialized results under the
+existing period-debit policy. The XP accounting policy itself was not changed.
+
+Outstanding includes ticket/deal transcript durability and attachment
+preservation, cross-process state and concurrency, CAPTCHA, room identity and
+presence behavior, invite attribution, backing up and restoring production,
+documentation drift, and the remaining findings in the user's inventory.
+Lockdown cache absence now requires operator reconciliation; voice membership
+can still change after the cache check, so the check is not an atomic guarantee.
+No live Discord action, production migration, deployment or production database
+was performed. Offline test suite: 1338 passed, 127 subtests; Ruff passed.
+
+### Follow-up: transcript and shop failure boundaries
+
+Ticket and deal close now retain the Discord channel if transcript publication
+is not confirmed; a durable lifecycle attempt is marked unknown when available,
+so an operator must inspect the log and channel before reconciliation. A log
+send exception may be ambiguous, so the send is not retried automatically;
+it must not be treated as proof that nothing was sent.
+When no lifecycle schema is installed, the warning still requests manual review
+but there is no durable cross-process fence. The transcript remains capped at
+500 messages and stores attachment URLs, not attachment copies. A pending streamer application is cancelled only after transcript confirmation.
+A delete failure after cancellation can still leave a cancelled application and
+a retained channel; Discord and SQLite cannot be committed atomically.
+
+Deal status is now closed only after a confirmed channel deletion; a database
+failure after deletion remains an uncertain outcome. Deal confirmation uses a
+conditional update so stale snapshots cannot overwrite a newer confirmation or
+dispute. A failed service-card send now retains the unlinked record and control
+for review, but does not provide a complete durable message reconciliation UI
+or prevent every new submission. No live effects or production migrations ran.
+
+### Follow-up: transcript uncertainty and CAPTCHA capacity
+
+Removed automatic transcript resend after an uncertain Discord response; the
+channel remains for operator reconciliation. Pending streamer applications
+remain pending when transcript confirmation fails; the conditional cancellation
+runs after confirmation and refuses a concurrent state change. CAPTCHA capacity
+reclaims only inactive, unlocked entries without failed attempts; if all slots
+are protected, new requests receive a temporary busy response. CAPTCHA state is
+still process-local and capacity exhaustion can deny new challenges. Existing
+500-message/attachment limitations and the rest of the review remain open.
+
+CAPTCHA reissue now preserves failed attempts within the retained state, rather
+than allowing unlimited guesses by requesting a new image every five seconds.
+A successful challenge or expiry of the retained state clears the counter. This
+changes the former per-image policy: legitimate mistakes across images count
+toward the three-attempt lockout. State is still process-local and restart or
+multiple bot processes can bypass this protection.
+
+Ticket and deal closing now aborts before transcript or channel deletion if the
+lifecycle schema check or close reservation raises a database error. A failed
+reservation can have an ambiguous commit outcome, so operators may still need
+to inspect the lifecycle record before retrying. An intentionally absent schema
+continues to use the legacy non-durable path; it does not offer cross-process
+fencing.
+
+Ticket and deal closure now reads up to 501 messages and refuses deletion if
+more than 500 exist, rather than silently archiving only the most recent 500.
+The lifecycle is marked unknown when available and an operator must manually
+archive and reconcile. This is a safety stop, not full archival: attachment
+URLs can expire, embeds are not fully exported, and new messages can arrive
+between the history read and deletion. No production channels were touched.
+
+Personal invite upgrades now commit the replacement and cache update before
+attempting to revoke the old invite. Failed SQL statements roll back, retaining the old
+link rather than revoking it first; a commit error may be ambiguous. Discord creation and SQLite cannot be made
+atomic: a created replacement may remain untracked if the database operation
+fails, and concurrent processes can still race; operator reconciliation and a
+durable creation fence remain needed.
+
+The personal-invite replacement write now compares the saved invite code with
+the original snapshot before updating it, preserving counters and other fields
+changed concurrently. A stale replacement does not revoke the old code or
+replace the newer DB row. Discord creation occurs before this comparison, so
+the newly created invite can still be untracked on conflict or ambiguous DB
+failure; this is not a durable cross-process creation fence.
+
+Reviewed Semgrep's public security and scanner guidance at revision
+68177b8830f96cd9d10dacbb14dde2566360503d as untrusted reference material and
+added a project-specific offline security-review skill; no remote scan or
+third-party scripts were run. Bandit 1.9.4 scanned bot.py, cogs and db: 104
+signals, including 4 SHA-1 and 15 dynamic-SQL warnings, not 104 confirmed
+vulnerabilities. SHA-1 sites include panel fingerprints, icon change detection
+and the Git blob compatibility calculation. Dynamic SQL findings require
+individual contextual review. Ruff security rules were also sampled; normal
+Ruff defaults remain unchanged. These tools cannot demonstrate absence of bugs.

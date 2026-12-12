@@ -62,21 +62,20 @@ def test_slash_guard_still_passes_verified_member_when_role_exists():
 
 # ══════════════════════ إصلاح H5: الكابتشا ══════════════════════
 
-def test_captcha_new_code_resets_failure_counter():
-    """كود جديد = تصفير عدّاد الفشل — غلطات الكود القديم ما تقفلش العضو الشرعي."""
+def test_captcha_reissue_does_not_reset_failure_counter():
     bot._CAPTCHA_STATES.clear()
     try:
         _, challenge = bot._captcha_issue(2, 1, 100)
         assert bot._captcha_check(2, 1, challenge, "00000", 101) == 'wrong'
+        status, challenge = bot._captcha_issue(2, 1, 106)
+        assert status == 'ok'
         assert bot._CAPTCHA_STATES[(1, 2)]['failures'] == 1
-        status, new_challenge = bot._captcha_issue(2, 1, 106)
-        assert status == 'ok' and new_challenge != challenge
-        assert bot._CAPTCHA_STATES[(1, 2)]['failures'] == 0   # اتصفّر مع الكود الجديد
-        # الكود الجديد محتاج 3 غلطات جديدة كاملة للقفل — مش محسوبة من القديم
-        # (بالسلوك القديم كانت الغلطة التانية على الكود الجديد بيقفل فورًا)
-        assert bot._captcha_check(2, 1, new_challenge, "00000", 107) == 'wrong'
-        assert bot._captcha_check(2, 1, new_challenge, "00000", 108) == 'wrong'
-        assert bot._captcha_check(2, 1, new_challenge, "00000", 109) == 'timeout'
+        assert bot._captcha_check(2, 1, challenge, "00000", 107) == 'wrong'
+        status, challenge = bot._captcha_issue(2, 1, 112)
+        assert status == 'ok'
+        assert bot._captcha_check(2, 1, challenge, "00000", 113) == 'timeout'
+        assert bot._captcha_issue(2, 1, 119) == ('locked', None)
+        assert bot._captcha_issue(2, 1, 714)[0] == 'ok'
     finally:
         bot._CAPTCHA_STATES.clear()
 
@@ -525,4 +524,21 @@ def test_unlock_without_saved_state_falls_back_to_legacy_behavior():
             assert call.args[0] is everyone and call.kwargs['send_messages'] is None
             assert call.kwargs['reason'].startswith('unlock by')
             ch.edit.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_lockdown_release_missing_cache_preserves_snapshot():
+    async def run():
+        guild = _lockdown_guild([])
+        store = {9: {'lockdown': {'active': True, 'locked': [77],
+                  'saved': {'77': {'everyone': {'allow': 1024, 'deny': 0}}}}}}
+        with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
+              patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
+              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'get_role', return_value=None),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            status = await bot._end_lockdown_inner(guild, 'admin')
+        assert status == 'partial'
+        assert store[9]['lockdown']['active'] is True
+        assert '77' in store[9]['lockdown']['saved']
     asyncio.run(run())

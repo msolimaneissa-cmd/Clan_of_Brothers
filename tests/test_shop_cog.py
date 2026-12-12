@@ -241,7 +241,7 @@ def test_dispute_only_staff_can_close_then_records_and_deletes(db):
               patch.object(bot, 'staff_level',
                            side_effect=lambda m: 4 if m.id == 8 else (2 if m.id == 6 else 1)),
               patch.object(bot, 'log_action', new=AsyncMock()),
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             buyer = interaction(guild, Member(2), channel)
             await button(bot.DealTicketView(), 'deal_dispute').callback(buyer)
@@ -279,7 +279,7 @@ def test_confirmed_deal_close_records_lifecycle_then_sends_one_private_rating(db
         i = interaction(guild, admin, channel)
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot, 'staff_level', return_value=2), patch.object(bot, 'log_action', new=AsyncMock()),
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock()),
               patch.object(bot.C, 'TICKET_FEEDBACK_ENABLED', True)):
             await close.callback(i)

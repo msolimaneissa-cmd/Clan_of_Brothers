@@ -46,8 +46,12 @@ def test_simultaneous_gift_and_positive_credit_preserve_both(database):
         assert futures[1].result()[1] in (150, 70)
     with sqlite3.connect(database) as conn:
         assert conn.execute('SELECT user_id,xp FROM xp ORDER BY user_id').fetchall() == [(2, 70), (3, 76)]
-        assert conn.execute('SELECT SUM(xp) FROM xp_month').fetchone()[0] == 126
-        assert conn.execute('SELECT SUM(xp) FROM xp_week').fetchone()[0] == 126
+        # Period debits clamp at zero: the two serialized orders legitimately
+        # produce 76 (credit first) or 126 (gift first), with matching periods.
+        month = conn.execute('SELECT SUM(xp) FROM xp_month').fetchone()[0]
+        week = conn.execute('SELECT SUM(xp) FROM xp_week').fetchone()[0]
+        assert month in (76, 126)
+        assert week == month
 
 
 def test_competing_debit_and_gift_never_spend_more_than_balance(database):

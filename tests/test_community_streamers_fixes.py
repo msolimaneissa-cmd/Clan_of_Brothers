@@ -608,3 +608,140 @@ def test_cog_registration_unaffected():
         finally:
             await instance.close()
     asyncio.run(run())
+
+
+def test_stream_poll_resumes_after_cooldown_and_resets_failures():
+    db = stream_db(live_until=0.0, is_live=0, auto_live=0)
+    guild = SimpleNamespace(id=GID)
+    key = (GID, UID, 'twitch')
+    due, fails = {key: 1.0}, {key: bot.C.STREAM_FAIL_LIMIT}
+    with (patch.object(bot, '_db', db),
+          patch.object(bot, 'bot', SimpleNamespace(get_guild=lambda _gid: guild)),
+          patch.object(bot, 'STREAM_DUE', due),
+          patch.object(bot, 'STREAM_FAILS', fails),
+          patch.object(bot, '_STREAM_PLATFORM_IN_FLIGHT', set()),
+          patch.object(bot, '_probe_platform', new=AsyncMock(return_value={'live': False})) as probe):
+        asyncio.run(bot.stream_watch_task.coro())
+    probe.assert_awaited_once()
+    assert key not in fails
+
+
+def test_stream_poll_threshold_sets_cooldown():
+    db = stream_db(live_until=0.0, is_live=0, auto_live=0)
+    guild = SimpleNamespace(id=GID)
+    key = (GID, UID, 'twitch')
+    due, fails = {}, {key: bot.C.STREAM_FAIL_LIMIT - 1}
+    now = time.time()
+    with (patch.object(bot, '_db', db),
+          patch.object(bot, 'bot', SimpleNamespace(get_guild=lambda _gid: guild)),
+          patch.object(bot, 'STREAM_DUE', due),
+          patch.object(bot, 'STREAM_FAILS', fails),
+          patch.object(bot, '_STREAM_PLATFORM_IN_FLIGHT', set()),
+          patch.object(bot, '_probe_platform', new=AsyncMock(return_value=None))):
+        asyncio.run(bot.stream_watch_task.coro())
+    assert fails[key] == bot.C.STREAM_FAIL_LIMIT
+    assert due[key] >= now + bot.C.STREAM_FAIL_COOLDOWN
+
+
+def test_personal_invite_upgrade_never_revokes_old_before_database_commit():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        db.execute("CREATE TRIGGER reject_cache BEFORE INSERT ON invite_cache "
+                   "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        db.commit()
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5, delete=AsyncMock())
+        new = SimpleNamespace(code='new', uses=0)
+        guild, target = _upgrade_guild(old, new)
+        member = SimpleNamespace(id=UID, bot=False)
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            with pytest.raises(sqlite3.IntegrityError):
+                await bot._ensure_personal_invite(guild, member)
+        old.delete.assert_not_awaited()
+        assert not db.in_transaction
+        assert db.execute('SELECT code FROM personal_invites').fetchone() == ('old',)
+        db.close()
+    asyncio.run(run())
+
+
+def test_personal_invite_upgrade_commits_replacement_before_revoking_old():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        async def verify_committed(**_kwargs):
+            assert not db.in_transaction
+            assert db.execute('SELECT code FROM personal_invites').fetchone() == ('new',)
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5,
+                              delete=AsyncMock(side_effect=verify_committed))
+        guild, target = _upgrade_guild(old, SimpleNamespace(code='new', uses=0))
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            row, err = await bot._ensure_personal_invite(guild, SimpleNamespace(id=UID, bot=False))
+        assert err is None and row['code'] == 'new'
+        old.delete.assert_awaited_once()
+        db.close()
+    asyncio.run(run())
+
+
+def test_personal_invite_upgrade_does_not_overwrite_concurrent_new_invite():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5, delete=AsyncMock())
+        guild, target = _upgrade_guild(old, SimpleNamespace(code='our-new', uses=0))
+        async def change_during_create(**_kwargs):
+            db.execute("UPDATE personal_invites SET code='other-new', total_joins=8")
+            db.commit()
+            return SimpleNamespace(code='our-new', uses=0)
+        target.create_invite.side_effect = change_during_create
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            with pytest.raises(sqlite3.IntegrityError, match='changed while creating'):
+                await bot._ensure_personal_invite(guild, SimpleNamespace(id=UID, bot=False))
+        old.delete.assert_not_awaited()
+        assert db.execute('SELECT code,total_joins FROM personal_invites').fetchone() == ('other-new', 8)
+        assert db.execute('SELECT COUNT(*) FROM invite_cache').fetchone() == (0,)
+        db.close()
+    asyncio.run(run())
+
+
+def test_personal_invite_upgrade_preserves_concurrent_counters():
+    async def run():
+        db = invite_db(with_row=True, code='old')
+        old = SimpleNamespace(code='old', max_age=3600, max_uses=5, delete=AsyncMock())
+        guild, target = _upgrade_guild(old, SimpleNamespace(code='new', uses=0))
+        async def count_during_create(**_kwargs):
+            db.execute('UPDATE personal_invites SET total_joins=7, real_joins=6')
+            db.commit()
+            return SimpleNamespace(code='new', uses=0)
+        target.create_invite.side_effect = count_during_create
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            row, err = await bot._ensure_personal_invite(guild, SimpleNamespace(id=UID, bot=False))
+        assert err is None and row['code'] == 'new'
+        assert (row['total_joins'], row['real_joins']) == (7, 6)
+        db.close()
+    asyncio.run(run())
+
+
+def test_personal_invite_creation_does_not_replace_concurrent_insert():
+    async def run():
+        db = invite_db()
+        db.execute('CREATE TABLE invite_stats (guild_id INTEGER, user_id INTEGER, uses INTEGER)')
+        db.commit()
+        guild = SimpleNamespace(id=GID, invites=AsyncMock(return_value=[]))
+        async def insert_during_create(**_kwargs):
+            db.execute("INSERT INTO personal_invites(guild_id,user_id,code) VALUES(?,?,'other')", (GID, UID))
+            db.commit()
+            return SimpleNamespace(code='ours', uses=0)
+        target = SimpleNamespace(create_invite=AsyncMock(side_effect=insert_during_create))
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, '_invite_tier_for_member', return_value='member'),
+              patch.object(bot, '_invite_target_channel', return_value=target)):
+            with pytest.raises(sqlite3.IntegrityError, match='changed while creating'):
+                await bot._ensure_personal_invite(guild, SimpleNamespace(id=UID, bot=False))
+        assert db.execute('SELECT code FROM personal_invites').fetchone() == ('other',)
+        db.close()
+    asyncio.run(run())
