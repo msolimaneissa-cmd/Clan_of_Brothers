@@ -879,3 +879,21 @@ all-clear deletions use one SQLite transaction, with rollback on failure, and
 an uncertain commit is not reported as success. The command does not have a
 separate confirmation prompt or durable audit; an operator must check records
 before retrying an uncertain result. Tests use synthetic data only.
+
+### Moderation concurrency and lockdown retry review
+
+Profanity strike increments now read and write inside one `BEGIN IMMEDIATE`
+transaction, preventing lost increments between cooperating SQLite connections;
+tests exercise competing writers, decay and rollback. A lockdown activity touch
+now uses transactional config mutation and rechecks active state, rather than
+saving its stale whole-document read. Other `save_cfg` paths remain unconverted
+and can still overwrite newer data, including lockdown records.
+
+A failed or uncertain lockdown release is no longer immediately reissued within
+the same operation. The active snapshot is kept and flagged for review, and the
+watchdog skips flagged records; a staff member can retry after inspecting the
+channels. Discord edits and SQLite are still not atomic: a crash or failure
+before the review flag is saved can leave an uncertain edit without the flag,
+and multiple bot processes are not fenced. Existing restore behavior and manual
+retry may overwrite later channel permission changes. No live Discord test,
+production database change, or migration was performed.
