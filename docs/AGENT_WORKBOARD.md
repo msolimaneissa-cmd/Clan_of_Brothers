@@ -771,3 +771,16 @@ vulnerabilities. SHA-1 sites include panel fingerprints, icon change detection
 and the Git blob compatibility calculation. Dynamic SQL findings require
 individual contextual review. Ruff security rules were also sampled; normal
 Ruff defaults remain unchanged. These tools cannot demonstrate absence of bugs.
+
+### Ticket and deal attachment archival follow-up
+
+Ticket/deal logs now publish a single bounded ZIP containing transcript text,
+embed metadata, a manifest, and copied message attachment bytes. Attachment
+reads and total size/count are bounded; a missing, oversized, mismatched or
+unreadable attachment retains the source channel rather than publishing a
+partial archive. The admin log receives the attachment files, which can contain
+untrusted content: operators should not execute them. ZIP upload or Discord log
+retention is not an independent backup; external embed media, stickers, edits,
+reactions and other Discord message features are not fully archived. A message
+can still arrive after the history snapshot. Archives over the bound require
+manual handling; no production Discord test or deployment was performed.
