@@ -842,3 +842,15 @@ include Arabic and English. Concurrent independent actions are not durably
 fenced, and an uncertain Discord result still requires state/audit review. Tests
 use synthetic Discord doubles only; the full command and translation audit
 remains incomplete. No production Discord or database was touched.
+
+### Message cleanup and slowmode command review
+
+`/clear` now acknowledges first, records the requester in Discord's audit reason,
+reports a failed purge as potentially partial (including permission failures),
+and does not automatically retry. Confirmed deletions get a best-effort staff
+log entry. `/slowmode` acknowledges before editing and reports forbidden or
+uncertain outcomes separately, with a best-effort staff log after confirmed
+success. Both commands now have bilingual descriptions and responses. These are
+not durable cross-process operation fences, staff-log delivery is not guaranteed,
+and Discord tests use doubles only; no production changes were made. The full
+command and bilingual review remains incomplete.

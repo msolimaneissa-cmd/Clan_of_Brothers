@@ -1792,17 +1792,34 @@ def _make_components(runtime, _SafeView):
                          0xE74C3C)
 
 
-    @app_commands.command(name="clear", description="مسح رسايل")
-    @app_commands.describe(count="العدد (1-100)")
+    @app_commands.command(name="clear", description="حذف رسائل | Delete messages")
+    @app_commands.describe(count="العدد (1-100) | Number of messages")
     @app_commands.default_permissions(manage_messages=True)
     @runtime.need_level(3)
     async def clear_cmd(interaction: discord.Interaction,
                         count: app_commands.Range[int, 1, 100] = 10):
         await interaction.response.defer(ephemeral=True)
         if not isinstance(interaction.channel, discord.TextChannel):
-            return await interaction.followup.send("❌ في روم نصي.")
-        deleted = await interaction.channel.purge(limit=count)
-        await interaction.followup.send(f"🧹 اتمسحت {len(deleted)} رسالة.")
+            return await interaction.followup.send(
+                "❌ هذا الأمر للقنوات النصية فقط. | Text channels only.", ephemeral=True)
+        try:
+            deleted = await interaction.channel.purge(
+                limit=count, reason=f"/clear by user {interaction.user.id}")
+        except Exception:
+            # purge may perform multiple Discord requests: even Forbidden can
+            # occur after some messages were deleted. Never retry blindly.
+            log.exception("Message purge outcome uncertain")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد نتيجة الحذف؛ ربما حُذفت بعض الرسائل. "
+                "راجع القناة وسجل التدقيق قبل إعادة المحاولة. "
+                "| Deletion may be partial; check the channel and audit log before retrying.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(
+            f"🧹 تم حذف **{len(deleted)}** رسالة. | Deleted **{len(deleted)}** messages.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await runtime.log_action(interaction.guild, "🧹 حذف رسائل | Messages deleted",
+                                 f"{interaction.channel.mention} • {interaction.user.mention} • {len(deleted)}",
+                                 0xE67E22)
 
 
     # إصلاح M8: حدود ثابتة للقفل اليدوي — everyone + أعلى 25 رتبة بالمنصب كفاية
@@ -1956,23 +1973,35 @@ def _make_components(runtime, _SafeView):
                          f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)
 
 
-    @app_commands.command(name="slowmode", description="تحديد السلو مود")
+    @app_commands.command(name="slowmode", description="تحديد السلو مود | Set slowmode")
     @app_commands.guild_only()
-    @app_commands.describe(seconds="الثواني (0-21600)")
+    @app_commands.describe(seconds="الثواني (0-21600) | Seconds")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
     async def slowmode_cmd(interaction: discord.Interaction,
                            seconds: app_commands.Range[int, 0, 21600] = 0):
         ch = interaction.channel
         if not isinstance(ch, discord.TextChannel):
-            return await interaction.response.send_message("❌ روم نصي فقط.", ephemeral=True)
-        try:
-            await ch.edit(slowmode_delay=seconds, reason=f"slowmode by {interaction.user}")
-        except discord.Forbidden:
             return await interaction.response.send_message(
-                "❌ البوت مش معاه صلاحية تعديل السلو مود هنا.", ephemeral=True)
-        await interaction.response.send_message(
-            f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية.")
+                "❌ هذا الأمر للقنوات النصية فقط. | Text channels only.", ephemeral=True)
+        await interaction.response.defer()
+        try:
+            await ch.edit(slowmode_delay=seconds, reason=f"slowmode by user {interaction.user.id}")
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "❌ لا يملك البوت صلاحية تعديل السلو مود. | Missing permission to set slowmode.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("Slowmode change outcome uncertain")
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد التغيير؛ راجع إعداد القناة قبل إعادة المحاولة. "
+                "| Slowmode outcome uncertain; check the channel before retrying.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(
+            f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية. | Slowmode: **{seconds}** seconds.",
+            allowed_mentions=discord.AllowedMentions.none())
+        await runtime.log_action(interaction.guild, "🐢 السلو مود | Slowmode",
+                                 f"{ch.mention} • {interaction.user.mention} • {seconds}s", 0xE67E22)
 
     return SimpleNamespace(
         _touch_lockdown=_touch_lockdown,
