@@ -713,7 +713,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await runtime.bot.wait_until_ready()
 
 
-    @app_commands.command(name="operations_summary", description="📊 نشر ملخص العمليات لليوم السابق مرة واحدة")
+    @app_commands.command(name="operations_summary", description="📊 نشر ملخص العمليات لليوم السابق مرة واحدة | Publish yesterday's operations summary once")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
     @runtime.need_level(4)
@@ -3555,7 +3555,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return False
 
 
-    @app_commands.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد)")
+    @app_commands.command(name="wipe", description="مسح كل شيء + إبقاء روم واحد لكتابة /setup (خطر شديد) | Wipe everything but one /setup channel (destructive)")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     @runtime.need_level(5)

@@ -432,8 +432,12 @@ def _make_components(runtime, _SafeView):
             except discord.NotFound:
                 candidate = None
             except Exception as ex:
+                # [إصلاح البند 16] التفاصيل الداخلية للخطأ في سجل الكونسول فقط؛
+                # واجهة الإدارة ترى نوع الخطأ دون نص الاستثناء الخام.
+                log.exception("Panel %s fetch failed before upsert", key)
                 raise RuntimeError(
-                    f"تعذّر جلب اللوحة المسجّلة {key}؛ لم يُنشر بديل لتجنّب التكرار: {ex}"
+                    f"تعذّر جلب اللوحة المسجّلة {key}؛ لم يُنشر بديل لتجنّب التكرار "
+                    f"({type(ex).__name__} — التفاصيل في سجل الكونسول)"
                 ) from ex
 
             if candidate is not None:
@@ -457,6 +461,14 @@ def _make_components(runtime, _SafeView):
             if exact_matches or identity_matches:
                 raise RuntimeError(f"وجدت لوحة محتملة للمفتاح {key}؛ يلزم اعتماد إداري قبل النشر")
 
+        # [إصلاح البند 1] كل الكتابات الآن عبر cfg_update الذرية — قراءة جديدة
+        # داخل معاملة BEGIN IMMEDIATE تمنع استبدال أي تعديل متزامن آخر
+        # (مثل سجل قفل يدوي) بنسخة قديمة من الإعدادات.
+        def _persist_panel_entry(doc, ch_id, msg_id):
+            doc.setdefault("panels", {})[key] = {
+                "ch": ch_id, "msg": msg_id, "hash": fp, "img_sha": img_sha,
+            }
+
         if tracked_msg is not None:
             expected_image = meta.get("image_name") if img_sha else None
             image_is_present = (
@@ -476,11 +488,8 @@ def _make_components(runtime, _SafeView):
             if skip_if_unchanged and fp and image_is_current and content_matches:
                 # نقارن الرسالة الفعلية؛ بصمة الإعداد وحدها لا تكفي إذا عُدّلت الرسالة يدويًا.
                 if entry.get("hash") != fp or entry.get("img_sha", "") != img_sha:
-                    panels[key] = {
-                        "ch": channel.id, "msg": tracked_msg.id,
-                        "hash": fp, "img_sha": img_sha,
-                    }
-                    runtime.save_cfg(guild.id, cfg)
+                    runtime.cfg_update(
+                        guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
                 return duplicates_cleaned
 
             # التعديل في مكان الرسالة يحافظ على التثبيت والمعرّف ولا ينشئ نسخة ثانية.
@@ -489,11 +498,8 @@ def _make_components(runtime, _SafeView):
                 detail = " | ".join(sender._upsert_errors[-4:]) or "تعذّر تعديل الرسالة"
                 raise RuntimeError(f"فشل تعديل اللوحة {key}; أُبقيت القديمة: {detail}")
             sender._last_changed = True
-            panels[key] = {
-                "ch": channel.id, "msg": tracked_msg.id,
-                "hash": fp, "img_sha": img_sha,
-            }
-            runtime.save_cfg(guild.id, cfg)
+            runtime.cfg_update(
+                guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
             # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
             return duplicates_cleaned
 
@@ -503,11 +509,8 @@ def _make_components(runtime, _SafeView):
             detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
             raise RuntimeError(f"فشل نشر اللوحة {key}: {detail}")
         sender._last_changed = True
-        panels[key] = {
-            "ch": channel.id, "msg": replacement.id,
-            "hash": fp, "img_sha": img_sha,
-        }
-        runtime.save_cfg(guild.id, cfg)
+        runtime.cfg_update(
+            guild.id, lambda doc: _persist_panel_entry(doc, channel.id, replacement.id))
         return duplicates_cleaned
 
 
@@ -576,9 +579,12 @@ def _make_components(runtime, _SafeView):
 
         if silent_fingerprint_only:
             if len(roles_msgs) == len(ems) and all(roles_msgs) and not prev_hashes:
-                panels_ids["roles_multi_hashes"] = new_hashes
-                panels_ids["roles_img_sha"] = img_sha
-                runtime.save_cfg(guild.id, cfg)
+                # [إصلاح البند 1] كتابة ذرية على نسخة جديدة داخل المعاملة.
+                def _persist_hashes(d):
+                    p = d.setdefault("panels", {})
+                    p["roles_multi_hashes"] = new_hashes
+                    p["roles_img_sha"] = img_sha
+                runtime.cfg_update(guild.id, _persist_hashes)
             return 0, 0, []
 
         # نحتفظ بمعرّف كل لوحة في موضعه، ولا نحذف النسخة القديمة قبل نجاح البديل وحفظه.
@@ -664,13 +670,17 @@ def _make_components(runtime, _SafeView):
 
         # حفظ كل ما نجح حتى لو فشل جزء آخر؛ المعرّفات والبصمات القديمة للفاشل تبقى قابلة لإعادة المحاولة.
         if kept_ids:
-            panels_ids["roles_multi"] = kept_ids
-            panels_ids["roles_multi_hashes"] = final_hashes[:len(kept_ids)]
-            if final_hashes and final_hashes[0] == new_hashes[0]:
-                panels_ids["roles_img_sha"] = img_sha
-            elif prev_img_sha:
-                panels_ids["roles_img_sha"] = prev_img_sha
-            runtime.save_cfg(guild.id, cfg)
+            # [إصلاح البند 1] كتابة ذرية: القراءة داخل المعاملة تمنع فقدان
+            # تعديلات اللوحات/الأقفال المتزامنة بين القراءة والحفظ.
+            def _persist_roles(d):
+                p = d.setdefault("panels", {})
+                p["roles_multi"] = kept_ids
+                p["roles_multi_hashes"] = final_hashes[:len(kept_ids)]
+                if final_hashes and final_hashes[0] == new_hashes[0]:
+                    p["roles_img_sha"] = img_sha
+                elif prev_img_sha:
+                    p["roles_img_sha"] = prev_img_sha
+            runtime.cfg_update(guild.id, _persist_roles)
 
         if unregistered_slots:
             log.info(

@@ -27,6 +27,10 @@ _TICKET_KINDS = frozenset({"support", "streamer", "princess", "appeal"})
 # [M23] سجل التذاكر يجلب أحدث الرسائل فقط (وليست الأقدم) كي لا يضيع أحدث دليل،
 # ثم يُعاد ترتيبها زمنيًا قبل الحفظ. موحّد مع سجل الصفقات في cogs/shop.py.
 TRANSCRIPT_MESSAGE_LIMIT = 500
+# [إصلاح البند 13] السقف الإجمالي للأرشفة التلقائية = رسائل الجزء × عدد الأجزاء؛
+# ما فوقه يبقى فشلًا آمنًا يُبقي القناة للمراجعة اليدوية.
+TRANSCRIPT_MAX_PARTS = transcript_archive.MAX_ARCHIVE_PARTS
+TRANSCRIPT_TOTAL_MESSAGES = TRANSCRIPT_MESSAGE_LIMIT * TRANSCRIPT_MAX_PARTS
 
 
 def _format_transcript_lines(messages):
@@ -51,11 +55,56 @@ async def _latest_transcript_messages(channel, limit=None):
 
 
 async def _complete_transcript_messages(channel):
-    """Reject oversized histories rather than deleting a channel with a partial log."""
-    messages = await _latest_transcript_messages(channel, limit=TRANSCRIPT_MESSAGE_LIMIT + 1)
-    if len(messages) > TRANSCRIPT_MESSAGE_LIMIT:
+    """Reject oversized histories rather than deleting a channel with a partial log.
+
+    [إصلاح البند 13] السقف الإجمالي أصبح عدد الأجزاء المسموح بها × رسائل الجزء؛
+    ما فوقه يبقى فشلًا آمنًا يُبقي القناة، وأقل منه يُؤرشف أجزاءً محدودة.
+    """
+    total_limit = TRANSCRIPT_TOTAL_MESSAGES
+    messages = await _latest_transcript_messages(channel, limit=total_limit + 1)
+    if len(messages) > total_limit:
         raise ValueError("Transcript exceeds safe message limit; manual archival required")
     return messages
+
+
+async def freeze_ticket_writes(channel, default_role, opener=None):
+    """[إصلاح البند 12] تجميد كتابة الأعضاء قبل أخذ لقطة السجل.
+
+    يرفض الكتابة على @everyone وعلى مالك التذكرة صراحةً، ويُرجع قاموس
+    (allow, deny) المحفوظ لكل هدف كي يستعاد عند أي فشل لاحق. التقاط
+    الأزواج يتم قبل أي تعديل؛ ففشل منتصف العملية يستعاد بالكامل دون فقدان.
+    """
+    targets = [target for target in (default_role, opener) if target is not None]
+    saved = {}
+    for target in targets:
+        ow = channel.overwrites_for(target)
+        allow, deny = ow.pair()
+        saved[target.id] = (allow.value, deny.value)
+    for target in targets:
+        ow = channel.overwrites_for(target)
+        if ow.send_messages is False:
+            continue
+        ow.send_messages = False
+        await channel.set_permissions(
+            target, overwrite=ow, reason="تجميد الكتابة قبل أرشفة سجل التذكرة")
+    return saved
+
+
+async def restore_ticket_writes(channel, saved, resolver):
+    """استعادة أزواج الصلاحيات المحفوظة بعد فشل الأرشفة (resolver(id) → target)."""
+    for target_id, (allow_value, deny_value) in saved.items():
+        target = resolver(target_id)
+        if target is None:
+            continue
+        ow = channel.overwrites_for(target)
+        allow, deny = ow.pair()
+        if allow.value == allow_value and deny.value == deny_value:
+            continue
+        await channel.set_permissions(
+            target,
+            overwrite=discord.PermissionOverwrite.from_pair(
+                discord.Permissions(allow_value), discord.Permissions(deny_value)),
+            reason="استعادة صلاحيات التذكرة بعد فشل الأرشفة")
 
 
 def _parse_ticket_topic(topic):
@@ -742,27 +791,42 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
+                # [إصلاح البند 12] تجميد الكتابة قبل اللقطة: أي رسالة بعد اللقطة
+                # المضمونة لن تضيع، لأن الأعضاء لا يستطيعون الكتابة أصلًا.
+                freeze_saved = None
+                try:
+                    opener_member = guild.get_member(opener_id) if opener_id else None
+                    freeze_saved = await freeze_ticket_writes(ch, guild.default_role, opener_member)
+                except Exception:
+                    freeze_saved = None
+                    log.exception("Could not freeze ticket writes before archival snapshot")
                 # Publish a bounded archive before deleting the channel.
                 transcript_saved = False
                 try:
                     messages = await _complete_transcript_messages(ch)
-                    lines = _format_transcript_lines(messages)
+                    line_groups = [_format_transcript_lines([m]) for m in messages]
                     log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
                     if log_ch:
-                        buf = await transcript_archive.build_transcript_archive(messages, lines)
-                        f = None
+                        bufs = await transcript_archive.build_transcript_archives(messages, line_groups)
+                        files = []
                         try:
-                            f = discord.File(buf, filename=f"transcript-{ch.id}.zip")
-                            e = discord.Embed(
-                                title=f"📄 Transcript — {ch.name}",
-                                description=(f"التذكرة اتقفلت من {member.mention}\n"
-                                             f"🕒 {C.discord_ts_full(time.time())}"),
-                                color=0x95A5A6, timestamp=discord.utils.utcnow())
-                            await log_ch.send(embed=e, file=f)
+                            multi = len(bufs) > 1
+                            for part_index, buf in enumerate(bufs, 1):
+                                part_suffix = f"-part{part_index}" if multi else ""
+                                f = discord.File(buf, filename=f"transcript-{ch.id}{part_suffix}.zip")
+                                files.append(f)
+                                e = discord.Embed(
+                                    title=f"📄 Transcript — {ch.name}"
+                                          + (f" (جزء {part_index}/{len(bufs)})" if multi else ""),
+                                    description=(f"التذكرة اتقفلت من {member.mention}\n"
+                                                 f"🕒 {C.discord_ts_full(time.time())}"),
+                                    color=0x95A5A6, timestamp=discord.utils.utcnow())
+                                await log_ch.send(embed=e, file=f)
                         finally:
-                            if f is not None:
+                            for f in files:
                                 f.close()
-                            buf.close()
+                            for buf in bufs:
+                                buf.close()
                         transcript_saved = True
                     else:
                         log.warning("Transcript log channel unavailable; channel will be retained")
@@ -773,6 +837,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if not transcript_saved:
                     # The send may have succeeded even when its response was lost.
                     # Keep both channel and durable attempt for manual review.
+                    if freeze_saved is not None:
+                        try:
+                            await restore_ticket_writes(
+                                ch, freeze_saved, lambda tid: guild.get_member(tid)
+                                or (guild.default_role if tid == guild.default_role.id else None))
+                        except Exception:
+                            log.exception("Could not restore ticket write permissions")
                     if tracking_started:
                         try:
                             await asyncio.to_thread(
@@ -799,6 +870,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             log.exception("Could not cancel streamer application before deletion")
                             cancelled = False
                         if not cancelled:
+                            if freeze_saved is not None:
+                                try:
+                                    await restore_ticket_writes(
+                                        ch, freeze_saved, lambda tid: guild.get_member(tid)
+                                        or (guild.default_role if tid == guild.default_role.id else None))
+                                except Exception:
+                                    log.exception("Could not restore ticket write permissions")
                             if tracking_started:
                                 try:
                                     await asyncio.to_thread(

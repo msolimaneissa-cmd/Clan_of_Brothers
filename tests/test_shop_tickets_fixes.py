@@ -658,7 +658,8 @@ def test_ticket_lifecycle_error_aborts_before_transcript_and_delete(tmp_path):
 @pytest.mark.parametrize('module', [shop_module, tickets_module])
 def test_complete_transcript_rejects_histories_over_limit(module):
     async def run():
-        with patch.object(module, 'TRANSCRIPT_MESSAGE_LIMIT', 2):
+        # [إصلاح البند 13] السقف المرفوض هو الإجمالي (رسائل الجزء × الأجزاء).
+        with patch.object(module, 'TRANSCRIPT_TOTAL_MESSAGES', 2):
             exact = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(2)])
             assert [m.content for m in await module._complete_transcript_messages(exact)] == ['0', '1']
             over = NewestFirstChannel([FakeMessage(i, str(i)) for i in range(3)])
@@ -681,7 +682,7 @@ def test_ticket_close_retains_channel_when_history_exceeds_limit(tmp_path):
         i = interaction(guild, member, ch)
         log_channel = AsyncMock()
         with (patch.object(bot.C, 'DB_FILE', path), patch.object(bot, 'log_channel', log_channel),
-              patch.object(tickets_module, 'TRANSCRIPT_MESSAGE_LIMIT', 2)):
+              patch.object(tickets_module, 'TRANSCRIPT_TOTAL_MESSAGES', 2)):
             await button(bot.TicketCloseView(), 'ticket_close').callback(i)
         ch.delete.assert_not_awaited()
         log_channel.assert_not_awaited()
@@ -699,7 +700,7 @@ def test_deal_close_retains_channel_when_history_exceeds_limit(db):
         log_channel = AsyncMock()
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot, 'staff_level', return_value=1), patch.object(bot, 'log_channel', log_channel),
-              patch.object(shop_module, 'TRANSCRIPT_MESSAGE_LIMIT', 2)):
+              patch.object(shop_module, 'TRANSCRIPT_TOTAL_MESSAGES', 2)):
             await button(bot.DealTicketView(), 'deal_close').callback(i)
         ch.delete.assert_not_awaited()
         log_channel.assert_not_awaited()

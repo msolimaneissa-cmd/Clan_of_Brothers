@@ -138,11 +138,16 @@ def _make_components(runtime, _SafeView):
         return mins, strip_v, ar_lbl, en_lbl
 
 
-    def _record_profanity_strike(guild_id: int, user_id: int, now: float | None = None) -> int:
-        """يسجّل مخالفة شتيمة في SQLite مع تصفير تلقائي بعد PROFANITY_DECAY_DAYS يوم التزام."""
+    async def _record_profanity_strike(guild_id: int, user_id: int, now: float | None = None) -> int:
+        """يسجّل مخالفة شتيمة في SQLite مع تصفير تلقائي بعد PROFANITY_DECAY_DAYS يوم التزام.
+
+        [إصلاح البند 15] العملية تُنفّذ في thread منفصل عن حلقة الأحداث —
+        انتظار قفل SQLite المتزامن ما يجمّدش تفاعلات ديسكورد.
+        """
         now = runtime.time.time() if now is None else now
-        return profanity.record_strike(
-            runtime._db, guild_id, user_id, now, C.PROFANITY_DECAY_DAYS * 86400)
+        return await asyncio.to_thread(
+            profanity.record_strike, runtime._db, guild_id, user_id, now,
+            C.PROFANITY_DECAY_DAYS * 86400)
 
 
     async def handle_profanity(message: discord.Message, member: discord.Member) -> bool:
@@ -157,7 +162,7 @@ def _make_components(runtime, _SafeView):
         if hit is None:
             return False
         now = runtime.time.time()
-        strikes = runtime._record_profanity_strike(message.guild.id, member.id, now)
+        strikes = await runtime._record_profanity_strike(message.guild.id, member.id, now)
         mins, strip_verified, ar_lbl, en_lbl = runtime.profanity_penalty(strikes)
 
         # 1) مسح الرسالة فورًا
@@ -243,7 +248,8 @@ def _make_components(runtime, _SafeView):
             log.exception("Moderation operation failed")
         try:
             _next_mins, next_strip, next_ar, _ = runtime.profanity_penalty(strikes + 1)
-            next_note = (f"المخالفة الجاية: كتم **{next_ar}"
+            # [إصلاح البند 23] غلق بولد المفتوح حتى لا يظهر التنسيق مكسورًا في الخاص.
+            next_note = (f"المخالفة الجاية: كتم **{next_ar}**"
                          + (" + سحب رتبة Verified" if next_strip else ""))
             dm_lines = [
                 f"⚠️ **تحذير #{strikes}** — ألفاظ بذيئة في `{message.channel.name}`",
@@ -460,7 +466,7 @@ def _make_components(runtime, _SafeView):
                 await message.delete()
             except Exception:
                 log.exception("Moderation operation failed")
-            wall_strikes = runtime._record_profanity_strike(gid, uid, now)
+            wall_strikes = await runtime._record_profanity_strike(gid, uid, now)
             if wall_strikes >= 3:
                 wall_mins = 1440                      # المخالفة الثالثة فما فوق: يوم كامل
             elif wall_strikes == 2:
@@ -848,15 +854,24 @@ def _make_components(runtime, _SafeView):
             # لو اتكررت خلال ساعة → Timeout 24 ساعة
             if repeat:
                 until = discord.utils.utcnow() + runtime.timedelta(hours=C.INVITE_TIMEOUT_HOURS)
+                # [إصلاح البند 6] النتيجة تتتبَّع فعليًا: فشل التايم آوت لا يُسجّل كنجمة أبدًا.
+                muted_ok = False
                 try:
                     await member.edit(timed_out_until=until,
                                       reason="تكرار روابط دعوات خلال ساعة")
+                    muted_ok = True
                 except Exception:
-                    log.exception("Moderation operation failed")
-                await runtime.log_action(guild, "🔗 دعوات متكررة",
-                                 f"{member.mention} تايم آوت {C.INVITE_TIMEOUT_HOURS} ساعة\n"
-                                 f"⏳ ينتهي: {C.discord_ts_full(until)}",
-                                 0xE67E22)
+                    log.exception("Invite-repeat timeout failed")
+                if muted_ok:
+                    await runtime.log_action(guild, "🔗 دعوات متكررة",
+                                     f"{member.mention} تايم آوت {C.INVITE_TIMEOUT_HOURS} ساعة\n"
+                                     f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                                     0xE67E22)
+                else:
+                    await runtime.log_action(guild, "⚠️ دعوات متكررة — فشل الكتم",
+                                     f"{member.mention} فشل تطبيق التايم آوت تلقائيًا "
+                                     f"({C.INVITE_TIMEOUT_HOURS} ساعة) — تدخل يدوي فوري مطلوب.",
+                                     0xE67E22)
             else:
                 try:
                     await message.channel.send(
@@ -888,9 +903,13 @@ def _make_components(runtime, _SafeView):
                     created_at=runtime.time.time())
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.warning("Anti-Nuke bot-actor event could not be stored")
+            # [إصلاح البند 17] الرسالة توضح صراحةً أن البوتات لا تُعاقب آليًا —
+            # الحماية هنا = تسجيل مرتفع + تدخل بشري سريع.
             await runtime.log_action(guild, "🤖 Anti-Nuke — نشاط بوت مشبوه",
                              f"البوت {actor.mention} نفّذ عملية تدميرية "
-                             f"({getattr(entry.action, 'name', entry.action)}) — راجع صلاحياته فورًا.",
+                             f"({getattr(entry.action, 'name', entry.action)}) — راجع صلاحياته فورًا.\n"
+                             "ℹ️ لا عقوبة تلقائية على البوتات (تجنّبًا لتعطيل أدوات إدارة شرعية) — "
+                             "التدخل هنا يدوي: عطّل البوت أو اسحب صلاحياته.",
                              0xE67E22)
             return
         # 🔒 Zero-Betrayal: Anti-Nuke يستثني المالك الحقيقي فقط (guild.owner_id / OWNER_IDS) — لا يستثني النائب ولا أي رتبة!
@@ -926,26 +945,51 @@ def _make_components(runtime, _SafeView):
         member = guild.get_member(actor.id)
         if member is None:
             return
-        # سحب كل الرتب فورًا + Timeout 7 أيام
+        # [إصلاح البند 3] سحب كل الرتب فورًا + Timeout 7 أيام — النتيجة تتتبَّع
+        # فعليًا والسجل والتنبيهات تعكس ما حدث فعلًا (نجاح/جزئي/فشل) لا ادعاء نجاح.
+        roles_outcome = "ok"
         try:
             await member.edit(roles=[], reason=f"Anti-Nuke: {kind_label}")
-        except Exception:  # noqa: BLE001 - preserve existing behavior
+        except Exception:  # noqa: BLE001 - keep partial-removal fallback below
+            log.exception("Anti-Nuke bulk role removal failed; trying per-role fallback")
+            failed = 0
+            removable = 0
             for r in member.roles:
                 if not r.is_default() and not r.managed and r < guild.me.top_role:
+                    removable += 1
                     try:
                         await member.remove_roles(r, reason="Anti-Nuke")
                     except Exception:
-                        log.exception("Moderation operation failed")
+                        failed += 1
+                        log.exception("Anti-Nuke role removal failed for %s", r.name)
+            if removable == 0:
+                roles_outcome = "none"          # لا رتب قابلة للسحب أصلًا
+            elif failed == 0:
+                roles_outcome = "ok"
+            else:
+                roles_outcome = "partial"
         until = discord.utils.utcnow() + runtime.timedelta(days=C.NUKE_TIMEOUT_DAYS)
+        timeout_ok = False
         try:
             await member.edit(timed_out_until=until, reason="Anti-Nuke")
+            timeout_ok = True
         except Exception:
-            log.exception("Moderation operation failed")
+            log.exception("Anti-Nuke timeout failed")
+        # نصوص صادقة حسب النتيجة الفعلية
+        roles_txt = {
+            "ok": "اتسحبت كل رتبه",
+            "partial": "اتسحبت رتبه **جزئيًا فقط** (فشل سحب بعض الرتب — تدخل يدوي مطلوب)",
+            "none": "ما كانش عنده رتب قابلة للسحب",
+        }[roles_outcome]
+        timeout_txt = (f"واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام"
+                       if timeout_ok else
+                       "**تعذّر تطبيق التايم آوت تلقائيًا** — كتم يدوي فوري مطلوب")
         # تنبيه أحمر في السجل + خاص صاحب السيرفر
         await runtime.log_action(guild, "🔴 ANTI-NUKE",
                          f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية — "
-                         f"اتسحبت كل رتبه واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام!\n"
-                         f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                         f"{roles_txt} — {timeout_txt}!\n"
+                         + (f"⏳ ينتهي: {C.discord_ts_full(until)}\n" if timeout_ok else "")
+                         + ("⚠️ العقوبة غير مكتملة — الإدارة تُكمل التدخل يدويًا." if not (roles_outcome == "ok" and timeout_ok) else ""),
                          0xFF0000)
         log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
         if log_ch:
@@ -953,8 +997,8 @@ def _make_components(runtime, _SafeView):
                 title="🔴 تنبيه أحمر — ANTI-NUKE",
                 description=(f"**{member}** ({member.id})\n"
                              f"الرتب المتبقية: @{member.top_role.name if member.top_role else '-'}\n"
-                             f"اتسحبت كل رتبه + تايم آوت {C.NUKE_TIMEOUT_DAYS} أيام "
-                             f"(ينتهي {C.discord_ts_full(until)})."),
+                             f"{roles_txt} + {timeout_txt} "
+                             + (f"(ينتهي {C.discord_ts_full(until)})." if timeout_ok else ".")),
                 color=0xFF0000, timestamp=discord.utils.utcnow())
             try:
                 await log_ch.send(
@@ -972,7 +1016,7 @@ def _make_components(runtime, _SafeView):
                     await owner.send(
                         f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
                         f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية.\n"
-                        f"اتسحبت رتبه بالكامل واتتايم-آوت {C.NUKE_TIMEOUT_DAYS} أيام.")
+                        f"{roles_txt} — {timeout_txt}.")
                 except Exception:
                     log.exception("Moderation operation failed")
 
@@ -1337,25 +1381,14 @@ def _make_components(runtime, _SafeView):
         ops_all_ows = {guild.default_role: runtime.ov(view_channel=False), **sows}
         ops_mod_ows = {guild.default_role: runtime.ov(view_channel=False), **runtime.staff_ows(guild, min_level=3)}
         cat_defs = runtime._setup_category_overwrites(guild)
-        # ترقية أسماء الأقسام القديمة في مكانها قبل تطبيق الصلاحيات (عربي+إنجليزي → إنجليزي فقط)
-        for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
-            if new_cat_nm == C.CAT_STREAMS:
-                continue  # لا تُرقِّ التصنيف الأب القديم؛ لكل صانع تصنيف مستقل.
-            old_cat = runtime.find_category(guild, old_cat_nm)
-            if old_cat is not None and runtime.find_category(guild, new_cat_nm) is None:
-                try:
-                    await old_cat.edit(name=new_cat_nm, reason="/fixperms — ترقية اسم القسم لإنجليزي فقط")
-                except Exception:
-                    log.exception("Moderation operation failed")
-        # خريطة تطبيع لترقية أي اسم قديم تلقائيًا أثناء /fixperms
+        # [إصلاح البند 2] إعادة التسمية أُزيلت تمامًا من /fixperms — الأمر لا يغيّر
+        # أسماء أي قسم/قناة/رتبة إطلاقًا (قرار المالك: لا تعديل على الأسماء القديمة).
+        # ترقية الأسماء مسارها الوحيد المعتمد: /wipe ثم /setup (بناء نظيف من الصفر).
+        # خريطة التطبيع تُستخدم فقط لاختيار قالب الصلاحيات الصحيح لقناة ذات اسم قديم.
         canonical_by_norm = {C.normalize_discord_name(k): k for k in C.CHANNEL_SPECS}
         canonical_by_norm[C.normalize_discord_name(C.CH_STATS)] = C.CH_STATS
         for old_nm, new_nm in C.LEGACY_CHANNEL_RENAMES.items():
-            # حارس الدمج الآمن: الاسم القديم (مثل clan-chat/gaming-clips) لا يُعاد تسميته
-            # إلى هدفه الموحّد إذا كانت القناة الهدف موجودة أصلًا — وإلا لُبّس تسمية مكرر.
-            # الدمج الفعلي يحدُث في /update فقط عندما يكون الهدف غير موجود.
-            if runtime.find_text_channel(guild, new_nm) is not None:
-                continue
+            # قالب صلاحيات الاسم القديم يطابق الهدف الموحّد، دون إعادة تسمية.
             canonical_by_norm[C.normalize_discord_name(old_nm)] = new_nm
         fixed = 0
         for name, ows in cat_defs.items():
@@ -1364,10 +1397,8 @@ def _make_components(runtime, _SafeView):
                 errors.append(f"تصنيف ناقص: {name} — شغّل /setup")
                 continue
             try:
-                edits = {"overwrites": ows}
-                if cat.name != name:
-                    edits["name"] = name
-                await cat.edit(**edits, reason="/fixperms")
+                # الصلاحيات فقط — الاسم لا يُمس (إصلاح البند 2).
+                await cat.edit(overwrites=ows, reason="/fixperms")
                 fixed += 1
             except Exception as e:  # noqa: BLE001 - preserve existing behavior
                 errors.append(f"{name}: {e}")
@@ -1376,44 +1407,44 @@ def _make_components(runtime, _SafeView):
                 try:
                     norm = C.normalize_discord_name(ch.name)
                     spec_name = canonical_by_norm.get(norm, ch.name)
-                    rename_kw = {"name": spec_name} if (spec_name in C.CHANNEL_SPECS and ch.name != spec_name) else {}
+                    # [إصلاح البند 2] لا إعادة تسمية — القناة تحصل على صلاحيات قالبها
+                    # المقصود فقط، واسمها يبقى كما هو تمامًا.
                     if spec_name == C.CH_TRAP:
                         await ch.edit(
-                            **rename_kw,
                             overwrites=runtime.trap_ows(guild),
                             reason="/fixperms trap (verified-only honeypot)")
                         fixed += 1
                     elif spec_name == C.CH_RULES and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw, overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=False),
+                        await ch.edit(overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=False),
                                       reason="/fixperms rules (unverified+verified readonly)")
                         fixed += 1
                     elif spec_name == C.CH_WELCOME and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw, overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                        await ch.edit(overwrites={**runtime.verified_ows(guild, send=False), **psows},
                                       reason="/fixperms welcome (verified-only readonly)")
                         fixed += 1
                     elif spec_name == C.CH_ADMIN:
-                        await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                        await ch.edit(overwrites=ops_all_ows,
                                       reason="/fixperms ops chat")
                         fixed += 1
                     elif spec_name == C.CH_ADMIN_ROOMS:
-                        await ch.edit(**rename_kw, overwrites=ops_mod_ows,
+                        await ch.edit(overwrites=ops_mod_ows,
                                       reason="/fixperms ops rooms (mod+)")
                         fixed += 1
                     elif spec_name == C.CH_ADMIN_VOICE and isinstance(ch, discord.VoiceChannel):
-                        await ch.edit(**rename_kw, overwrites=ops_all_ows,
+                        await ch.edit(overwrites=ops_all_ows,
                                       reason="/fixperms ops voice")
                         fixed += 1
                     elif spec_name in (C.CH_PUNISH_LOG, C.CH_SERVER_LOG):
-                        await ch.edit(**rename_kw, overwrites=runtime.audit_log_ows(guild),
+                        await ch.edit(overwrites=runtime.audit_log_ows(guild),
                                       reason="/fixperms readonly audit log")
                         fixed += 1
                     elif spec_name == C.CH_CLAN_CHAT:
-                        await ch.edit(**rename_kw, overwrites=runtime.clan_chat_ows(guild),
+                        await ch.edit(overwrites=runtime.clan_chat_ows(guild),
                                       reason="/fixperms secret clan chat")
                         fixed += 1
                     elif spec_name == C.CH_INVITES and isinstance(ch, discord.TextChannel):
                         topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
-                        edits = {**rename_kw, "overwrites": {**runtime.verified_ows(guild, send=False), **psows}}
+                        edits = {"overwrites": {**runtime.verified_ows(guild, send=False), **psows}}
                         if topic and ch.topic != topic:
                             edits["topic"] = topic
                         if slow is not None and ch.slowmode_delay != slow:
@@ -1422,7 +1453,7 @@ def _make_components(runtime, _SafeView):
                         fixed += 1
                     elif spec_name in C.MEDIA_ONLY_CHANNELS and isinstance(ch, discord.TextChannel):
                         topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
-                        edits = {**rename_kw, "overwrites": runtime.media_ows(guild)}
+                        edits = {"overwrites": runtime.media_ows(guild)}
                         if topic and ch.topic != topic:
                             edits["topic"] = topic
                         if slow is not None and ch.slowmode_delay != slow:
@@ -1431,7 +1462,7 @@ def _make_components(runtime, _SafeView):
                         fixed += 1
                     elif spec_name in C.STREAM_PLATFORM_CHANNELS and isinstance(ch, discord.TextChannel):
                         topic, slow = C.CHANNEL_SPECS.get(spec_name, (None, None))
-                        edits = {**rename_kw, "overwrites": runtime.stream_channel_ows(guild)}
+                        edits = {"overwrites": runtime.stream_channel_ows(guild)}
                         if topic and ch.topic != topic:
                             edits["topic"] = topic
                         if slow is not None and ch.slowmode_delay != slow:
@@ -1439,27 +1470,27 @@ def _make_components(runtime, _SafeView):
                         await ch.edit(**edits, reason="/fixperms stream readonly (bot+streamers+staff)")
                         fixed += 1
                     elif spec_name in C.READONLY_CHANNELS and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw,
-                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                        await ch.edit(
+                            overwrites={**runtime.verified_ows(guild, send=False), **psows},
                                       reason="/fixperms readonly")
                         fixed += 1
                     elif spec_name == C.CH_VERIFY and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw,
-                                      overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=True),
+                        await ch.edit(
+                            overwrites=runtime.gateway_unverified_ows(guild, hide_for_verified=True),
                                       reason="/fixperms verify gate (unverified-only)")
                         fixed += 1
                     elif spec_name == C.CH_ROLES and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw,
-                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                        await ch.edit(
+                            overwrites={**runtime.verified_ows(guild, send=False), **psows},
                                       reason="/fixperms roles panel")
                         fixed += 1
                     elif spec_name == C.CH_GAME_PLAY and isinstance(ch, discord.TextChannel):
-                        await ch.edit(**rename_kw,
-                                      overwrites={**runtime.verified_ows(guild, send=False), **psows},
+                        await ch.edit(
+                            overwrites={**runtime.verified_ows(guild, send=False), **psows},
                                       reason="/fixperms game hub panel")
                         fixed += 1
                     elif spec_name == C.CH_AFK and isinstance(ch, discord.VoiceChannel):
-                        await ch.edit(**rename_kw, overwrites=runtime.afk_voice_ows(guild),
+                        await ch.edit(overwrites=runtime.afk_voice_ows(guild),
                                       reason="/fixperms afk silent")
                         fixed += 1
                     elif isinstance(ch, discord.VoiceChannel) and (
@@ -1469,13 +1500,14 @@ def _make_components(runtime, _SafeView):
                             reason="/fixperms stats (verified-only)")
                         fixed += 1
                     elif spec_name in (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN) and isinstance(ch, discord.VoiceChannel):
-                        await ch.edit(**rename_kw,
-                                      overwrites={**runtime.verified_ows(guild, send=False), **sows},
+                        await ch.edit(
+                            overwrites={**runtime.verified_ows(guild, send=False), **sows},
                                       reason="/fixperms voice")
                         fixed += 1
                     elif spec_name in C.CHANNEL_SPECS and isinstance(ch, discord.TextChannel):
                         topic, slow = C.CHANNEL_SPECS[spec_name]
-                        edits = dict(rename_kw)
+                        # [إصلاح البند 2] لا إعادة تسمية هنا أيضًا — المواصفات فقط.
+                        edits = {}
                         if topic and ch.topic != topic:
                             edits["topic"] = topic
                         if slow is not None and ch.slowmode_delay != slow:
@@ -1504,12 +1536,9 @@ def _make_components(runtime, _SafeView):
             if not isinstance(category, discord.CategoryChannel):
                 errors.append(f"قسم الصانع {user_id} غير موجود؛ شغّل /update لإعادة إنشائه")
                 continue
-            member = guild.get_member(user_id)
-            wanted_name = runtime._creator_category_name(member, user_id)
             wanted_overwrites = runtime.stream_channel_ows(guild)
+            # [إصلاح البند 2] صلاحيات قسم الصانع فقط — الاسم لا يُعدّل إطلاقًا.
             edits = {}
-            if category.name != wanted_name:
-                edits["name"] = wanted_name
             if dict(getattr(category, "overwrites", {}) or {}) != wanted_overwrites:
                 edits["overwrites"] = wanted_overwrites
             if edits:
@@ -1523,15 +1552,20 @@ def _make_components(runtime, _SafeView):
         return fixed, errors
 
 
-    @app_commands.command(name="fixperms", description="إرجاع أي صلاحية اتلخبطت في الرومات")
+    @app_commands.command(
+        name="fixperms",
+        # [إصلاح البند 2 + البند 22] الوصف الصادق: صلاحيات ومواصفات فقط، بدون أي إعادة تسمية.
+        description="إصلاح صلاحيات ومواصفات الرومات (بدون إعادة تسمية أي شيء) | Fix channel permissions/topics only")
     @app_commands.default_permissions(ban_members=True)
     # إصلاح C7: الأمر ينفّذ run_fixperms + harden_guild (تصفير كل الرتب غير المعروفة) —
     # عملية مدمّرة مكافئة لـ/update الكامل، فبقت للمؤسس فقط بدل مستوى 4 بلا تأكيد.
+    # [إصلاح البند 2] الأمر لم يعد يعيد تسمية أقسام/قنوات/رتب — صلاحيات ومواصفات فقط.
     @runtime.need_level(5)
     async def fixperms_cmd(interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         fixed, errors = await runtime.run_fixperms(interaction.guild)
-        msg = f"🔧 اتصلّحت **{fixed}** صلاحية/مواصفة."
+        msg = (f"🔧 اتصلّحت **{fixed}** صلاحية/مواصفة — بدون أي إعادة تسمية.\n"
+               "Fixes applied to permissions/topics only — no renames.")
         if errors:
             msg += "\n⚠️: " + " | ".join(errors[:5])
         await interaction.followup.send(msg)
@@ -1659,33 +1693,37 @@ def _make_components(runtime, _SafeView):
                 "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى. | Cannot modify a peer or higher-ranked member.",
                 ephemeral=True)
         await interaction.response.defer(ephemeral=True)
-        # Both deletions must commit together, including on autocommit connections.
+        # [إصلاح البند 15] معاملة الحذف كاملة في thread منفصل — انتظار قفل
+        # SQLite ما يوقفش حلقة الأحداث، والحذفان يبقيان معًا في نفس المعاملة.
         db = runtime._db
-        try:
+
+        def _delete_warnings():
             db.execute("BEGIN IMMEDIATE")
-        except Exception:
-            log.exception("Could not begin warning deletion")
-            return await interaction.followup.send(
-                "❌ تعذّر بدء حذف الإنذارات؛ لم يُنفّذ الأمر. | Could not start deletion.", ephemeral=True)
+            try:
+                if warn_id:
+                    cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
+                                     (interaction.guild_id, member.id, warn_id))
+                    strikes_cleared = False
+                else:
+                    cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
+                                     (interaction.guild_id, member.id))
+                    strikes_cleared = bool(db.execute(
+                        "DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
+                        (interaction.guild_id, member.id)).rowcount)
+                count = cur.rowcount
+                db.commit()
+                return count, strikes_cleared
+            except BaseException:
+                try:
+                    db.rollback()
+                except Exception:
+                    log.exception("Warning deletion rollback failed")
+                raise
+
         try:
-            if warn_id:
-                cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=? AND id=?",
-                                 (interaction.guild_id, member.id, warn_id))
-                strikes_cleared = False
-            else:
-                cur = db.execute("DELETE FROM warnings WHERE guild_id=? AND user_id=?",
-                                 (interaction.guild_id, member.id))
-                strikes_cleared = bool(db.execute(
-                    "DELETE FROM profanity_strikes WHERE guild_id=? AND user_id=?",
-                    (interaction.guild_id, member.id)).rowcount)
-            count = cur.rowcount
-            db.commit()
+            count, strikes_cleared = await asyncio.to_thread(_delete_warnings)
         except Exception:
             log.exception("Warning deletion failed or commit outcome uncertain")
-            try:
-                db.rollback()
-            except Exception:
-                log.exception("Warning deletion rollback failed")
             return await interaction.followup.send(
                 "⚠️ تعذّر تأكيد نتيجة الحذف؛ راجع السجل قبل إعادة المحاولة. "
                 "| Deletion outcome uncertain; check records before retrying.", ephemeral=True)
@@ -1881,6 +1919,9 @@ def _make_components(runtime, _SafeView):
     # لسدّ أي رتبة علوية بتتكتب، والسجل محدود بعدد قنوات (أقدم قفل يِتطرد).
     _LOCK_MAX_ROLES = 25
     _CHANNEL_LOCKS_MAX = 64
+    # [إصلاح البند 10] عملية قفل/فتح عالقة أطول من كده تعتبر انقطعت (crash)
+    # وتتسترجع آليًا من /unlock بدل ما تفضل مسدودة للأبد.
+    _LOCK_STALE_SECONDS = 600.0
 
     @app_commands.command(name="lock", description="قفل الروم الحالي")
     @app_commands.guild_only()
@@ -1919,8 +1960,9 @@ def _make_components(runtime, _SafeView):
                     raise _ChannelLockConflict("already reserved")
                 if len(locks) >= _CHANNEL_LOCKS_MAX:
                     raise _ChannelLockConflict("capacity")
+                # [إصلاح البند 10] طابع زمني حقيقي يميّز العملية الجارية من المتعطلة.
                 locks[str(ch.id)] = {"touched": touched_ids, "overwrites": saved_ows,
-                                     "phase": "applying"}
+                                     "phase": "applying", "at": runtime.time.time()}
 
             # Reserve atomically before Discord; never overwrite a prior snapshot.
             runtime.cfg_update(guild.id, _save_lock)
@@ -1931,6 +1973,7 @@ def _make_components(runtime, _SafeView):
                 if not entry or entry.get("phase") != "applying":
                     raise _ChannelLockConflict("reservation changed")
                 entry["phase"] = "locked"
+                entry["at"] = runtime.time.time()
             runtime.cfg_update(guild.id, _mark_locked)
         except _ChannelLockConflict:
             return await interaction.followup.send(
@@ -1943,9 +1986,15 @@ def _make_components(runtime, _SafeView):
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
                 "⚠️ لم نتأكد من نتيجة القفل؛ راجع الإدارة قبل إعادة المحاولة. | Lock outcome requires review.", ephemeral=True)
-        await interaction.followup.send(f"🔒 اتقفل {ch.mention}.")
+        await interaction.followup.send(
+            f"🔒 اتقفل {ch.mention}.\n"
+            # [إصلاح البند 5] رسالة صادقة عن حدود التغطية — لا ادعاء منع شامل.
+            "ℹ️ التغطية: @everyone وأعلى 25 رتبة. Overwrite خاص لعضو، أو صلاحية "
+            "Administrator، قد يسمح لعضو بالكتابة رغم القفل.\n"
+            "Coverage: @everyone + top 25 roles; member overwrites or Administrator may bypass.")
         await runtime.log_action(interaction.guild, "🔒 قفل روم",
-                         f"{ch.mention} من {interaction.user.mention}", 0xE67E22)
+                         f"{ch.mention} من {interaction.user.mention} "
+                         f"(تغطية everyone + أعلى {_LOCK_MAX_ROLES} رتبة)", 0xE67E22)
 
 
     @app_commands.command(name="unlock", description="فتح الروم الحالي")
@@ -1959,13 +2008,27 @@ def _make_components(runtime, _SafeView):
         await interaction.response.defer()
         guild = interaction.guild
         state = runtime.get_cfg(guild.id).get("channel_locks", {}).get(str(ch.id))
+        # [إصلاح البند 10] استرجاع تلقائي للحالات العالقة من مرحلة 'applying' فقط:
+        # الأقدم من _LOCK_STALE_SECONDS (أو بلا طابع زمني من نسخة قديمة) = عملية
+        # انقطعت بالكراش قبل تطبيق القفل؛ استعادة السنابشوت آمنة ومتماثلة.
+        # حالة 'releasing' تظل محجوبة دائمًا (نتيجة فك القفل غير محسومة — مراجعة إدارية)،
+        # والحالات الطازجة تُرفض في _claim_release برسالة التعارض المعتادة.
+        stale_recovery = False
+        if (state and state.get("phase") == "applying"):
+            recorded_at = state.get("at")
+            age = (runtime.time.time() - float(recorded_at)) if recorded_at else _LOCK_STALE_SECONDS
+            stale_recovery = age >= _LOCK_STALE_SECONDS
+        modified_during_lock = []
         try:
             if state:
                 # Claim the release before Discord; applying/releasing means an
                 # in-flight or interrupted operation that must not be retried.
                 def _claim_release(d):
                     current = d.get("channel_locks", {}).get(str(ch.id))
-                    if not current or current != state or current.get("phase", "locked") != "locked":
+                    if not current or current != state:
+                        raise _ChannelLockConflict("release already in progress or state changed")
+                    if (current.get("phase", "locked") != "locked"
+                            and not (stale_recovery and current.get("phase") == "applying")):
                         raise _ChannelLockConflict("release already in progress or state changed")
                     current["phase"] = "releasing"
                 runtime.cfg_update(guild.id, _claim_release)
@@ -1975,6 +2038,30 @@ def _make_components(runtime, _SafeView):
                 # من غير حالة سابقة نشيل منهم الـ overwrite خالص.
                 saved_ows = state.get("overwrites", {})
                 new_ows = dict(ch.overwrites)
+                # [إصلاح البند 11] كشف الرتب اللي اتعدلت أثناء القفل (لا تطابق
+                # الحالة المحفوظة ولا حالة القفل نفسها) وإبلاغ الإدارة بها
+                # قبل الاستعادة — الاستعادة نفسها محفوظة بالسلوك المعتمد.
+                modified_during_lock = []
+                for rid in state.get("touched", []):
+                    role = guild.get_role(int(rid)) if str(rid).isdigit() else None
+                    if role is None:
+                        continue
+                    st = saved_ows.get(str(rid))
+                    current_ow = ch.overwrites_for(role)
+                    cur_allow, cur_deny = current_ow.pair()
+                    if st:
+                        saved_allow = int(st["allow"])
+                        saved_deny = int(st["deny"])
+                        locked_probe = discord.PermissionOverwrite.from_pair(
+                            discord.Permissions(saved_allow), discord.Permissions(saved_deny))
+                        locked_probe.send_messages = False
+                        locked_allow, locked_deny = locked_probe.pair()
+                        if not ((cur_allow.value == saved_allow and cur_deny.value == saved_deny)
+                                or (cur_allow.value == locked_allow.value
+                                    and cur_deny.value == locked_deny.value)):
+                            modified_during_lock.append(role)
+                    elif (role in ch.overwrites) and current_ow.send_messages is not False:
+                        modified_during_lock.append(role)
                 for rid in state.get("touched", []):
                     role = guild.get_role(int(rid)) if str(rid).isdigit() else None
                     if role is None:
@@ -2023,9 +2110,20 @@ def _make_components(runtime, _SafeView):
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
                 "⚠️ لم نتأكد من نتيجة فتح الروم؛ راجع الإدارة قبل إعادة المحاولة. | Unlock outcome requires review.", ephemeral=True)
-        await interaction.followup.send(f"🔓 اتفتح {ch.mention}.")
-        await runtime.log_action(interaction.guild, "🔓 فتح روم",
-                         f"{ch.mention} من {interaction.user.mention}", 0x2ECC71)
+        await interaction.followup.send(
+            f"🔓 اتفتح {ch.mention}."
+            + ("\n🛠️ ده كان قفل/فتح انقطع سابقًا واتسترجع من الحالة المحفوظة (استرجاع تلقائي)."
+               if stale_recovery else "")
+            + ("\n⚠️ رتب كانت متعدلة أثناء القفل ورجعت لحالة ما قبل القفل: "
+               + ", ".join(f"@{r.name}" for r in modified_during_lock[:8])
+               + (" …" if len(modified_during_lock) > 8 else "")
+               if modified_during_lock else ""))
+        await runtime.log_action(
+            interaction.guild, "🔓 فتح روم",
+            f"{ch.mention} من {interaction.user.mention}"
+            + (" • استرجاع عملية منقطعة" if stale_recovery else "")
+            + (f" • رتب متعدلة أثناء القفل رجعت: {len(modified_during_lock)}" if modified_during_lock else ""),
+            0x2ECC71)
 
 
     @app_commands.command(name="slowmode", description="تحديد السلو مود | Set slowmode")

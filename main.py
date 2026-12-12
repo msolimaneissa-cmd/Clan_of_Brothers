@@ -10,6 +10,7 @@ import tempfile
 import time
 import traceback
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 import settings
@@ -20,6 +21,33 @@ _HEARTBEAT = ".cb_update_heartbeat.json"
 _BLOCKED = ".cb_update_blocked.json"
 _ALERT = ".cb_update_alert.json"
 _CORE = ("config.py", "settings.py", "bidi_utils.py", "cogs/social.py", "bot.py", "main.py")
+# [إصلاح البند 9] قفل نسخة واحدة: عمليتان بوت معًا تتشاركان نفس SQLite وبوابة
+# ديسكورد → تداخل أقفال وسجلات مزدوجة. القفل على مستوى نظام الملفات (fcntl)
+# يحرر تلقائيًا عند موت العملية، فلا يوجد قفل متروك قديم أبدًا.
+_INSTANCE_LOCK = ".cb_instance.lock"
+
+
+def _acquire_instance_lock():
+    """Try to hold the single-instance file lock; return the fd or None.
+
+    fcntl غير متوفر على منصات غير POSIX — حينها نكمل بدون حماية (نفس السلوك
+    القديم) كي لا يتعطل إقلاع البوت على بيئات التطوير.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    path = os.path.join(_BASE_DIR, _INSTANCE_LOCK)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with suppress(OSError):
+            os.truncate(fd, 0)
+        with suppress(OSError):
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        return fd
+    except OSError:
+        return None
 
 
 class RecoveryRequired(RuntimeError):
@@ -229,6 +257,17 @@ def mark_ready(base):
 
 
 def _run_worker():
+    # [إصلاح البند 9] العامل الوحيد المسموح يحتفظ بقفل النسخة — نسخة ثانية
+    # (استضاعة عالقة/تشغيل يدوي موازي) تخرج فورًا بدل التداخل في SQLite والبوابة.
+    lock_fd = _acquire_instance_lock()
+    if lock_fd is None:
+        try:
+            import fcntl  # noqa: F401 — الحماية مدعومة والقفل مشغول فعلاً
+            print("⛔ في نسخة تانية من البوت شغّالة في نفس المجلد — مش هشغّل نسخة موازية. "
+                  "| Another bot instance already holds the single-instance lock.", flush=True)
+            return 1
+        except ImportError:
+            pass               # منصة بلا fcntl: لا حماية متاحة — نكمل كما كان
     os.environ["CB_UPDATER_BOOT_ID"] = uuid.uuid4().hex
     try:
         from runtime_logging import configure_logging

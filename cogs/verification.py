@@ -52,7 +52,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return state
 
 
+    def _persisted_captcha_lockout(user_id, guild_id, now_wall):
+        """[إصلاح البند 18] حصار المحاولات المسجّل في guild_cfg بزمن حقيقي —
+        يفضل شغال بعد إعادة تشغيل العملية (خلاف حالة الذاكرة الفانية)."""
+        try:
+            locks = runtime.get_cfg(guild_id).get("captcha_lockouts", {})
+        except Exception:
+            return False            # قراءة الإعدادات فشلت: ما نحجبش المستخدم ظلمًا
+        until = locks.get(str(user_id), 0) if isinstance(locks, dict) else 0
+        return isinstance(until, (int, float)) and now_wall < until
+
     def _captcha_issue(user_id, guild_id, now):
+        # [إصلاح البند 18] الحصار المسجّل في قاعدة البيانات يُفحص أولًا —
+        # إعادة التشغيل ما بتصفّرش عدّاد إساءة استخدام الكابتشا.
+        if _persisted_captcha_lockout(user_id, guild_id, time.time()):
+            return "locked", None
         # Expired, inactive entries are discarded on future challenge requests.
         for key in list(_CAPTCHA_STATES):
             _captcha_state(key[1], key[0], now)
@@ -230,6 +244,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                     str(self.code_input.component.value).strip(), time.monotonic())
             if result == "timeout":
                 await interaction.response.defer(ephemeral=True, thinking=True)
+                # [إصلاح البند 18] الحصار يُسجّل بزمن حقيقي في guild_cfg عبر thread
+                # منفصل — يفضل شغال حتى بعد restart (حدود الذاكرة كانت بتتصفر).
+                def _persist_lockout(d):
+                    locks = d.setdefault("captcha_lockouts", {})
+                    now_wall = time.time()
+                    for k in [k for k, ts in list(locks.items())
+                              if not isinstance(ts, (int, float)) or ts <= now_wall]:
+                        locks.pop(k, None)
+                    locks[str(self.user_id)] = now_wall + _CAPTCHA_LOCKOUT
+                try:
+                    await asyncio.to_thread(runtime.cfg_update, interaction.guild.id, _persist_lockout)
+                except Exception:
+                    log.warning("Could not persist CAPTCHA lockout", exc_info=True)
                 return await _captcha_timeout(interaction)
             if result != "ok":
                 text = {"wrong": "❌ كود غلط | Wrong code.",

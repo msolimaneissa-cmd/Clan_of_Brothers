@@ -571,13 +571,19 @@ async def log_channel(guild, name: str):
 async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNISH_LOG):
     ch = await log_channel(guild, channel_name)
     if ch is None:
+        # [إصلاح البند 20] غياب قناة السجل لا يُضعف الإجراء بصمت — السطر
+        # يُكتب في السجل الدوّار (.runtime/bot.log) كدليل دائم قابل للتدقيق.
+        log.warning("[MOD-LOG-FALLBACK] قناة السجل %s غير متاحة — %s: %s",
+                    channel_name, title, desc)
         return
     try:
         e = discord.Embed(title=title, description=desc, color=color,
                           timestamp=discord.utils.utcnow())
         await ch.send(embed=e)
     except Exception:
-        pass
+        # [إصلاح البند 20] فشل إرسال سجل الإدارة يُحفظ في السجل الدوّار بدل
+        # الضياع الكامل (لا نعيد الإرسال — النتيجة قد تكون غير محسومة).
+        log.exception("[MOD-LOG-FALLBACK] فشل إرسال سجل الإدارة — %s: %s", title, desc)
 
 # ══════════════════════ نصوص وألواح ══════════════════════
 
@@ -6861,6 +6867,9 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
     cfg = get_cfg(guild.id)
     panels = cfg.setdefault("panels", {})
     locked = 0
+    # [إصلاح البند 1] التعديلات تُجمع هنا وتُكتب ذريًا واحدًا في النهاية —
+    # القراءة داخل المعاملة تمنع فقدان أي كتابة متزامنة (أقفال يدوية/إعدادات) بين القراءة والحفظ.
+    pending: dict[str, dict] = {}
 
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
@@ -6876,7 +6885,7 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
             continue
         snd = await _panel_sender(ch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm, panel_key=key)
         meta = snd._meta
-        panels[key] = {
+        pending[key] = {
             "ch": entry.get("ch", ch.id),
             "msg": entry["msg"],
             "hash": meta["fingerprint"],
@@ -6884,8 +6893,10 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
         }
         locked += 1
 
-    if locked > 0:
-        save_cfg(guild.id, cfg)
+    if pending:
+        def _apply_fingerprints(doc):
+            doc.setdefault("panels", {}).update(pending)
+        cfg_update(guild.id, _apply_fingerprints)
     await _sync_roles_panels(guild, silent_fingerprint_only=True)
     return f"تم تثبيت بصمات {locked} لوحة ثابتة + لوحات الرتب بصمت (صفر تعديلات على الرسائل)"
 
@@ -6981,6 +6992,8 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
 
     cfg = get_cfg(guild.id)
     panel_cfg = cfg.setdefault("panels", {})
+    # [إصلاح البند 1] المراجع الناجحة تُجمع وتُكتب ذريًا واحدًا بعد الحلقة.
+    cleaned_keys: list[str] = []
     for channel_name, key, title in targets:
         channel = find_text_channel(guild, channel_name)
         if channel is None:
@@ -7018,8 +7031,19 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
         if local_errors:
             errors.extend(local_errors)
         else:
-            panel_cfg.pop(key, None)
-            save_cfg(guild.id, cfg)
+            # [إصلاح البند 1] كتابة ذرية واحدة في النهاية بدل حفظ لكل مفتاح:
+            # المراجع الناجحة تُحذف جميعًا داخل معاملة واحدة بلا سباق مع كتّاب آخرين.
+            cleaned_keys.append(key)
+    if cleaned_keys:
+        def _drop_cleaned(doc):
+            doc_panels = doc.get("panels")
+            if isinstance(doc_panels, dict):
+                for key in cleaned_keys:
+                    doc_panels.pop(key, None)
+        try:
+            cfg_update(guild.id, _drop_cleaned)
+        except Exception:
+            log.exception("Could not persist cleaned guide references; stale refs clear on next run")
     return cleaned, errors
 
 

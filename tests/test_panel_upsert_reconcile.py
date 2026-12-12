@@ -74,6 +74,9 @@ class PanelUpsertReconcileTests(unittest.IsolatedAsyncioTestCase):
         for patcher in (
             patch.object(bot, "bot", SimpleNamespace(user=SimpleNamespace(id=77))),
             patch.object(bot, "get_cfg", return_value=cfg),
+            # [إصلاح البند 1] الكتابات أصبحت عبر cfg_update الذرية: نحاكيها هنا
+            # بتطبيق الدالة على قاموس الإعدادات المحلي نفسه.
+            patch.object(bot, "cfg_update", side_effect=lambda gid, fn: fn(cfg)),
             patch.object(bot, "save_cfg"),
             patch.object(bot, "_message_matches_panel", side_effect=lambda msg, *_: msg.matches),
             patch.object(bot, "_panel_audit_signatures", return_value=signatures or {"gate": (set(), "")}),

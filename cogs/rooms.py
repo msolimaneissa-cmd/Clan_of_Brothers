@@ -3871,11 +3871,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await vc.send(
                     content=f"<@{room['owner_id']}>",
                     embed=e, view=runtime.GameKnockApproveView())
-                await interaction.followup.send(
-                    f"🔔 تم إرسال طلب الاستئذان إلى صاحب الروم {vc.mention}!",
+            except Exception:  # noqa: BLE001 - send outcome uncertain (may have arrived)
+                # [إصلاح البند 8 + 16] نتيجة الإرسال غير محسومة: الطلب قد يكون وصل
+                # فعلًا — لا نؤكد الفشل ولا نعيد المحاولة عمياء، ونظهر رسالة محدودة.
+                log.exception("Knock request send outcome uncertain")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد إرسال طلب الاستئذان — قد يكون وصل فعلًا. "
+                    "راجع الروم قبل إعادة المحاولة. | Knock outcome uncertain; check the room before retrying.",
                     ephemeral=True)
-            except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
-                await interaction.followup.send(f"❌ مقدرتش أبعت الطلب: {ex}", ephemeral=True)
+            await interaction.followup.send(
+                f"🔔 تم إرسال طلب الاستئذان إلى صاحب الروم {vc.mention}!",
+                ephemeral=True)
             self.stop()
 
 
@@ -4174,12 +4180,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 sent = await target_ch.send(
                     content=None,
                     embed=e, allowed_mentions=allowed)
-            except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
-                return await interaction.followup.send(f"❌ مقدرتش أنشر النداء: {ex}", ephemeral=True)
+            except Exception:  # noqa: BLE001 - send outcome uncertain (may have arrived)
+                # [إصلاح البند 7 + 16] نتيجة النشر غير محسومة: النداء قد يكون وصل
+                # فعلًا — لا نؤكد الفشل ولا نعيد المحاولة عمياء لتجنب النداء المكرر.
+                log.exception("LFG callout send outcome uncertain")
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تأكيد نشر النداء — قد يكون وصل فعلًا. "
+                    "راجع القناة قبل إعادة المحاولة عشان ما يتعملش نداء مكرر. "
+                    "| Callout outcome uncertain; check the channel before retrying.",
+                    ephemeral=True)
 
             room["lfg_msg_id"] = sent.id
             room["lfg_channel_id"] = target_ch.id
-            runtime._gr_save(room)
+            try:
+                runtime._gr_save(room)
+            except Exception:
+                # [إصلاح البند 7] النداء نُشر فعلًا لكن المرجع ما اتحفظش:
+                # نتحدث بصدق — التحديث/الحذف التلقائي مش هيشتغل على النداء ده.
+                log.exception("LFG callout published but reference save failed")
+                runtime_cache.bounded_store(runtime._GR_CALL_CD, cd_key, now, max_entries=1024)
+                return await interaction.followup.send(
+                    f"📣 النداء **اتنشر فعلًا** في {target_ch.mention} لكن تعذّر حفظ مرجعه — "
+                    "التحديث والحذف التلقائي مش هيشتغل عليه. "
+                    "| Callout published but its reference could not be saved.",
+                    ephemeral=True)
             runtime_cache.bounded_store(runtime._GR_CALL_CD, cd_key, now, max_entries=1024)
             await interaction.followup.send(
                 f"📣 تم نشر نداء السكواد في {target_ch.mention}! "
@@ -4842,6 +4866,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             color_int = runtime._parse_color_input(self.color_key, 0x5865F2)
             sows = runtime.staff_ows(guild)
 
+            ch = None
+            # [إصلاح البند 4] الإنشاء والتسجيل عمليتان منفصلتان: نجاح الإنشاء لا
+            # يُبلّغ عنه كفشل أبدًا حتى لو فشل تسجيل الميديا بعده (كان يوقع admin
+            # في إعادة المحاولة فتتكرر القناة).
             try:
                 if self.room_kind == "voice":
                     ows = {**runtime.verified_ows(guild, send=False), **sows}
@@ -4858,14 +4886,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ch = await guild.create_text_channel(
                         name, category=cat, topic=topic or None, overwrites=ows,
                         reason=f"AdminRoomManager by {interaction.user}")
-                    if self.room_kind == "media":
-                        def _add_m(d):
-                            lst = d.setdefault("media_channels", [])
-                            if ch.id not in lst:
-                                lst.append(ch.id)
-                        runtime.cfg_update(guild.id, _add_m)
-            except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
-                return await interaction.followup.send(f"❌ مقدرتش أعمل الروم: {ex}", ephemeral=True)
+            except Exception:  # noqa: BLE001 - creation genuinely failed (no channel exists)
+                log.exception("Admin room creation failed")
+                return await interaction.followup.send(
+                    "❌ مقدرتش أعمل الروم — اتأكد من صلاحيات البوت وجرّب تاني. "
+                    "| Room creation failed; check bot permissions.", ephemeral=True)
+            media_registration_failed = False
+            if self.room_kind == "media" and isinstance(ch, discord.TextChannel):
+                def _add_m(d):
+                    lst = d.setdefault("media_channels", [])
+                    if ch.id not in lst:
+                        lst.append(ch.id)
+                try:
+                    runtime.cfg_update(guild.id, _add_m)
+                except Exception:
+                    media_registration_failed = True
+                    log.exception("Media room created but registration failed")
 
             # نشر وتنسيق المحتوى التلقائي المثبت داخل الروم إن وُجد
             posted_note = ""
@@ -4896,7 +4932,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception:
                 log.exception("Room was created but its audit log could not be sent")
             await interaction.followup.send(
-                f"✅ تم إنشاء الروم {ch.mention} بنجاح!{posted_note}", ephemeral=True)
+                f"✅ تم إنشاء الروم {ch.mention} بنجاح!{posted_note}"
+                + ("\n⚠️ لكن تعذّر تسجيلها في قائمة رومات الميديا — بلّغ الإدارة لتسجيلها يدويًا."
+                   if media_registration_failed else ""), ephemeral=True)
 
 
     class AdminRoomWizardView(_SafeView):

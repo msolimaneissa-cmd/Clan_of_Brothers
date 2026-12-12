@@ -222,15 +222,21 @@ def test_mass_spam_lockdown_requires_distinct_attackers():
 
 
 def test_strike_decay_and_database_warnings_are_isolated():
+    import asyncio
     import sqlite3
-    db = sqlite3.connect(':memory:')
+    # check_same_thread=False يعكس اتصال الإنتاج (SharedConnection) لأن
+    # _record_profanity_strike تُنفّذ عبر asyncio.to_thread خارج حلقة الأحداث.
+    db = sqlite3.connect(':memory:', check_same_thread=False)
     try:
         db.execute('CREATE TABLE profanity_strikes (guild_id INTEGER, user_id INTEGER, strikes INTEGER, '
                    'last_offense REAL, PRIMARY KEY(guild_id, user_id))')
         with patch.object(bot, '_db', db):
-            assert bot._record_profanity_strike(1, 2, now=100) == 1
-            assert bot._record_profanity_strike(1, 2, now=200) == 2
-            assert bot._record_profanity_strike(1, 2, now=200 + bot.C.PROFANITY_DECAY_DAYS * 86400) == 1
+            async def run():
+                assert await bot._record_profanity_strike(1, 2, now=100) == 1
+                assert await bot._record_profanity_strike(1, 2, now=200) == 2
+                assert await bot._record_profanity_strike(
+                    1, 2, now=200 + bot.C.PROFANITY_DECAY_DAYS * 86400) == 1
+            asyncio.run(run())
     finally:
         db.close()
 

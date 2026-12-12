@@ -18,7 +18,9 @@ bot = importlib.import_module('bot')
 
 
 def _warnings_db():
-    db = sqlite3.connect(":memory:")
+    # check_same_thread=False يعكس اتصال الإنتاج (SharedConnection):
+    # مسارات clearwarn تُنفّذ عبر asyncio.to_thread خارج حلقة الأحداث.
+    db = sqlite3.connect(":memory:", check_same_thread=False)
     db.execute("""CREATE TABLE warnings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -268,7 +270,7 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
 
 class ClearWarningTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.db = sqlite3.connect(':memory:', isolation_level=None)
+        self.db = sqlite3.connect(':memory:', isolation_level=None, check_same_thread=False)
         self.db.execute('CREATE TABLE warnings (id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER)')
         self.db.execute('CREATE TABLE profanity_strikes (guild_id INTEGER, user_id INTEGER, strikes INTEGER)')
         self.db.executemany('INSERT INTO warnings VALUES (?, ?, ?)', [

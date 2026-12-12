@@ -84,20 +84,27 @@ def test_captcha_reissue_does_not_reset_failure_counter():
 def test_captcha_full_table_evicts_oldest_and_still_issues_code():
     """جدول كامل = طرد أقدم حالة وإصدار الكود عادي — مش رفض العضو برسالة busy."""
     bot._CAPTCHA_STATES.clear()
+    # [إصلاح البند 18] عزل حصار الكابتشا المحفوظ في guild_cfg (قاموس محلي)
+    # كي لا يتسرب الحصار المسجّل بين اختبارات الموديول.
+    _store = {}
     try:
-        max_states = bot._verification_subsystem.components._CAPTCHA_MAX_STATES
-        # املا الجدول بالكامل بحالات لسه معايا مهلة (عشان التنظيف التلقائي ما يمسحهاش)
-        for idx in range(max_states):
-            bot._CAPTCHA_STATES[(1000, idx)] = {
-                'failures': 0, 'locked_until': 0.0,
-                'retain_until': 1e12, 'issued_at': 0.0}
-        oldest_key = next(iter(bot._CAPTCHA_STATES))
-        status, challenge = bot._captcha_issue(42, 7, 100)
-        assert status == 'ok'
-        assert len(bot._CAPTCHA_STATES) == max_states          # الحجم محدود دايمًا
-        assert oldest_key not in bot._CAPTCHA_STATES           # الأقدم إدراجًا اتطرد
-        assert (7, 42) in bot._CAPTCHA_STATES
-        assert bot._CAPTCHA_STATES[(7, 42)]['challenge_id'] == challenge
+        with (patch.object(bot, 'get_cfg', side_effect=lambda gid: _store.setdefault(gid, {})),
+              patch.object(bot, 'cfg_update',
+                           side_effect=lambda gid, fn: (fn(_store.setdefault(gid, {})),
+                                                        _store.setdefault(gid, {}))[1])):
+            max_states = bot._verification_subsystem.components._CAPTCHA_MAX_STATES
+            # املا الجدول بالكامل بحالات لسه معايا مهلة (عشان التنظيف التلقائي ما يمسحهاش)
+            for idx in range(max_states):
+                bot._CAPTCHA_STATES[(1000, idx)] = {
+                    'failures': 0, 'locked_until': 0.0,
+                    'retain_until': 1e12, 'issued_at': 0.0}
+            oldest_key = next(iter(bot._CAPTCHA_STATES))
+            status, challenge = bot._captcha_issue(42, 7, 100)
+            assert status == 'ok'
+            assert len(bot._CAPTCHA_STATES) == max_states          # الحجم محدود دايمًا
+            assert oldest_key not in bot._CAPTCHA_STATES           # الأقدم إدراجًا اتطرد
+            assert (7, 42) in bot._CAPTCHA_STATES
+            assert bot._CAPTCHA_STATES[(7, 42)]['challenge_id'] == challenge
     finally:
         bot._CAPTCHA_STATES.clear()
 
@@ -405,7 +412,9 @@ def test_trap_view_prefers_stored_target_and_last_id_fallback():
 
 def test_wall_of_text_escalates_with_shared_strikes():
     async def run():
-        db = sqlite3.connect(':memory:')
+        # check_same_thread=False يعكس اتصال الإنتاج (SharedConnection) —
+        # تسجيل المخالفة يُنفّذ عبر asyncio.to_thread خارج حلقة الأحداث.
+        db = sqlite3.connect(':memory:', check_same_thread=False)
         db.execute('CREATE TABLE profanity_strikes (guild_id INTEGER, user_id INTEGER, '
                    'strikes INTEGER, last_offense REAL, PRIMARY KEY(guild_id, user_id))')
         guild = SimpleNamespace(id=5)

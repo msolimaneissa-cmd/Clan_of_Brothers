@@ -19,9 +19,28 @@ Image = importlib.import_module('PIL.Image')
 bot = importlib.import_module('bot')
 
 
+
+def _isolate_captcha_cfg(testcase):
+    """[إصلاح البند 18] عزل حصار الكابتشا المحفوظ في guild_cfg لكل اختبار —
+    قاموس محلي بدل قاعدة البيانات المشتركة، كي لا يتسرب الحصار بين الاختبارات."""
+    store = {}
+
+    def get_cfg(gid):
+        return store.setdefault(gid, {})
+
+    def cfg_update(gid, fn):
+        doc = store.setdefault(gid, {})
+        fn(doc)
+        return doc
+
+    testcase.enterContext(patch.object(bot, 'get_cfg', side_effect=get_cfg))
+    testcase.enterContext(patch.object(bot, 'cfg_update', side_effect=cfg_update))
+    return store
+
 class CaptchaStateTests(unittest.TestCase):
     def setUp(self):
         bot._CAPTCHA_STATES.clear()
+        _isolate_captcha_cfg(self)
 
     def issue(self, now=100):
         status, challenge = bot._captcha_issue(42, 7, now)
@@ -87,6 +106,7 @@ class CaptchaStateTests(unittest.TestCase):
 class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         bot._CAPTCHA_STATES.clear()
+        _isolate_captcha_cfg(self)
         self.guild = SimpleNamespace(id=7, member_count=1, members=[])
         self.member = MagicMock(spec=discord.Member)
         self.member.id = 42
