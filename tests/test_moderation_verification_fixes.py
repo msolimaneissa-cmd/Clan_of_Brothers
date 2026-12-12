@@ -181,7 +181,7 @@ def test_lockdown_persists_snapshot_before_any_channel_edit():
         ch.edit = AsyncMock(side_effect=fake_edit)
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=fake_save),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: (fn(store[gid]), fake_save(gid, store[gid]))),
               patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, 'find_text_channel', return_value=None)):
             await bot._start_lockdown_inner(guild, 'manual', 'اختبار')
@@ -210,7 +210,7 @@ def test_lockdown_release_failure_keeps_state_and_reports_channels():
         vr = MagicMock(id=55, name=bot.C.VERIFIED_ROLE)
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', side_effect=lambda g, n: vr),
               patch.object(bot, 'log_action', new=AsyncMock()) as la):
             status = await bot._end_lockdown_inner(guild, 'admin')
@@ -240,7 +240,7 @@ def test_lockdown_release_success_clears_state_and_restores_snapshot():
         vr = MagicMock(id=55, name=bot.C.VERIFIED_ROLE)
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', side_effect=lambda g, n: vr),
               patch.object(bot, 'log_action', new=AsyncMock())):
             status = await bot._end_lockdown_inner(guild, 'admin')
@@ -267,7 +267,7 @@ def test_clan_channel_release_uses_saved_overwrites_not_template():
         vr = MagicMock(id=55, name=bot.C.VERIFIED_ROLE)
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', side_effect=lambda g, n: vr),
               patch.object(bot, 'log_action', new=AsyncMock())):
             status = await bot._end_lockdown_inner(guild, 'admin')
@@ -300,7 +300,7 @@ def test_lockdown_includes_forum_and_stage_channels():
         store = {9: {}}
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, 'find_text_channel', return_value=None)):
             await bot._start_lockdown_inner(guild, 'manual', 'اختبار')
@@ -336,7 +336,7 @@ def test_release_restores_forum_and_stage_from_snapshot():
         }}}
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, 'log_action', new=AsyncMock())):
             status = await bot._end_lockdown_inner(guild, 'admin')
@@ -538,7 +538,7 @@ def test_lockdown_release_missing_cache_preserves_snapshot():
                   'saved': {'77': {'everyone': {'allow': 1024, 'deny': 0}}}}}}
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, 'log_action', new=AsyncMock())):
             status = await bot._end_lockdown_inner(guild, 'admin')
@@ -557,7 +557,7 @@ def test_lockdown_partial_failures_are_reported_and_alert_is_not_retried():
         alert = SimpleNamespace(send=AsyncMock(side_effect=OSError('uncertain alert')))
         with (patch.object(bot, '_LOCKDOWN_LOCKS', {}),
               patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
-              patch.object(bot, 'save_cfg', new=lambda gid, data: None),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
               patch.object(bot, 'get_role', return_value=None),
               patch.object(bot, '_trusted_staff_role', return_value=None),
               patch.object(bot, 'find_text_channel', side_effect=lambda g, name: alert if name == bot.C.CH_ADMIN else None)):
@@ -607,4 +607,109 @@ def test_watchdog_skips_lockdowns_flagged_for_release_review():
               patch.object(bot, 'end_lockdown', new=AsyncMock()) as end):
             await bot.lockdown_watchdog.coro()
         end.assert_awaited_once_with(guilds[1], 'المراقب الزمني', manual=False)
+    asyncio.run(run())
+
+
+def test_lockdown_release_marks_review_before_discord_and_preserves_other_config(tmp_path):
+    async def run():
+        from db import connection, config_store
+        db = connection.open_shared(str(tmp_path / 'guild.sqlite'))
+        db.execute('CREATE TABLE guild_cfg (guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+        db.commit()
+        ch = _text_channel(77)
+        guild = _lockdown_guild([ch])
+        config_store.save(db, 9, {'lockdown': {'active': True, 'kind': 'manual', 'started': 1,
+            'locked': [77], 'saved': {'77': {'everyone': {'allow': 1024, 'deny': 0}}}}})
+        async def interrupted(**kwargs):
+            assert config_store.get(db, 9)['lockdown']['release_review_required'] is True
+            config_store.cfg_update(db, 9, lambda cfg: cfg.update({'channel_locks': {'5': {'phase': 'applying'}}}))
+            raise asyncio.CancelledError()
+        ch.edit.side_effect = interrupted
+        try:
+            with (patch.object(bot, '_db', db), patch.object(bot, 'get_role', return_value=None)):
+                with pytest.raises(asyncio.CancelledError):
+                    await bot._end_lockdown_inner(guild, 'admin')
+                state = bot.get_cfg(9)
+                assert state['lockdown']['release_review_required'] is True
+                assert state['channel_locks']['5']['phase'] == 'applying'
+                assert await bot._end_lockdown_inner(guild, 'watchdog', manual=False) == 'partial'
+                ch.edit.assert_awaited_once()
+        finally:
+            db.close()
+    asyncio.run(run())
+
+
+def test_lockdown_release_does_not_clear_a_changed_snapshot(tmp_path):
+    async def run():
+        from db import connection, config_store
+        db = connection.open_shared(str(tmp_path / 'guild.sqlite'))
+        db.execute('CREATE TABLE guild_cfg (guild_id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+        db.commit()
+        ch = _text_channel(77)
+        guild = _lockdown_guild([ch])
+        config_store.save(db, 9, {'lockdown': {'active': True, 'started': 1, 'locked': [77],
+            'saved': {'77': {'everyone': {'allow': 1024, 'deny': 0}}}}})
+        async def edit_and_change(**kwargs):
+            config_store.cfg_update(db, 9, lambda cfg: cfg['lockdown'].update({'last_activity': 99}))
+        ch.edit.side_effect = edit_and_change
+        try:
+            with (patch.object(bot, '_db', db), patch.object(bot, 'get_role', return_value=None),
+                  patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+                assert await bot._end_lockdown_inner(guild, 'admin') == 'partial'
+                state = bot.get_cfg(9)['lockdown']
+                assert state['active'] is True and state['release_review_required'] is True
+                assert state['last_activity'] == 99
+                log_action.assert_not_awaited()
+        finally:
+            db.close()
+    asyncio.run(run())
+
+
+def test_lockdown_reservation_does_not_replace_concurrent_active_snapshot():
+    async def run():
+        ch = _text_channel(77)
+        guild = _lockdown_guild([ch])
+        existing = {'active': True, 'saved': {'99': {'everyone': {'allow': 1, 'deny': 0}}}}
+        store = {9: {'lockdown': existing}}
+        with (patch.object(bot, 'get_cfg', return_value={}),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
+              patch.object(bot, 'get_role', return_value=None),
+              patch.object(bot, 'find_text_channel', return_value=None)):
+            assert await bot._start_lockdown_inner(guild, 'manual', 'test') == 'already'
+        assert store[9]['lockdown'] is existing
+        ch.edit.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_watchdog_rechecks_quiet_period_after_acquiring_lock():
+    async def run():
+        ch = _text_channel(77)
+        guild = _lockdown_guild([ch])
+        state = {'active': True, 'last_activity': bot.time.time(), 'locked': [77],
+                 'saved': {'77': {'everyone': {'allow': 0, 'deny': 0}}}}
+        with (patch.object(bot, 'get_cfg', return_value={'lockdown': state}),
+              patch.object(bot, 'cfg_update', side_effect=AssertionError('unexpected write'))):
+            assert await bot._end_lockdown_inner(guild, 'watchdog', manual=False) == 'partial'
+        ch.edit.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_manual_retry_only_restores_previously_failed_channels():
+    async def run():
+        first, second = _text_channel(77), _text_channel(78)
+        second.edit.side_effect = OSError('response lost')
+        guild = _lockdown_guild([first, second])
+        snapshot = {'everyone': {'allow': 1024, 'deny': 0}}
+        store = {9: {'lockdown': {'active': True, 'locked': [77, 78],
+                    'saved': {'77': snapshot, '78': snapshot}}}}
+        with (patch.object(bot, 'get_cfg', side_effect=lambda gid: store[gid]),
+              patch.object(bot, 'cfg_update', side_effect=lambda gid, fn: fn(store[gid])),
+              patch.object(bot, 'get_role', return_value=None),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            assert await bot._end_lockdown_inner(guild, 'admin') == 'partial'
+            assert store[9]['lockdown']['release_failed_only'] is True
+            second.edit.side_effect = None
+            assert await bot._end_lockdown_inner(guild, 'admin') == 'ok'
+        first.edit.assert_awaited_once()
+        assert second.edit.await_count == 2
     asyncio.run(run())

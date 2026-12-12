@@ -3,6 +3,7 @@
 Importing this module does not initialize a database or contact Discord.
 """
 import asyncio
+import copy
 import logging
 import sqlite3
 from types import SimpleNamespace
@@ -16,6 +17,10 @@ import runtime_cache
 from db import operations, profanity
 
 log = logging.getLogger(__name__)
+
+
+class _LockdownConflict(Exception):
+    """Lockdown state changed while an operation was in progress."""
 
 
 class _ChannelLockConflict(Exception):
@@ -982,8 +987,10 @@ def _make_components(runtime, _SafeView):
     async def _start_lockdown_inner(guild: discord.Guild, kind: str, desc: str):
         cfg = runtime.get_cfg(guild.id)
         if cfg.get("lockdown", {}).get("active"):
-            cfg["lockdown"]["last_activity"] = runtime.time.time()
-            runtime.save_cfg(guild.id, cfg)
+            def touch_existing(data):
+                if data.get("lockdown", {}).get("active"):
+                    data["lockdown"]["last_activity"] = runtime.time.time()
+            runtime.cfg_update(guild.id, touch_existing)
             return "already"
         # حفظ صلاحيات الرومات الحالية قبل القفل — لـ @everyone ورتبة الموثّق
         # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
@@ -1065,14 +1072,18 @@ def _make_components(runtime, _SafeView):
                 log.exception("Moderation operation failed")
 
         now = runtime.time.time()
-        cfg = runtime.get_cfg(guild.id)
-        # الحالة المحفوظة قبل أي تعديل فعلي — locked بتتحدّث بعد نجاح كل قفل
-        cfg["lockdown"] = {
-            "active": True, "kind": kind,
-            "started": now, "last_activity": now,
-            "saved": saved, "locked": [],
-        }
-        runtime.save_cfg(guild.id, cfg)
+        # Reserve the snapshot in a write transaction before Discord edits.
+        # Never replace an active snapshot reserved by another writer.
+        snapshot = {"active": True, "kind": kind, "started": now,
+                    "last_activity": now, "saved": saved, "locked": []}
+        def reserve(data):
+            if data.get("lockdown", {}).get("active"):
+                raise _LockdownConflict("another lockdown is active")
+            data["lockdown"] = copy.deepcopy(snapshot)
+        try:
+            runtime.cfg_update(guild.id, reserve)
+        except _LockdownConflict:
+            return "already"
         locked = []
         for ch, new_ows, reason in plan:
             try:
@@ -1080,13 +1091,21 @@ def _make_components(runtime, _SafeView):
                 locked.append(ch.id)
             except Exception:
                 log.exception("Moderation operation failed")
+        changed = False
         if locked:
-            cfg = runtime.get_cfg(guild.id)
-            if cfg.get("lockdown", {}).get("active"):
-                cfg["lockdown"]["locked"] = locked
-                runtime.save_cfg(guild.id, cfg)
+            def save_locked(data):
+                current = data.get("lockdown", {})
+                if (not current.get("active") or current.get("started") != now
+                        or current.get("saved") != saved):
+                    raise _LockdownConflict("lockdown snapshot changed")
+                current["locked"] = locked
+            try:
+                runtime.cfg_update(guild.id, save_locked)
+            except _LockdownConflict:
+                changed = True
+                log.error("Lockdown snapshot changed during application; manual review required")
 
-        outcome = "partial" if preparation_failed or not plan or len(locked) != len(plan) else "ok"
+        outcome = "partial" if changed or preparation_failed or not plan or len(locked) != len(plan) else "ok"
 
         # إنذار عاجل للإدارة (منشن لرتبة رئيس الإدارة فقط — بدون @everyone) مع زر إنهاء الطوارئ
         alert_ch = None
@@ -1127,8 +1146,14 @@ def _make_components(runtime, _SafeView):
         ld = cfg.get("lockdown", {})
         if not ld.get("active"):
             return "none"
-        if not manual and ld.get("release_review_required"):
-            return "partial"
+        if not manual:
+            if ld.get("release_review_required"):
+                return "partial"
+            # The watchdog may have waited for the process-local lockdown lock
+            # after its initial read; an attack can reset the quiet timer meanwhile.
+            now = runtime.time.time()
+            if now - ld.get("last_activity", now) < C.LOCKDOWN_RELEASE_SECONDS:
+                return "partial"
         # استرجاع الصلاحيات المحفوظة بدقة + حراسة القنوات الحساسة (الميديا/الكلان/القراءة فقط)
         vr = runtime.get_role(guild, C.VERIFIED_ROLE)
         cr = runtime.get_role(guild, C.CLAN_ROLE)
@@ -1187,12 +1212,27 @@ def _make_components(runtime, _SafeView):
                 new_ows[vr] = cur
             return new_ows
 
+        # Mark before network I/O: interruption leaves a durable review flag so
+        # the watchdog cannot blindly repeat a potentially successful edit.
+        expected = copy.deepcopy(ld)
+        def mark_review(data):
+            current = data.get("lockdown", {})
+            if current != expected:
+                raise _LockdownConflict("lockdown changed before release")
+            current["release_review_required"] = True
+        try:
+            runtime.cfg_update(guild.id, mark_review)
+        except _LockdownConflict:
+            return "partial"
+        expected["release_review_required"] = True
+
         # إصلاح M1: الاسترجاع بيغطي كل قنوات الـ snapshot حتى لو locked ناقصة
         # (بداية طوارئ اتقطعت في نص التعديلات). لا نكرر الطلب الفاشل آليًا؛
         # قد يكون نجح وضاعت الاستجابة، فتبقى الحالة محفوظة للمراجعة.
         restore_ids = list(dict.fromkeys(
             list(ld.get("locked", []))
-            + [int(cid) for cid in ld.get("saved", {}) if str(cid).isdigit()]))
+            + ([] if ld.get("release_failed_only") else
+               [int(cid) for cid in ld.get("saved", {}) if str(cid).isdigit()])))
         failed = []
         for ch_id in restore_ids:
             ch = guild.get_channel(ch_id)
@@ -1211,23 +1251,33 @@ def _make_components(runtime, _SafeView):
         # A lost Discord response can mean the edit succeeded. A second edit can
         # overwrite subsequent administrator changes; preserve the snapshot for review.
         if failed:
-            # مفيش تصفير للحالة والاسترجاعات فاشلة — عشان الرومات ما تفضلش مقفولة
-            # بلا سجل يرجّعها؛ الإدارة بتعيد المحاولة من نفس الحالة.
-            cfg = runtime.get_cfg(guild.id)
-            if cfg.get("lockdown", {}).get("active"):
-                cfg["lockdown"]["locked"] = failed
-                cfg["lockdown"]["release_review_required"] = True
-                cfg["lockdown"]["last_activity"] = runtime.time.time()
-                runtime.save_cfg(guild.id, cfg)
-                names = " ".join(f"<#{cid}>" for cid in failed[:20])
-                await runtime.log_action(guild, "⚠️ فك الطوارئ — استرجاع ناقص",
-                                 f"فشل استرجاع صلاحيات {len(failed)} روم: {names}\n"
-                                 "الوضع لسه مفعّل — راجع القنوات وحالة الصلاحيات قبل إعادة المحاولة.",
-                                 0xE67E22, C.CH_SERVER_LOG)
+            def record_failure(data):
+                current = data.get("lockdown", {})
+                if current != expected:
+                    raise _LockdownConflict("lockdown changed during release")
+                current["locked"] = failed
+                current["release_failed_only"] = True
+                current["last_activity"] = runtime.time.time()
+            try:
+                runtime.cfg_update(guild.id, record_failure)
+            except _LockdownConflict:
+                log.error("Lockdown snapshot changed during failed release")
+            names = " ".join(f"<#{cid}>" for cid in failed[:20])
+            await runtime.log_action(guild, "⚠️ فك الطوارئ — استرجاع ناقص",
+                             f"فشل استرجاع صلاحيات {len(failed)} روم: {names}\n"
+                             "الوضع لسه مفعّل — راجع القنوات وحالة الصلاحيات قبل إعادة المحاولة.",
+                             0xE67E22, C.CH_SERVER_LOG)
             return "partial"
-        cfg["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
-                           "released": runtime.time.time()}
-        runtime.save_cfg(guild.id, cfg)
+        def finish_release(data):
+            if data.get("lockdown", {}) != expected:
+                raise _LockdownConflict("lockdown changed during release")
+            data["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
+                                "released": runtime.time.time()}
+        try:
+            runtime.cfg_update(guild.id, finish_release)
+        except _LockdownConflict:
+            log.error("Lockdown snapshot changed during release; manual review required")
+            return "partial"
         await runtime.log_action(guild, "🔓 فك الطوارئ",
                          f"اتفك وضع الطوارئ {'يدويًا' if manual else 'تلقائيًا (هدوء 15 دقيقة)'} "
                          f"— بواسطة {by}", 0x2ECC71, C.CH_SERVER_LOG)
