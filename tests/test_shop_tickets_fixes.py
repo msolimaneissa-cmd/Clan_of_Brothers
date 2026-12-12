@@ -120,7 +120,7 @@ def test_disputed_deal_close_blocked_below_level_4_and_logged(db):
                                   history=lambda **_: _async_iter([]))
         with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
               patch.object(bot, 'log_action', new=AsyncMock()) as log_action,
-              patch.object(bot, 'log_channel', new=AsyncMock(return_value=None)),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
             close = button(bot.DealTicketView(), 'deal_close')
             # المشتري لا يغلق صفقة في نزاع.
@@ -242,14 +242,15 @@ def test_service_creation_is_atomic_with_central_control_row(db):
             assert db.execute('SELECT enabled,revision FROM shop_service_controls').fetchone() == (1, 1)
             assert channel.send.await_count == 1
             i.followup.send.assert_awaited_once()
-            # فشل النشر بعد الإدراج: السجل غير المنشور يُحذف تعويضيًا.
+            # A failed response may hide a successful send: retain the record
+            # and control so an operator can reconcile it without an orphan.
             channel.send = AsyncMock(side_effect=OSError('synthetic publish failure'))
             modal = filled_modal()
             i = interaction(guild)
             await modal.on_submit(i)
-            assert db.execute('SELECT COUNT(*) FROM services').fetchone() == (1,)
-            assert db.execute('SELECT COUNT(*) FROM shop_service_controls').fetchone() == (1,)
-            assert 'تعذّر نشر الخدمة' in i.followup.send.await_args.args[0]
+            assert db.execute('SELECT COUNT(*) FROM services').fetchone() == (2,)
+            assert db.execute('SELECT COUNT(*) FROM shop_service_controls').fetchone() == (2,)
+            assert 'تعذّر تأكيد نشر الخدمة' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -538,3 +539,68 @@ def test_custom_deal_rating_request_keys_by_ticket_channel(tmp_path):
     with sqlite3.connect(path) as conn:
         assert conn.execute('SELECT service_id,seller_id FROM ticket_rating_requests '
                             'WHERE channel_id=51').fetchone() == (7, 9)
+
+
+@pytest.mark.parametrize('mode', ['missing', 'send-fails'])
+def test_deal_close_preserves_channel_and_unknown_lifecycle_if_transcript_not_confirmed(db, mode):
+    async def run():
+        guild = shop_guild()
+        insert_deal(db, 44)
+        ch = SimpleNamespace(id=44, name='deal', delete=AsyncMock(),
+                             history=lambda **_: _async_iter([]))
+        log_ch = None if mode == 'missing' else SimpleNamespace(
+            send=AsyncMock(side_effect=OSError('simulated network error')))
+        i = interaction(guild, Member(8), ch)
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=2),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=log_ch)),
+              patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
+            await button(bot.DealTicketView(), 'deal_close').callback(i)
+        ch.delete.assert_not_awaited()
+        assert db.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
+        assert ticket_lifecycle.read_ticket(bot.C.DB_FILE, 1, 44)[4] == 'unknown'
+        assert 'لم تُحذف القناة' in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('mode', ['missing', 'send-fails'])
+def test_ticket_close_preserves_channel_and_unknown_lifecycle_if_transcript_not_confirmed(tmp_path, mode):
+    async def run():
+        path = str(tmp_path / 'ticket.sqlite')
+        with sqlite3.connect(path) as conn:
+            conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+        ticket_lifecycle.record_open(path, 1, 44, 2, 'support', opened_at=100)
+        ch = SimpleNamespace(id=44, name='ticket', topic='ticket|2|support',
+                             delete=AsyncMock(), history=lambda **_: _async_iter([]))
+        member = Member(2)
+        guild = SimpleNamespace(id=1, get_member=lambda uid: member if uid == 2 else None)
+        i = interaction(guild, member, ch)
+        log_ch = None if mode == 'missing' else SimpleNamespace(
+            send=AsyncMock(side_effect=OSError('simulated network error')))
+        with (patch.object(bot.C, 'DB_FILE', path),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=log_ch)),
+              patch.object(bot.asyncio, 'sleep', new=AsyncMock())):
+            await button(bot.TicketCloseView(), 'ticket_close').callback(i)
+        ch.delete.assert_not_awaited()
+        assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'unknown'
+        assert 'لم تُحذف القناة' in i.followup.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_deal_confirmation_does_not_overwrite_newer_confirmation_or_dispute(db):
+    async def run():
+        guild = shop_guild()
+        insert_deal(db, 44)
+        channel = SimpleNamespace(id=44)
+        view = bot.DealTicketView()
+        stale = (1, 7, 2, 3, 'open', 0, 0)
+        db.execute("UPDATE shop_deals SET status='disputed',seller_ok=1 WHERE id=1")
+        db.commit()
+        i = interaction(guild, Member(2), channel)
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=0),
+              patch.object(view, '_deal', return_value=stale)):
+            await button(view, 'deal_confirm').callback(i)
+        assert db.execute('SELECT status,buyer_ok,seller_ok FROM shop_deals').fetchone() == ('disputed', 0, 1)
+        assert 'تغيّرت حالة الصفقة' in i.response.send_message.await_args.args[0]
+    asyncio.run(run())

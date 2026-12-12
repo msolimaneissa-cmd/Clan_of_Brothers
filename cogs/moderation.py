@@ -1197,7 +1197,10 @@ def _make_components(runtime, _SafeView):
             ch = guild.get_channel(ch_id)
             state = ld.get("saved", {}).get(str(ch_id), {})
             if ch is None:
-                continue  # القناة اتشالت أثناء الطوارئ — مفيش overwrite نرجّعه
+                # Cache absence is not proof of deletion. Preserve the snapshot
+                # for an administrator to reconcile rather than reporting success.
+                failed.append(ch_id)
+                continue
             try:
                 await ch.edit(overwrites=_build_new_ows(ch, state),
                               reason=f"فك الطوارئ بواسطة {by}")
@@ -1210,6 +1213,9 @@ def _make_components(runtime, _SafeView):
             for ch_id in failed:
                 ch = guild.get_channel(ch_id)
                 state = ld.get("saved", {}).get(str(ch_id), {})
+                if ch is None:
+                    still_failed.append(ch_id)
+                    continue
                 try:
                     await ch.edit(overwrites=_build_new_ows(ch, state),
                                   reason=f"فك الطوارئ (إعادة محاولة) بواسطة {by}")

@@ -608,3 +608,36 @@ def test_cog_registration_unaffected():
         finally:
             await instance.close()
     asyncio.run(run())
+
+
+def test_stream_poll_resumes_after_cooldown_and_resets_failures():
+    db = stream_db(live_until=0.0, is_live=0, auto_live=0)
+    guild = SimpleNamespace(id=GID)
+    key = (GID, UID, 'twitch')
+    due, fails = {key: 1.0}, {key: bot.C.STREAM_FAIL_LIMIT}
+    with (patch.object(bot, '_db', db),
+          patch.object(bot, 'bot', SimpleNamespace(get_guild=lambda _gid: guild)),
+          patch.object(bot, 'STREAM_DUE', due),
+          patch.object(bot, 'STREAM_FAILS', fails),
+          patch.object(bot, '_STREAM_PLATFORM_IN_FLIGHT', set()),
+          patch.object(bot, '_probe_platform', new=AsyncMock(return_value={'live': False})) as probe):
+        asyncio.run(bot.stream_watch_task.coro())
+    probe.assert_awaited_once()
+    assert key not in fails
+
+
+def test_stream_poll_threshold_sets_cooldown():
+    db = stream_db(live_until=0.0, is_live=0, auto_live=0)
+    guild = SimpleNamespace(id=GID)
+    key = (GID, UID, 'twitch')
+    due, fails = {}, {key: bot.C.STREAM_FAIL_LIMIT - 1}
+    now = time.time()
+    with (patch.object(bot, '_db', db),
+          patch.object(bot, 'bot', SimpleNamespace(get_guild=lambda _gid: guild)),
+          patch.object(bot, 'STREAM_DUE', due),
+          patch.object(bot, 'STREAM_FAILS', fails),
+          patch.object(bot, '_STREAM_PLATFORM_IN_FLIGHT', set()),
+          patch.object(bot, '_probe_platform', new=AsyncMock(return_value=None))):
+        asyncio.run(bot.stream_watch_task.coro())
+    assert fails[key] == bot.C.STREAM_FAIL_LIMIT
+    assert due[key] >= now + bot.C.STREAM_FAIL_COOLDOWN

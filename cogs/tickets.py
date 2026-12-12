@@ -711,27 +711,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         "⏳ طلب الستريمر بيتعتمد دلوقتي؛ استنى ما يخلص قبل إغلاق التذكرة.",
                         ephemeral=True,
                     )
-                if application[3] == "pending":
-                    try:
-                        runtime._cancel_pending_streamer_application(
-                            guild.id, opener_id, channel_id, reviewer_id=member.id,
-                        )
-                    except Exception:
-                        log.exception("Unable to cancel streamer application before closing channel %s", channel_id)
-                        return await interaction.response.send_message(
-                            "❌ ماقدرتش أغيّر حالة الطلب بأمان؛ التذكرة ما اتقفلتش.", ephemeral=True)
-                    try:
-                        latest = runtime.connection.run_serialized(
-                            runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
-                    except sqlite3.Error:
-                        log.exception("Unable to recheck streamer application before closing channel %s", channel_id)
-                        return await interaction.response.send_message(
-                            "❌ تعذّر التحقق من حالة الطلب؛ التذكرة ما اتقفلتش.", ephemeral=True)
-                    if len(latest) != 1 or latest[0][3] == "approving":
-                        return await interaction.response.send_message(
-                            "⏳ تغيّرت حالة طلب الستريمر للتو؛ استنى ما تخلص المراجعة قبل الإغلاق.",
-                            ephemeral=True,
-                        )
             tracking_started = False
             if ticket_kind is not None and opener_id is not None and interaction.guild is not None:
                 try:
@@ -758,33 +737,74 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # Transcript كامل في سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
                 # [M23+I14] يجلب أحدث الرسائل ثم يرتّبها زمنيًا (كان يجلب الأقدم 500
                 # فيفقد أحدث الأدلة) ويحفظ روابط المرفقات نصيًا مثل سجل الصفقات.
-                for _transcript_attempt in range(2):
+                transcript_saved = False
+                try:
+                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                    transcript = "\n".join(lines) or "(فارغة)"
+                    log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+                    if log_ch:
+                        buf = io.BytesIO(transcript.encode("utf-8"))
+                        f = None
+                        try:
+                            f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
+                            e = discord.Embed(
+                                title=f"📄 Transcript — {ch.name}",
+                                description=(f"التذكرة اتقفلت من {member.mention}\n"
+                                             f"🕒 {C.discord_ts_full(time.time())}"),
+                                color=0x95A5A6, timestamp=discord.utils.utcnow())
+                            await log_ch.send(embed=e, file=f)
+                        finally:
+                            if f is not None:
+                                f.close()
+                            buf.close()
+                        transcript_saved = True
+                    else:
+                        log.warning("Transcript log channel unavailable; channel will be retained")
+                except Exception:
+                    # A timeout or HTTP error may follow a successful send.
+                    # Never dispatch the same transcript a second time blindly.
+                    log.exception("Transcript outcome uncertain; channel retained")
+                if not transcript_saved:
+                    # The send may have succeeded even when its response was lost.
+                    # Keep both channel and durable attempt for manual review.
+                    if tracking_started:
+                        try:
+                            await asyncio.to_thread(
+                                ticket_lifecycle.finish_close, C.DB_FILE, guild.id, ch.id,
+                                deleted=False)
+                        except (sqlite3.Error, OSError, ValueError, TypeError,
+                                ticket_lifecycle.TicketLifecycleConflict):
+                            log.exception("Could not record uncertain transcript outcome")
                     try:
-                        lines = _format_transcript_lines(await _latest_transcript_messages(ch))
-                        transcript = "\n".join(lines) or "(فارغة)"
-                        log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
-                        if log_ch:
-                            buf = io.BytesIO(transcript.encode("utf-8"))
-                            f = None
-                            try:
-                                f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
-                                e = discord.Embed(
-                                    title=f"📄 Transcript — {ch.name}",
-                                    description=(f"التذكرة اتقفلت من {member.mention}\n"
-                                                 f"🕒 {C.discord_ts_full(time.time())}"),
-                                    color=0x95A5A6, timestamp=discord.utils.utcnow())
-                                await log_ch.send(embed=e, file=f)
-                            finally:
-                                if f is not None:
-                                    f.close()
-                                buf.close()
-                        break
+                        await interaction.followup.send(
+                            "⚠️ تعذّر تأكيد حفظ السجل؛ لم تُحذف القناة. راجع الإدارة قبل إعادة المحاولة.",
+                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                     except Exception:
-                        if _transcript_attempt == 0:
-                            log.warning("Ticket transcript save failed; retrying once before deletion")
-                            await asyncio.sleep(1)
-                        else:
-                            log.exception("Unable to save ticket transcript after retry")
+                        log.exception("Could not notify user about uncertain transcript")
+                    return
+                # Only cancel a pending application after the transcript is confirmed.
+                # The conditional transition refuses a concurrent approval.
+                if ticket_kind == "streamer" and opener_id is not None and application is not None:
+                    if application[3] == "pending":
+                        try:
+                            cancelled = runtime._cancel_pending_streamer_application(
+                                guild.id, opener_id, channel_id, reviewer_id=member.id)
+                        except Exception:
+                            log.exception("Could not cancel streamer application before deletion")
+                            cancelled = False
+                        if not cancelled:
+                            if tracking_started:
+                                try:
+                                    await asyncio.to_thread(
+                                        ticket_lifecycle.finish_close, C.DB_FILE, guild.id, ch.id,
+                                        deleted=False)
+                                except (sqlite3.Error, OSError, ValueError, TypeError,
+                                        ticket_lifecycle.TicketLifecycleConflict):
+                                    log.exception("Could not record interrupted ticket close")
+                            await interaction.followup.send(
+                                "⚠️ تغيّرت حالة طلب الستريمر أو تعذّر تأكيدها؛ لم تُحذف التذكرة. راجع الإدارة.",
+                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                            return
                 await asyncio.sleep(3)
                 deleted = False
                 try:

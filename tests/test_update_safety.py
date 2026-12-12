@@ -2804,7 +2804,8 @@ class StreamerApplicationApprovalTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(bot.discord.abc, "Messageable", FakeMessageable),
-            patch.object(bot, "log_channel", new_callable=AsyncMock, return_value=None),
+            patch.object(bot, "log_channel", new_callable=AsyncMock,
+                         return_value=SimpleNamespace(send=AsyncMock())),
             patch.object(bot.asyncio, "sleep", new_callable=AsyncMock),
         ):
             await close_button.callback(interaction)
@@ -2815,6 +2816,40 @@ class StreamerApplicationApprovalTests(unittest.IsolatedAsyncioTestCase):
         ).fetchone()[0]
         self.assertEqual(status, "cancelled")
         channel.delete.assert_awaited_once()
+
+    async def test_streamer_transcript_failure_keeps_application_pending(self):
+        guild_id, user_id, ticket_id = 987654321012345680, 987654321012345681, 987654321012345682
+        bot._save_streamer_application(guild_id, user_id, ticket_id, {
+            "channel_url": "https://facebook.com/example", "followers": "30",
+            "platforms": {"facebook": "example"},
+        })
+
+        class FakeMessageable:
+            id = ticket_id
+            name = "streamer-test"
+            topic = f"ticket|{user_id}|streamer"
+            delete = AsyncMock()
+
+            async def history(self, **_kwargs):
+                if False:
+                    yield None
+
+        channel = FakeMessageable()
+        member = SimpleNamespace(id=user_id, mention=f"<@{user_id}>")
+        interaction = SimpleNamespace(
+            guild=SimpleNamespace(id=guild_id), user=member, channel=channel,
+            response=SimpleNamespace(send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()))
+        close_button = next(item for item in bot.TicketCloseView().children
+                            if item.custom_id == "ticket_close")
+        with (patch.object(bot, "log_channel", new=AsyncMock(return_value=None)),
+              patch.object(bot.asyncio, "sleep", new=AsyncMock())):
+            await close_button.callback(interaction)
+        status = bot._db.execute(
+            "SELECT status FROM streamer_applications WHERE ticket_channel_id=?", (ticket_id,)).fetchone()[0]
+        self.assertEqual(status, "pending")
+        channel.delete.assert_not_awaited()
+        self.assertIn("لم تُحذف القناة", interaction.followup.send.await_args.args[0])
 
     async def test_submission_does_not_register_creator_before_staff_approval(self):
         guild_id = 987654321012345678

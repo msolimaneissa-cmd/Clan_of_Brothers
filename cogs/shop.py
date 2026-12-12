@@ -202,24 +202,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 m = await ch.send(embed=e, view=ServiceActionsView())
             except Exception:
-                log.exception("Service publication failed; removing unlisted record")
-                def remove_unlisted(db):
-                    db.execute("BEGIN IMMEDIATE")
-                    try:
-                        db.execute("DELETE FROM services WHERE id=? AND message_id IS NULL",
-                                   (service_id,))
-                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                                      "AND name='shop_service_controls'").fetchone():
-                            db.execute("DELETE FROM shop_service_controls WHERE guild_id=? AND service_id=?",
-                                       (guild.id, service_id))
-                        db.commit()
-                    except BaseException:
-                        db.rollback()
-                        raise
-
-                runtime.connection.run_serialized(runtime._db, remove_unlisted)
+                # Discord may have accepted the message despite a lost response.
+                # Keep the service and its control fence for manual reconciliation;
+                # deleting them would leave a potentially published card orphaned.
+                log.exception("Service publication outcome uncertain; retaining unlinked record")
                 return await interaction.followup.send(
-                    "❌ تعذّر نشر الخدمة؛ تحقّق من السجل قبل إعادة المحاولة.", ephemeral=True)
+                    "⚠️ تعذّر تأكيد نشر الخدمة؛ لم تُحذف بياناتها. راجع الإدارة قبل إعادة المحاولة.",
+                    ephemeral=True)
 
             def attach_listing(db):
                 db.execute("UPDATE services SET message_id=?, channel_id=? WHERE id=?",
@@ -836,6 +825,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "❌ الصفقة غير مسجلة.", ephemeral=True)
             did, _svc_id, buyer_id, seller_id, status, b_ok, s_ok = row
+            previous_b_ok, previous_s_ok = b_ok, s_ok
             if status == "completed":
                 return await interaction.response.send_message(
                     "✅ الصفقة مؤكدة ومكتملة بالفعل.", ephemeral=True)
@@ -870,12 +860,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             new_status = "completed" if done else status
 
             def record_confirmation(db):
-                db.execute(
-                    "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? WHERE id=?",
-                    (b_ok, s_ok, new_status, did))
+                changed = db.execute(
+                    "UPDATE shop_deals SET buyer_ok=?, seller_ok=?, status=? "
+                    "WHERE id=? AND status=? AND buyer_ok=? AND seller_ok=?",
+                    (b_ok, s_ok, new_status, did, status, previous_b_ok, previous_s_ok)).rowcount
                 db.commit()
+                return changed
 
-            runtime.connection.run_serialized(runtime._db, record_confirmation)
+            if not runtime.connection.run_serialized(runtime._db, record_confirmation):
+                return await interaction.response.send_message(
+                    "⚠️ تغيّرت حالة الصفقة أثناء التأكيد؛ راجعها وحاول مرة أخرى.", ephemeral=True)
             if done:
                 seller_txt = f"<@{seller_id}>" if seller_id else "بدون بائع محدد"
                 await interaction.response.send_message(
@@ -995,45 +989,53 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
                 # [M22+R3] نسخ السجل (النسخة الاحتياطية للأدلة) يحدث قبل تسجيل إغلاق الصفقة —
                 # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
-                # [R3] إعادة محاولة واحدة (مطابقة لمسار تذاكر الدعم) قبل الاستسلام للفشل.
-                for _transcript_attempt in range(2):
+                transcript_saved = False
+                try:
+                    lines = _format_transcript_lines(await _latest_transcript_messages(ch))
+                    transcript = "\n".join(lines) or "(فارغة)"
+                    log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
+                    if log_ch:
+                        buf = io.BytesIO(transcript.encode("utf-8"))
+                        f = None
+                        try:
+                            f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                            e = discord.Embed(
+                                title=f"📄 سجل صفقة #{did} — {ch.name}",
+                                description=(f"المشتري: <@{buyer_id}> • البائع: "
+                                             f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
+                                             f"اتقفلت بواسطة {member.mention}\n"
+                                             f"🕒 {C.discord_ts_full(time.time())}"),
+                                color=0x95A5A6, timestamp=discord.utils.utcnow())
+                            await log_ch.send(embed=e, file=f)
+                        finally:
+                            if f is not None:
+                                f.close()
+                            buf.close()
+                        transcript_saved = True
+                    else:
+                        log.warning("Transcript log channel unavailable; channel will be retained")
+                except Exception:
+                    # A timeout or HTTP error may follow a successful send.
+                    # Never dispatch the same transcript a second time blindly.
+                    log.exception("Transcript outcome uncertain; channel retained")
+                if not transcript_saved:
+                    # The send may have succeeded even when its response was lost.
+                    # Keep both channel and durable attempt for manual review.
+                    if tracking_started:
+                        try:
+                            await asyncio.to_thread(
+                                ticket_lifecycle.finish_close, C.DB_FILE, interaction.guild.id, ch.id,
+                                deleted=False)
+                        except (sqlite3.Error, OSError, ValueError, TypeError,
+                                ticket_lifecycle.TicketLifecycleConflict):
+                            log.exception("Could not record uncertain transcript outcome")
                     try:
-                        lines = _format_transcript_lines(await _latest_transcript_messages(ch))
-                        transcript = "\n".join(lines) or "(فارغة)"
-                        log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
-                        if log_ch:
-                            buf = io.BytesIO(transcript.encode("utf-8"))
-                            f = None
-                            try:
-                                f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
-                                e = discord.Embed(
-                                    title=f"📄 سجل صفقة #{did} — {ch.name}",
-                                    description=(f"المشتري: <@{buyer_id}> • البائع: "
-                                                 f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
-                                                 f"اتقفلت بواسطة {member.mention}\n"
-                                                 f"🕒 {C.discord_ts_full(time.time())}"),
-                                    color=0x95A5A6, timestamp=discord.utils.utcnow())
-                                await log_ch.send(embed=e, file=f)
-                            finally:
-                                if f is not None:
-                                    f.close()
-                                buf.close()
-                        break
+                        await interaction.followup.send(
+                            "⚠️ تعذّر تأكيد حفظ السجل؛ لم تُحذف القناة. راجع الإدارة قبل إعادة المحاولة.",
+                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                     except Exception:
-                        if _transcript_attempt == 0:
-                            log.warning("Deal transcript save failed; retrying once")
-                            await asyncio.sleep(1)
-                        else:
-                            log.exception("Unable to save deal transcript after retry")
-                # [R3] completed حالة نهائية للأعمال — الإغلاق التشغيلي للقناة لا يمحوها
-                # (كان يمسحها فتضيع أهلية تقييم البائع [H13] بعد إغلاق التذكرة).
-                if did:
-                    def mark_deal_closed(db):
-                        db.execute("UPDATE shop_deals SET status='closed' "
-                                   "WHERE id=? AND status != 'completed'", (did,))
-                        db.commit()
-
-                    runtime.connection.run_serialized(runtime._db, mark_deal_closed)
+                        log.exception("Could not notify user about uncertain transcript")
+                    return
                 await asyncio.sleep(3)
                 deleted = False
                 try:
@@ -1041,19 +1043,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     deleted = True
                 except Exception:
                     log.exception("Unable to delete closed deal ticket")
+                if deleted and did:
+                    def mark_deal_closed(db):
+                        db.execute("UPDATE shop_deals SET status='closed' "
+                                   "WHERE id=? AND status != 'completed'", (did,))
+                        db.commit()
+                    try:
+                        runtime.connection.run_serialized(runtime._db, mark_deal_closed)
+                    except (sqlite3.Error, OSError, ValueError, TypeError):
+                        log.exception("Deleted deal channel but could not update deal status")
+                # Deletion failure is ambiguous: do not record the deal as closed.
                 # [R3] فشل حذف القناة: الحالة تسجل closed والقناة لسه موجودة —
                 # لازم الإدارة تشوف التحذير بدل سطر كونسول بس.
                 if not deleted:
                     try:
                         await interaction.followup.send(
-                            f"⚠️ سجل الصفقة #{did} اتقفل لكن تعذّر حذف القناة {ch.mention} — "
+                            f"⚠️ تعذّر تأكيد حذف قناة الصفقة #{did} {ch.mention} — "
                             "امسحها يدويًا بعد مراجعة السجل.", ephemeral=True)
                     except Exception:
                         log.exception("Unable to warn about the undeleted deal channel")
                     await runtime.log_action(
                         interaction.guild, "⚠️ إغلاق صفقة — القناة لم تُحذف",
-                        f"الصفقة #{did}: السجل اتحفظ والحالة اتحطت closed "
-                        f"لكن القناة {ch.mention} فشل حذفها — مراجعة يدوية.",
+                        f"الصفقة #{did}: حُفظ السجل لكن حذف القناة {ch.mention} "
+                        "غير مؤكد — مراجعة يدوية.",
                         0xE67E22, C.CH_SERVER_LOG)
                 lifecycle_closed = False
                 if tracking_started:

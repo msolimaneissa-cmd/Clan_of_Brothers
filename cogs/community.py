@@ -851,8 +851,9 @@ def _make_components(runtime, _SafeView):
             inv = await target.create_invite(
                 max_age=0, max_uses=0, temporary=False, unique=True,
                 reason=f"Personal permanent invite for {member} ({member.id})")
-        except Exception as ex:  # noqa: BLE001 - preserve existing fallback
-            return None, f"❌ تعذر إنشاء رابط الدعوة الشخصي: {ex}"
+        except Exception:
+            log.exception("Unable to create personal invite")
+            return None, "❌ تعذر إنشاء رابط الدعوة الشخصي؛ راجع الإدارة."
 
         # H19: سحب الرابط القديم المؤقت بعد نجاح إنشاء الدائم (بدون إيقاف الترقية لو فشل)
         if stale_invite is not None:
@@ -909,8 +910,9 @@ def _make_components(runtime, _SafeView):
             inv = await target.create_invite(
                 max_age=max_age, max_uses=max_uses, temporary=False, unique=True,
                 reason=f"Timed invite ({duration_key}) for {member} ({member.id})")
-        except Exception as ex:  # noqa: BLE001 - preserve existing fallback
-            return None, f"❌ تعذر إنشاء رابط الدعوة المؤقت: {ex}"
+        except Exception:
+            log.exception("Unable to create timed invite")
+            return None, "❌ تعذر إنشاء رابط الدعوة المؤقت؛ راجع الإدارة."
         runtime._db.execute(
             "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
             (guild.id, inv.code, inv.uses or 0, member.id))

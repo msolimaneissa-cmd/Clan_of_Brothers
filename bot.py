@@ -656,7 +656,8 @@ def _stale_click(interaction) -> bool:
         # الفحص متزامن، والفشل متوقع لو التفاعل عدى لـ404 فيُسجَّل ولا يظهر للمستخدم.
         log.info("ضغطة متأخرة (%.1f ثانية) — تجاهلها بأمان", age)
         try:
-            task = asyncio.create_task(_reply_stale_click(interaction))
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(_reply_stale_click(interaction))
             _STALE_REPLY_TASKS.add(task)
             task.add_done_callback(_STALE_REPLY_TASKS.discard)
         except RuntimeError:
@@ -6389,6 +6390,12 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     retired_voice_names = (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN, C.CH_ADMIN_VOICE)
     for vc in list(guild.voice_channels):
         if vc.name in retired_voice_names and vc.id != getattr(guild.afk_channel, "id", None):
+            # Never disconnect members as a side effect of structural migration.
+            # A cache without a usable membership snapshot is not proof of emptiness.
+            members = getattr(vc, "members", None)
+            if members is None or members:
+                errors.append(f"لم يُحذف الفويس {vc.name}: مشغول أو حالة الأعضاء غير معروفة")
+                continue
             try:
                 await vc.delete(reason="/update — إلغاء الفويس الثابت (صوت عند الطلب فقط)")
                 stats["cleaned_legacy"] += 1

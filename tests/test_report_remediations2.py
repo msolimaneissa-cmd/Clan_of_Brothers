@@ -269,7 +269,7 @@ def test_completed_deal_close_keeps_completed_status(db):
         with (patch.object(bot, "_db", db), patch.object(bot.discord, "Member", Member),
               patch.object(bot, "staff_level", return_value=2),
               patch.object(bot, "log_action", new=AsyncMock()),
-              patch.object(bot, "log_channel", new=AsyncMock(return_value=None)),
+              patch.object(bot, "log_channel", new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, "sleep", new=AsyncMock())):
             await close.callback(i)
         assert db.execute("SELECT status FROM shop_deals").fetchone() == ("completed",)
@@ -286,7 +286,7 @@ def test_open_deal_close_sets_closed_and_deletes(db):
         with (patch.object(bot, "_db", db), patch.object(bot.discord, "Member", Member),
               patch.object(bot, "staff_level", return_value=2),
               patch.object(bot, "log_action", new=AsyncMock()),
-              patch.object(bot, "log_channel", new=AsyncMock(return_value=None)),
+              patch.object(bot, "log_channel", new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, "sleep", new=AsyncMock())):
             await close.callback(i)
         channel.delete.assert_awaited_once()
@@ -305,19 +305,19 @@ def test_failed_channel_delete_warns_staff_and_stays_visible(db):
         with (patch.object(bot, "_db", db), patch.object(bot.discord, "Member", Member),
               patch.object(bot, "staff_level", return_value=2),
               patch.object(bot, "log_action", new=AsyncMock()) as log_action,
-              patch.object(bot, "log_channel", new=AsyncMock(return_value=None)),
+              patch.object(bot, "log_channel", new=AsyncMock(return_value=SimpleNamespace(send=AsyncMock()))),
               patch.object(bot.asyncio, "sleep", new=AsyncMock())):
             await close.callback(i)
         followup_text = "\n".join(str(call.args[0]) for call in i.followup.send.await_args_list)
-        assert "تعذّر حذف القناة" in followup_text
+        assert "تعذّر تأكيد حذف قناة" in followup_text
         log_texts = " ".join(str(call.args[2]) for call in log_action.await_args_list)
-        assert "فشل حذفها" in log_texts
-        assert db.execute("SELECT status FROM shop_deals").fetchone() == ("closed",)
+        assert "غير مؤكد" in log_texts
+        assert db.execute("SELECT status FROM shop_deals").fetchone() == ("open",)
     asyncio.run(run())
 
 
-def test_deal_transcript_save_retries_once_before_close(db):
-    """[R3] فشل حفظ سجل الصفقة يُعاد مرة واحدة (مطابقة لمسار تذاكر الدعم)."""
+def test_deal_transcript_ambiguous_send_is_not_retried(db):
+    """An ambiguous send must not trigger a duplicate or channel deletion."""
     async def run():
         guild, _, _, channel = guild_and_category()
         log_ch = SimpleNamespace(send=AsyncMock(side_effect=[Exception("log denied"), None]))
@@ -330,9 +330,10 @@ def test_deal_transcript_save_retries_once_before_close(db):
               patch.object(bot, "log_channel", new=AsyncMock(return_value=log_ch)),
               patch.object(bot.asyncio, "sleep", new=AsyncMock())):
             await close.callback(i)
-        assert log_ch.send.await_count == 2
-        channel.delete.assert_awaited_once()
-        assert db.execute("SELECT status FROM shop_deals").fetchone() == ("closed",)
+        assert log_ch.send.await_count == 1
+        channel.delete.assert_not_awaited()
+        assert db.execute("SELECT status FROM shop_deals").fetchone() == ("open",)
+        assert db.execute("SELECT state FROM ticket_lifecycle").fetchone() == ("unknown",)
     asyncio.run(run())
 
 
