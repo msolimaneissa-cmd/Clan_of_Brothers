@@ -264,3 +264,61 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
                     target.send.assert_not_awaited()
                 else:
                     log_action.assert_awaited_once()
+
+
+class ClearWarningTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:', isolation_level=None)
+        self.db.execute('CREATE TABLE warnings (id INTEGER PRIMARY KEY, guild_id INTEGER, user_id INTEGER)')
+        self.db.execute('CREATE TABLE profanity_strikes (guild_id INTEGER, user_id INTEGER, strikes INTEGER)')
+        self.db.executemany('INSERT INTO warnings VALUES (?, ?, ?)', [
+            (10, 7, 2), (11, 7, 2), (12, 7, 3), (13, 8, 2)])
+        self.db.executemany('INSERT INTO profanity_strikes VALUES (?, ?, ?)', [
+            (7, 2, 4), (7, 3, 5), (8, 2, 6)])
+        self.actor = SimpleNamespace(id=1, mention='<@1>')
+        self.target = SimpleNamespace(bot=False, id=2, mention='<@2>')
+        self.interaction = SimpleNamespace(
+            guild_id=7, guild=SimpleNamespace(id=7), user=self.actor,
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()))
+
+    def tearDown(self):
+        self.db.close()
+
+    async def invoke(self, warning_id):
+        with (patch.object(bot, '_db', self.db),
+              patch.object(bot, 'staff_level', side_effect=lambda m: 3 if m is self.actor else 1),
+              patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+            await bot.clearwarn_cmd.callback(self.interaction, self.target, warning_id)
+            return log_action
+
+    async def test_all_deletes_warning_and_profanity_record_only_for_target(self):
+        log_action = await self.invoke(0)
+        self.interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+        self.assertEqual(self.db.execute('SELECT id FROM warnings ORDER BY id').fetchall(), [(12,), (13,)])
+        self.assertEqual(self.db.execute('SELECT guild_id, user_id FROM profanity_strikes ORDER BY guild_id').fetchall(),
+                         [(7, 3), (8, 2)])
+        self.assertIn('تصفير سجل مخالفات الألفاظ', self.interaction.followup.send.await_args.args[0])
+        self.assertIn('profanity_record_cleared=True', log_action.await_args.args[2])
+
+    async def test_one_warning_leaves_profanity_and_other_records(self):
+        await self.invoke(10)
+        self.assertEqual(self.db.execute('SELECT id FROM warnings ORDER BY id').fetchall(), [(11,), (12,), (13,)])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM profanity_strikes').fetchone()[0], 3)
+        self.assertNotIn('تصفير', self.interaction.followup.send.await_args.args[0])
+
+    async def test_absent_strikes_reported_accurately(self):
+        self.db.execute('DELETE FROM profanity_strikes WHERE guild_id=7 AND user_id=2')
+        await self.invoke(0)
+        self.assertIn('لم يكن هناك سجل مخالفات', self.interaction.followup.send.await_args.args[0])
+
+    async def test_second_delete_failure_rolls_back_first_on_autocommit_connection(self):
+        self.db.execute('''CREATE TRIGGER stop_strikes BEFORE DELETE ON profanity_strikes
+                           BEGIN SELECT RAISE(ABORT, 'synthetic'); END''')
+        with self.assertLogs(level='ERROR'):
+            log_action = await self.invoke(0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM warnings WHERE guild_id=7 AND user_id=2').fetchone()[0], 2)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM profanity_strikes').fetchone()[0], 3)
+        self.assertFalse(self.db.in_transaction)
+        self.assertIn('تعذّر تأكيد', self.interaction.followup.send.await_args.args[0])
+        log_action.assert_not_awaited()
