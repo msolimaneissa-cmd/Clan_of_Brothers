@@ -604,3 +604,45 @@ def test_deal_confirmation_does_not_overwrite_newer_confirmation_or_dispute(db):
         assert db.execute('SELECT status,buyer_ok,seller_ok FROM shop_deals').fetchone() == ('disputed', 0, 1)
         assert 'تغيّرت حالة الصفقة' in i.response.send_message.await_args.args[0]
     asyncio.run(run())
+
+
+def test_deal_lifecycle_error_aborts_before_transcript_and_delete(db):
+    async def run():
+        guild = shop_guild()
+        insert_deal(db, 44)
+        ch = SimpleNamespace(id=44, name='deal', delete=AsyncMock(),
+                             history=lambda **_: _async_iter([]))
+        i = interaction(guild, Member(2), ch)
+        log_channel = AsyncMock()
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=1),
+              patch.object(bot, 'log_channel', log_channel),
+              patch.object(ticket_lifecycle, 'begin_close', side_effect=sqlite3.OperationalError('busy'))):
+            await button(bot.DealTicketView(), 'deal_close').callback(i)
+        ch.delete.assert_not_awaited()
+        log_channel.assert_not_awaited()
+        assert db.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
+        assert 'لم تُحذف القناة' in i.response.send_message.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_ticket_lifecycle_error_aborts_before_transcript_and_delete(tmp_path):
+    async def run():
+        path = str(tmp_path / 'ticket.sqlite')
+        with sqlite3.connect(path) as conn:
+            conn.executescript(Path('migrations/phase16_operations_and_ticket_feedback.sql').read_text())
+        ticket_lifecycle.record_open(path, 1, 44, 2, 'support', opened_at=100)
+        ch = SimpleNamespace(id=44, name='ticket', topic='ticket|2|support',
+                             delete=AsyncMock(), history=lambda **_: _async_iter([]))
+        member = Member(2)
+        guild = SimpleNamespace(id=1, get_member=lambda uid: member if uid == 2 else None)
+        i = interaction(guild, member, ch)
+        log_channel = AsyncMock()
+        with (patch.object(bot.C, 'DB_FILE', path), patch.object(bot, 'log_channel', log_channel),
+              patch.object(ticket_lifecycle, 'begin_close', side_effect=sqlite3.OperationalError('busy'))):
+            await button(bot.TicketCloseView(), 'ticket_close').callback(i)
+        ch.delete.assert_not_awaited()
+        log_channel.assert_not_awaited()
+        assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'open'
+        assert 'لم تُحذف القناة' in i.response.send_message.await_args.args[0]
+    asyncio.run(run())

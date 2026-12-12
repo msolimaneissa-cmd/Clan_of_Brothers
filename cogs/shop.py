@@ -971,7 +971,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         "⚠️ سجل الصفقة لا يطابق بياناتها؛ لم نغلقها. | Deal record mismatch.",
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (sqlite3.Error, OSError, ValueError, TypeError):
-                    log.warning("Deal lifecycle state unavailable; feedback will not be sent")
+                    log.exception("Deal lifecycle state unavailable; close aborted")
+                    return await interaction.response.send_message(
+                        "⚠️ تعذّر تأكيد حالة الإغلاق؛ لم تُحذف القناة. راجع الإدارة.",
+                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if not runtime_cache.bounded_add(runtime._CLOSING_CHANNELS, ch.id, max_entries=2048):
                 return await interaction.response.send_message(
                     "⏳ الصفقة بتتقفل دلوقتي بالفعل...", ephemeral=True)

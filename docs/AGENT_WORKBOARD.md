@@ -733,3 +733,10 @@ A successful challenge or expiry of the retained state clears the counter. This
 changes the former per-image policy: legitimate mistakes across images count
 toward the three-attempt lockout. State is still process-local and restart or
 multiple bot processes can bypass this protection.
+
+Ticket and deal closing now aborts before transcript or channel deletion if the
+lifecycle schema check or close reservation raises a database error. A failed
+reservation can have an ambiguous commit outcome, so operators may still need
+to inspect the lifecycle record before retrying. An intentionally absent schema
+continues to use the legacy non-durable path; it does not offer cross-process
+fencing.
