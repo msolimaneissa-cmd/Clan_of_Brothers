@@ -650,6 +650,25 @@ GAM_FREE_GAMES = "🎁・free-games"
 GAM_CLIPS = CH_MEDIA
 GAM_LFG = GAM_CHAT
 
+# ══════════════ الخطة المعتمدة: توزيع القنوات الثابتة (26) على الأقسام ══════════════
+# مصدر واحد للحقيقة (single source of truth) يستخدمه /setup و /update والتدقيق النهائي والاختبارات.
+# الترتيب داخل كل قائمة = ترتيب القنوات داخل القسم.
+# 💬 General = القنوات العامة للأعضاء (شات/أوامر/دعوات/تعريف/ميديا/اقتراحات/العدّاد)
+# 🌐 Community = مدخلا إنشاء الروومات فقط — كل الروومات الديناميكية (ألعاب + ترفيه) تتولد هنا
+# 🎮 Gaming = قنوات نصية ثابتة فقط
+CATEGORY_CHANNEL_PLAN = {
+    CAT_GATEWAY: [CH_RULES, CH_VERIFY, CH_WELCOME, CH_ROLES, CH_TRAP],
+    CAT_NEWS: [CH_ANNOUNCE, CH_LEVELUP],
+    CAT_GENERAL: [CH_CHAT, CH_COMMANDS, CH_INVITES, CH_INTRO, CH_MEDIA, CH_SUGGESTIONS, CH_STATS],
+    CAT_COMMUNITY: [CH_GAME_PLAY, CH_SMART_ROOM],
+    CAT_GAMING: [GAM_CHAT, GAM_NEWS, GAM_FREE_GAMES],
+    CAT_SHOP: [CH_TICKETS, CH_SHOP],
+    CAT_OPS: [CH_ADMIN, CH_ADMIN_ROOMS, CH_PUNISH_LOG, CH_SERVER_LOG],
+    CAT_AFK: [CH_AFK],
+}
+# القنوات الصوتية الثابتة داخل الخطة (الباقي نصي)
+PLAN_VOICE_CHANNELS = (CH_STATS, CH_AFK)
+
 # GamerPower مصدر اكتشاف فقط؛ تُنشر العروض عند التحقق من رابط متجر رسمي معروف.
 FREE_GAMES_API_URL = "https://www.gamerpower.com/api/giveaways"
 FREE_GAMES_POLL_INTERVAL = 15 * 60  # طلب واحد كل 15 دقيقة؛ أقل بكثير من حد 10 طلبات/ثانية.

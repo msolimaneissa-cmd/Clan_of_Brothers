@@ -2919,9 +2919,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         channel_name = runtime._gr_channel_name(
             emoji, game, mode, name_style=name_style,
             owner_name=owner.display_name, owner_id=owner.id)
-        category = runtime.find_category(guild, C.CAT_GAMING)
+        # الخطة المعتمدة: كل الروومات الديناميكية (ألعاب + ترفيه) تتولد في قسم Community
+        category = runtime.find_category(guild, C.CAT_COMMUNITY)
         if category is None:
-            return None, "⚠️ قسم Gaming غير موجود؛ شغّل `/setup` قبل إنشاء الغرفة."
+            return None, "⚠️ قسم Community غير موجود؛ شغّل `/setup` قبل إنشاء الغرفة."
         overwrites = runtime._gr_build_overwrites(
             guild, owner.id, mode, locked, [], [], limit_n=limit_n)
 

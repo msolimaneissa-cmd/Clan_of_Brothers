@@ -353,17 +353,20 @@ class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):
 
         gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
         extra = FakeText("💬・old-general", 10)
-        valid = FakeText(C.CH_GAME_PLAY, 10)
+        # الخطة المعتمدة: Gaming نصي فقط (شات/أخبار/ألعاب مجانية) — game-rooms في Community
+        valid = FakeText(C.GAM_CHAT, 10)
+        misplaced_entry = FakeText(C.CH_GAME_PLAY, 10)
         misplaced_voice = FakeVoice(C.CH_VOICE_MAIN, 10)
         team_voice = FakeVoice("🎮・valorant-squad", 10)
         guild = SimpleNamespace(
             roles=[], categories=[gaming],
-            channels=[extra, valid, misplaced_voice, team_voice])
+            channels=[extra, valid, misplaced_entry, misplaced_voice, team_voice])
         with (patch.object(bot.discord, "TextChannel", FakeText),
               patch.object(bot.discord, "VoiceChannel", FakeVoice)):
             findings = bot.preview_server_structure(guild)
         self.assertIn(("channel", extra.name, "unexpected_in_gaming"), findings)
         self.assertIn(("channel", misplaced_voice.name, "unexpected_in_gaming"), findings)
+        self.assertIn(("channel", misplaced_entry.name, "unexpected_in_gaming"), findings)
         self.assertNotIn(("channel", valid.name, "unexpected_in_gaming"), findings)
         self.assertNotIn(("channel", team_voice.name, "unexpected_in_gaming"), findings)
 
@@ -411,9 +414,11 @@ class GatewayPermissionsPreviewTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(name=name, permissions_for=permissions_for, edit=AsyncMock())
         rules = channel(C.CH_RULES, True, False, True, False)
         verify = channel(C.CH_VERIFY, True, False, False, False)
-        trap = channel(C.CH_TRAP, False, False, True, True)
+        # الخطة المعتمدة: المصيدة ظاهرة للغير مفعل للقراءة فقط (view=True, send=False)
+        trap = channel(C.CH_TRAP, True, False, True, True)
         guild = SimpleNamespace(roles=[verified], default_role=default, text_channels=[rules, verify, trap])
         self.assertEqual(bot.preview_gateway_permissions(guild), [])
+        # لو الغير مفعل بقى يقدر يكتب في المصيدة → انحراف لازم يطلع في المعاينة
         trap.permissions_for = lambda role: SimpleNamespace(view_channel=True, send_messages=True)
         self.assertIn((C.CH_TRAP, 'everyone', 'different'), bot.preview_gateway_permissions(guild))
         rules.edit.assert_not_awaited()
@@ -529,13 +534,16 @@ class SetupOrderContractTests(unittest.TestCase):
                 groups.append([item.id for item in node.args[0].elts if isinstance(item, ast.Name)])
         self.assertIn(['rules_ch', 'verify_ch', 'welcome_ch', 'roles_ch', 'trap'], groups)
         self.assertIn(['n_ann', 'n_lvl'], groups)
-        self.assertIn(['ch_chat'], groups)
-        self.assertIn(['ch_cmds', 'ch_inv', 'ch_intro', 'ch_media', 'ch_sugg',
-                       'hangout_ch', 'stats_v'], groups)
+        # الخطة المعتمدة: General يحمل كل القنوات العامة — Community مدخلا الروومات فقط
+        self.assertIn(['ch_chat', 'ch_cmds', 'ch_inv', 'ch_intro', 'ch_media',
+                       'ch_sugg', 'stats_v'], groups)
+        self.assertIn(['game_play_ch', 'hangout_ch'], groups)
         self.assertIn(['tickets_ch', 'shop_ch'], groups)
         self.assertIn(['op_chat', 'admin_rooms_ch', 'op_plog', 'op_slog'], groups)
-        self.assertIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games'], groups)
+        # Gaming نصي فقط — الروومات الديناميكية تتولد في Community
+        self.assertIn(['g_chat', 'g_news', 'g_free_games'], groups)
         self.assertIn(['game_chat', 'game_clips'], groups)
+        self.assertNotIn(['game_play_ch', 'g_chat', 'g_news', 'g_free_games'], groups)
 
     def test_separate_game_categories_are_ordered_after_the_gaming_category(self):
         import ast

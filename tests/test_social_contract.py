@@ -31,10 +31,11 @@ EXPECTED_STICKY_IDS = {
 }
 
 
-def test_session_game_room_entry_requires_unique_channel_in_gaming():
+def test_session_game_room_entry_requires_unique_channel_in_community():
+    # الخطة المعتمدة: مدخل إنشاء الروومات (game-rooms) في قسم Community
     channel = SimpleNamespace(name=C.CH_GAME_PLAY, category_id=10, mention='<#11>')
-    gaming = SimpleNamespace(name=C.CAT_GAMING, id=10)
-    guild = SimpleNamespace(text_channels=[channel], categories=[gaming])
+    community = SimpleNamespace(name=C.CAT_COMMUNITY, id=10)
+    guild = SimpleNamespace(text_channels=[channel], categories=[community])
     assert _central_game_room_entry(guild) is channel
 
     duplicate_channel = SimpleNamespace(name=C.CH_GAME_PLAY, category_id=10, mention='<#12>')
@@ -46,7 +47,7 @@ def test_session_game_room_entry_requires_unique_channel_in_gaming():
     assert _central_game_room_entry(guild) is None
 
     channel.category_id = 10
-    guild.categories = [gaming, SimpleNamespace(name=C.CAT_GAMING, id=20)]
+    guild.categories = [community, SimpleNamespace(name=C.CAT_COMMUNITY, id=20)]
     assert _central_game_room_entry(guild) is None
 
 

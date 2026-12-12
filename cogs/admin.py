@@ -365,14 +365,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 text_channels = list(guild.text_channels)
                 categories = list(guild.categories)
                 entries = [channel for channel in text_channels if channel.name == C.CH_GAME_PLAY]
-                gaming = [category for category in categories if category.name == C.CAT_GAMING]
-                if len(entries) == 1 and len(gaming) == 1 and entries[0].category_id == gaming[0].id:
-                    state, reason = "ON", "مدخل وحيد في الفئة الصحيحة حسب الكاش؛ لا تُجرى معاينة Discord حية."
+                # الخطة المعتمدة: مدخل إنشاء الروومات في قسم Community
+                planned_parent = [category for category in categories if category.name == C.CAT_COMMUNITY]
+                if len(entries) == 1 and len(planned_parent) == 1 and entries[0].category_id == planned_parent[0].id:
+                    state, reason = "ON", "مدخل وحيد في قسم Community حسب الكاش؛ لا تُجرى معاينة Discord حية."
                     effective, active = True, True
-                elif len(entries) > 1 or len(gaming) > 1:
-                    state, reason = "BLOCKED", "مدخل/فئة مكررة أو ملتبسة؛ افحص `/update preview_structure` قبل أي تعديل."
+                elif len(entries) > 1 or len(planned_parent) > 1:
+                    state, reason = "BLOCKED", "مدخل/قسم مكرر أو ملتبس؛ افحص `/update preview_structure` قبل أي تعديل."
                 else:
-                    state, reason = "BLOCKED", "المدخل المركزي غير موجود داخل فئة Gaming وحيدة."
+                    state, reason = "BLOCKED", "المدخل المركزي غير موجود داخل قسم Community وحيد."
             except (AttributeError, TypeError):
                 state, reason = "UNKNOWN", "كاش القنوات أو الفئات غير متاح."
         elif mode == "reservation":
@@ -748,25 +749,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         } if C.GAME_SECTIONS_SEPARATE else set()
         if C.GAME_SECTIONS_SEPARATE:
             categories.extend(sorted(separate_game_categories))
-        specs = [
-            (C.CAT_GATEWAY, "text", name) for name in
-            (C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP)
-        ] + [(C.CAT_NEWS, "text", name) for name in (C.CH_ANNOUNCE, C.CH_LEVELUP)]
-        specs += [(C.CAT_GENERAL, "text", C.CH_CHAT)]
-        specs += [(C.CAT_COMMUNITY, "text", name) for name in
-                  (C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO, C.CH_MEDIA,
-                   C.CH_SUGGESTIONS, C.CH_SMART_ROOM)]
-        specs += [(C.CAT_COMMUNITY, "voice", C.CH_STATS)]
-        specs += [(C.CAT_GAMING, "text", name) for name in
-                  (C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES)]
-        if C.GAME_SECTIONS_SEPARATE:
-            for game_category in sorted(separate_game_categories):
-                specs += [(game_category, "text", name)
-                          for name in (C.GCH_CHAT, C.GCH_CLIPS)]
-        specs += [(C.CAT_SHOP, "text", name) for name in (C.CH_TICKETS, C.CH_SHOP)]
-        specs += [(C.CAT_OPS, "text", name) for name in
-                  (C.CH_ADMIN, C.CH_ADMIN_ROOMS, C.CH_PUNISH_LOG, C.CH_SERVER_LOG)]
-        specs += [(C.CAT_AFK, "voice", C.CH_AFK)]
+        # مصدر واحد للحقيقة: الخطة المعتمدة CATEGORY_CHANNEL_PLAN (26 قناة)
+        specs = []
+        for plan_cat, plan_channels in C.CATEGORY_CHANNEL_PLAN.items():
+            for plan_channel in plan_channels:
+                kind = "voice" if plan_channel in C.PLAN_VOICE_CHANNELS else "text"
+                specs.append((plan_cat, kind, plan_channel))
 
         roles = list(guild.roles)
         cached_categories = list(guild.categories)
@@ -816,7 +804,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 findings.append((kind, name, "review"))
         general_matches = [category for category in cached_categories if category.name == C.CAT_GENERAL]
         if len(general_matches) == 1:
-            expected_general_names = {C.CH_CHAT}
+            # الخطة المعتمدة: General يحمل كل القنوات العامة (نصية + عدّاد الأعضاء الصوتي)
+            expected_general_names = set(C.CATEGORY_CHANNEL_PLAN[C.CAT_GENERAL])
             for channel in channels:
                 if (isinstance(channel, (discord.TextChannel, discord.VoiceChannel))
                         and getattr(channel, "category_id", None) == general_matches[0].id
@@ -824,9 +813,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     findings.append(("channel", channel.name, "unexpected_in_general"))
         gaming_matches = [category for category in cached_categories if category.name == C.CAT_GAMING]
         if len(gaming_matches) == 1:
-            expected_gaming_text = {
-                C.CH_GAME_PLAY, C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES,
-            }
+            # الخطة المعتمدة: Gaming نصي فقط (شات/أخبار/ألعاب مجانية) — الروومات تتولد في Community
+            expected_gaming_text = set(C.CATEGORY_CHANNEL_PLAN[C.CAT_GAMING])
             misplaced_utility_voices = {
                 C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN, C.CH_ADMIN_VOICE,
                 C.CH_AFK, C.CH_STATS,
@@ -871,7 +859,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         checks = [
             (C.CH_RULES, guild.default_role, {"view_channel": True, "send_messages": False}),
             (C.CH_VERIFY, guild.default_role, {"view_channel": True, "send_messages": False}),
-            (C.CH_TRAP, guild.default_role, {"view_channel": False, "send_messages": False}),
+            # المصيدة ظاهرة للغير مفعل للقراءة فقط — الكتابة للموثّقين فقط (فخ الحسابات المخترقة)
+            (C.CH_TRAP, guild.default_role, {"view_channel": True, "send_messages": False}),
             (C.CH_VERIFY, verified, {"view_channel": False}),
             (C.CH_TRAP, verified, {"view_channel": True, "send_messages": True}),
         ]

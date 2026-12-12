@@ -23,6 +23,31 @@ def test_category_and_channel_aliases_are_intentional():
     assert C.LEGACY_CHANNEL_RENAMES["🏠・room-panel-legacy"] == C.CH_SMART_ROOM
 
 
+def test_category_channel_plan_is_the_single_source_of_truth():
+    """الخطة المعتمدة: 26 قناة موزعة على 8 أقسام بمصدر واحد لا يُخالفه setup/update/التدقيق."""
+    plan = C.CATEGORY_CHANNEL_PLAN
+    assert sum(len(chs) for chs in plan.values()) == 26
+    # General = القنوات العامة الكاملة (شات/أوامر/دعوات/تعريف/ميديا/اقتراحات/العدّاد)
+    assert plan[C.CAT_GENERAL] == [
+        C.CH_CHAT, C.CH_COMMANDS, C.CH_INVITES, C.CH_INTRO,
+        C.CH_MEDIA, C.CH_SUGGESTIONS, C.CH_STATS,
+    ]
+    # Community = مدخلا إنشاء الروومات فقط — الروومات الديناميكية تتولد هنا
+    assert plan[C.CAT_COMMUNITY] == [C.CH_GAME_PLAY, C.CH_SMART_ROOM]
+    # Gaming = قنوات نصية فقط
+    assert plan[C.CAT_GAMING] == [C.GAM_CHAT, C.GAM_NEWS, C.GAM_FREE_GAMES]
+    # البوابة: القوانين ← التفعيل ← الترحيب ← الرتب ← المصيدة (آخر روم)
+    assert plan[C.CAT_GATEWAY] == [
+        C.CH_RULES, C.CH_VERIFY, C.CH_WELCOME, C.CH_ROLES, C.CH_TRAP]
+    assert plan[C.CAT_AFK] == [C.CH_AFK]
+    # كل قناة تُذكر مرة واحدة فقط ولا تُذكر خارج الخطة
+    all_names = [name for chs in plan.values() for name in chs]
+    assert len(all_names) == len(set(all_names))
+    assert C.CH_CLAN_CHAT not in all_names
+    # الصوتية الثابتة داخل الخطة هي العدّاد وAFK فقط
+    assert set(C.PLAN_VOICE_CHANNELS) == {C.CH_STATS, C.CH_AFK}
+
+
 def test_role_hierarchy_and_staff_dangerous_permission_policy():
     hierarchy = C.ROLE_HIERARCHY
     assert len(hierarchy) == len(set(hierarchy))

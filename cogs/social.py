@@ -28,8 +28,9 @@ def _central_game_room_entry(guild):
     """Return the central game-room channel only when its cached identity is unique."""
     channels = [channel for channel in getattr(guild, "text_channels", ())
                 if getattr(channel, "name", None) == C.CH_GAME_PLAY]
+    # الخطة المعتمدة: مدخل إنشاء الروومات في قسم Community (CATEGORY_CHANNEL_PLAN)
     categories = [category for category in getattr(guild, "categories", ())
-                  if getattr(category, "name", None) == C.CAT_GAMING]
+                  if getattr(category, "name", None) == C.CAT_COMMUNITY]
     if (len(channels) != 1 or len(categories) != 1
             or getattr(channels[0], "category_id", None) != getattr(categories[0], "id", None)):
         return None
