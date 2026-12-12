@@ -806,3 +806,16 @@ verification timing, invite protection claim and selected room/game text were
 corrected; room rename errors no longer expose exception text. Arabic/English
 coverage and the full command-by-command audit remain incomplete. No live
 Discord operation or production migration was performed.
+
+### Moderation command and bilingual guidance follow-up
+
+`/warn` now acknowledges before sending a DM and reports the actual database
+warning ID separately from the member's count, so the ID matches `/warnings`
+and `/clearwarn` even after deletions. A forbidden DM and an uncertain DM
+outcome are distinguished; no DM is automatically retried. `/warnings` now
+labels the displayed items as the latest records rather than implying the count
+is necessarily the total. Pre-action kick/ban DMs no longer assert that the
+moderation action already succeeded; the outcome can still fail or remain
+uncertain. Three staff-guide button labels now include English. Discord
+interaction timing and delivery are tested with doubles only, not live.
+The full command and localization audit is still in progress.

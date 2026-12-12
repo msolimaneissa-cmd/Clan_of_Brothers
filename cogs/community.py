@@ -582,19 +582,19 @@ def _make_components(runtime, _SafeView):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🧭 أوامري الإدارية", style=discord.ButtonStyle.primary, custom_id="ops_my_cmds")
+        @discord.ui.button(label="🧭 أوامري الإدارية | My staff commands", style=discord.ButtonStyle.primary, custom_id="ops_my_cmds")
         async def btn_ops_cmds(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
             await runtime.send_rank_help_ephemeral(interaction)
 
-        @discord.ui.button(label="🛡️ مصفوفة الصلاحيات والحماية", style=discord.ButtonStyle.danger, custom_id="ops_matrix")
+        @discord.ui.button(label="🛡️ الصلاحيات والحماية | Permissions & safety", style=discord.ButtonStyle.danger, custom_id="ops_matrix")
         async def btn_ops_matrix(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
             await interaction.response.send_message(embed=runtime._staff_security_matrix_embed(), ephemeral=True)
 
-        @discord.ui.button(label="📋 دليل رتب الإدارة السريع", style=discord.ButtonStyle.secondary, custom_id="ops_ranks")
+        @discord.ui.button(label="📋 دليل الإدارة | Staff guide", style=discord.ButtonStyle.secondary, custom_id="ops_ranks")
         async def btn_ops_ranks(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
