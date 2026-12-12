@@ -4,7 +4,6 @@ This module never imports the bot or initializes a database; shared services,
 locks and the Safe UI bases are bound when the bot constructs the Cog.
 """
 import asyncio
-import io
 import logging
 import re
 import sqlite3
@@ -17,6 +16,7 @@ from discord.ext import commands
 import config as C
 import runtime_cache
 import ticket_feedback
+import transcript_archive
 from db import shop_control, ticket_lifecycle
 
 log = logging.getLogger(__name__)
@@ -47,17 +47,14 @@ async def confirm_missing_channels(guild, channel_ids):
 
 
 def _format_transcript_lines(messages):
-    """يبني سطور السجل من رسائل مرتبة زمنيًا تصاعديًا مع روابط المرفقات.
-
-    موحّد مع سجل التذاكر في cogs/tickets.py — روابط المرفقات تُحفظ نصيًا
-    (حتى 10 روابط للرسالة) قبل حذف القناة.
-    """
+    """Format chronological message text, attachment links and embed metadata."""
     lines = []
     for m in messages:
         ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
         urls = [a.url for a in (getattr(m, "attachments", None) or ())][:10]
         att = " " + " ".join(urls) if urls else ""
         lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+        lines.extend(transcript_archive.format_embed_lines(m))
     return lines
 
 
@@ -1002,14 +999,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
                 transcript_saved = False
                 try:
-                    lines = _format_transcript_lines(await _complete_transcript_messages(ch))
-                    transcript = "\n".join(lines) or "(فارغة)"
+                    messages = await _complete_transcript_messages(ch)
+                    lines = _format_transcript_lines(messages)
                     log_ch = await runtime.log_channel(interaction.guild, C.CH_PUNISH_LOG)
                     if log_ch:
-                        buf = io.BytesIO(transcript.encode("utf-8"))
+                        buf = await transcript_archive.build_transcript_archive(messages, lines)
                         f = None
                         try:
-                            f = discord.File(buf, filename=f"deal-{did or ch.name}.txt")
+                            f = discord.File(buf, filename=f"deal-{did or ch.id}.zip")
                             e = discord.Embed(
                                 title=f"📄 سجل صفقة #{did} — {ch.name}",
                                 description=(f"المشتري: <@{buyer_id}> • البائع: "

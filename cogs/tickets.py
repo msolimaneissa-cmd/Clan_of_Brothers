@@ -4,7 +4,6 @@ No database is opened by this module. The runtime bridge preserves the shared
 locks and makes existing bot integrations resolve current dependencies.
 """
 import asyncio
-import io
 import json
 import logging
 import sqlite3
@@ -17,6 +16,7 @@ from discord.ext import commands
 import config as C
 import runtime_cache
 import ticket_feedback
+import transcript_archive
 from db import ticket_lifecycle, ticket_ratings, ticket_summary
 
 log = logging.getLogger(__name__)
@@ -30,17 +30,14 @@ TRANSCRIPT_MESSAGE_LIMIT = 500
 
 
 def _format_transcript_lines(messages):
-    """يبني سطور السجل من رسائل مرتبة زمنيًا تصاعديًا مع روابط المرفقات.
-
-    [I14] روابط المرفقات تُحفظ نصيًا (حتى 10 روابط للرسالة) قبل حذف القناة —
-    نفس أسلوب سجل الصفقات.
-    """
+    """Format chronological message text, attachment links and embed metadata."""
     lines = []
     for m in messages:
         ts = m.created_at.astimezone(C.BOT_TZ).strftime("%Y-%m-%d %H:%M")
         urls = [a.url for a in (getattr(m, "attachments", None) or ())][:10]
         att = " " + " ".join(urls) if urls else ""
         lines.append(f"[{ts} {C.TIMEZONE}] {m.author}: {m.content or '<embed>'}{att}")
+        lines.extend(transcript_archive.format_embed_lines(m))
     return lines
 
 
@@ -745,19 +742,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
                 await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
-                # سجل الإدارة قبل الحذف (UTF-8 BytesIO + توقيت مصر).
-                # [M23+I14] يجلب أحدث الرسائل ثم يرتّبها زمنيًا (كان يجلب الأقدم 500
-                # فيفقد أحدث الأدلة) ويحفظ روابط المرفقات نصيًا مثل سجل الصفقات.
+                # Publish a bounded archive before deleting the channel.
                 transcript_saved = False
                 try:
-                    lines = _format_transcript_lines(await _complete_transcript_messages(ch))
-                    transcript = "\n".join(lines) or "(فارغة)"
+                    messages = await _complete_transcript_messages(ch)
+                    lines = _format_transcript_lines(messages)
                     log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
                     if log_ch:
-                        buf = io.BytesIO(transcript.encode("utf-8"))
+                        buf = await transcript_archive.build_transcript_archive(messages, lines)
                         f = None
                         try:
-                            f = discord.File(buf, filename=f"transcript-{ch.name}.txt")
+                            f = discord.File(buf, filename=f"transcript-{ch.id}.zip")
                             e = discord.Embed(
                                 title=f"📄 Transcript — {ch.name}",
                                 description=(f"التذكرة اتقفلت من {member.mention}\n"

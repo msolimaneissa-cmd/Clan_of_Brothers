@@ -2,6 +2,7 @@
 M22, M23+I14, L30, I10) using disposable SQLite and Discord doubles only."""
 import asyncio
 import sqlite3
+import zipfile
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -287,7 +288,8 @@ class FakeMessage:
         self.created_at = discord.utils.utcnow() + timedelta(minutes=minutes)
         self.author = f'user-{minutes}'
         self.content = content
-        self.attachments = [SimpleNamespace(url=url) for url in urls]
+        self.attachments = [SimpleNamespace(url=url, size=3, filename='proof.png',
+                                            read=AsyncMock(return_value=b'img')) for url in urls]
 
 
 class NewestFirstChannel:
@@ -344,7 +346,10 @@ def test_ticket_close_transcript_saves_newest_messages_and_attachments(tmp_path)
         captured = {}
 
         async def capture_send(**kwargs):
-            captured['text'] = kwargs['file'].fp.read().decode('utf-8')
+            with zipfile.ZipFile(kwargs['file'].fp) as archive:
+                captured['text'] = archive.read('transcript.txt').decode('utf-8')
+                captured['attachments'] = [archive.read(name) for name in archive.namelist()
+                                           if name.startswith('attachments/')]
 
         log_channel = SimpleNamespace(send=AsyncMock(side_effect=capture_send))
         messages = [FakeMessage(i, f'رسالة-{i}', urls=[f'https://cdn.example/proof-{i}.png'])
@@ -381,6 +386,7 @@ def test_ticket_close_transcript_saves_newest_messages_and_attachments(tmp_path)
         assert all(f'رسالة-{i}' in content for i in range(3))
         # [I14] روابط المرفقات محفوظة نصيًا قبل حذف القناة.
         assert 'https://cdn.example/proof-2.png' in content
+        assert captured['attachments'] == [b'img', b'img', b'img']
         assert ticket_lifecycle.read_ticket(path, 1, 44)[4] == 'closed'
     asyncio.run(run())
 
@@ -394,7 +400,8 @@ def test_deal_close_saves_transcript_before_marking_deal_closed(db):
         async def capture_send(**kwargs):
             # [M22] الحفظ يجب أن يحدث قبل تسجيل إغلاق الصفقة في قاعدة البيانات.
             assert db.execute('SELECT status FROM shop_deals WHERE channel_id=44').fetchone() == ('open',)
-            captured['text'] = kwargs['file'].fp.read().decode('utf-8')
+            with zipfile.ZipFile(kwargs['file'].fp) as archive:
+                captured['text'] = archive.read('transcript.txt').decode('utf-8')
 
         log_channel = SimpleNamespace(send=AsyncMock(side_effect=capture_send))
         messages = [FakeMessage(0, 'msg-0'), FakeMessage(1, 'msg-1'), FakeMessage(2, 'msg-2')]
@@ -698,4 +705,33 @@ def test_deal_close_retains_channel_when_history_exceeds_limit(db):
         log_channel.assert_not_awaited()
         assert db.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
         assert ticket_lifecycle.read_ticket(bot.C.DB_FILE, 1, 44)[4] == 'unknown'
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('kind', ['ticket', 'deal'])
+def test_close_retains_channel_when_attachment_cannot_be_archived(tmp_path, db, kind):
+    async def run():
+        guild = shop_guild()
+        member = Member(2)
+        msg = FakeMessage(0, 'proof', urls=['https://cdn.example/proof.png'])
+        msg.attachments[0].read.side_effect = OSError('unavailable')
+        ch = NewestFirstChannel([msg])
+        ch.id, ch.name, ch.topic, ch.delete = 44, 'evidence', 'ticket|2|support', AsyncMock()
+        i = interaction(guild, member, ch)
+        log_channel = SimpleNamespace(send=AsyncMock())
+        if kind == 'ticket':
+            ticket_lifecycle.record_open(bot.C.DB_FILE, 1, 44, 2, 'support', opened_at=100)
+            view, button_id = bot.TicketCloseView(), 'ticket_close'
+        else:
+            insert_deal(db, 44)
+            view, button_id = bot.DealTicketView(), 'deal_close'
+        with (patch.object(bot, '_db', db), patch.object(bot.discord, 'Member', Member),
+              patch.object(bot, 'staff_level', return_value=1),
+              patch.object(bot, 'log_channel', new=AsyncMock(return_value=log_channel))):
+            await button(view, button_id).callback(i)
+        ch.delete.assert_not_awaited()
+        log_channel.send.assert_not_awaited()
+        assert ticket_lifecycle.read_ticket(bot.C.DB_FILE, 1, 44)[4] == 'unknown'
+        if kind == 'deal':
+            assert db.execute('SELECT status FROM shop_deals').fetchone() == ('open',)
     asyncio.run(run())
