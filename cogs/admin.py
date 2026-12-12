@@ -3770,6 +3770,71 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass
 
+            # ── 3.5) مسح شامل على مستوى السيرفر: إيموجي/ستيكرز/ساوندبورد/دعوات + تصفير شاشة الترحيب وOnboarding ──
+            # قرار معتمد من المالك: المسح يفرّغ السيرفر فعليًا — لا شيء قديم يبقى ليلمسه /setup
+            # بإعادة تسمية أو دمج. أي عنصر يفشل حذفه يُحسب في skipped ويظهر في التقرير النهائي بصدق.
+            emojis_deleted = stickers_deleted = sounds_deleted = invites_deleted = 0
+            resets_done: list[str] = []
+            try:
+                for emoji in await guild.fetch_emojis():
+                    try:
+                        await emoji.delete(reason="wipe")
+                        emojis_deleted += 1
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — نكمّل الباقي ونحصبه في التقرير
+                        skipped += 1
+            except Exception:  # noqa: BLE001 — فشل الجلب لا يوقف باقي المسح
+                log.exception("تعذر جلب الإيموجي أثناء المسح في السيرفر %s", guild.id)
+            try:
+                for sticker in list(getattr(guild, "stickers", None) or []):
+                    try:
+                        await sticker.delete(reason="wipe")
+                        stickers_deleted += 1
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — نكمّل الباقي
+                        skipped += 1
+            except Exception:  # noqa: BLE001
+                log.exception("تعذر مسح الستيكرز أثناء المسح في السيرفر %s", guild.id)
+            try:
+                sounds: list = []
+                sounds_fetcher = getattr(guild, "fetch_soundboard_sounds", None)
+                if callable(sounds_fetcher):
+                    sounds = list(await sounds_fetcher())
+                else:
+                    sounds = list(getattr(guild, "soundboard_sounds", None) or [])
+                for sound in sounds:
+                    try:
+                        await sound.delete(reason="wipe")
+                        sounds_deleted += 1
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — نكمّل الباقي
+                        skipped += 1
+            except Exception:  # noqa: BLE001
+                log.exception("تعذر مسح الساوندبورد أثناء المسح في السيرفر %s", guild.id)
+            try:
+                for invite in await guild.invites():
+                    try:
+                        await invite.delete(reason="wipe")
+                        invites_deleted += 1
+                        deleted += 1
+                    except Exception:  # noqa: BLE001 — نكمّل الباقي
+                        skipped += 1
+            except Exception:  # noqa: BLE001
+                log.exception("تعذر مسح الدعوات أثناء المسح في السيرفر %s", guild.id)
+            try:
+                await guild.edit_welcome_screen(
+                    description="", welcome_channels=[], enabled=False, reason="wipe")
+                resets_done.append("شاشة الترحيب")
+            except Exception:  # noqa: BLE001 — غير مفعّلة/غير مدعومة = لا شيء يُنظّف
+                pass
+            try:
+                await guild.edit_onboarding(
+                    prompts=[], default_channels=[], enabled=False,
+                    mode=discord.OnboardingMode.default, reason="wipe")
+                resets_done.append("Onboarding")
+            except Exception:  # noqa: BLE001 — غير مفعّلة/غير مدعومة = لا شيء يُنظّف
+                pass
+
             # ── 4) الرتب: مسح شامل صارم — كل الرتب تُعاد من /setup بعد المسح ──
             # يُحذف كل ما يمكن حذفه تحت رتبة البوت: @everyone ورتب التكاملات (managed)
             # ثابتة بطبيعتها في ديسكورد، وأي رتبة أعلى من رتبة البوت يرفضها الـ API تقنيًا (403).
@@ -3788,6 +3853,26 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:  # noqa: BLE001 — preserved legacy behavior
                     skipped += 1
 
+            # ── 4.5) مراجع القنوات القديمة في إعدادات السيرفر نفسه ──
+            # أي قناة اتحذفت ممكن تكون لسه مرجعية في إعدادات السيرفر (AFK/النظام/القوانين/...)
+            # نصفّرها واحد واحد — فشل حقل واحد ما يعطلش الباقي.
+            _refs_reset = False
+            for _wipe_label, _wipe_kw in (
+                ("AFK", {"afk_channel": None}),
+                ("system", {"system_channel": None}),
+                ("rules", {"rules_channel": None}),
+                ("public updates", {"public_updates_channel": None}),
+                ("widget", {"widget_channel": None}),
+                ("safety alerts", {"safety_alerts_channel": None}),
+            ):
+                try:
+                    await guild.edit(reason="wipe — مسح المراجع القديمة", **_wipe_kw)
+                    _refs_reset = True
+                except Exception:  # noqa: BLE001 — الحقل غير مدعوم هنا؛ نكمل
+                    pass
+            if _refs_reset:
+                resets_done.append("مراجع القنوات في إعدادات السيرفر")
+
             # Database reset and receipt fence commit together, without Discord I/O.
             # إصلاح H28: لو مفيش أي عنصر اتحذف فعلًا من Discord (مثلاً البوت ملوش صلاحيات)
             # ممنوع مسح قاعدة البيانات — عشان البيانات متتضيعش من غير مسح حقيقي.
@@ -3804,16 +3889,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
 
             # ── 6) الرد ──
+            cleaned_note = "، ".join(resets_done)
             try:
                 await interaction.followup.send(
                     f"🧨 اتمسح **{deleted}** عنصر — فاضل روم واحد بس: "
                     f"{kept.mention}\n"
                     f"اكتب `/setup` فيه وأنا أبني السيرفر من جديد.\n"
-                    f"🕸️ ويبهوكس اتمسح صراحةً: **{webhooks_deleted}**.\n"
-                    f"🛡️ اتحافظ على **{skipped}** عنصر تقنيًا ماينفعش يتلمس "
-                    f"(رتب فوق صلاحيات البوت + رتب البوتات/التكاملات).\n"
-                    "ℹ️ الإيموجي والستيكرز والتكاملات (integrations) متحافظ عليهم عمدًا — "
-                    "المسح مايمسحهمش؛ أدِرها يدويًا من إعدادات السيرفر بعد البناء من جديد.")
+                    f"🧹 تفصيل المسح: قنوات وأقسام وثريدات وفعاليات وفلاتر تلقائية ورتب — "
+                    f"إيموجي **{emojis_deleted}** | ستيكرز **{stickers_deleted}** | "
+                    f"ساوندبورد **{sounds_deleted}** | دعوات **{invites_deleted}** | "
+                    f"ويبهوكس **{webhooks_deleted}**.\n"
+                    + (f"🧼 اتظفّت كمان: {cleaned_note}.\n" if cleaned_note else "")
+                    + f"🛡️ اتحافظ على **{skipped}** عنصر تقنيًا ماينفعش يتلمس "
+                    "(رتب فوق صلاحيات البوت + رتب البوتات/التكاملات المندمجة).")
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
             try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا
