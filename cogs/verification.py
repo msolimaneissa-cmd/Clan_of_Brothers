@@ -387,7 +387,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not interaction.response.is_done():
                 await interaction.response.send_message(
                     f"🔒 **لازم تفعّل حسابك الأول عشان تستخدم أوامر السيرفر!**\n"
-                    f"> توجّه إلى {vref} واضغط زر التفعيل في 5 ثوانٍ.\n"
+                    f"> توجّه إلى {vref} واضغط زر تفعيل عضويتي.\n"
                     f"───────────────\n"
                     f"🔒 **Please verify your account first to use server commands!**\n"
                     f"> Head to {vref} and click **Verify**.",

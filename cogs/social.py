@@ -503,7 +503,7 @@ def _build_components(social, _SafeView, _SafeModal):
             "1. أنشئ رومًا صوتيًا من لوحة الألعاب أو ادخل قناة **ادخل للعب**.\n"
             "2. استخدم `/gameroom` أو أزرار الروم لتغيير الإعدادات.\n"
             "3. نظّم موعدًا مسبقًا من زر **موعد لعب** أو الأمر `/when`.\n"
-            "تُحذف الرومات الخالية تلقائيًا بعد انتهاء المهلة المحددة.",
+            "قد تُغلق الرومات الخالية حسب إعدادات السيرفر.",
         ),
         "streams": (
             # إصلاح L5: تعريف لصق streams مقصود غير مرتبط بقناة — لا تُرجع
@@ -2212,7 +2212,7 @@ def _build_components(social, _SafeView, _SafeModal):
                     f"⏳ زكّيت **{member.display_name}** خلال آخر 30 يوم — تقدر تزكّي أخ تاني!", ephemeral=True)
             await interaction.response.send_modal(social.SaluteReasonModal(member))
 
-        @bot.tree.command(name="squad", description="🧬 سجل لعبك الصوتي الخاص — لا يعرض بيانات عضو آخر")
+        @bot.tree.command(name="squad", description="🧬 وقت اللعب المشترك مع زملائك — يظهر لك فقط")
         @app_commands.guild_only()
         async def squad_cmd(interaction: discord.Interaction):
             await social._send_squad_response(interaction)

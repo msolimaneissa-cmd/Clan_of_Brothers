@@ -745,3 +745,29 @@ def test_personal_invite_creation_does_not_replace_concurrent_insert():
         assert db.execute('SELECT code FROM personal_invites').fetchone() == ('other',)
         db.close()
     asyncio.run(run())
+
+
+def test_staff_guide_matches_reviewed_command_levels():
+    async def run():
+        i = SimpleNamespace(user=SimpleNamespace(id=1), response=SimpleNamespace(send_message=AsyncMock()))
+        view = bot.StaffOpsGuideView()
+        with patch.object(bot, 'staff_level', return_value=2):
+            await view.btn_ops_ranks.callback(i)
+        text = i.response.send_message.await_args.kwargs['embed'].description
+        support = text.split('الدعم الفني (L2):', 1)[1].split('المشرف (L3):', 1)[0]
+        moderator = text.split('المشرف (L3):', 1)[1].split('رئيس الإدارة والنائب (L4):', 1)[0]
+        senior = text.split('رئيس الإدارة والنائب (L4):', 1)[1].split('المؤسس / المالك (L5):', 1)[0]
+        assert '`/clear`' not in support and '`/clear`' in moderator
+        assert '`/fixperms`' not in senior
+        assert '`/fixperms`' in text.split('المؤسس / المالك (L5):', 1)[1]
+        assert 'معطّل' in text
+    asyncio.run(run())
+
+
+def test_invite_copy_does_not_claim_complete_protection():
+    member = SimpleNamespace(display_name='Example')
+    ar = bot._invite_share_text(member, 'code', 'member', lang='ar')
+    en = bot._invite_share_text(member, 'code', 'member', lang='en')
+    assert 'محمي بالكامل' not in ar
+    assert '24/7 protected' not in en
+    assert 'moderation and safety tools' in en

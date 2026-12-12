@@ -784,3 +784,25 @@ retention is not an independent backup; external embed media, stickers, edits,
 reactions and other Discord message features are not fully archived. A message
 can still arrive after the history snapshot. Archives over the bound require
 manual handling; no production Discord test or deployment was performed.
+
+### Manual locks and visible guidance follow-up
+
+Manual `/lock` reserves a channel's original overwrite snapshot atomically and
+refuses duplicate reservations and a full 64-entry ledger instead of replacing
+or evicting snapshots. `/unlock` claims a recorded release before Discord edits;
+`applying`/`releasing` entries fence retries after interruption or uncertain
+responses. Such entries currently require administrator reconciliation; no
+self-service recovery UI is provided. Legacy no-snapshot `/unlock` behavior is
+unchanged. The 25-role limit, member-specific overwrites, cached Discord state,
+and changes made outside these commands remain limitations; a manual lock is
+not proof that everyone is blocked and restoration can overwrite concurrent
+permission edits.
+
+`/raidmode on` reports partial/uncertain results when a planned channel edit or
+preparation fails or no channel is planned, and a failed alert send is no longer
+blindly retried. This does not prove every relevant channel or permission was
+covered. Staff command guide levels, the disabled self-updater label, misleading
+verification timing, invite protection claim and selected room/game text were
+corrected; room rename errors no longer expose exception text. Arabic/English
+coverage and the full command-by-command audit remain incomplete. No live
+Discord operation or production migration was performed.
