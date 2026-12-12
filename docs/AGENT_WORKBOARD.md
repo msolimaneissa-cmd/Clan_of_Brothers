@@ -754,3 +754,20 @@ link rather than revoking it first; a commit error may be ambiguous. Discord cre
 atomic: a created replacement may remain untracked if the database operation
 fails, and concurrent processes can still race; operator reconciliation and a
 durable creation fence remain needed.
+
+The personal-invite replacement write now compares the saved invite code with
+the original snapshot before updating it, preserving counters and other fields
+changed concurrently. A stale replacement does not revoke the old code or
+replace the newer DB row. Discord creation occurs before this comparison, so
+the newly created invite can still be untracked on conflict or ambiguous DB
+failure; this is not a durable cross-process creation fence.
+
+Reviewed Semgrep's public security and scanner guidance at revision
+68177b8830f96cd9d10dacbb14dde2566360503d as untrusted reference material and
+added a project-specific offline security-review skill; no remote scan or
+third-party scripts were run. Bandit 1.9.4 scanned bot.py, cogs and db: 104
+signals, including 4 SHA-1 and 15 dynamic-SQL warnings, not 104 confirmed
+vulnerabilities. SHA-1 sites include panel fingerprints, icon change detection
+and the Git blob compatibility calculation. Dynamic SQL findings require
+individual contextual review. Ruff security rules were also sampled; normal
+Ruff defaults remain unchanged. These tools cannot demonstrate absence of bugs.

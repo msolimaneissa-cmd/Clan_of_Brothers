@@ -874,13 +874,19 @@ def _make_components(runtime, _SafeView):
 
         # Keep the replacement and cache pointer in one rollback-safe transaction.
         with runtime._db:
-            runtime._db.execute(
-                "INSERT OR REPLACE INTO personal_invites "
+            saved = runtime._db.execute(
+                "INSERT INTO personal_invites "
                 "(guild_id, user_id, code, message_id, channel_id, tier, "
                 "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(guild_id,user_id) DO UPDATE SET "
+                "code=excluded.code,tier=excluded.tier,updated_at=excluded.updated_at "
+                "WHERE personal_invites.code=?",
                 (guild.id, member.id, inv.code, old_msg, old_ch, tier,
-                 old_total, old_real, old_left, old_fake, old_ms, old_cr, now))
+                 old_total, old_real, old_left, old_fake, old_ms, old_cr, now,
+                 existing["code"] if existing else None))
+            if saved.rowcount != 1:
+                raise sqlite3.IntegrityError("Personal invite changed while creating replacement")
             runtime._db.execute(
                 "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
                 (guild.id, inv.code, inv.uses or 0, member.id))
