@@ -1703,7 +1703,7 @@ def _make_components(runtime, _SafeView):
                          f"{member.mention} من {interaction.user.mention}", 0x2ECC71)
 
 
-    @app_commands.command(name="kick", description="طرد عضو")
+    @app_commands.command(name="kick", description="طرد عضو | Kick a member")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(kick_members=True)
     @runtime.need_level(3)
@@ -1711,29 +1711,36 @@ def _make_components(runtime, _SafeView):
                        reason: str = "بدون سبب"):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        notice = (f"👢 قد تُطرد من **{interaction.guild.name}** بعد مراجعة الإدارة. "
+                  f"| A moderator is considering a kick.\nالسبب / Reason: {reason}")
         try:
-            await member.send(
-                f"👢 قد تُطرد من **{interaction.guild.name}** بعد مراجعة الإدارة. "
-                f"| A moderator is considering a kick.\nالسبب / Reason: {reason}",
-                allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.wait_for(member.send(notice[:2000],
+                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
         except Exception:
-            log.exception("Moderation operation failed")
+            # Notice delivery may be uncertain; it must not block moderation.
+            log.warning("Kick notice unavailable or uncertain for member %s", member.id)
         try:
-            await member.kick(reason=f"{interaction.user}: {reason}")
+            await member.kick(reason=f"{interaction.user}: {reason}"[:512])
         except discord.Forbidden:
-            return await interaction.response.send_message(
-                "❌ البوت مش قادر يطرد العضو ده (رتبته أعلى من البوت).", ephemeral=True)
-        await interaction.response.send_message(
-            "👢 تم تنفيذ الطرد وإرسال إشعار خاص للعضو إن أمكن.",
+            return await interaction.followup.send(
+                "❌ لا يملك البوت صلاحية طرد العضو. | Missing permission to kick.", ephemeral=True)
+        except Exception:
+            log.exception("Kick outcome uncertain for member %s", member.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد الطرد؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
+                "| Kick outcome uncertain; check audit logs before retrying.", ephemeral=True)
+        await interaction.followup.send(
+            "👢 تم تنفيذ الطرد؛ حاولنا إرسال إشعار مسبق. | Kick completed; notice was attempted.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         await runtime.log_action(interaction.guild, "👢 طرد",
-                         f"{member.mention} من {interaction.user.mention} — {reason}",
+                         f"{member.mention} من {interaction.user.mention} — {reason[:1000]}",
                          0xE74C3C)
 
 
-    @app_commands.command(name="ban", description="حظر نهائي")
+    @app_commands.command(name="ban", description="حظر عضو | Ban a member")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(ban_members=True)
     @runtime.need_level(4)
@@ -1741,25 +1748,32 @@ def _make_components(runtime, _SafeView):
                       reason: str = "بدون سبب"):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        notice = (f"🔨 قد تُحظر من **{interaction.guild.name}** بعد مراجعة الإدارة. "
+                  f"| A moderator is considering a ban.\nالسبب / Reason: {reason}")
         try:
-            await member.send(
-                f"🔨 قد تُحظر من **{interaction.guild.name}** بعد مراجعة الإدارة. "
-                f"| A moderator is considering a ban.\nالسبب / Reason: {reason}",
-                allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.wait_for(member.send(notice[:2000],
+                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
         except Exception:
-            log.exception("Moderation operation failed")
+            # Notice delivery may be uncertain; it must not block moderation.
+            log.warning("Ban notice unavailable or uncertain for member %s", member.id)
         try:
-            await member.ban(reason=f"{interaction.user}: {reason}")
+            await member.ban(reason=f"{interaction.user}: {reason}"[:512])
         except discord.Forbidden:
-            return await interaction.response.send_message(
-                "❌ البوت مش قادر يحظر العضو ده (رتبته أعلى من البوت).", ephemeral=True)
-        await interaction.response.send_message(
-            "🔨 تم تنفيذ الحظر وإرسال إشعار خاص للعضو إن أمكن.",
+            return await interaction.followup.send(
+                "❌ لا يملك البوت صلاحية حظر العضو. | Missing permission to ban.", ephemeral=True)
+        except Exception:
+            log.exception("Ban outcome uncertain for member %s", member.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد الحظر؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
+                "| Ban outcome uncertain; check audit logs before retrying.", ephemeral=True)
+        await interaction.followup.send(
+            "🔨 تم تنفيذ الحظر؛ حاولنا إرسال إشعار مسبق. | Ban completed; notice was attempted.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         await runtime.log_action(interaction.guild, "🔨 حظر",
-                         f"{member.mention} من {interaction.user.mention} — {reason}",
+                         f"{member.mention} من {interaction.user.mention} — {reason[:1000]}",
                          0xE74C3C)
 
 

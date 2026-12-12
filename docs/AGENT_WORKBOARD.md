@@ -819,3 +819,15 @@ moderation action already succeeded; the outcome can still fail or remain
 uncertain. Three staff-guide button labels now include English. Discord
 interaction timing and delivery are tested with doubles only, not live.
 The full command and localization audit is still in progress.
+
+### Kick and ban review
+
+`/kick` and `/ban` now acknowledge authorized interactions before network I/O,
+bound the pre-action DM wait and message length, and cap audit-log reasons at
+512 characters. Forbidden actions return a permission message; other exceptions
+are treated as uncertain without a retry or an assertion of success, with a
+request to inspect the member and Discord audit log. Command descriptions now
+include Arabic and English. The pre-action DM is only an attempt; Discord's
+response, operation completion and audit visibility are not atomic. There is
+no durable cross-process fence against another command invocation. Tests use
+Discord doubles only; the command-by-command review remains incomplete.
