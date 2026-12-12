@@ -33,7 +33,8 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
             guild_id=7,
             guild=SimpleNamespace(id=7, name=guild_name),
             user=actor,
-            response=SimpleNamespace(send_message=AsyncMock()),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
         )
 
     async def test_long_reason_is_bounded_in_dm_without_truncating_saved_record(self):
@@ -88,7 +89,85 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "log_action", new=AsyncMock())):
             await bot.warn_cmd.callback(interaction, target, "اختبار")
 
-        response_text = interaction.response.send_message.await_args.args[0]
+        response_text = interaction.followup.send.await_args.args[0]
         self.assertIn("تعذّر إرسال الخاص", response_text)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM warnings").fetchone()[0], 1)
+        db.close()
+
+    async def test_warning_id_matches_clearwarn_identifier_after_deletion(self):
+        db = _warnings_db()
+        db.execute("INSERT INTO warnings (guild_id,user_id,reason,by_id,created_at) VALUES (7,2,'old',1,0)")
+        db.execute("DELETE FROM warnings")
+        db.commit()
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock())
+        interaction = self._interaction(target, actor)
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await bot.warn_cmd.callback(interaction, target, 'new')
+            warning_id = db.execute('SELECT id FROM warnings').fetchone()[0]
+            self.assertEqual(warning_id, 2)
+            response = interaction.followup.send.await_args.args[0]
+            self.assertIn(f'#{warning_id}', response)
+            self.assertIn('**1**', response)
+            await bot.clearwarn_cmd.callback(interaction, target, warning_id)
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM warnings').fetchone()[0], 0)
+        db.close()
+
+    async def test_uncertain_warning_dm_is_not_reported_as_failed(self):
+        db = _warnings_db()
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock(side_effect=TimeoutError()))
+        interaction = self._interaction(target, actor)
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await bot.warn_cmd.callback(interaction, target, 'test')
+        self.assertIn('لم نتأكد', interaction.followup.send.await_args.args[0])
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM warnings').fetchone()[0], 1)
+        db.close()
+
+    async def test_kick_and_ban_dms_do_not_claim_action_happened_before_failure(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        forbidden = discord.Forbidden(SimpleNamespace(status=403, reason='Forbidden'), 'no permission')
+        for command, action in ((bot.kick_cmd, 'kick'), (bot.ban_cmd, 'ban')):
+            with self.subTest(action=action):
+                target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock(),
+                                         kick=AsyncMock(), ban=AsyncMock())
+                getattr(target, action).side_effect = forbidden
+                interaction = self._interaction(target, actor)
+                with patch.object(bot, 'staff_level', side_effect=lambda member: 4 if member is actor else 1):
+                    await command.callback(interaction, target, 'test')
+                sent = target.send.await_args.args[0]
+                self.assertIn('قد تُ', sent)
+                self.assertNotIn('اتطردت', sent)
+                self.assertNotIn('اتحظرت', sent)
+                self.assertTrue(target.send.await_args.kwargs['allowed_mentions'].everyone is False)
+                self.assertIn('مش قادر', interaction.response.send_message.await_args.args[0])
+
+    async def test_warning_interaction_is_deferred_before_dm(self):
+        db = _warnings_db()
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock())
+        interaction = self._interaction(target, actor)
+        async def send_after_ack(*_args, **_kwargs):
+            interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        target.send.side_effect = send_after_ack
+        with (patch.object(bot, '_db', db),
+              patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+              patch.object(bot, 'log_action', new=AsyncMock())):
+            await bot.warn_cmd.callback(interaction, target, 'test')
+        interaction.followup.send.assert_awaited_once()
+        db.close()
+
+    async def test_warnings_empty_message_does_not_ping_or_claim_member_is_clean(self):
+        db = _warnings_db()
+        member = SimpleNamespace(id=2, mention='<@2>', display_name='Member')
+        interaction = self._interaction(member, SimpleNamespace(id=1))
+        with patch.object(bot, '_db', db):
+            await bot.warnings_cmd.callback(interaction, member)
+        args, kwargs = interaction.response.send_message.await_args
+        self.assertIn('No warnings recorded', args[0])
+        self.assertFalse(kwargs['allowed_mentions'].users)
         db.close()

@@ -1553,11 +1553,14 @@ def _make_components(runtime, _SafeView):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message(
                 "❌ مقدرش تعاقب عضو بنفس مستواك أو أعلى.", ephemeral=True)
+        # Discord interactions must be acknowledged before any DM network wait.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         reason = str(reason or "بدون سبب").strip() or "بدون سبب"
-        runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+        cursor = runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
                     "VALUES (?,?,?,?,?)",
                     (interaction.guild_id, member.id, reason,
                      interaction.user.id, runtime.time.time()))
+        warning_id = cursor.lastrowid
         runtime._db.commit()
         n = runtime._db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
                         (interaction.guild_id, member.id)).fetchone()[0]
@@ -1565,20 +1568,20 @@ def _make_components(runtime, _SafeView):
                      f"Warning in **{interaction.guild.name}**\nالسبب / Reason: ")
         reason_limit = max(0, 2000 - len(dm_header))
         dm_reason = reason if len(reason) <= reason_limit else reason[:max(0, reason_limit - 1)] + "…"
-        dm_sent = False
         try:
             await member.send(runtime._format_outgoing_text(dm_header + dm_reason),
                               allowed_mentions=discord.AllowedMentions.none())
-            dm_sent = True
-        except (discord.Forbidden, discord.HTTPException):
-            log.info("Warning recorded but DM could not be delivered to member %s", member.id)
+            delivery = "✅ أرسلنا إشعار الخاص | DM sent."
+        except discord.Forbidden:
+            log.info("Warning recorded but DM was forbidden for member %s", member.id)
+            delivery = "⚠️ تعذّر إرسال الخاص؛ تحقق من إعدادات الرسائل | DM forbidden."
         except Exception:
-            log.exception("Warning recorded but DM delivery failed for member %s", member.id)
-        delivery = ("✅ وصل إشعار الخاص | DM delivered."
-                    if dm_sent else
-                    "⚠️ تعذّر إرسال الخاص (قد تكون رسائل العضو مقفولة) | DM not delivered.")
-        await interaction.response.send_message(
-            f"✅ تم تسجيل الإنذار رقم **{n}** للعضو المحدد. {delivery}",
+            # A lost response does not prove the message was not delivered.
+            log.exception("Warning recorded but DM outcome uncertain for member %s", member.id)
+            delivery = "⚠️ لم نتأكد من إرسال الخاص | DM delivery uncertain."
+        await interaction.followup.send(
+            f"✅ تم تسجيل الإنذار **#{warning_id}**. إجمالي إنذارات العضو: **{n}**. "
+            f"| Warning ID **#{warning_id}**; total: **{n}**. {delivery}",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1598,7 +1601,8 @@ def _make_components(runtime, _SafeView):
                            (interaction.guild_id, member.id)).fetchall()
         if not rows:
             return await interaction.response.send_message(
-                f"🕊️ {member.mention} نظيف.", ephemeral=True)
+                "🕊️ لا توجد إنذارات مسجّلة لهذا العضو. | No warnings recorded for this member.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         lines = []
         shortened = 0
         for i, reason, by_id in rows:
@@ -1609,7 +1613,7 @@ def _make_components(runtime, _SafeView):
             lines.append(f"`#{i}` {reason} — بواسطة <@{by_id}>")
         if shortened:
             lines.append(f"… تم اختصار أسباب {shortened} إنذارًا لتناسب عرض Discord.")
-        e = discord.Embed(title=f"⚠️ إنذارات {member.display_name} ({len(rows)})",
+        e = discord.Embed(title=f"⚠️ آخر إنذارات {member.display_name} ({len(rows)} معروضة)",
                           description="\n".join(lines), color=0xE67E22)
         await interaction.response.send_message(
             embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -1708,7 +1712,10 @@ def _make_components(runtime, _SafeView):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
         try:
-            await member.send(f"👢 اتطردت من **{interaction.guild.name}** — {reason}")
+            await member.send(
+                f"👢 قد تُطرد من **{interaction.guild.name}** بعد مراجعة الإدارة. "
+                f"| A moderator is considering a kick.\nالسبب / Reason: {reason}",
+                allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             log.exception("Moderation operation failed")
         try:
@@ -1735,7 +1742,10 @@ def _make_components(runtime, _SafeView):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
         try:
-            await member.send(f"🔨 اتحظرت من **{interaction.guild.name}** — {reason}")
+            await member.send(
+                f"🔨 قد تُحظر من **{interaction.guild.name}** بعد مراجعة الإدارة. "
+                f"| A moderator is considering a ban.\nالسبب / Reason: {reason}",
+                allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             log.exception("Moderation operation failed")
         try:
