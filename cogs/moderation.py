@@ -1647,7 +1647,7 @@ def _make_components(runtime, _SafeView):
                          0x2ECC71)
 
 
-    @app_commands.command(name="mute", description="كتم عضو مؤقت")
+    @app_commands.command(name="mute", description="كتم عضو مؤقت | Timeout a member")
     @app_commands.describe(member="العضو", minutes="بالدقايق (1-40320)", reason="السبب")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
@@ -1655,47 +1655,62 @@ def _make_components(runtime, _SafeView):
                        minutes: app_commands.Range[int, 1, 40320] = 10,
                        reason: str = "بدون سبب"):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
-            return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
+            return await interaction.response.send_message("❌ ممنوع. | Not permitted.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         until = discord.utils.utcnow() + runtime.timedelta(minutes=minutes)
         try:
             await member.edit(timed_out_until=until,
-                              reason=f"كتم من {interaction.user}: {reason}")
+                              reason=f"كتم من {interaction.user}: {reason}"[:512])
         except discord.Forbidden:
-            return await interaction.response.send_message(
-                "❌ البوت مش قادر يكتم العضو ده (رتبته أعلى من البوت).", ephemeral=True)
+            return await interaction.followup.send(
+                "❌ لا يملك البوت صلاحية كتم العضو. | Missing permission to timeout.", ephemeral=True)
+        except Exception:
+            log.exception("Timeout outcome uncertain for member %s", member.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
+                "| Timeout outcome uncertain; check the member and audit log before retrying.", ephemeral=True)
+        notice = (f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة. "
+                  f"| You were timed out for {minutes} minutes.\nالسبب / Reason: {reason}")
         try:
-            await member.send(
-                f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة.\n"
-                f"السبب: {reason}"
-            )
-        except (discord.Forbidden, discord.HTTPException):
-            log.exception("Moderation operation failed")
-        await interaction.response.send_message(
-            f"🔇 تم كتم العضو المحدد لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}).",
+            await asyncio.wait_for(member.send(notice[:2000],
+                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
+        except Exception:
+            # Timeout was confirmed, but a lost DM response is not retried.
+            log.warning("Timeout notice unavailable or uncertain for member %s", member.id)
+        await interaction.followup.send(
+            f"🔇 تم كتم العضو لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}). "
+            "| Timeout applied; notice was attempted.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
         await runtime.log_action(interaction.guild, "🔇 كتم",
-                         f"{member.mention} {minutes}د من {interaction.user.mention} — {reason}\n"
+                         f"{member.mention} {minutes}د من {interaction.user.mention} — {reason[:1000]}\n"
                          f"⏳ ينتهي: {C.discord_ts_full(until)}",
                          0xE67E22)
 
 
-    @app_commands.command(name="unmute", description="فك الكتم")
+    @app_commands.command(name="unmute", description="فك الكتم | Remove timeout")
     @app_commands.describe(member="العضو")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
     async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message(
-                "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى.", ephemeral=True)
+                "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى. | Not permitted.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}")
+            await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}"[:512])
         except discord.Forbidden:
-            return await interaction.response.send_message(
-                "❌ البوت مش قادر يفك الكتم عن العضو ده.", ephemeral=True)
-        await interaction.response.send_message(
-            "🔊 تم فك الكتم عن العضو المحدد.",
+            return await interaction.followup.send(
+                "❌ لا يملك البوت صلاحية فك الكتم. | Missing permission to remove timeout.", ephemeral=True)
+        except Exception:
+            log.exception("Remove-timeout outcome uncertain for member %s", member.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد فك الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
+                "| Remove-timeout outcome uncertain; check the member and audit log before retrying.",
+                ephemeral=True)
+        await interaction.followup.send(
+            "🔊 تم فك الكتم عن العضو المحدد. | Timeout removed.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )

@@ -208,3 +208,59 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('تعذّر تأكيد', response)
                 self.assertIn('راجع حالة العضو', response)
                 self.assertNotIn('do not expose me', response)
+
+    async def test_mute_deferred_bounded_and_not_blocked_by_dm_failure(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        interaction = self._interaction(None, actor)
+        async def edit_after_ack(**_kwargs):
+            interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        target = SimpleNamespace(bot=False, id=2, mention='<@2>', edit=AsyncMock(side_effect=edit_after_ack),
+                                 send=AsyncMock(side_effect=TimeoutError()))
+        with (patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+              patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+            await bot.mute_cmd.callback(interaction, target, 10, 'x' * 3000)
+        target.edit.assert_awaited_once()
+        target.send.assert_awaited_once()
+        self.assertLessEqual(len(target.edit.await_args.kwargs['reason']), 512)
+        self.assertLessEqual(len(target.send.await_args.args[0]), 2000)
+        self.assertFalse(target.send.await_args.kwargs['allowed_mentions'].everyone)
+        self.assertIn('Timeout applied', interaction.followup.send.await_args.args[0])
+        log_action.assert_awaited_once()
+
+    async def test_mute_and_unmute_unknown_outcomes_do_not_retry_or_claim_success(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        for command, arguments in ((bot.mute_cmd, (10, 'test')), (bot.unmute_cmd, ())):
+            with self.subTest(command=command.name):
+                target = SimpleNamespace(bot=False, id=2, mention='<@2>',
+                                         edit=AsyncMock(side_effect=TimeoutError('private detail')),
+                                         send=AsyncMock())
+                interaction = self._interaction(target, actor)
+                with (patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+                      patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+                    await command.callback(interaction, target, *arguments)
+                interaction.response.defer.assert_awaited_once()
+                target.edit.assert_awaited_once()
+                target.send.assert_not_awaited()
+                log_action.assert_not_awaited()
+                response = interaction.followup.send.await_args.args[0]
+                self.assertIn('تعذّر تأكيد', response)
+                self.assertIn('سجل التدقيق', response)
+                self.assertNotIn('private detail', response)
+
+    async def test_unmute_success_and_mute_forbidden_are_distinct(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        forbidden = discord.Forbidden(SimpleNamespace(status=403, reason='Forbidden'), 'no permission')
+        for command, err, arguments in ((bot.unmute_cmd, None, ()), (bot.mute_cmd, forbidden, (5, 'test'))):
+            with self.subTest(command=command.name):
+                target = SimpleNamespace(bot=False, id=2, mention='<@2>', edit=AsyncMock(side_effect=err),
+                                         send=AsyncMock())
+                interaction = self._interaction(target, actor)
+                with (patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
+                      patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+                    await command.callback(interaction, target, *arguments)
+                self.assertIn('صلاحية' if err else 'Timeout removed', interaction.followup.send.await_args.args[0])
+                if err:
+                    log_action.assert_not_awaited()
+                    target.send.assert_not_awaited()
+                else:
+                    log_action.assert_awaited_once()

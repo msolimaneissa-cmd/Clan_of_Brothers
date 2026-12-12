@@ -831,3 +831,14 @@ include Arabic and English. The pre-action DM is only an attempt; Discord's
 response, operation completion and audit visibility are not atomic. There is
 no durable cross-process fence against another command invocation. Tests use
 Discord doubles only; the command-by-command review remains incomplete.
+
+### Timeout command review
+
+`/mute` and `/unmute` now acknowledge authorized interactions before Discord
+I/O and distinguish permission failures from uncertain action outcomes; they
+do not automatically retry uncertain edits. `/mute` bounds the optional DM
+wait and content and caps the audit reason. Responses and command descriptions
+include Arabic and English. Concurrent independent actions are not durably
+fenced, and an uncertain Discord result still requires state/audit review. Tests
+use synthetic Discord doubles only; the full command and translation audit
+remains incomplete. No production Discord or database was touched.
