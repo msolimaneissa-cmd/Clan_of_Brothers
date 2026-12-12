@@ -144,7 +144,7 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('اتطردت', sent)
                 self.assertNotIn('اتحظرت', sent)
                 self.assertTrue(target.send.await_args.kwargs['allowed_mentions'].everyone is False)
-                self.assertIn('مش قادر', interaction.response.send_message.await_args.args[0])
+                self.assertIn('صلاحية', interaction.followup.send.await_args.args[0])
 
     async def test_warning_interaction_is_deferred_before_dm(self):
         db = _warnings_db()
@@ -171,3 +171,40 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('No warnings recorded', args[0])
         self.assertFalse(kwargs['allowed_mentions'].users)
         db.close()
+
+    async def test_kick_and_ban_defer_and_bound_notice_and_audit_reason(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        for command, action in ((bot.kick_cmd, 'kick'), (bot.ban_cmd, 'ban')):
+            with self.subTest(action=action):
+                interaction = self._interaction(None, actor)
+                async def slow_notice(*_args, **_kwargs):
+                    interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+                    raise TimeoutError('uncertain notice')
+                target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock(side_effect=slow_notice),
+                                         kick=AsyncMock(), ban=AsyncMock())
+                with (patch.object(bot, 'staff_level', side_effect=lambda member: 5 if member is actor else 1),
+                      patch.object(bot, 'log_action', new=AsyncMock())):
+                    await command.callback(interaction, target, 'x' * 3000)
+                self.assertLessEqual(len(target.send.await_args.args[0]), 2000)
+                actual_action = getattr(target, action)
+                actual_action.assert_awaited_once()
+                self.assertLessEqual(len(actual_action.await_args.kwargs['reason']), 512)
+                self.assertIn('تم تنفيذ', interaction.followup.send.await_args.args[0])
+
+    async def test_kick_and_ban_ambiguous_action_do_not_claim_success_or_retry(self):
+        actor = SimpleNamespace(id=1, mention='<@1>')
+        for command, action in ((bot.kick_cmd, 'kick'), (bot.ban_cmd, 'ban')):
+            with self.subTest(action=action):
+                target = SimpleNamespace(bot=False, id=2, mention='<@2>', send=AsyncMock(),
+                                         kick=AsyncMock(), ban=AsyncMock())
+                getattr(target, action).side_effect = TimeoutError('do not expose me')
+                interaction = self._interaction(target, actor)
+                with (patch.object(bot, 'staff_level', side_effect=lambda member: 5 if member is actor else 1),
+                      patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
+                    await command.callback(interaction, target, 'reason')
+                getattr(target, action).assert_awaited_once()
+                log_action.assert_not_awaited()
+                response = interaction.followup.send.await_args.args[0]
+                self.assertIn('تعذّر تأكيد', response)
+                self.assertIn('راجع حالة العضو', response)
+                self.assertNotIn('do not expose me', response)
