@@ -16,3 +16,12 @@ __pycache__/
 *.upd.tmp
 .last_commit_sha
 _rank_test.png
+
+# المستودع يحتوي ملفات البوت والمستلزمات فقط — ممنوع رفع ملفات التطوير/الاختبار/التوثيق
+# (tests/docs/tools live only outside the repo; use -f to override deliberately)
+tests/
+docs/
+.agents/
+.github/
+.pytest_cache/
+

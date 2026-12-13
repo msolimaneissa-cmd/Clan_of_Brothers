@@ -1,4 +1,0 @@
-# Optional dependencies for the encrypted backup CLI and scheduled encryption path.
-# Install this file only when encrypted backups are explicitly configured.
--r requirements.txt
-cryptography==50.0.2
