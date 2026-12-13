@@ -559,10 +559,10 @@ def _make_components(runtime, _SafeView):
             description=C.bilingual_text(
                 "**المؤسس — المستوى 5**\n"
                 "صلاحيات المالك وأوامر الإعداد والصيانة الكاملة.\n"
-                "`/setup` • `/wipe` • `/fixperms` • `/backup` (التحديث الذاتي معطّل للمراجعة)\n\n"
+                "`/setup` • `/wipe` • `/fixperms` (التحديث الذاتي معطّل للمراجعة)\n\n"
                 "**الإدارة العليا — المستوى 4**\n"
                 "أوامر الإدارة المسجّلة فقط؛ لا يمكن حذف السيرفر أو تعديل الرتب الأعلى.\n"
-                "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health` • `/backup`\n\n"
+                "`/update` • `/announce` • `/ban` • `/raidmode` • `/mvp` • `/health`\n\n"
                 "**المشرف — المستوى 3**\n"
                 "إدارة يومية محدودة، مثل التحذير والكتم والطرد وإدارة رومات اللعب والستريمرز.\n"
                 "`/kick` • `/mute` • `/warn` • `/clearwarn` • `/clear` • `/lock` • `/slowmode` • `/streamer-admin`\n\n"
@@ -606,7 +606,7 @@ def _make_components(runtime, _SafeView):
                     "**🛡️ المشرف (L3):**\n"
                     "كل أوامر الدعم + `/clear` • `/clearwarn` • `/kick` • `/giverank` • `/takerank` • `/streamer-admin add/remove` • `/managerooms`\n\n"
                     "**⚔️ رئيس الإدارة والنائب (L4):**\n"
-                    "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/health` • `/backup` • `/testwelcome`\n\n"
+                    "كل أوامر المشرف + `/ban` • `/announce` • `/mvp` • `/raidmode` • `/update` • `/health` • `/testwelcome`\n\n"
                     "**👑 المؤسس / المالك (L5):**\n"
                     "كل الأوامر + `/setup` • `/wipe` • `/fixperms` (التحديث الذاتي معطّل للمراجعة)"
                 ),

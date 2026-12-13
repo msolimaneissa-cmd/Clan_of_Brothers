@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -244,6 +245,27 @@ def record_failed_boot(base):
     return False
 
 
+def _clear_last_good_snapshots(base):
+    """Delete all update-rollback snapshots once an update is proven healthy.
+
+    السياسة: البوت بلا نسخ احتياطية دائمة؛ لقطة التراجع العابرة أثناء التحديث
+    تُمسح بالكامل أول ما يثبت الإقلاع الجديد صحته فلا تبقى أي ملفات على القرص.
+    """
+    base_real = os.path.realpath(base)
+    root = os.path.realpath(os.path.join(base, "backups", "last_good"))
+    if os.path.commonpath((base_real, root)) != base_real or root == base_real:
+        return
+    if not os.path.isdir(root):
+        return
+    for name in os.listdir(root):
+        target = os.path.join(root, name)
+        if os.path.isdir(target) and not os.path.islink(target):
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            with suppress(OSError):
+                os.unlink(target)
+
+
 def mark_ready(base):
     path = os.path.join(base, _PENDING)
     state = _load_json(path)
@@ -254,6 +276,7 @@ def mark_ready(base):
             and os.environ.get("CB_UPDATER_BOOT_ID") != state.get("origin_boot")):
         state["phase"] = "healthy"
         _write_json(path, state)
+        _clear_last_good_snapshots(base)
 
 
 def _run_worker():

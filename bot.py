@@ -48,7 +48,6 @@ from cogs.moderation import Moderation
 from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
-from db import backup as db_backup
 from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
 from db import daily as daily_claim
 from db import xp as xp_store
@@ -61,8 +60,6 @@ log = logging.getLogger(__name__)
 
 # لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة (I1: قرار صريح — معطّل).
 _AUTO_UPDATER_ENABLED = False
-# النسخ الحالية خام أو gzip وليست مشفّرة، وقد تحذف نسخًا سابقة؛ لا تُفعّل قبل بديل مُتحقق.
-_LEGACY_PLAINTEXT_BACKUP_ENABLED = False
 # إصلاح I4: أعلام التنظيف التلقائي باتت مفاتيح بيئة مقروءة (بدل ثوابت كود صارمة) مع
 # الافتراضي 0 — تفعيلها يتطلب اختبار تكامل وتوثيق الاسترداد.
 _AUTO_ROOM_CLEANUP_ENABLED = os.environ.get("AUTO_ROOM_CLEANUP_ENABLED", "").strip() == "1"
@@ -226,10 +223,6 @@ _install_outbound_bidi_formatting()
 _migrate_mvp_period_schema = schema._migrate_mvp_period_schema
 _db = connection.open_runtime(
     C.DB_FILE, C.PLATFORM_META, auto_migrate=C.AUTO_MIGRATIONS_ENABLED,
-    backup_dir=C.BACKUP_DIR, backup_keep=C.BACKUP_KEEP,
-    backup_max_bytes=C.BACKUP_MAX_BYTES,
-    backup_total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
-    backup_encryption_key=C.BACKUP_ENCRYPTION_KEY,
     bootstrap_phase_schema=C.PHASE_SCHEMA_BOOTSTRAP,
 )
 
@@ -242,19 +235,6 @@ _CLOSING_CHANNELS: set[int] = set()
 TEMP_VOICE_COOLDOWN: dict[tuple[int, int], float] = {}
 _BOOT_RECONCILED: set[int] = set()
 _STAFF_AUTH_RECONCILED: set[int] = set()
-
-
-def _sqlite_backup_sync(dest: str):
-    """Legacy snapshot adapter retained for compatibility tests."""
-    db_backup.snapshot(C.DB_FILE, dest)
-
-
-def _create_configured_backup_sync():
-    """Create a bounded local snapshot using the validated environment settings."""
-    return db_backup.create_rotating_backup(
-        C.DB_FILE, C.BACKUP_DIR, keep=C.BACKUP_KEEP,
-        max_bytes=C.BACKUP_MAX_BYTES, total_max_bytes=C.BACKUP_TOTAL_MAX_BYTES,
-        encryption_key=C.BACKUP_ENCRYPTION_KEY)
 
 
 def get_cfg(guild_id: int) -> dict:
@@ -1693,8 +1673,6 @@ class SamBot(commands.Bot):
             smart_room_cleanup.start()
             game_room_cleanup.start()
         voice_xp_task.start()
-        if C.BACKUP_ENABLED:
-            daily_backup.start()
         if C.PURGE_EXPIRED_ENABLED:
             purge_expired_task.start()
         stats_task.start()
@@ -1712,7 +1690,7 @@ class SamBot(commands.Bot):
         # إصلاح L34: إيقاف مرتّب للمهام الدورية قبل checkpoint وإغلاق الاتصال —
         # كي لا تستخدم مهمة جارية اتصالًا مقفل أثناء الإيقاف.
         for _task in (voice_xp_task, auto_update_task, stats_task, auto_slow_task,
-                      purge_expired_task, daily_backup, mvp_spotlight_task,
+                      purge_expired_task, mvp_spotlight_task,
                       memory_janitor_task, presence_rotator_task,
                       lockdown_watchdog, temp_voice_cleanup, smart_room_cleanup,
                       game_room_cleanup, stream_watch_task, free_games_task):
@@ -8133,7 +8111,6 @@ async def health_cmd(interaction: discord.Interaction):
         ("Streams", stream_watch_task),
         ("Stats", stats_task),
         ("AutoSlow", auto_slow_task),
-        ("Backup", daily_backup),
         ("PurgeExpired", purge_expired_task),
         ("MVP", mvp_spotlight_task),
         ("Janitor", memory_janitor_task),
@@ -8143,8 +8120,6 @@ async def health_cmd(interaction: discord.Interaction):
     disabled = set()
     if not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
         disabled.add("AutoUpdate")
-    if not C.BACKUP_ENABLED:
-        disabled.add("Backup")
     if not C.PURGE_EXPIRED_ENABLED:
         disabled.add("PurgeExpired")
     if not _AUTO_ROOM_CLEANUP_ENABLED:
@@ -8662,34 +8637,6 @@ _STREAM_PLATFORM_IN_FLIGHT: set[tuple[int, int, str]] = set()
 
 
 
-@bot.tree.command(name="backup", description="نسخة احتياطية يدوية من قاعدة البيانات")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def backup_cmd(interaction: discord.Interaction):
-    if not C.BACKUP_ENABLED:
-        return await interaction.response.send_message(
-            "⚠️ النسخ الاحتياطي متوقف افتراضيًا؛ اضبط BACKUP_ENABLED=1 بعد مراجعة المسار والحصة | "
-            "Backups are opt-in.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    await interaction.response.defer(ephemeral=True)
-    try:
-        dest = await asyncio.to_thread(_create_configured_backup_sync)
-        size = os.path.getsize(dest)
-        encryption = "AES-256-GCM" if C.BACKUP_ENCRYPTION_KEY else "محلي غير مشفر | local plaintext"
-        await interaction.followup.send(
-            f"✅ أُنشئت نسخة محلية ({encryption}).\n"
-            f"💾 الحجم: {size:,} بايت • الاحتفاظ: {C.BACKUP_KEEP} • حد الملف: {C.BACKUP_MAX_BYTES:,} "
-            f"• حد المجلد: {C.BACKUP_TOTAL_MAX_BYTES:,} بايت\n"
-            f"🕒 {C.discord_ts_full(time.time())}",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    except Exception:
-        log.exception("Manual SQLite backup failed")
-        await interaction.followup.send(
-            "❌ تعذّر إنشاء النسخة ضمن حدود الحجم/المساحة؛ لا توجد إعادة محاولة تلقائية. "
-            "راجع سجل الاستضافة ومساحة القرص.", ephemeral=True)
-
-
 # (تم نقل أمر /invites المطوّر إلى نظام الدعوات الشخصية المخصّص بالأسفل لمنع تكرار CommandAlreadyRegistered)
 
 
@@ -9129,25 +9076,6 @@ async def purge_expired_task():
 
 @purge_expired_task.before_loop
 async def _before_purge_expired():
-    await bot.wait_until_ready()
-
-
-@tasks.loop(hours=24)
-async def daily_backup():
-    """Create one bounded local snapshot; it never purges or modifies the source DB."""
-    if not C.BACKUP_ENABLED:
-        return
-    try:
-        target = await asyncio.to_thread(_create_configured_backup_sync)
-        mode = "encrypted" if C.BACKUP_ENCRYPTION_KEY else "plaintext-local"
-        log.info("Daily SQLite backup completed: mode=%s size=%s retained<=%s",
-                 mode, os.path.getsize(target), C.BACKUP_KEEP)
-    except Exception:
-        log.exception("Daily SQLite backup failed within configured resource limits")
-
-
-@daily_backup.before_loop
-async def _before_backup():
     await bot.wait_until_ready()
 
 
@@ -10284,17 +10212,10 @@ async def on_ready():
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
           "أوائل الشهر + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
-    if not C.BACKUP_ENABLED:
-        print("ℹ️ النسخ المحلي متوقف؛ فعّله صراحةً بـ BACKUP_ENABLED=1 بعد مراجعة حدود التخزين.", flush=True)
-    elif C.BACKUP_ENCRYPTION_KEY:
-        print(f"🔐 النسخ المشفّر مفعّل (احتفاظ {C.BACKUP_KEEP}، حد الملف {C.BACKUP_MAX_BYTES:,}، "
-              f"حد المجلد {C.BACKUP_TOTAL_MAX_BYTES:,} بايت).", flush=True)
-    else:
-        print("⚠️ النسخ المحلي مفعّل بلا تشفير؛ أضف BACKUP_ENCRYPTION_KEY وتثبيت requirements-backup.txt للتشفير.", flush=True)
     if C.PURGE_EXPIRED_ENABLED:
         print("⚠️ صيانة purge_expired مفعّلة بشكل مستقل عبر PURGE_EXPIRED_ENABLED=1.", flush=True)
     else:
-        print("ℹ️ صيانة purge_expired متوقفة بشكل مستقل؛ النسخ لا يحذف السجلات المنتهية.", flush=True)
+        print("ℹ️ صيانة purge_expired متوقفة بشكل مستقل افتراضيًا.", flush=True)
     if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
         print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
               f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)

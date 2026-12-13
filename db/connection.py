@@ -210,20 +210,16 @@ def open_shared(path):
     return db
 
 
-def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
-                 backup_keep=2, backup_max_bytes=8 * 1024 * 1024,
-                 backup_total_max_bytes=20 * 1024 * 1024, backup_encryption_key=None,
+def open_runtime(path, platform_meta, *, auto_migrate=False,
                  bootstrap_phase_schema=True):
-    """Open the runtime DB, optionally backing up before the opt-in SQL runner.
+    """Open the runtime DB and run the opt-in SQL runner; no backups are taken.
 
-    ``auto_migrate`` is deliberately explicit and defaults off. If enabled, an
-    existing non-empty database must be snapshotted before even the application
-    bootstrap runs; a backup failure prevents startup and all schema changes.
+    ``auto_migrate`` is deliberately explicit and defaults off so legacy or
+    partially-migrated databases keep the manual opt-in behavior.
 
     ``bootstrap_phase_schema`` (C3/C4 fix) completes a fresh/pre-phase install to
     the full audited phase schema (economy, content, tickets, anti-nuke, ...).
-    It only fires when the database owns none of the migration objects yet, so
-    legacy or partially-migrated databases keep the explicit opt-in behavior.
+    It only fires when the database owns none of the migration objects yet.
     All phase SQL is additive (CREATE ... IF NOT EXISTS / indexes / triggers).
     """
     from db import schema
@@ -233,24 +229,9 @@ def open_runtime(path, platform_meta, *, auto_migrate=False, backup_dir=None,
     if type(bootstrap_phase_schema) is not bool:
         raise TypeError("bootstrap_phase_schema must be a bool")
     path = os.fspath(path)
-    existed = path != ":memory:" and os.path.exists(path) and os.path.getsize(path) > 0
     db = open_shared(path)
     try:
         from db import migration_runner
-        if auto_migrate and existed:
-            # إصلاح C5: النسخة قبل المigrations تُؤخذ فقط عندما توجد migrations معلقة فعليًا؛
-            # قاعدة مكمل المخطط لا تُمنع من الإقلاع بسبب امتلاء حصة النسخ.
-            pending = migration_runner.pending_names(db)
-            if pending:
-                if not backup_dir:
-                    raise ValueError("An explicit migration backup directory is required")
-                from db import backup as db_backup
-
-                db_backup.create_rotating_backup(
-                    path, backup_dir, keep=backup_keep, max_bytes=backup_max_bytes,
-                    total_max_bytes=backup_total_max_bytes,
-                    encryption_key=backup_encryption_key,
-                )
 
         schema.initialize_schema(db, platform_meta)
         if auto_migrate:

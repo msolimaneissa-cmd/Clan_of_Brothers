@@ -1,4 +1,4 @@
-"""Opt-in, backup-first startup migrations for the checked-in phase SQL files.
+"""Opt-in, checksum-ledger startup migrations for the checked-in phase SQL files.
 
 The runner uses one short SQLite transaction per file and a checksum ledger. It
 refuses untracked migration objects or schema drift instead of guessing what a
@@ -342,7 +342,7 @@ def apply_pending(db, directory=None) -> tuple[str, ...]:
             raise MigrationError(
                 "Migration-created objects exist without schema_migrations; automatic "
                 f"adoption is refused. Untracked objects={sorted(orphans)!r}. Remediation: "
-                "restore a verified pre-migration backup, or after manual review of every "
+                "after manual review of every "
                 "object (compare each DDL with migration_readiness.inspect), record the "
                 "audited inventory in schema_migrations with operator approval.")
         _create_ledger(db)

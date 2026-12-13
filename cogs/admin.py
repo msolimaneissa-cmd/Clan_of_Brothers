@@ -37,7 +37,7 @@ _CONTROL_CATEGORIES = (
     ("creators", "Creators", "مراقبة البث وإدارة قنوات الصنّاع | Stream monitoring and creator channels"),
     ("support_shop", "Support & Shop", "التذاكر والمتجر وملاحظات الخدمة | Tickets, shop and service feedback"),
     ("moderation", "Moderation", "الحماية ومراقبة وضع الطوارئ | Protection and lockdown monitoring"),
-    ("operations", "Operations", "الصحة والمهام والنسخ والصيانة | Health, jobs, backups and maintenance"),
+    ("operations", "Operations", "الصحة والمهام والصيانة | Health, jobs and maintenance"),
 )
 
 # Explicit inventory of every scheduled loop plus the event-driven controls that
@@ -159,11 +159,6 @@ _CONTROL_SERVICES = (
     {"key": "operations.presence", "category": "operations", "title": "Presence rotator",
      "description": "يحدّث حالة وجود البوت؛ لا يرسل رسائل أو يغيّر بيانات أعضاء.",
      "mode": "task", "task_paths": ("presence_rotator_task",), "action": "task"},
-    {"key": "operations.backup", "category": "operations", "title": "Daily local backup",
-     "description": "نسخة محلية محدودة؛ لا ترفع البيانات. التشفير يظهر كحالة فقط ولا يُعرض المفتاح.",
-     "mode": "flag_task", "flag_scope": "config", "flag": "BACKUP_ENABLED",
-     "task_paths": ("daily_backup",), "action": "flag_task",
-     "confirm_enable": True, "risk": "سيكتب نسخة محلية؛ تحقق من مساحة التخزين والتشفير."},
     {"key": "operations.purge_expired", "category": "operations", "title": "Expired-row purge",
      "description": "صيانة SQLite قد تحذف سجلات منتهية؛ افتراضيًا متوقفة وتحتاج تأكيدًا مستقلًا.",
      "mode": "flag_task", "flag_scope": "config", "flag": "PURGE_EXPIRED_ENABLED",
@@ -514,9 +509,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
             last_result = f"آخر دورة مجدولة: {stamp}. هذا لا يثبت اكتمال أثر Discord."
         if mode in ("event", "audit_event") or (not task_paths and mode not in ("migrations",)):
             last_result = "غير متاحة لهذا المسار؛ لا يوجد سجل نتيجة دائم موثوق."
-        if spec["key"] == "operations.backup" and C.BACKUP_ENABLED:
-            encryption = "مفتاح التشفير مضبوط" if C.BACKUP_ENCRYPTION_KEY else "نسخة محلية غير مشفرة"
-            reason += f"؛ حالة التشفير: {encryption} (لا يُعرض المفتاح)."
 
         return {
             "key": spec["key"], "state": state, "reason": reason,
