@@ -125,20 +125,27 @@ def split_transcript_parts(messages, line_groups):
     cur_lines = []
     cur_att_count = 0
     cur_att_bytes = 0
+    cur_text_bytes = 0
+    # Reserve space for ZIP central directory, transcript/manifest entries and
+    # per-attachment headers/manifest JSON. Actual archives are checked again.
+    cur_overhead = 1024
 
     def _flush():
-        nonlocal cur_messages, cur_lines, cur_att_count, cur_att_bytes
+        nonlocal cur_messages, cur_lines, cur_att_count, cur_att_bytes, cur_text_bytes, cur_overhead
         if cur_messages:
             parts.append((cur_messages, cur_lines))
         cur_messages = []
         cur_lines = []
         cur_att_count = 0
         cur_att_bytes = 0
+        cur_text_bytes = 0
+        cur_overhead = 1024
 
     for message, group in zip(messages, line_groups):
         attachments = list(getattr(message, 'attachments', None) or ())
         group_bytes = len(('\n'.join(group) + '\n').encode('utf-8'))
         message_att_bytes = 0
+        message_overhead = 0
         for attachment in attachments:
             size = getattr(attachment, 'size', None)
             if type(size) is not int or size < 0:
@@ -146,16 +153,21 @@ def split_transcript_parts(messages, line_groups):
             if size > MAX_ATTACHMENT_BYTES:
                 raise ValueError('Single attachment exceeds archive limit')
             message_att_bytes += size
+            filename = str(getattr(attachment, 'filename', 'attachment'))
+            message_overhead += 1024 + len(json.dumps(filename, ensure_ascii=False).encode('utf-8'))
         if cur_messages and (
                 cur_att_count + len(attachments) > MAX_ATTACHMENTS
                 or cur_att_bytes + message_att_bytes > MAX_ATTACHMENT_BYTES
-                or group_bytes + 1 + cur_att_bytes + message_att_bytes > MAX_ARCHIVE_BYTES
+                or (cur_overhead + message_overhead + cur_text_bytes + group_bytes
+                    + cur_att_bytes + message_att_bytes > MAX_ARCHIVE_BYTES)
                 or len(cur_messages) >= TRANSCRIPT_PART_MESSAGES):
             _flush()
         cur_messages.append(message)
         cur_lines.extend(group)
         cur_att_count += len(attachments)
         cur_att_bytes += message_att_bytes
+        cur_text_bytes += group_bytes
+        cur_overhead += message_overhead
     _flush()
     if not parts:
         parts = [([], [])]
