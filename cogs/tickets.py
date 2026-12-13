@@ -270,7 +270,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         applications = []
         if durable is None or durable[1] == "streamer":
             try:
-                applications = runtime.connection.run_serialized(
+                applications = await runtime.connection.run_serialized_async(
                     runtime._db, _streamer_applications_for_channel, guild_id, channel_id)
             except sqlite3.Error:
                 log.exception("Unable to read streamer ticket identity for channel %s", channel_id)
@@ -405,7 +405,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
         try:
-            applications = runtime.connection.run_serialized(
+            applications = await runtime.connection.run_serialized_async(
                 runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
         except sqlite3.Error:
             log.exception("Unable to load streamer application for channel %s", channel_id)
@@ -448,7 +448,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             db.commit()
 
         try:
-            if not runtime.connection.run_serialized(runtime._db, transition_to_approving):
+            if not await runtime.connection.run_serialized_async(runtime._db, transition_to_approving):
                 return await interaction.response.send_message(
                     "⏳ تغيّرت حالة الطلب؛ أعد فتح التذكرة للتحقق.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
@@ -459,7 +459,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception:
                 log.exception("Streamer application approval failed for application %s", application_id)
                 try:
-                    runtime.connection.run_serialized(runtime._db, restore_pending)
+                    await runtime.connection.run_serialized_async(runtime._db, restore_pending)
                 except Exception:
                     log.exception("Unable to restore streamer application %s to pending", application_id)
                     return await interaction.followup.send(
@@ -471,7 +471,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if result.startswith("❌"):
                 log.warning("Streamer application service rejected approval for application %s", application_id)
                 try:
-                    runtime.connection.run_serialized(runtime._db, restore_pending)
+                    await runtime.connection.run_serialized_async(runtime._db, restore_pending)
                 except Exception:
                     log.exception("Unable to restore streamer application %s after rejected approval", application_id)
                     return await interaction.followup.send(
@@ -515,7 +515,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     )
                     db.commit()
 
-                runtime.connection.run_serialized(runtime._db, merge_streamer_platforms)
+                await runtime.connection.run_serialized_async(runtime._db, merge_streamer_platforms)
                 try:
                     member = guild.get_member(opener_id)
                     sync_errors = await runtime._sync_streamer_platform_channels(
@@ -535,7 +535,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 db.commit()
                 return cursor.rowcount == 1
 
-            if not runtime.connection.run_serialized(runtime._db, mark_approved):
+            if not await runtime.connection.run_serialized_async(runtime._db, mark_approved):
                 log.error("Streamer application %s left approving state unexpectedly", application_id)
                 return await interaction.followup.send(
                     "⚠️ تعذّر تأكيد تسجيل الاعتماد؛ راجع الإدارة قبل أي إعادة محاولة.", ephemeral=True)
@@ -562,7 +562,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "❌ زر المراجعة ده خاص بتذكرة تقديم ستريمر صحيحة.", ephemeral=True)
         try:
-            applications = runtime.connection.run_serialized(
+            applications = await runtime.connection.run_serialized_async(
                 runtime._db, _streamer_applications_for_channel, guild.id, channel_id)
         except sqlite3.Error:
             log.exception("Unable to load streamer application for channel %s", channel_id)
@@ -585,7 +585,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             db.commit()
             return cursor.rowcount == 1
 
-        if not runtime.connection.run_serialized(runtime._db, reject_application):
+        if not await runtime.connection.run_serialized_async(runtime._db, reject_application):
             return await interaction.response.send_message(
                 "❌ مفيش طلب معلّق مرتبط بالتذكرة دي لرفضه.", ephemeral=True)
         await interaction.response.send_message(
@@ -864,7 +864,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if ticket_kind == "streamer" and opener_id is not None and application is not None:
                     if application[3] == "pending":
                         try:
-                            cancelled = runtime._cancel_pending_streamer_application(
+                            cancelled = await asyncio.to_thread(
+                                runtime._cancel_pending_streamer_application,
                                 guild.id, opener_id, channel_id, reviewer_id=member.id)
                         except Exception:
                             log.exception("Could not cancel streamer application before deletion")
@@ -981,7 +982,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         "❌ نوع التذكرة لا يطابق بيانات طلب صانع المحتوى.", ephemeral=True
                     )
                 try:
-                    runtime._save_streamer_application(
+                    await asyncio.to_thread(
+                        runtime._save_streamer_application,
                         guild.id, member.id, ch.id, application_data,
                     )
                 except Exception:

@@ -806,9 +806,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             for platform, key in platforms.items():
                 if platform not in C.PLATFORM_META or not key:
                     continue
-                is_live, auto_live, live_until, last_video_id = runtime._streamer_platform_state(
-                    guild_id, user_id, platform,
-                )
+                try:
+                    is_live, auto_live, live_until, last_video_id = runtime._streamer_platform_state(
+                        guild_id, user_id, platform,
+                    )
+                except Exception:  # noqa: BLE001 — خطأ حالة القاعدة ما يوقفش دورة المراقبة كلها
+                    log.exception(
+                        "stream-watch: تعذّرت قراءة حالة القاعدة لـ %s/%s/%s",
+                        guild_id, user_id, platform)
+                    continue
                 due_key = (guild_id, user_id, platform)
                 if auto_live and is_live and live_until and now > live_until:
                     # H20: المهلة انتهت وهو مازال متعلم لايف — ما نصفّرش الحالة فورًا!
@@ -871,7 +877,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
             runtime.STREAM_FAILS.pop(due_key, None)
             runtime_cache.bounded_store(
                 runtime.STREAM_DUE, due_key, now + every, max_entries=STREAM_CACHE_MAX)
-            actions = runtime._stream_decide(is_live, last_video_id, probe, platform)
+            try:
+                actions = runtime._stream_decide(is_live, last_video_id, probe, platform)
+            except Exception:  # noqa: BLE001 — قرار تالف ما يوقفش باقي الصنّاع في الدورة
+                log.exception(
+                    "stream-watch: فشل حساب الإجراءات لـ %s/%s/%s",
+                    guild_id, user_id, platform)
+                continue
             flight_key = due_key
             if not actions or not runtime_cache.bounded_add(
                     runtime._STREAM_PLATFORM_IN_FLIGHT, flight_key, max_entries=4096):

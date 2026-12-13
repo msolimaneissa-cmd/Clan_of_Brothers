@@ -45,7 +45,15 @@ def _spawn_background(coroutine):
     """تشغيل مهمة خلفية مع الاحتفاظ بمرجع حي لها حتى انتهائها (إصلاح L9)."""
     task = asyncio.create_task(coroutine)
     _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    def _retrieve(t):
+        # M-fix: استرجاع استثناء المهام الخلفية بدل ما يضيع صامت في الـ GC
+        if not t.cancelled() and t.exception() is not None:
+            log.exception("مهمة خلفية للروومات فشلت",
+                          exc_info=t.exception())
+        _BACKGROUND_TASKS.discard(t)
+
+    task.add_done_callback(_retrieve)
     return task
 
 
@@ -957,7 +965,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 async def _later():
                     await asyncio.sleep(3)
                     if runtime.SR_PENDING.pop(key, None) is not None:
-                        fresh = runtime._sr_row(room["category_id"])
+                        try:
+                            fresh = runtime._sr_row(room["category_id"])
+                        except Exception:  # noqa: BLE001 — فشل قراءة مؤجّل ما يوقفش لا شي
+                            log.exception("تعذّرت قراءة الصف المؤجل لكارت الروم %s",
+                                          room["category_id"])
+                            return
                         if fresh:
                             await runtime.sr_update_card(fresh, force=True)
 
@@ -1652,7 +1665,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if not runtime._AUTO_ROOM_CLEANUP_ENABLED:
             return
         await asyncio.sleep(max(1, C.SMART_EMPTY_GRACE))
-        room = runtime._sr_row(cat_id)
+        try:
+            room = runtime._sr_row(cat_id)
+        except Exception:  # noqa: BLE001 — دورة المسح الجاية تعيد المحاولة
+            log.exception("تعذّرت قراءة الروم الفاضي %s أثناء المسح", cat_id)
+            return
         if not runtime._AUTO_ROOM_CLEANUP_ENABLED or room is None or runtime._sr_in_voice(room):
             return
         await runtime.delete_smart_room(room, reason="الفويس فضى — حذف تلقائي")
@@ -4898,7 +4915,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     if ch.id not in lst:
                         lst.append(ch.id)
                 try:
-                    runtime.cfg_update(guild.id, _add_m)
+                    await asyncio.to_thread(runtime.cfg_update, guild.id, _add_m)
                 except Exception:
                     media_registration_failed = True
                     log.exception("Media room created but registration failed")
@@ -5181,7 +5198,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                  reason=f"AdminRoomManager media attach_files by {interaction.user}")
                     except Exception:
                         log.exception("Room operation failed")
-            runtime.cfg_update(guild.id, lambda d: d.__setitem__("media_channels", lst))
+            await asyncio.to_thread(runtime.cfg_update, guild.id, lambda d: d.__setitem__("media_channels", lst))
             await interaction.response.send_message(f"{state} في {ch.mention}.", ephemeral=True)
 
 
@@ -5528,7 +5545,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     @tasks.loop(seconds=10)
     async def guarded_room_cleanup():
-        await guarded_cleanup_pass()
+        # M-fix: حماية خارجية للدورة كاملة — استثناء غير متوقع من أي مسار
+        # ما يلغيش المهمة صامتًا (الـ catches الداخلية حصرية بأنواع معروفة)
+        try:
+            await guarded_cleanup_pass()
+        except Exception:  # noqa: BLE001 — الدورة الجاية تعيد المحاولة
+            log.exception("guarded_room_cleanup pass failed safely")
 
     @guarded_room_cleanup.before_loop
     async def wait_guarded_room_cleanup():

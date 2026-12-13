@@ -681,7 +681,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 continue   # اكتملت محاولات اليوم للسيرفر ده — ما نكررش الفحص كل ربع ساعة
             try:
                 result = await post_daily_operations_summary(guild, target_day)
-            except (discord.DiscordException, sqlite3.Error, OSError, ValueError, TypeError):
+            except Exception:  # noqa: BLE001 — استثناء غير متوقع ما يلغيش المهمة الدورية
                 log.exception("Daily operations report task failed")
                 continue
             if result in ("sent", "review"):

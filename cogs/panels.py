@@ -281,7 +281,12 @@ def _make_components(runtime, _SafeView):
             if guild is None:
                 return await interaction.response.send_message("للسيرفرات فقط.",
                                                                ephemeral=True)
-            uid = int(self.values[0])
+            try:
+                uid = int(self.values[0])
+            except (ValueError, TypeError):
+                # M-fix: خيار قديم من لوحة معدّلة — بدل ValueError في كل ضغطة
+                return await interaction.response.send_message(
+                    "❌ قسم الستريمر ده مش موجود — جرّب تحدّث اللوحة.", ephemeral=True)
             row = runtime._db.execute("SELECT followers_role_id FROM streamers "
                               "WHERE guild_id=? AND user_id=?",
                               (guild.id, uid)).fetchone()
@@ -488,7 +493,7 @@ def _make_components(runtime, _SafeView):
             if skip_if_unchanged and fp and image_is_current and content_matches:
                 # نقارن الرسالة الفعلية؛ بصمة الإعداد وحدها لا تكفي إذا عُدّلت الرسالة يدويًا.
                 if entry.get("hash") != fp or entry.get("img_sha", "") != img_sha:
-                    runtime.cfg_update(
+                    await asyncio.to_thread(runtime.cfg_update, 
                         guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
                 return duplicates_cleaned
 
@@ -498,7 +503,7 @@ def _make_components(runtime, _SafeView):
                 detail = " | ".join(sender._upsert_errors[-4:]) or "تعذّر تعديل الرسالة"
                 raise RuntimeError(f"فشل تعديل اللوحة {key}; أُبقيت القديمة: {detail}")
             sender._last_changed = True
-            runtime.cfg_update(
+            await asyncio.to_thread(runtime.cfg_update, 
                 guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
             # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
             return duplicates_cleaned
@@ -509,7 +514,7 @@ def _make_components(runtime, _SafeView):
             detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
             raise RuntimeError(f"فشل نشر اللوحة {key}: {detail}")
         sender._last_changed = True
-        runtime.cfg_update(
+        await asyncio.to_thread(runtime.cfg_update, 
             guild.id, lambda doc: _persist_panel_entry(doc, channel.id, replacement.id))
         return duplicates_cleaned
 
@@ -584,7 +589,7 @@ def _make_components(runtime, _SafeView):
                     p = d.setdefault("panels", {})
                     p["roles_multi_hashes"] = new_hashes
                     p["roles_img_sha"] = img_sha
-                runtime.cfg_update(guild.id, _persist_hashes)
+                await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_hashes)
             return 0, 0, []
 
         # نحتفظ بمعرّف كل لوحة في موضعه، ولا نحذف النسخة القديمة قبل نجاح البديل وحفظه.
@@ -680,7 +685,7 @@ def _make_components(runtime, _SafeView):
                     p["roles_img_sha"] = img_sha
                 elif prev_img_sha:
                     p["roles_img_sha"] = prev_img_sha
-            runtime.cfg_update(guild.id, _persist_roles)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_roles)
 
         if unregistered_slots:
             log.info(

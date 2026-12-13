@@ -61,7 +61,7 @@ def _make_components(runtime, _SafeView):
                 ld = cfg.get("lockdown", {})
                 if ld.get("active"):
                     ld["last_activity"] = runtime.time.time()
-            runtime.cfg_update(guild_id, touch)
+            await asyncio.to_thread(runtime.cfg_update, guild_id, touch)
 
 
     def _is_exempt(guild, member) -> bool:
@@ -341,7 +341,11 @@ def _make_components(runtime, _SafeView):
                 # إصلاح M5 (2): target_id متخزّن في الـ view عند الإنشاء —
                 # التحليل الاحتياطي بعد الريستارت بياخد آخر رقم id في الوصف
                 # (الرقم الحقيقي دايمًا في الآخر، بعيد عن اسم العضو اللي ممكن ينتحله).
-                await log_ch.send(embed=e, view=runtime.TrapAlertView(member.id))
+                # M-fix: فشل إرسال لوج الإدارة ما يوقفش بقية معالجة الرسالة.
+                try:
+                    await log_ch.send(embed=e, view=runtime.TrapAlertView(member.id))
+                except Exception:  # noqa: BLE001 — الحذف والتايم آوت اتنفذوا فعلًا
+                    log.exception("تعذّر إرسال تنبيه المصيدة لقناة الإدارة")
             await runtime.log_action(guild, "🚨 مصيدة أمنية",
                              f"{member.mention} التقط المصيدة — "
                              + (f"اتايم-آوت {C.TRAP_TIMEOUT_DAYS} أيام\n"
@@ -785,7 +789,7 @@ def _make_components(runtime, _SafeView):
                         sm.pop(k, None)
                 sm[str(member.id)] = [now, strikes + 1]
 
-            runtime.cfg_update(guild.id, _upd_scam_marks)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, _upd_scam_marks)
             stage = strikes + 1  # 1 = تحذير، 2 = كتم، 3+ = حظر
             if stage == 1:
                 try:
@@ -850,7 +854,7 @@ def _make_components(runtime, _SafeView):
                     marks.pop(k, None)
                 marks[str(member.id)] = now
 
-            runtime.cfg_update(guild.id, _upd_inv_marks)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, _upd_inv_marks)
             # لو اتكررت خلال ساعة → Timeout 24 ساعة
             if repeat:
                 until = discord.utils.utcnow() + runtime.timedelta(hours=C.INVITE_TIMEOUT_HOURS)
@@ -1034,7 +1038,7 @@ def _make_components(runtime, _SafeView):
             def touch_existing(data):
                 if data.get("lockdown", {}).get("active"):
                     data["lockdown"]["last_activity"] = runtime.time.time()
-            runtime.cfg_update(guild.id, touch_existing)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, touch_existing)
             return "already"
         # حفظ صلاحيات الرومات الحالية قبل القفل — لـ @everyone ورتبة الموثّق
         # (لأن صلاحيات الرتبة بتغلب @everyone فالقفل على everyone لوحده ما بيرفعش
@@ -1125,7 +1129,7 @@ def _make_components(runtime, _SafeView):
                 raise _LockdownConflict("another lockdown is active")
             data["lockdown"] = copy.deepcopy(snapshot)
         try:
-            runtime.cfg_update(guild.id, reserve)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, reserve)
         except _LockdownConflict:
             return "already"
         locked = []
@@ -1144,7 +1148,7 @@ def _make_components(runtime, _SafeView):
                     raise _LockdownConflict("lockdown snapshot changed")
                 current["locked"] = locked
             try:
-                runtime.cfg_update(guild.id, save_locked)
+                await asyncio.to_thread(runtime.cfg_update, guild.id, save_locked)
             except _LockdownConflict:
                 changed = True
                 log.error("Lockdown snapshot changed during application; manual review required")
@@ -1265,7 +1269,7 @@ def _make_components(runtime, _SafeView):
                 raise _LockdownConflict("lockdown changed before release")
             current["release_review_required"] = True
         try:
-            runtime.cfg_update(guild.id, mark_review)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, mark_review)
         except _LockdownConflict:
             return "partial"
         expected["release_review_required"] = True
@@ -1303,7 +1307,7 @@ def _make_components(runtime, _SafeView):
                 current["release_failed_only"] = True
                 current["last_activity"] = runtime.time.time()
             try:
-                runtime.cfg_update(guild.id, record_failure)
+                await asyncio.to_thread(runtime.cfg_update, guild.id, record_failure)
             except _LockdownConflict:
                 log.error("Lockdown snapshot changed during failed release")
             names = " ".join(f"<#{cid}>" for cid in failed[:20])
@@ -1318,7 +1322,7 @@ def _make_components(runtime, _SafeView):
             data["lockdown"] = {"active": False, "kind": "", "saved": {}, "locked": [],
                                 "released": runtime.time.time()}
         try:
-            runtime.cfg_update(guild.id, finish_release)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, finish_release)
         except _LockdownConflict:
             log.error("Lockdown snapshot changed during release; manual review required")
             return "partial"
@@ -1965,7 +1969,7 @@ def _make_components(runtime, _SafeView):
                                      "phase": "applying", "at": runtime.time.time()}
 
             # Reserve atomically before Discord; never overwrite a prior snapshot.
-            runtime.cfg_update(guild.id, _save_lock)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, _save_lock)
             await ch.edit(overwrites=new_ows, reason=f"lock by {interaction.user}")
 
             def _mark_locked(d):
@@ -1974,7 +1978,7 @@ def _make_components(runtime, _SafeView):
                     raise _ChannelLockConflict("reservation changed")
                 entry["phase"] = "locked"
                 entry["at"] = runtime.time.time()
-            runtime.cfg_update(guild.id, _mark_locked)
+            await asyncio.to_thread(runtime.cfg_update, guild.id, _mark_locked)
         except _ChannelLockConflict:
             return await interaction.followup.send(
                 "⚠️ يوجد قفل أو عملية غير محسومة، أو سجل الأقفال ممتلئ؛ لم نكرر القفل، راجع الحالة. "
@@ -2031,7 +2035,7 @@ def _make_components(runtime, _SafeView):
                             and not (stale_recovery and current.get("phase") == "applying")):
                         raise _ChannelLockConflict("release already in progress or state changed")
                     current["phase"] = "releasing"
-                runtime.cfg_update(guild.id, _claim_release)
+                await asyncio.to_thread(runtime.cfg_update, guild.id, _claim_release)
                 # إصلاح M8 (2): الفك متماثل مع القفل — الرتب اللي كان ليها
                 # overwrite قبل القفل بترجع بالـ pair المحفوظ زي ما كانت (شاملة
                 # allows مخصوصة ما بتتمسحش)، والرتب اللي القفل هو اللي ضافها
@@ -2080,7 +2084,7 @@ def _make_components(runtime, _SafeView):
                     if not locks or locks.get(str(ch.id), {}).get("phase") != "releasing":
                         raise _ChannelLockConflict("release reservation changed")
                     locks.pop(str(ch.id))
-                runtime.cfg_update(guild.id, _drop_lock)
+                await asyncio.to_thread(runtime.cfg_update, guild.id, _drop_lock)
             else:
                 # فك قفل قديم اتعمل بنسخة قبل الإصلاح (مفيش حالة محفوظة) —
                 # سلوك قديم محدود: everyone و Verified بس.

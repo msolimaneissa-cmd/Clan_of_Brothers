@@ -872,6 +872,8 @@ def _build_components(social, _SafeView, _SafeModal):
                             await social._maybe_purge_sticky_duplicates(ch, kind)
                     except asyncio.CancelledError:
                         pass
+                    except RuntimeError:  # noqa: BLE001 — CacheCapacityError وأمثالها
+                        log.exception("Sticky refresh (delayed) failed safely for channel %s", ch.id)
                 social._STICKY_TASKS[ch.id] = asyncio.create_task(_delayed())
             return
         # وصل 4 رسايل أو طلب فوري → نلغي المؤقت المؤجل ونحدّث بعد ثانية ونصف
@@ -886,6 +888,8 @@ def _build_components(social, _SafeView, _SafeModal):
                 await social._maybe_purge_sticky_duplicates(ch, kind)
             except asyncio.CancelledError:
                 pass
+            except RuntimeError:  # noqa: BLE001 — CacheCapacityError وأمثالها
+                log.exception("Sticky refresh (quick) failed safely for channel %s", ch.id)
         social._STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
 
     social.schedule_sticky_refresh = schedule_sticky_refresh
@@ -1410,63 +1414,75 @@ def _build_components(social, _SafeView, _SafeModal):
         """يرسل تذكيرًا خاصًا للمشاركين قبل الموعد ويفتح روم اللعبة عند بدايته."""
         if social.bot is None or social.db is None:
             return
-        now = time.time()
-        rows = social.db.execute(
-            "SELECT id, guild_id, channel_id, message_id, host_id, game, start_ts, reminded, opened, going_json, maybe_json "
-            "FROM scheduled_sessions WHERE opened=0 AND start_ts <= ?",
-            (now + 620,)).fetchall()
+        try:
+            now = time.time()
+            rows = social.db.execute(
+                "SELECT id, guild_id, channel_id, message_id, host_id, game, start_ts, reminded, opened, going_json, maybe_json "
+                "FROM scheduled_sessions WHERE opened=0 AND start_ts <= ?",
+                (now + 620,)).fetchall()
+        except Exception:  # noqa: BLE001 — خطأ DB ما يوقفش جدولة المواعيد نهائيًا
+            log.exception("Session scheduler DB read failed")
+            return
         for sid, gid, cid, mid, host_id, game, start_ts, reminded, _opened, gj, mj in rows:
-            guild = social.bot.get_guild(gid)
-            if guild is None:
-                # M19: سيرفر لم يعد البوت موجودًا فيه — نحذف صفوف ميعاديه مرة واحدة
-                # بدل إعادة قراءتها في كل نبضة كل 45 ثانية.
-                try:
-                    social.db.execute("DELETE FROM scheduled_sessions WHERE guild_id=?", (gid,))
-                    social.db.commit()
-                except Exception:  # noqa: BLE001 — legacy behavior
-                    log.exception("Scheduled sessions cleanup failed for guild %s", gid)
-                continue
-            ch = guild.get_channel(cid)
-            going = json.loads(gj or "[]")
-            maybe = json.loads(mj or "[]")
-            # 1) تذكير خاص لمن اختار «حاضر»؛ لا نكشف المشاركين بمنشن داخل القناة.
-            if not reminded and start_ts - now <= 600 and start_ts > now - 60:
-                social.db.execute("UPDATE scheduled_sessions SET reminded=1 WHERE id=?", (sid,))
-                social.db.commit()
-                if going:
-                    await social._notify_session_members(
-                        guild,
-                        going,
-                        f"⏰ فاضل 10 دقائق على سهرة **{game}** في {ch.mention if ch else 'السيرفر'}. "
-                        "التذكير خاص بك لأنك اخترت «حاضر»؛ أنشئ غرفة الفريق من المدخل المركزي عند الموعد.",
-                    )
-            # 2) Mark the session started, but keep room creation at the single game-rooms entry.
-            if start_ts <= now:
-                social.db.execute("UPDATE scheduled_sessions SET opened=1 WHERE id=?", (sid,))
-                social.db.commit()
-                room_entry = _central_game_room_entry(guild)
-                if isinstance(ch, discord.TextChannel):
+            # حماية لكل صف: صف تالف (JSON مشوه/DB busy) ما يوقفش باقي المواعيد
+            try:
+                guild = social.bot.get_guild(gid)
+                if guild is None:
+                    # M19: سيرفر لم يعد البوت موجودًا فيه — نحذف صفوف ميعاديه مرة واحدة
+                    # بدل إعادة قراءتها في كل نبضة كل 45 ثانية.
                     try:
-                        msg = await ch.fetch_message(mid)
-                        await msg.edit(
-                            embed=social._session_embed(host_id, game, start_ts, going, maybe, closed=True),
-                            view=None,
+                        social.db.execute("DELETE FROM scheduled_sessions WHERE guild_id=?", (gid,))
+                        social.db.commit()
+                    except Exception:  # noqa: BLE001 — legacy behavior
+                        log.exception("Scheduled sessions cleanup failed for guild %s", gid)
+                    continue
+                ch = guild.get_channel(cid)
+                try:
+                    going = json.loads(gj or "[]")
+                    maybe = json.loads(mj or "[]")
+                except (ValueError, TypeError):
+                    going, maybe = [], []
+                    log.warning("Session %s has corrupt participant JSON — treating as empty", sid)
+                # 1) تذكير خاص لمن اختار «حاضر»؛ لا نكشف المشاركين بمنشن داخل القناة.
+                if not reminded and start_ts - now <= 600 and start_ts > now - 60:
+                    social.db.execute("UPDATE scheduled_sessions SET reminded=1 WHERE id=?", (sid,))
+                    social.db.commit()
+                    if going:
+                        await social._notify_session_members(
+                            guild,
+                            going,
+                            f"⏰ فاضل 10 دقائق على سهرة **{game}** في {ch.mention if ch else 'السيرفر'}. "
+                            "التذكير خاص بك لأنك اخترت «حاضر»؛ أنشئ غرفة الفريق من المدخل المركزي عند الموعد.",
                         )
-                    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                        pass
-                if going:
-                    entry_text = (
-                        f"افتح لوحة إنشاء فرق اللعبة من {room_entry.mention}."
-                        if room_entry is not None else
-                        f"افتح قناة `{C.CH_GAME_PLAY}` وأنشئ غرفة فريق."
-                    )
-                    await social._notify_session_members(
-                        guild,
-                        going,
-                        f"🚀 بدأت سهرة **{game}** الآن!\n"
-                        f"{entry_text}\n"
-                        f"الإعلان: {ch.mention if ch else 'غير متاح'}",
-                    )
+                # 2) Mark the session started, but keep room creation at the single game-rooms entry.
+                if start_ts <= now:
+                    social.db.execute("UPDATE scheduled_sessions SET opened=1 WHERE id=?", (sid,))
+                    social.db.commit()
+                    room_entry = _central_game_room_entry(guild)
+                    if isinstance(ch, discord.TextChannel):
+                        try:
+                            msg = await ch.fetch_message(mid)
+                            await msg.edit(
+                                embed=social._session_embed(host_id, game, start_ts, going, maybe, closed=True),
+                                view=None,
+                            )
+                        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                            pass
+                    if going:
+                        entry_text = (
+                            f"افتح لوحة إنشاء فرق اللعبة من {room_entry.mention}."
+                            if room_entry is not None else
+                            f"افتح قناة `{C.CH_GAME_PLAY}` وأنشئ غرفة فريق."
+                        )
+                        await social._notify_session_members(
+                            guild,
+                            going,
+                            f"🚀 بدأت سهرة **{game}** الآن!\n"
+                            f"{entry_text}\n"
+                            f"الإعلان: {ch.mention if ch else 'غير متاح'}",
+                        )
+            except Exception:  # noqa: BLE001 — خطأ غير متوقع في صف ما يوقفش اللوب
+                log.exception("Session scheduler row %s (guild %s) failed", sid, gid)
         # M20: تنظيف دوري محدود للسجلات القديمة (أقدم من 14 يومًا) في مسار التكت
         # الحالي، كي لا تنمو جداول العلامات/المواعيد بلا حدود. يتجاهل بيانات الشرف
         # (salutes) ودقائق اللعب (voice_pairs) لأنها إحصاءات ظاهرة للأعضاء.

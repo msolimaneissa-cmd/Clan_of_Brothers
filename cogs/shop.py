@@ -198,7 +198,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     db.rollback()
                     raise
 
-            service_id = runtime.connection.run_serialized(runtime._db, create_service)
+            service_id = await runtime.connection.run_serialized_async(runtime._db, create_service)
             if service_id is None:
                 return await interaction.response.send_message(
                     f"⚠️ عندك {C.MAX_SERVICES_PER_SELLER} خدمات بالفعل — احذف واحدة الأول.",
@@ -231,7 +231,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 db.commit()
 
             try:
-                runtime.connection.run_serialized(runtime._db, attach_listing)
+                await runtime.connection.run_serialized_async(runtime._db, attach_listing)
             except Exception:
                 log.exception("Service record could not be linked to its published card")
                 return await interaction.followup.send(
@@ -294,9 +294,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                         ephemeral=True)
             except Exception:
                 log.exception("Unable to send seller contact information")
-                await interaction.response.send_message(
-                    f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
-                    ephemeral=True)
+                # M-fix: الرد الأول ممكن يكون نجح والخطأ حصل بعده — نمنع الرد المزدوج
+                try:
+                    if interaction.response.is_done():
+                        await interaction.followup.send(
+                            f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
+                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                    else:
+                        await interaction.response.send_message(
+                            f"❌ خاصك مقفول — كلّم <@{seller_id}> أو افتح **🤝 تذكرة صفقة** مباشرة.",
+                            ephemeral=True)
+                except Exception:  # noqa: BLE001 — الرسالة الأصلية اتبعتت أصلًا
+                    pass
 
         @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
                            custom_id="svc_vouch")
@@ -360,7 +369,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     db.rollback()
                     raise
 
-            open_count, inflight_count = runtime.connection.run_serialized(
+            open_count, inflight_count = await runtime.connection.run_serialized_async(
                 runtime._db, delete_service)
             if inflight_count:
                 return await interaction.response.send_message(
@@ -501,7 +510,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                      interaction.user.id, stars, time.time()))
                 db.commit()
 
-            runtime.connection.run_serialized(runtime._db, save_vouch)
+            await runtime.connection.run_serialized_async(runtime._db, save_vouch)
             await runtime._update_vouch_footer(interaction.guild, self.service_id)
             await interaction.followup.send(
                 f"⭐ سجلت تقييمك {stars}/5 — شكراً لحفظ أمان السوق!",
@@ -643,7 +652,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return duplicate_channel, duplicate_candidate, alive_open, cache_missing
 
             (duplicate_channel, duplicate_candidate, alive_open,
-             cache_missing) = runtime.connection.run_serialized(runtime._db, read_open_deals)
+             cache_missing) = await runtime.connection.run_serialized_async(runtime._db, read_open_deals)
             confirm_ids = {channel_id for _deal_id, channel_id in cache_missing}
             if duplicate_candidate is not None:
                 confirm_ids.add(duplicate_candidate)
@@ -662,7 +671,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return len(alive_open)
 
             if cache_missing:
-                open_count = runtime.connection.run_serialized(
+                open_count = await runtime.connection.run_serialized_async(
                     runtime._db, close_confirmed_missing)
             else:
                 open_count = len(alive_open)
@@ -713,7 +722,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return cursor.lastrowid
 
             try:
-                deal_id = runtime.connection.run_serialized(runtime._db, insert_deal)
+                deal_id = await runtime.connection.run_serialized_async(runtime._db, insert_deal)
             except Exception:
                 log.exception("Deal record could not be saved; removing the record-less channel")
                 channel_removed = False
@@ -882,7 +891,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 db.commit()
                 return changed
 
-            if not runtime.connection.run_serialized(runtime._db, record_confirmation):
+            if not await runtime.connection.run_serialized_async(runtime._db, record_confirmation):
                 return await interaction.response.send_message(
                     "⚠️ تغيّرت حالة الصفقة أثناء التأكيد؛ راجعها وحاول مرة أخرى.", ephemeral=True)
             if done:
@@ -932,7 +941,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 db.execute("UPDATE shop_deals SET status='disputed' WHERE id=?", (did,))
                 db.commit()
 
-            runtime.connection.run_serialized(runtime._db, mark_disputed)
+            await runtime.connection.run_serialized_async(runtime._db, mark_disputed)
             ch = interaction.channel
             await interaction.response.send_message(
                 f"🚨 **تم رفع حالة نزاع للصفقة #{did}** بواسطة {interaction.user.mention}!\n"
@@ -1091,7 +1100,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                    "WHERE id=? AND status != 'completed'", (did,))
                         db.commit()
                     try:
-                        runtime.connection.run_serialized(runtime._db, mark_deal_closed)
+                        await runtime.connection.run_serialized_async(runtime._db, mark_deal_closed)
                     except (sqlite3.Error, OSError, ValueError, TypeError):
                         log.exception("Deleted deal channel but could not update deal status")
                 # Deletion failure is ambiguous: do not record the deal as closed.

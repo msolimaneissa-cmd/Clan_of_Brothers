@@ -1808,6 +1808,8 @@ def _make_components(runtime, _SafeView):
         on_invite_create=on_invite_create,
         on_invite_delete=on_invite_delete,
         _track_invite=_track_invite,
+        # نفس قاموس الإسنادات الأخيرة (مرجع حي) — يستخدمه منظّف الذاكرة في bot.py (L13-fix)
+        _recent_invite_attributions=_RECENT_INVITE_ATTRIBUTIONS,
     )
 
 

@@ -657,6 +657,23 @@ class _SafeView(discord.ui.View):
             return False
         return True
 
+    async def on_error(self, interaction: discord.Interaction,
+                       error: Exception, item: discord.ui.Item) -> None:
+        # M-fix: أي استثناء في callback زرار يتسجل في اللوج بدل ما يضيع صامت،
+        # ومحاولة واحدة للرد على العضو بدل "The application did not respond".
+        log.exception("خطأ غير متوقع في زرار %s: %s", type(item).__name__, error)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    "⚠️ حصل خطأ غير متوقع. جرّب تاني بعد شوية.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await interaction.response.send_message(
+                    "⚠️ حصل خطأ غير متوقع. جرّب تاني بعد شوية.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:  # noqa: BLE001 — الرد فشل كمان؛ اللوج هو المصدر
+            pass
+
 
 class _SafeModal(discord.ui.Modal):
     """نفس حماية الأزرار — لكن للنوافذ (الكابتشا، التقديمات، المتجر…)."""
@@ -665,6 +682,21 @@ class _SafeModal(discord.ui.Modal):
         if _stale_click(interaction):
             return False
         return True
+
+    async def on_error(self, interaction: discord.Interaction,
+                       error: Exception, item: discord.ui.Item) -> None:
+        log.exception("خطأ غير متوقع في نافذة %s: %s", type(item).__name__, error)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(
+                    "⚠️ حصل خطأ غير متوقع. جرّب تاني بعد شوية.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await interaction.response.send_message(
+                    "⚠️ حصل خطأ غير متوقع. جرّب تاني بعد شوية.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:  # noqa: BLE001 — الرد فشل كمان؛ اللوج هو المصدر
+            pass
 
 
 # Ticket components share the existing Safe bases and bot services without circular imports.
@@ -985,6 +1017,7 @@ _send_private_invite_card = _community_subsystem.components._send_private_invite
 InviteHubView = _community_subsystem.components.InviteHubView
 _refresh_invites = _community_subsystem.components._refresh_invites
 _track_invite = _community_subsystem.components._track_invite
+_recent_invite_attributions = _community_subsystem.components._recent_invite_attributions
 
 
 # Administrative callbacks resolve shared bot services lazily.
@@ -3414,7 +3447,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 overwrites=stats_ows,
                 reason="/setup — stats overwrites")
         if stats_v:
-            cfg_update(guild.id, lambda d: d.__setitem__("stats_channel_id",
+            await asyncio.to_thread(cfg_update, guild.id, lambda d: d.__setitem__("stats_channel_id",
                                                          stats_v.id))
     except Exception:
         pass
@@ -6568,7 +6601,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
                     errors.append(f"نقل عدّاد الأعضاء: {ex}")
             if stats_v is not None:
                 gen_text.append(stats_v)
-                cfg_update(guild.id, lambda data: data.__setitem__("stats_channel_id", stats_v.id))
+                await asyncio.to_thread(cfg_update, guild.id, lambda data: data.__setitem__("stats_channel_id", stats_v.id))
 
     # Gaming: قنوات نصية ثابتة فقط — الروومات الديناميكية تتولد في Community
     gaming_text = []
@@ -6769,7 +6802,7 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             logo_bytes, logo_sha = await asyncio.to_thread(_read_logo)
             if logo_bytes and get_cfg(guild.id).get("logo_icon_sha") != logo_sha:
                 await guild.edit(icon=logo_bytes, reason="تحديث أيقونة السيرفر بشعار Clan of Brothers الرسمي")
-                cfg_update(guild.id, lambda d, s=logo_sha: d.__setitem__("logo_icon_sha", s))
+                await asyncio.to_thread(cfg_update, guild.id, lambda d, s=logo_sha: d.__setitem__("logo_icon_sha", s))
                 stats["icon_updated"] = 1
         except Exception:
             pass
@@ -6874,7 +6907,7 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
     if pending:
         def _apply_fingerprints(doc):
             doc.setdefault("panels", {}).update(pending)
-        cfg_update(guild.id, _apply_fingerprints)
+        await asyncio.to_thread(cfg_update, guild.id, _apply_fingerprints)
     await _sync_roles_panels(guild, silent_fingerprint_only=True)
     return f"تم تثبيت بصمات {locked} لوحة ثابتة + لوحات الرتب بصمت (صفر تعديلات على الرسائل)"
 
@@ -7019,7 +7052,7 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
                 for key in cleaned_keys:
                     doc_panels.pop(key, None)
         try:
-            cfg_update(guild.id, _drop_cleaned)
+            await asyncio.to_thread(cfg_update, guild.id, _drop_cleaned)
         except Exception:
             log.exception("Could not persist cleaned guide references; stale refs clear on next run")
     return cleaned, errors
@@ -7655,6 +7688,14 @@ _LAST_UPDATE_ETAG = None
 _UPDATER_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                    ".last_commit_sha")
 _UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "requirements.txt"}
+# M-fix (S1): نطاق التحديث مُشتق من الهيكل الفعلي للريبو — كل وحدات الكود الجذرية
+# + حزم cogs/ و db/ + ملفات migrations/ التشغيلية. القائمة القديمة (4 ملفات فقط)
+# كانت تخلي omitted_modules دائمًا True → أي تحديث يُلغى، وملفات _CORE
+# (settings.py، bidi_utils.py، cogs/social.py) ما كانتش هتتحدث أبدًا.
+_UPDATER_CODE_DIRS = ("cogs/", "db/", "migrations/")
+# M-fix (S2): سقف حجم blob الواحد — أكبر أصل حاليًا ≈ 3MB؛ الـ 16MB يمنع أي
+# تضخّم غير متوقع للذاكرة من ريبو مخترق/تالف دون إبطال الأصول الحقيقية.
+_UPDATER_MAX_BLOB_BYTES = 16 * 1024 * 1024
 
 
 def _git_blob_sha1(data: bytes) -> str:
@@ -7673,6 +7714,13 @@ def _is_safe_update_path(rel_path: str) -> bool:
         if rel_path.startswith("assets/discord_portal/"):
             return False
         return True
+    # وحدات الكود الجذرية (settings.py، safe_source_fetch.py، … كل الملفات الجذرية)
+    if rel_path.endswith(".py") and "/" not in rel_path:
+        return True
+    # حزم الكود المعروفة وملفات الـ migrations التشغيلية
+    if rel_path.startswith(_UPDATER_CODE_DIRS) and not rel_path.endswith("/"):
+        if rel_path.endswith(".py") or rel_path.endswith(".sql"):
+            return True
     return False
 
 
@@ -7837,7 +7885,15 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
                         if bresp.status != 200:
                             _LAST_UPDATE_ETAG = None
                             return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
+                        declared = bresp.content_length
+                        if declared is not None and declared > _UPDATER_MAX_BLOB_BYTES:
+                            _LAST_UPDATE_ETAG = None
+                            return False, (f"حجم `{rel}` ({declared // (1024 * 1024)}MB) "
+                                           f"يتجاوز سقف التحديث — تم الإلغاء بأمان.")
                         raw = await bresp.read()
+                    if len(raw) > _UPDATER_MAX_BLOB_BYTES:
+                        _LAST_UPDATE_ETAG = None
+                        return False, f"حجم `{rel}` يتجاوز سقف التحديث — تم الإلغاء بأمان."
                     if _git_blob_sha1(raw) != expected_blob:
                         _LAST_UPDATE_ETAG = None
                         return False, "تعذر التحقق من ملفات التحديث | Update verification failed."
@@ -7868,7 +7924,11 @@ async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str
         except update_recovery.RecoveryRequired:
             _LAST_UPDATE_ETAG = None
             log.error("Update installation needs recovery; stopping the worker")
-            asyncio.create_task(bot.close())
+            _recovery_close_task = asyncio.create_task(bot.close())
+            # M-fix: استرجاع استثناء المهمة عشان ما يظهرش "Task exception was never retrieved"
+            _recovery_close_task.add_done_callback(
+                lambda t: t.exception() and log.exception("إيقاف للاستعادة فشل",
+                                                           exc_info=t.exception()))
             return False, "⚠️ التحديث توقف للاستعادة | Update stopped for recovery."
         except Exception as ex:
             _LAST_UPDATE_ETAG = None
@@ -7987,7 +8047,11 @@ async def selfupdate_cmd(interaction: discord.Interaction):
     updated, summary = await _check_and_apply_github_update(force=True)
     if updated:
         await interaction.followup.send(f"✅ **{summary}**\n🔄 جاري إعادة تشغيل البوت الآن...", ephemeral=True)
-        asyncio.create_task(_trigger_clean_restart(summary))
+        _restart_task = asyncio.create_task(_trigger_clean_restart(summary))
+        # M-fix: استرجاع استثناء المهمة بدل ما يضيع كـ "Task exception was never retrieved"
+        _restart_task.add_done_callback(
+            lambda t: t.exception() and log.exception("إعادة التشغيل النظيفة فشلت",
+                                                       exc_info=t.exception()))
     else:
         await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
 
@@ -8945,7 +9009,7 @@ async def stats_task():
                 ch = next((v for v in guild.voice_channels
                            if v.name.startswith("👥・الأعضاء")), None)
                 if ch is not None:
-                    cfg_update(guild.id,
+                    await asyncio.to_thread(cfg_update, guild.id,
                                lambda d, _cid=ch.id: d.__setitem__("stats_channel_id", _cid))
             if ch is None:
                 continue
@@ -9181,7 +9245,7 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
     cfg_field = _mvp_cfg_field(period_kind)
     if status == "done":
         if get_cfg(guild.id).get(cfg_field) != period_key:
-            cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+            await asyncio.to_thread(cfg_update, guild.id, lambda data: data.__setitem__(cfg_field, period_key))
         return
 
     if status in ("pending", "sending"):
@@ -9293,7 +9357,7 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
                 if not recovered:
                     return
                 if get_cfg(guild.id).get(cfg_field) != period_key:
-                    cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+                    await asyncio.to_thread(cfg_update, guild.id, lambda data: data.__setitem__(cfg_field, period_key))
                 log.warning("MVP legacy announcement recovered; historical reward is ambiguous and will not be repeated guild=%s marker=%s",
                             guild.id, marker)
                 return
@@ -9395,7 +9459,7 @@ async def _process_mvp_period(guild, channel, period_kind: str, period_key: str,
         except Exception:
             log.warning("MVP presence alert failed guild=%s marker=%s", guild.id, marker, exc_info=True)
     if get_cfg(guild.id).get(cfg_field) != period_key:
-        cfg_update(guild.id, lambda data: data.__setitem__(cfg_field, period_key))
+        await asyncio.to_thread(cfg_update, guild.id, lambda data: data.__setitem__(cfg_field, period_key))
 
 
 async def _build_mvp_payload(
@@ -9583,6 +9647,15 @@ def prune_memory_caches(now: float = None) -> int:
             RAID_BUF.pop(gid, None)
             removed += 1
     removed += runtime_cache.trim_oldest(RAID_BUF, 64)
+    # L13-fix: إسنادات الدعوات المتزامنة (نافذة 5 ثوانٍ) — أي سجل أقدم من دقيقة مهمل،
+    # والقوائم الفاضية تُحذف كي لا تبقى لكل سيرفر قائمة خالصة للابد.
+    for gid, lst in list(_recent_invite_attributions.items()):
+        fresh = [entry for entry in lst if now - entry[0] <= 60]
+        removed += len(lst) - len(fresh)
+        if fresh:
+            lst[:] = fresh
+        else:
+            _recent_invite_attributions.pop(gid, None)
     for gid, lst in list(LOCKDOWN_ATTACKERS.items()):
         lst[:] = [(t, u) for t, u in lst if now - t <= C.MASS_SPAM_WINDOW * 2]
         if not lst:
@@ -9735,11 +9808,19 @@ async def on_member_join(member: discord.Member):
     if await handle_join_raid(member):
         return
     # تحديث بيانات الدعوات داخليًا فقط؛ لا نكشف هوية الداعي أو أرقامه في سجل الدخول.
-    await _track_invite(member)
+    # حماية: فشل تتبع الدعوات/تسجيل العودة ما يمنعش الترحيب والسجل لأي عضو.
+    try:
+        await _track_invite(member)
+    except Exception:  # noqa: BLE001 — خطأ DB/API في التتبع ما يوقفش بقية التدفق
+        log.exception("تعذّر تتبع دعوة العضو %s في السيرفر %s", member.id, member.guild.id)
 
     # سجل العودة والحسابات العريقة (ميزة #2)
-    returning = await asyncio.to_thread(member_history.record_join, C.DB_FILE,
-                                        member.guild.id, member.id, time.time())
+    try:
+        returning = await asyncio.to_thread(member_history.record_join, C.DB_FILE,
+                                            member.guild.id, member.id, time.time())
+    except Exception:  # noqa: BLE001 — نتكمل كأنه عضو جديد عادي
+        log.exception("تعذّر تسجيل دخول العضو %s في السيرفر %s", member.id, member.guild.id)
+        returning = False
 
     age_days = (discord.utils.utcnow() - member.created_at).days if member.created_at else 0
     veteran_badge = f"🏅 حساب عريق (منذ **{member.created_at.year}**)" if age_days >= 365 else ""
@@ -9875,9 +9956,14 @@ async def on_presence_update(before: discord.Member, after: discord.Member):
     channel_id = _streamer_channel_id(after.guild.id, after.id, platform, "live")
     if channel_id is None:
         return
-    state_live, _state_auto, _until, _last_video = _streamer_platform_state(
-        after.guild.id, after.id, platform,
-    )
+    try:
+        state_live, _state_auto, _until, _last_video = _streamer_platform_state(
+            after.guild.id, after.id, platform,
+        )
+    except Exception:  # noqa: BLE001 — فشل قراءة الحالة: نتخطى الإعلان بدون أعطال متتالية
+        log.exception("تعذّرت قراءة حالة البث للحضور — إعلان %s/%s متخطى",
+                      after.guild.id, after.id)
+        return
     if state_live:
         return
     key = (after.guild.id, after.id, platform)
@@ -9915,7 +10001,7 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
     if author is None or author.bot or after.guild is None \
             or before.content == after.content:
         return
-    if after.channel.name == C.CH_TRAP:
+    if getattr(after.channel, "name", "") == C.CH_TRAP:
         return
     # سد ثغرة تجاوز الفلاتر بالتعديل: فحص @everyone/@here والشتائم والروابط والمنشن الفيضاني والفلاتر اللطيفة
     member = author if isinstance(author, discord.Member) else after.guild.get_member(author.id)
@@ -9951,7 +10037,7 @@ async def on_message_delete(message: discord.Message):
         return
     # إصلاح M10: مقارنة قناة المصيدة بالتطبيع القياسي بدل الاسم الحرفي —
     # قناة معاد تسميتها (بنفس الاسم بخط مضلّع/مسافات) كانت تتجاوز الفلتر.
-    if C.normalize_discord_name(message.channel.name) == C.normalize_discord_name(C.CH_TRAP):
+    if C.normalize_discord_name(getattr(message.channel, "name", "")) == C.normalize_discord_name(C.CH_TRAP):
         return  # مسح المصيدة متوقع — مش بيتسجل
     att = f"\n📎 {message.attachments[0].filename}" if message.attachments else ""
     await _send_server_log(
@@ -9976,17 +10062,28 @@ async def on_voice_state_update(member: discord.Member, before,
         # إعادة تسمية القناة ما تعطلش الميزة؛ المعرف يتعلّم من أول استخدام بالاسم.
         # إصلاح إنتاجي: VoiceState لا يملك .guild — المصدر الصحيح هو member.guild
         # (كان يفشل بـ AttributeError على كل حدث فويس ويغرق الكونسول).
-        _gid_cfg = get_cfg(member.guild.id)
-        _tv_gate = _gid_cfg.get("temp_voice_join_channel_id")
-        _gj_gate = _gid_cfg.get("game_join_channel_id")
-        if _tv_gate is None and after.channel.name == C.CH_TEMP_VOICE:
-            cfg_update(member.guild.id,
-                       lambda d, _id=after.channel.id: d.setdefault("temp_voice_join_channel_id", _id))
-            _tv_gate = after.channel.id
-        if _gj_gate is None and after.channel.name == C.CH_GAME_JOIN:
-            cfg_update(member.guild.id,
-                       lambda d, _id=after.channel.id: d.setdefault("game_join_channel_id", _id))
-            _gj_gate = after.channel.id
+        # حماية: إعداد تالف أو DB مشغول ما يوقفش ميزات الفويس كلها — البوابات تبقى غير معروفة.
+        _tv_gate = None
+        _gj_gate = None
+        try:
+            _gid_cfg = get_cfg(member.guild.id)
+            _tv_gate = _gid_cfg.get("temp_voice_join_channel_id")
+            _gj_gate = _gid_cfg.get("game_join_channel_id")
+            if _tv_gate is None and getattr(after.channel, "name", "") == C.CH_TEMP_VOICE:
+                _new_id = after.channel.id
+                # cfg_update = BEGIN IMMEDIATE — ننقلها عن الـ event loop (فاي 15ث تحت الضغط)
+                await asyncio.to_thread(
+                    cfg_update, member.guild.id,
+                    lambda d, _id=_new_id: d.setdefault("temp_voice_join_channel_id", _id))
+                _tv_gate = _new_id
+            if _gj_gate is None and getattr(after.channel, "name", "") == C.CH_GAME_JOIN:
+                _new_id = after.channel.id
+                await asyncio.to_thread(
+                    cfg_update, member.guild.id,
+                    lambda d, _id=_new_id: d.setdefault("game_join_channel_id", _id))
+                _gj_gate = _new_id
+        except Exception:  # noqa: BLE001 — تعلّم البوابة فشل، نكمل بالبوابات المعروفة
+            log.exception("[voice-gate] تعذّر تعلّم بوابة الفويس في السيرفر %s", member.guild.id)
         if after.channel.id == _tv_gate:
             await handle_temp_voice_join(member, after.channel)
         elif after.channel.id == _gj_gate:
@@ -10232,11 +10329,19 @@ async def on_ready():
                 log.warning("[Staff Auth Migration] guild %s: %s", g.id, error)
             if not auth_errors:
                 runtime_cache.bounded_add(_STAFF_AUTH_RECONCILED, g.id, max_entries=512)
-        await _refresh_invites(g)
+        # حماية: فشل أي خطوة إقلاع للسيرفر ما يوقفش باقي السيرفرات ولا mark_ready
+        # (مرتين إقلاع فاشل متتالي = supervisor يعمل rollback لتحديث سليم)
+        try:
+            await _refresh_invites(g)
+        except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
+            log.exception("[Startup invite refresh] guild %s failed safely", g.id)
         # إصلاح M30: الدعوات وقايمة الستريمرز عمل REST ثقيل — يشتغلوا مرة واحدة عند
         # الإقلاع الأول فقط، مش في كل on_ready بعد كل قطع اتصال قصير.
         # إصلاح: قايمة الستريمرز في لوحة الرتب بترجع فاضية بعد restart — بنحدثها هنا
-        await refresh_streamer_select(g)
+        try:
+            await refresh_streamer_select(g)
+        except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
+            log.exception("[Startup streamer select refresh] guild %s failed safely", g.id)
         # الروومات الذكية + روومات الألعاب: تنظيف اليتيمة مرة واحدة عند الإقلاع (ليس عند كل reconnect)
         if g.id not in _BOOT_RECONCILED:
             runtime_cache.bounded_add(_BOOT_RECONCILED, g.id, max_entries=512)
@@ -10246,8 +10351,14 @@ async def on_ready():
                     await bot.http.bulk_upsert_guild_commands(bot.application_id, g.id, [])
                 except Exception:
                     pass
-            await smart_reconcile(g)
-            await game_rooms_reconcile(g)
+            try:
+                await smart_reconcile(g)
+            except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
+                log.exception("[Startup smart rooms reconcile] guild %s failed safely", g.id)
+            try:
+                await game_rooms_reconcile(g)
+            except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
+                log.exception("[Startup game rooms reconcile] guild %s failed safely", g.id)
             try:
                 panel_stats, panel_errors = await run_panels_diff_update(g, only_tracked=True)
                 log.info("[Startup panel sync] guild %s: changed=%s unchanged=%s skipped_untracked=%s",
