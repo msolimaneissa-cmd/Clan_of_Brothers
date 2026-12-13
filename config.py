@@ -354,23 +354,32 @@ PROGRESSION_ROLE_NAMES = [r for _, _, _, _, r in LEVEL_PROGRESSION]
 LEVEL_ROLE_RULES = [(lvl, role) for lvl, _, _, _, role in LEVEL_PROGRESSION]
 
 # ══════════════════════ الأمان 🔒 ══════════════════════
+# 🔒 [قرار المالك] إغلاق الشات/الثريدس العام بالكامل — صفر صلاحيات كتابة عامة:
+# كل القنوات الثابتة (شات/تعريف/اقتراحات/ميديا/ألعاب) تتحول لوحات عرض فقط للأعضاء،
+# والكتابة للأعضاء تحصل حصريًا داخل الغرف المؤقتة (غرف الألعاب/الفويس المؤقت) وإلا
+# في المساحات الخاصة المحكومة أصلاً (تذاكر الدعم + شات الكلان).
+# الميزات التفاعلية ما تتأثرش: التعريف والاقتراحات يشتغلوا بأزرار ومودالات ينشرهم البوت،
+# والبوت والإدارة يكتبون طبيعي في كل مكان. غيّر القيمة لـ False لرجوع الوضع القديم.
+PUBLIC_CHAT_LOCKDOWN = True
 # 🔒 صلاحيات @everyone الحد الأدنى المطلق — مفيش أي غريب يشوف أو يكتب أو يدخل فويس قبل التفعيل!
 # القناتان الوحيدتان المفتوحتان للزوار قبل التفعيل عبر Channel Overwrites صريحة هما: القوانين + التفعيل فقط!
 EVERYONE_SAFE_PERMS = [
     "read_message_history",
     "use_application_commands",
 ]
-# سلّم صلاحيات رتب التوثيق والمستويات — تراكمي كامل داخل كل رتبة حتى تبقى الرتب نظيفة بدون تكرار
+# سلّم صلاحيات رتب التوثيق والمستويات — تراكمي كامل داخل كل رتبة حتى تبقى الرتب نظيفة بدون تكرار.
+# تحت إغلاق الشات العام: صفر صلاحيات ثريدات عامة لأي رتبة أعضاء — الثريدات داخل الغرف المؤقتة
+# تحصل صلاحياتها من Channel Overwrites صريحة لكل مشارك، مش من رتبة عامة.
 LEVEL_ROLE_PERMS = {
     VERIFIED_ROLE: [
         "read_message_history", "add_reactions",
-        "use_application_commands", "send_messages_in_threads",
+        "use_application_commands",
         "connect", "speak", "stream", "use_voice_activation",
     ],
     ACTIVE_ROLE: ["change_nickname"],
     VETERAN_ROLE: ["change_nickname", "use_external_emojis"],
     BROTHER_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links"],
-    LEGEND_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links", "create_public_threads"],
+    LEGEND_ROLE: ["change_nickname", "use_external_emojis", "attach_files", "embed_links"],
 }
 # إصلاح L1: حُذف REQUIRE_2FA — كان إعدادًا ميتًا؛ Discord API يرفض إلزام 2FA من البوت
 # (mfa_level يرفض 403). إلزام 2FA للطاقم يُفعّل يدويًا من إعدادات السيرفر، والفحص الدوري
@@ -747,12 +756,12 @@ CHANNEL_SPECS = {
     CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
     CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط ｜ Official News (Read-Only)", 0),
     CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل من القوائم أدناه ｜ Pick Roles & Alerts", 0),
-    CH_CHAT:     ("💬 الشات العام للجميع — احترام الجميع أولًا ｜ General Chat", 3),
+    CH_CHAT:     ("💬 شات العرض العام — القراءة للجميع والكتابة للإدارة والبوت؛ الدردشة داخل الغرف المؤقتة ｜ Read-Only Showcase — Chat Lives In Temp Rooms", 3),
     CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /invites /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
     CH_INVITES:  ("🎟️ بوابة الدعوات الشخصية — استخرج رابطك الدائم وبطاقة دعوتك المصممة حسب رتبتك وتابع عدد من دعوتهم تلقائيًا ｜ Personal Invite Links & Rank Cards", 0),
-    CH_MEDIA:    ("🖼️ صور وفيديوهات ولقطات ألعاب وميمز فقط — كل الميديا في مكان واحد (النص الفاضي يُحذف تلقائيًا) ｜ Photos, Videos, Game Clips & Memes Only", 5),
-    CH_SUGGESTIONS: ("💡 اكتب اقتراحك أو اضغط زر اللوحة أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Ideas Become Vote Cards", 10),
-    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف أو اكتب مباشرة ｜ Introduce Yourself For Bonus XP", 10),
+    CH_MEDIA:    ("🖼️ معرض الميديا — العرض للجميع والرفع للإدارة؛ شارك لقطاتك داخل الغرف المؤقتة ｜ Media Showcase — Upload From Temp Rooms", 5),
+    CH_SUGGESTIONS: ("💡 اضغط زر «قدّم اقتراحًا» أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Press the Suggest Button", 10),
+    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف لفتح النموذج والبوت ينشر بطاقتك ｜ Press the Intro Button", 10),
     CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
     CH_SMART_ROOM: ("🏠 رومات ترفيهية عند الطلب: دردشة وسينما وأجواء هادئة — الروم بتتولد بالضغطة وبتتقفل تلقائيًا ｜ Hangout & Cinema Rooms On-Demand", 0),
     CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),

@@ -2170,18 +2170,24 @@ def stream_channel_ows(guild):
 
 
 def _setup_category_overwrites(guild):
-    """مصدر موحّد لصلاحيات الأقسام الثابتة التي ينشئها /setup ويعيدها /update."""
+    """مصدر موحّد لصلاحيات الأقسام الثابتة التي ينشئها /setup ويعيدها /update.
+
+    [قرار المالك — إغلاق الشات العام] تحت PUBLIC_CHAT_LOCKDOWN كل الأقسام العامة
+    تصبح قراءة فقط للأعضاء — الكتابة للأعضاء حصريًا داخل الغرف المؤقتة (التي تبني
+    صلاحياتها الصريحة الخاصة) والمساحات المحكومة (تذاكر/كلان). البوت والإدارة
+    يكتبون طبيعي في كل مكان."""
     sows = staff_ows(guild)
     psows = panel_staff_ows(guild)
+    member_send = not C.PUBLIC_CHAT_LOCKDOWN
     return {
         C.CAT_GATEWAY: {**verified_ows(guild, send=False), **psows},
         C.CAT_NEWS: {**verified_ows(guild, send=False), **psows},
-        C.CAT_GENERAL: {**verified_ows(guild), **sows},
-        C.CAT_COMMUNITY: {**verified_ows(guild), **sows},
-        C.CAT_GAMING: {**verified_ows(guild), **sows},
+        C.CAT_GENERAL: {**verified_ows(guild, send=member_send), **sows},
+        C.CAT_COMMUNITY: {**verified_ows(guild, send=member_send), **sows},
+        C.CAT_GAMING: {**verified_ows(guild, send=member_send), **sows},
         C.CAT_SHOP: {**verified_ows(guild, send=False), **psows},
         C.CAT_OPS: {guild.default_role: ov(view_channel=False), **sows},
-        C.CAT_AFK: {**verified_ows(guild), **sows},
+        C.CAT_AFK: {**verified_ows(guild, send=member_send), **sows},
     }
 
 
@@ -2199,8 +2205,14 @@ def _archived_stream_channel_ows(guild):
 
 
 def media_ows(guild):
-    """قنوات الصور والفيديوهات واللقطات: تسمح برفع المرفقات لكل عضو موثّق (حتى لفل 0) بدون إزعاج."""
-    return {**verified_ows(guild, send=True, attach_files=True), **staff_ows(guild)}
+    """قنوات الصور والفيديوهات واللقطات.
+
+    تحت إغلاق الشات العام (قرار المالك): معرض عرض فقط — القراءة للجميع
+    والرفع للإدارة والبوت؛ الأعضاء يشاركون لقطاتهم داخل الغرف المؤقتة."""
+    send_open = not C.PUBLIC_CHAT_LOCKDOWN
+    return {**verified_ows(guild, send=send_open,
+                           attach_files=True if send_open else None),
+            **staff_ows(guild)}
 
 
 def clan_chat_ows(guild):
@@ -3580,7 +3592,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         for e, gn in C.GAMES:
             nm = f"{e} {gn}"
             game_category = await ensure_category(
-                guild, nm, {**verified_ows(guild), **sows}, errors)
+                guild, nm, {**verified_ows(guild, send=not C.PUBLIC_CHAT_LOCKDOWN), **sows}, errors)
             if game_category:
                 game_categories.append(game_category)
                 game_chat = await ensure_text(guild, game_category, C.GCH_CHAT, errors)
