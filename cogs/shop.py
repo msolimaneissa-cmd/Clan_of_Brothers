@@ -86,16 +86,23 @@ async def _complete_transcript_messages(channel):
 
 
 def shop_panel_embed():
-    return discord.Embed(
-        title="🛒 سوق الخدمات",
+    e = discord.Embed(
+        title="🛒 واجهة السوق | Shop Interface",
         description=C.bilingual_text(
-            "**البيع والشراء بأمان**\n"
-            f"• للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى نشر حتى {C.MAX_SERVICES_PER_SELLER} خدمات.\n"
-            "• استخدم **تذكرة صفقة** لكل عملية؛ تتم بإشراف الإدارة ويُحفظ سجلها.\n"
-            "• الاحتيال يؤدي إلى حظر دائم.",
-            f"Members at level {C.SHOP_MIN_LEVEL}+ may list up to {C.MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban.",
+            "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
+            "1️⃣ **اعرض خدمتك** — للأعضاء من المستوى " + str(C.SHOP_MIN_LEVEL) + " فأعلى، حتى "
+            + str(C.MAX_SERVICES_PER_SELLER) + " خدمات.\n"
+            "2️⃣ **خدمة بالمعرّف** — استعلم عن خدمة برقمها (خاص لك).\n"
+            "3️⃣ **خدماتي** — قائمة خدماتك المنشورة مع الأسعار.\n"
+            "4️⃣ **تذكرة صفقة** — لكل عملية بيع/شراء بإشراف الإدارة وسجل محفوظ.\n\n"
+            "⚠️ الاحتيال يؤدي إلى حظر دائم.",
+            "### Press the buttons below — every result is private to you and auto-vanishes\n"
+            "1. Add service (L" + str(C.SHOP_MIN_LEVEL) + "+)  2. Service lookup  3. My services  4. Deal ticket\n"
+            "Use a Deal Ticket for every trade. Scams result in a permanent ban.",
         ),
         color=0x2ECC71)
+    e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+    return C.bidi_fix_embed(e)
 
 
 class _Runtime:
@@ -436,6 +443,29 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 allowed_mentions=discord.AllowedMentions.none())
 
 
+    async def send_my_services_ephemeral(interaction: discord.Interaction):
+        """قائمة خدمات العضو المنشورة — ephemeral وتختفي تلقائيًا."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        rows = runtime._db.execute(
+            "SELECT id, title, price FROM services WHERE guild_id=? AND seller_id=? "
+            "ORDER BY id DESC LIMIT 10",
+            (interaction.guild.id, interaction.user.id)).fetchall()
+        if not rows:
+            return await interaction.response.send_message(
+                "📭 معندكش خدمات منشورة — اعرض خدمتك من الزر الأول (مستوى "
+                f"{C.SHOP_MIN_LEVEL}+).", ephemeral=True)
+        lines = [f"• **#{sid}** — {title} — 💰 {price}"
+                 for sid, title, price in rows]
+        e = discord.Embed(
+            title="🛒 خدماتي | My services",
+            description="\n".join(lines),
+            color=0x2ECC71, timestamp=discord.utils.utcnow())
+        e.set_footer(text=f"{len(rows)} خدمة منشورة • ظاهر لك وحدك ويختفي تلقائيًا")
+        await interaction.response.send_message(embed=e, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
     class ShopPanelView(_SafeView):
         def __init__(self):
             super().__init__(timeout=None)
@@ -464,6 +494,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.send_modal(TicketDealModal())
+
+        @discord.ui.button(label="🛒 خدماتي | My services",
+                           style=discord.ButtonStyle.secondary, custom_id="shop_mine", row=1)
+        async def my_services(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_my_services_ephemeral(interaction)
 
 
     class VouchStarsView(_SafeView):
@@ -1142,6 +1177,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ShopCreateModal=ShopCreateModal,
         ServiceActionsView=ServiceActionsView,
         ShopPanelView=ShopPanelView,
+        send_my_services_ephemeral=send_my_services_ephemeral,
         VouchStarsView=VouchStarsView,
         _update_vouch_footer=_update_vouch_footer,
         TicketDealModal=TicketDealModal,

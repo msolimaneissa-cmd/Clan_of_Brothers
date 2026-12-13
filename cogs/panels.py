@@ -308,6 +308,28 @@ def _make_components(runtime, _SafeView):
                     f"✅ اتبعت **{role.name}** — روح شوف قنواته!", ephemeral=True)
 
 
+    class RulesAckView(_SafeView):
+        """زر «فهمت القوانين» على لوحة القواعد — رد ephemeral يوجّه للخطوة التالية."""
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="✅ فهمت القوانين | I understand",
+                           style=discord.ButtonStyle.success, custom_id="rules_ack")
+        async def ack(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None:
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            verify_ch = runtime.find_text_channel(interaction.guild, C.CH_VERIFY)
+            cmds_ch = runtime.find_text_channel(interaction.guild, C.CH_COMMANDS)
+            parts = ["✅ **تمام! قريت القوانين وفهمتها.**"]
+            if verify_ch is not None:
+                parts.append(f"👉 الخطوة الجاية: فعّل عضويتك من {verify_ch.mention}.")
+            if cmds_ch is not None:
+                parts.append(f"🧭 بعد التفعيل: كل أوامرك في {cmds_ch.mention} — والأزرار تنفّذ بدل الكتابة.")
+            await interaction.response.send_message(
+                "\n".join(parts), ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+
     class NationPanelView(_SafeView):
         """لوحة الجنسيات — رسالة بتاعت قوائم الدول بس."""
         def __init__(self, guild: discord.Guild = None):
@@ -521,13 +543,13 @@ def _make_components(runtime, _SafeView):
 
     def _get_static_panel_specs():
         return (
-            (C.CH_RULES, "rules", C.rules_embed, None, "rules"),
+            (C.CH_RULES, "rules", C.rules_embed, runtime.RulesAckView, "rules"),
             (C.CH_VERIFY, "gate", C.gate_embed, runtime.GateView, "verify"),
             (C.CH_INVITES, "invites_hub", runtime.invite_hub_panel_embed, runtime.InviteHubView, "invites"),
             (C.CH_TICKETS, "tickets", runtime.ticket_panel_embed, runtime.TicketPanelView, "tickets"),
             (C.CH_SHOP, "shop", runtime.shop_panel_embed, runtime.ShopPanelView, "shop"),
             (C.CH_GAME_PLAY, "game_hub", runtime.game_hub_panel_embed, runtime.GameHubPanelView, "gaming"),
-            (C.CH_SMART_ROOM, "smart_hub", runtime.hangout_hub_panel_embed, None, None),
+            (C.CH_SMART_ROOM, "smart_hub", runtime.hangout_hub_panel_embed, runtime.HangoutHubView, None),
             (C.CH_ADMIN_ROOMS, "admin_rooms", runtime.admin_rooms_panel_embed, runtime.AdminRoomManagerView, None),
             (C.CH_WELCOME, "welcome_card", runtime._welcome_static_panel_embed, None, "welcome"),
         )
@@ -1308,6 +1330,7 @@ def _make_components(runtime, _SafeView):
         StreamerFollowSelect=StreamerFollowSelect,
         NationPanelView=NationPanelView,
         GamesPanelView=GamesPanelView,
+        RulesAckView=RulesAckView,
         _toggle_alert_role=_toggle_alert_role,
         StreamerPanelView=StreamerPanelView,
         upsert_panel=upsert_panel,
@@ -1344,5 +1367,5 @@ class Panels(commands.Cog):
 
     def register_persistent_views(self, bot):
         ui = self.components
-        for view_type in (ui.NationPanelView, ui.GamesPanelView, ui.StreamerPanelView):
+        for view_type in (ui.NationPanelView, ui.GamesPanelView, ui.StreamerPanelView, ui.RulesAckView):
             bot.add_view(view_type())

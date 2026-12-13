@@ -158,17 +158,22 @@ def _permission_ticket_owner(guild, channel):
 
 
 def ticket_panel_embed():
-    return discord.Embed(
-        title="🎫 الدعم والتذاكر",
+    e = discord.Embed(
+        title="🎫 واجهة التذاكر | Tickets Interface",
         description=C.bilingual_text(
-            "**اختر نوع التذكرة**\n"
-            "• **دعم فني:** مشكلة أو استفسار.\n"
-            "• **صانع محتوى / رتبة خاصة:** تقديم للمراجعة.\n"
-            "• **صفقة:** وثّق البيع أو الشراء بإشراف الإدارة.\n"
-            "• **استئناف:** اطلب مراجعة عقوبة.",
-            "Open a support request, creator or special-role application, deal, or punishment appeal. Staff review applications and deal tickets.",
+            "### اضغط الأزرار تحت — كل تذكرة تفتح روم خاص بيكتشفه الإدارة فورًا\n"
+            "1️⃣ **دعم فني** — مشكلة أو استفسار.\n"
+            "2️⃣ **تقديم ستريمر** — تقديم صانع محتوى للمراجعة.\n"
+            "3️⃣ **تقديم أميرات** — رتبة خاصة للمراجعة.\n"
+            "4️⃣ **تذكرة صفقة** — وثّق البيع أو الشراء بإشراف الإدارة.\n"
+            "5️⃣ **استئناف عقوبة** — اطلب مراجعة عقوبة.\n"
+            "6️⃣ **تذاكري** — حالة تذكرتك المفتوحة لك وحدك.",
+            "### Press the buttons below — each ticket opens a private room staff can see\n"
+            "1. Support  2. Streamer app  3. Princess app  4. Deal ticket  5. Appeal  6. My tickets",
         ),
         color=0xE74C3C)
+    e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+    return C.bidi_fix_embed(e)
 
 
 class _Runtime:
@@ -186,6 +191,50 @@ class _Runtime:
 
 def _make_components(runtime, _SafeView, _SafeModal):
     """Bind the existing Safe bases and integration services without importing bot."""
+
+    async def send_my_tickets_ephemeral(interaction: discord.Interaction):
+        """حالة تذاكر العضو المفتوحة (تذاكر عادية + صفقات) — ephemeral يختفي تلقائيًا."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        guild = interaction.guild
+        lines: list[str] = []
+        cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
+        if cat is not None:
+            kind_labels = {"support": "🛠️ دعم فني", "streamer": "📺 تقديم ستريمر",
+                           "princess": "🌸 تقديم أميرات", "appeal": "⚖️ استئناف",
+                           "deal": "🤝 صفقة"}
+            for ch in cat.text_channels:
+                if not (ch.topic and ch.topic.startswith("ticket|")):
+                    continue
+                parts = ch.topic.split("|")
+                if len(parts) < 2 or parts[1] != str(interaction.user.id):
+                    continue
+                kind = parts[2] if len(parts) > 2 else "support"
+                label = kind_labels.get(kind, "🎫 تذكرة")
+                lines.append(f"{label} — {ch.mention}")
+        try:
+            deal_rows = runtime._db.execute(
+                "SELECT channel_id, status FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                "AND status IN ('open', 'disputed') ORDER BY id DESC LIMIT 10",
+                (guild.id, interaction.user.id)).fetchall()
+        except Exception:
+            deal_rows = []
+        for chan_id, status in deal_rows:
+            ch = guild.get_channel(chan_id)
+            if ch is not None:
+                mark = "⚠️ متنازع عليها" if status == "disputed" else "🟢 مفتوحة"
+                lines.append(f"🤝 صفقة ({mark}) — {ch.mention}")
+        if not lines:
+            return await interaction.response.send_message(
+                "📭 معندكش تذاكر مفتوحة — افتح واحدة من الأزرار فوق.", ephemeral=True)
+        e = discord.Embed(
+            title="🧾 تذاكري المفتوحة | My open tickets",
+            description="\n".join(lines[:12]),
+            color=0xE74C3C, timestamp=discord.utils.utcnow())
+        e.set_footer(text="ظاهر لك وحدك ويختفي تلقائيًا • Private to you, auto-vanishes")
+        await interaction.response.send_message(embed=e, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
     class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات | Girls App"):
         about = discord.ui.Label(text="عرّفي بنفسك | About you", component=discord.ui.TextInput(
                                      style=discord.TextStyle.paragraph,
@@ -392,6 +441,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                            custom_id="ticket_appeal")
         async def appeal(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction.response.send_modal(TicketAppealModal())
+
+        @discord.ui.button(label="🧾 تذاكري | My tickets", style=discord.ButtonStyle.secondary,
+                           custom_id="ticket_mine", row=1)
+        async def my_tickets(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_my_tickets_ephemeral(interaction)
 
 
     async def _do_streamer_accept(interaction: discord.Interaction):
@@ -1029,6 +1083,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         TicketStreamerModal=TicketStreamerModal,
         TicketAppealModal=TicketAppealModal,
         TicketPanelView=TicketPanelView,
+        send_my_tickets_ephemeral=send_my_tickets_ephemeral,
         _do_streamer_accept=_do_streamer_accept,
         _do_streamer_reject=_do_streamer_reject,
         _AcceptButton=_AcceptButton,

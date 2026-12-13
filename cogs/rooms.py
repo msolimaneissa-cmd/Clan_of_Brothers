@@ -691,29 +691,26 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def hangout_hub_panel_embed() -> discord.Embed:
-        """اللوحة الثابتة لروم «🏠・hangout-rooms» — بتوصف كل حاجة عن الروومات الترفيهية."""
+        """الواجهة الثابتة لروم «🏠・hangout-rooms» — واجهة أزرار كاملة بنتائج ephemeral."""
         e = discord.Embed(
-            title="🏠 Hangout Rooms | الروومات الترفيهية والسينما",
+            title="🏠 واجهة الروومات الترفيهية | Hangout Interface",
             description=C.bilingual_text(
-                "### 🛋️ ده بيت التجمعات الهادية — دردشة وتجمّع وسينما\n"
+                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
+                "1️⃣ **لوحة غرفتي** — افتح لوحة تحكم رومك فورًا: قفل 🔒 • اسم ✏️ • حد 👥 • طرد ⛔ • تسليم 👑 • حذف 🗑️.\n"
+                "2️⃣ **إنشاء غرفة فريق** — مدخل الإنشاء الموحّد: لعبة + حجم + اسم.\n"
+                "3️⃣ **غرفي النشطة** — قائمة روماتك الحية بالحالة والذروة.\n"
+                "4️⃣ **إزاي بتشتغل؟** — دليل سريع للنظام كله.\n\n"
                 "**💬 تجمّع (Hangout):** روم دردشة + فويس لأي قعدة مع الأصحاب.\n"
-                "**🎬 سينما (Cinema):** مشاهدة جماعية لبث أو فيلم مع بعض.\n"
-                "**👑 أنت المالك:** قفل 🔒 • اسم ✏️ • حد أعضاء 👥 • طرد ⛔ • تسليم 👑 • حذف 🗑️ "
-                "— من كارت الروم الحي اللي بيتحدث لوحده بالأعضاء والذروة.\n"
-                "**➕ الإنشاء:** إنشاء أي روم موحّد من مدخل واحد → `🎮・game-rooms` "
-                "وزر **«إنشاء غرفة فريق»** — بعد ما الروم تتعمل بتنزل هنا كارتها الحي.\n"
-                "**🛠️ الإدارة (Level 3+):** تنشئ أو تعدل أو تحذف أي روم من `🛠️・manage-rooms`.\n"
-                "**⏳ الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا (disabled) للمراجعة الآمنة.",
-                "### The home of relaxed gatherings — chat, hangouts and cinema\n"
-                "**💬 Hangout:** a chat + voice room for any casual gathering.\n"
-                "**🎬 Cinema:** watch a stream or a movie together.\n"
-                "**👑 As the owner:** lock 🔒 • rename ✏️ • limit 👥 • kick ⛔ • transfer 👑 • delete 🗑️ — from the live room card that auto-updates members and peak.\n"
-                "**➕ Creating:** room creation is unified in one entry → `🎮・game-rooms` with the **Create team room** button; new hangout rooms appear here with their live card.\n"
-                "**🛠️ Staff (Level 3+):** create/edit/delete any room from `🛠️・manage-rooms`.\n"
+                "**🎬 سينما (Cinema):** مشاهدة جماعية لبث أو فيلم — والكارت الحي بيتحدث بالأعضاء والذروة.\n"
+                "**🛠️ الإدارة (L3+):** تنشئ أو تعدل أو تحذف أي روم من `🛠️・manage-rooms`.\n"
+                "**⏳ الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة.",
+                "### Press the buttons below — every result is private to you and auto-vanishes\n"
+                "1. My room panel (lock/rename/limit/kick/transfer/delete)  2. Create team room\n"
+                "3. My active rooms  4. How it works • Hangout chat rooms and Cinema watch-together, with live self-updating cards\n"
                 "-# ⚠️ Auto cleanup is **disabled** by default • Empty rooms are flagged for manual review",
             ),
             color=0x9B59B6, timestamp=discord.utils.utcnow())
-        e.set_footer(text="Live cards update automatically • One unified creation entry")
+        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
         return C.bidi_fix_embed(e)
 
 
@@ -3653,45 +3650,157 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return 0.0
 
 
+    def _gameroom_mention() -> str:
+        """مينشن أمر /gameroom القابل للضغط إن وُجد مُزامَن؛ وإلا الكود النصي."""
+        try:
+            cmd = runtime.bot.tree.get_command("gameroom")
+            cid = getattr(cmd, "command_id", None)
+            if cmd is not None and cid:
+                return f"</{cmd.qualified_name}:{cid}>"
+        except Exception:
+            pass
+        return "`/gameroom`"
+
+
+    async def open_team_room_wizard(interaction: discord.Interaction):
+        """مدخل إنشاء غرفة الفريق الموحّد — مشترك بين واجهتي game-rooms وhangout-rooms
+        (مصدر واحد للحقيقة؛ نفس الحرس والاكتشاف التلقائي والوارد ephemeral)."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        member = interaction.guild.get_member(interaction.user.id) or interaction.user
+        if member.bot:
+            return await interaction.response.send_message("لأعضاء السيرفر فقط.", ephemeral=True)
+        wait = runtime._gr_btn_cooldown(interaction.guild.id, member.id, 3.0)
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
+        verified_role = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
+        if verified_role is None or verified_role not in member.roles:
+            return await interaction.response.send_message(
+                "⚠️ فعّل عضويتك أولًا قبل إنشاء غرفة فريق.", ephemeral=True)
+        detected = runtime._gr_detect_member_game(member)
+        game_note = (
+            f"\n🤖 تم اكتشاف لعبتك المفتوحة: **{detected[0]} {detected[1]}**."
+            if detected else
+            "\n💡 اختر لعبة من القائمة أو استخدم الاكتشاف التلقائي."
+        )
+        embed = C.bidi_fix_embed(discord.Embed(
+            title="🎮 Create a team room | إنشاء غرفة فريق",
+            description=(
+                "**كل غرفة لفريق مستقل.** يمكن إنشاء فرق متعددة للعبة نفسها؛ لكل فريق قناة منفصلة.\n"
+                "اختر اللعبة وحجم الفريق واسم القناة (اللعبة أو المالك).\n"
+                "السعة تشمل المالك: `Trio (3)` تعني المالك ولاعبين معه؛ جميع الحدود ضمن Discord."
+                + game_note
+            ),
+            color=0x5865F2,
+        ))
+        await interaction.response.send_message(
+            embed=embed, view=runtime.GameCreateWizardView(), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+    async def send_member_rooms_report(interaction: discord.Interaction):
+        """تقرير «غرفي النشطة» لصاحب الروم نفسه — ephemeral ويختفي تلقائيًا."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        guild = interaction.guild
+        lines: list[str] = []
+        smart_rows = runtime._db.execute(
+            "SELECT category_id, chat_id, kind, game, limit_n, locked, peak, created_at "
+            "FROM smart_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
+            (guild.id, interaction.user.id)).fetchall()
+        for cat_id, chat_id, kind, game, limit_n, locked, peak, created_at in smart_rows:
+            chat = guild.get_channel(chat_id)
+            label = f"{game}" if game else ("سينما" if kind == "cinema" else "تجمّع")
+            state = "🔒 مقفولة" if locked else "🔓 مفتوحة"
+            lines.append(
+                f"🛋️ **{label}** — {chat.mention if chat else f'`{chat_id}`'} • {state} • "
+                f"ذروة {peak or 0} • حد {limit_n or 'بلا حدود'}")
+        game_rows = runtime._db.execute(
+            "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
+            (guild.id, interaction.user.id)).fetchall()
+        for (chan_id,) in game_rows:
+            vc = guild.get_channel(chan_id)
+            gr = runtime._gr_row(chan_id)
+            if gr is None:
+                continue
+            state = "🔒 مقفولة" if gr["locked"] else "🔓 مفتوحة"
+            lines.append(f"🎮 **{vc.name if vc else chan_id}** — {state} • "
+                         f"حد {gr['limit_n'] or 'بلا حدود'}")
+        if not lines:
+            return await interaction.response.send_message(
+                "📭 معندكش روم نشطة — اعمل واحدة بزر **«🎮 إنشاء غرفة فريق»** هنا.", ephemeral=True)
+        e = C.bidi_fix_embed(discord.Embed(
+            title="👥 غرفي النشطة | My active rooms",
+            description="\n".join(lines[:14]),
+            color=0x9B59B6, timestamp=discord.utils.utcnow()))
+        e.set_footer(text="التحكم الكامل من كارت الروم الحي أو زر «👑 لوحة غرفتي» • Private to you")
+        await interaction.response.send_message(embed=e, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
+    async def send_admin_rooms_report(interaction: discord.Interaction):
+        """تقرير شامل لكل رومات السيرفر — للإدارة (L3+) فقط، ephemeral."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if runtime.staff_level(interaction.user) < 3:
+            return await interaction.response.send_message(
+                "❌ التقرير ده للمشرف فما فوق (L3+).", ephemeral=True)
+        guild = interaction.guild
+        lines: list[str] = []
+        empty_count = 0
+        rows = runtime._db.execute(
+            "SELECT category_id, chat_id, owner_id, kind, game, limit_n, locked, peak "
+            "FROM smart_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
+            (guild.id,)).fetchall()
+        for cat_id, chat_id, owner_id, kind, game, limit_n, locked, peak in rows:
+            chat = guild.get_channel(chat_id)
+            owner = guild.get_member(owner_id)
+            label = f"{game}" if game else ("سينما" if kind == "cinema" else "تجمّع")
+            occupied = any(guild.get_channel(v) and len(guild.get_channel(v).members) > 0
+                           for v in runtime._sr_voices(runtime._sr_row(cat_id) or {})) \
+                if runtime._sr_row(cat_id) else False
+            if not occupied:
+                empty_count += 1
+            lines.append(
+                f"🛋️ **{label}** — {chat.mention if chat else f'`{chat_id}`'} • "
+                f"👑 {owner.mention if owner else f'`{owner_id}`'} • "
+                f"{'🔒' if locked else '🔓'} • ذروة {peak or 0}")
+        game_rows = runtime._db.execute(
+            "SELECT channel_id, owner_id FROM game_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
+            (guild.id,)).fetchall()
+        for chan_id, owner_id in game_rows:
+            vc = guild.get_channel(chan_id)
+            owner = guild.get_member(owner_id)
+            if vc is not None and len(vc.members) == 0:
+                empty_count += 1
+            lines.append(
+                f"🎮 **{vc.name if vc else chan_id}** — 👑 "
+                f"{owner.mention if owner else f'`{owner_id}`'} • "
+                f"{len(vc.members) if vc else 0} داخلين")
+        if not lines:
+            return await interaction.response.send_message(
+                "📭 مفيش أي روم مسجّلة حاليًا.", ephemeral=True)
+        e = C.bidi_fix_embed(discord.Embed(
+            title="📊 تقرير الرومات | Rooms report",
+            description="\n".join(lines[:18]),
+            color=0xE67E22, timestamp=discord.utils.utcnow()))
+        e.add_field(name="⚠️ فاضية تمامًا",
+                    value=f"{empty_count} روم — راجعها للحذف اليدوي من «🗑️ حذف روم»",
+                    inline=False)
+        e.set_footer(text="للإدارة L3+ فقط • Staff only — ephemeral")
+        await interaction.response.send_message(embed=e, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
     class GameHubPanelView(_SafeView):
         """Single persistent entry panel for creating independent team rooms."""
         def __init__(self):
             super().__init__(timeout=None)
 
         async def _open_create_wizard(self, interaction: discord.Interaction):
-            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-            member = interaction.guild.get_member(interaction.user.id) or interaction.user
-            if member.bot:
-                return await interaction.response.send_message("لأعضاء السيرفر فقط.", ephemeral=True)
-            wait = runtime._gr_btn_cooldown(interaction.guild.id, member.id, 3.0)
-            if wait > 0:
-                return await interaction.response.send_message(
-                    f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
-            verified_role = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
-            if verified_role is None or verified_role not in member.roles:
-                return await interaction.response.send_message(
-                    "⚠️ فعّل عضويتك أولًا قبل إنشاء غرفة فريق.", ephemeral=True)
-            detected = runtime._gr_detect_member_game(member)
-            game_note = (
-                f"\n🤖 تم اكتشاف لعبتك المفتوحة: **{detected[0]} {detected[1]}**."
-                if detected else
-                "\n💡 اختر لعبة من القائمة أو استخدم الاكتشاف التلقائي."
-            )
-            embed = C.bidi_fix_embed(discord.Embed(
-                title="🎮 Create a team room | إنشاء غرفة فريق",
-                description=(
-                    "**كل غرفة لفريق مستقل.** يمكن إنشاء فرق متعددة للعبة نفسها؛ لكل فريق قناة منفصلة.\n"
-                    "اختر اللعبة وحجم الفريق واسم القناة (اللعبة أو المالك).\n"
-                    "السعة تشمل المالك: `Trio (3)` تعني المالك ولاعبين معه؛ جميع الحدود ضمن Discord."
-                    + game_note
-                ),
-                color=0x5865F2,
-            ))
-            await interaction.response.send_message(
-                embed=embed, view=runtime.GameCreateWizardView(), ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+            await open_team_room_wizard(interaction)
 
         @discord.ui.button(label="🎮 Create team room | إنشاء غرفة فريق",
                            style=discord.ButtonStyle.success, custom_id="ghub_create")
@@ -3751,6 +3860,102 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await interaction.response.send_message(
                 f"🔔 اختار الروم اللي عايز تستأذن تدخلها:{truncation_note}",
                 view=runtime.GameKnockPickView(opts[:ROOM_KNOCK_LIST_LIMIT]), ephemeral=True)
+
+        @discord.ui.button(label="👥 غرفي النشطة | My rooms",
+                           style=discord.ButtonStyle.secondary, custom_id="ghub_my_rooms", row=1)
+        async def my_rooms_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_member_rooms_report(interaction)
+
+        @discord.ui.button(label="🧭 دليل الروومات | How it works",
+                           style=discord.ButtonStyle.secondary, custom_id="ghub_howto", row=1)
+        async def howto_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            e = C.bidi_fix_embed(discord.Embed(
+                title="🧭 إزاي بتشتغل الروومات؟ | Rooms guide",
+                description=C.bilingual_text(
+                    "**1️⃣ إنشاء:** زر **«🎮 إنشاء غرفة فريق»** ← اختار اللعبة والحجم والاسم.\n"
+                    "**2️⃣ الروم تتعمل:** فويس + شات خاصين بيك في قسم اللعبة، وكارت حي في "
+                    "`🏠・hangout-rooms` بيتحدث لوحده بالأعضاء والذروة.\n"
+                    "**3️⃣ التحكم:** أزرار الروم المدمجة (قفل/اسم/حجم/طرد/تسليم/حذف) من شات الفويس، "
+                    "أو زر «👑 لوحة غرفتي» من الروم الرئيسية.\n"
+                    "**4️⃣ استئذان:** الروم مقفولة؟ زر «🔔 استئذان للدخول» وصاحب الروم يوافق.\n"
+                    "**5️⃣ الحذف:** الروم الفاضية بتتنبه لمراجعة يدوية — التنظيف التلقائي متوقف للسلامة.",
+                    "**1. Create:** press **Create team room** → pick game, size, name.\n"
+                    "**2. Room ready:** dedicated voice + chat in the game section, with a live card in hangout-rooms.\n"
+                    "**3. Control:** built-in room buttons from the voice chat, or the My-room-panel button.\n"
+                    "**4. Knock:** locked room? Press Knock and wait for the owner.\n"
+                    "**5. Cleanup:** empty rooms are flagged for manual review — auto cleanup stays off.",
+                ),
+                color=0x5865F2))
+            e.set_footer(text="كل نتيجة تظهر لك وحدك وتختفي تلقائيًا • Private and auto-vanishing")
+            await interaction.response.send_message(embed=e, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+
+    class HangoutHubView(_SafeView):
+        """واجهة الروومات الترفيهية الثابتة — نمط لوحة التحكم الكاملة (كل النتائج ephemeral)."""
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="👑 لوحة غرفتي | My room panel",
+                           style=discord.ButtonStyle.primary, custom_id="hh_my_panel")
+        async def my_panel_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            guild = interaction.guild
+            row = runtime._db.execute(
+                "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (guild.id, interaction.user.id)).fetchone()
+            if row is not None:
+                room = runtime._sr_row(row[0])
+                if room is not None:
+                    return await interaction.response.send_message(
+                        embed=runtime._sr_panel_embed(room),
+                        view=runtime.SmartOwnerPanelView(room["category_id"]), ephemeral=True)
+            grow = runtime._db.execute(
+                "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? LIMIT 1",
+                (guild.id, interaction.user.id)).fetchone()
+            if grow is not None:
+                gr = runtime._gr_row(grow[0])
+                vc = guild.get_channel(grow[0])
+                if gr is not None and isinstance(vc, discord.VoiceChannel):
+                    return await interaction.response.send_message(
+                        content=("📍 روم اللعبة بتاعتك: " + vc.mention +
+                                 " — الأزرار المدمجة من شات الروم، أو "
+                                 f"{_gameroom_mention()} للفتح في أي وقت."),
+                        embed=runtime._gr_panel_embed(gr, vc), ephemeral=True)
+            return await interaction.response.send_message(
+                "📭 معندكش روم نشطة — اعمل واحدة بزر **«🎮 إنشاء غرفة فريق»** تحت.", ephemeral=True)
+
+        @discord.ui.button(label="🎮 إنشاء غرفة فريق | Create room",
+                           style=discord.ButtonStyle.success, custom_id="hh_create")
+        async def create_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await open_team_room_wizard(interaction)
+
+        @discord.ui.button(label="👥 غرفي النشطة | My rooms",
+                           style=discord.ButtonStyle.secondary, custom_id="hh_my_rooms")
+        async def my_rooms_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_member_rooms_report(interaction)
+
+        @discord.ui.button(label="🧭 إزاي بتشتغل؟ | How it works",
+                           style=discord.ButtonStyle.secondary, custom_id="hh_howto")
+        async def howto_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            e = C.bidi_fix_embed(discord.Embed(
+                title="🧭 إزاي بتشتغل الروومات الترفيهية؟",
+                description=C.bilingual_text(
+                    "**1️⃣ الإنشاء موحّد:** من زر «🎮 إنشاء غرفة فريق» هنا أو من `🎮・game-rooms`.\n"
+                    "**2️⃣ الكارت الحي:** كل روم تتعمل ينزل كارتها هنا بيتحدث تلقائيًا بالأعضاء والذروة.\n"
+                    "**3️⃣ التحكم:** زر «👑 لوحة غرفتي» هنا يفتح لك لوحة قفل/اسم/حد/طرد/تسليم/حذف فورًا.\n"
+                    "**4️⃣ سينما 🎬:** اعرض فيلم أو بث للجميع في روم السينما — التحكم بنفس اللوحة.\n"
+                    "**5️⃣ للإدارة:** إنشاء/تعديل/حذف أي روم من `🛠️・manage-rooms` (L3+).",
+                    "**1. One unified creation entry.** **2. Live cards** appear here and self-update.\n"
+                    "**3. My-room-panel** button opens full controls instantly. **4. Cinema** watch-together rooms.\n"
+                    "**5. Staff** manage all rooms from manage-rooms.",
+                ),
+                color=0x9B59B6))
+            e.set_footer(text="كل نتيجة تظهر لك وحدك وتختفي تلقائيًا • Private and auto-vanishing")
+            await interaction.response.send_message(embed=e, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
 
 
     class GameNameInputModal(_SafeModal, title="Choose another game"):
@@ -5371,6 +5576,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "🗑️ اختار الروم المراد حذفها:",
                 view=runtime.AdminDeleteChannelPickView(), ephemeral=True)
 
+        @discord.ui.button(label="📊 تقرير الرومات | Rooms report",
+                           style=discord.ButtonStyle.secondary, custom_id="arm_report", row=1)
+        async def report_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_admin_rooms_report(interaction)
+
 
     @app_commands.command(name="managerooms",
                       description="🛠️ لوحة الإدارة لإنشاء أو تعديل أو تنسيق رومات السيرفر")
@@ -5887,6 +6097,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         game_owner_left_guild=game_owner_left_guild,
         game_rooms_reconcile=game_rooms_reconcile,
         _gr_btn_cooldown=_gr_btn_cooldown,
+        _gameroom_mention=_gameroom_mention,
+        open_team_room_wizard=open_team_room_wizard,
+        send_member_rooms_report=send_member_rooms_report,
+        send_admin_rooms_report=send_admin_rooms_report,
+        HangoutHubView=HangoutHubView,
         GameHubPanelView=GameHubPanelView,
         GameCreateWizardView=GameCreateWizardView,
         GameKnockPickView=GameKnockPickView,
@@ -5949,5 +6164,5 @@ class Rooms(commands.Cog):
         ui = self.components
         for view in (ui.TempVoiceControlView, ui.SmartRoomCreateView, ui.SmartCardView,
                      ui.GameHubPanelView, ui.GameRoomPanelView, ui.GameKnockApproveView,
-                     ui.AdminRoomManagerView):
+                     ui.AdminRoomManagerView, ui.HangoutHubView):
             bot.add_view(view())

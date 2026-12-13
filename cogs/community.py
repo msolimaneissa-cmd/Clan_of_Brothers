@@ -476,20 +476,92 @@ def _make_components(runtime, _SafeView):
             embed=emb, view=runtime.RankHelpView(interaction.user, "all"), ephemeral=True)
 
 
+    def _command_mention(name: str) -> str:
+        """مينشن أمر سلاش قابل للضغط (يفتح الأمر مباشرة) إن كان مُزامَنًا؛ وإلا الكود النصي.
+
+        يُستخدم في الواجهات الثابتة لتوجيه الأعضاء للأوامر اللي تحتاج مدخلات
+        (سهرات/تزكيات/هدايا) بنفس نمط واجهات TempVoice — بدون رسايل دائمة إضافية.
+        """
+        try:
+            cmd = runtime.bot.tree.get_command(name)
+            cid = getattr(cmd, "command_id", None)
+            if cmd is not None and cid:
+                return f"</{cmd.qualified_name}:{cid}>"
+        except Exception:
+            pass
+        return f"`/{name}`"
+
+
+    async def send_invite_card_ephemeral(interaction: discord.Interaction):
+        """بطاقة دعوة العضو الخاصة — نفس مسار زر البوابة بالضبط (cooldown + ephemeral)."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        wait = runtime._invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0, action="mine")
+        if wait > 0:
+            return await interaction.response.send_message(
+                f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        row, err = await runtime._ensure_personal_invite(interaction.guild, interaction.user)
+        if err or row is None:
+            return await interaction.followup.send(err or "❌ تعذر إنشاء رابط الدعوة.", ephemeral=True)
+        tier = runtime._invite_tier_for_member(interaction.guild, interaction.user)
+        meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
+        header = (
+            f"🔒 **هذه بطاقتك الخاصة — لا تظهر لبقية الأعضاء.** ({meta['emoji']} {meta['label_ar']})\n"
+            "♾️ رابط دائم بلا انتهاء واستخدامات غير محدودة؛ يمكنك تغيير اللغة أو المدة من الأزرار.\n"
+            f"📊 إحصاءاتك: ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
+        )
+        await runtime._send_private_invite_card(interaction, row, header_note=header)
+
+
+    async def send_member_activities_card(interaction: discord.Interaction):
+        """كارت الأنشطة السريعة: أوامر بمينشنات قابلة للضغط — ephemeral يختفي تلقائيًا."""
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        e = discord.Embed(
+            title="🎯 نشاطات ولعب — أزرار أوامر جاهزة",
+            description=C.bilingual_text(
+                "**اضغط على اسم الأمر مباشرة** وسيُفتح لك جاهزًا — والنتيجة تظهر لك وحدك.\n"
+                f"{_command_mention('squad')} — سجل لعبك الصوتي الخاص.\n"
+                f"{_command_mention('when')} — انشر سهرة عامة (الأسماء مخفية).\n"
+                f"{_command_mention('whenis')} — حوّل وقت مصر لتوقيتك المحلي.\n"
+                f"{_command_mention('salute')} — تزكية شرف لزميل لعبت معه 15+ دقيقة.\n"
+                f"{_command_mention('cosmetics')} — إطارات الملف والألقاب وحرس الستريك.\n"
+                f"{_command_mention('creators')} — قنوات صنّاع المحتوى حسب المنصة.\n"
+                f"{_command_mention('gift')} — إهداء نقاط XP لأخ في السيرفر (ضريبة 5%).",
+                "**Press a command name directly** — it opens pre-filled; results stay private to you.\n"
+                "Squad history • public game nights • Egypt time converter • salute • cosmetics • creators • XP gifts.",
+            ),
+            color=0x9B59B6)
+        e.set_footer(text="ظاهر لك وحدك ويختفي تلقائيًا • Private to you, auto-vanishes")
+        await interaction.response.send_message(embed=e, ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
+
     class MemberQuickGuideView(_SafeView):
-        """أزرار دليل الأعضاء الدائمة المثبّتة في رومات الأخبار والترقيات وأخبار الألعاب (صفر سبام)."""
+        """واجهة الأعضاء الدائمة — أزرار تنفيذية بنتائج ephemeral (نمط واجهات التحكم الكاملة)."""
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🧭 أوامري حسب رتبتي", style=discord.ButtonStyle.primary, custom_id="mqg_rank_help")
+        @discord.ui.button(label="🧭 أوامري حسب رتبتي | My commands", style=discord.ButtonStyle.primary, custom_id="mqg_rank_help")
         async def btn_help(self, interaction: discord.Interaction, button: discord.ui.Button):
             await runtime.send_rank_help_ephemeral(interaction)
 
-        @discord.ui.button(label="📈 مستواي الآن", style=discord.ButtonStyle.success, custom_id="mqg_my_level")
+        @discord.ui.button(label="🪪 بطاقتي | My profile", style=discord.ButtonStyle.success, custom_id="mqg_profile")
+        async def btn_profile(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            await runtime.profile_cmd.callback(interaction)
+
+        @discord.ui.button(label="📈 مستواي الآن | My level", style=discord.ButtonStyle.success, custom_id="mqg_my_level")
         async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
             await runtime.send_quick_level_ephemeral(interaction)
 
-        @discord.ui.button(label="📈 ترتيبي الخاص", style=discord.ButtonStyle.secondary, custom_id="mqg_top")
+        @discord.ui.button(label="🎁 مهامي اليومية | Quests", style=discord.ButtonStyle.secondary, custom_id="mqg_quests")
+        async def btn_quests(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await runtime.F.send_quests_ephemeral(interaction)
+
+        @discord.ui.button(label="🏆 ترتيبي الخاص | My rank", style=discord.ButtonStyle.secondary, custom_id="mqg_top")
         async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None:
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
@@ -499,57 +571,78 @@ def _make_components(runtime, _SafeView):
                 ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
-        @discord.ui.button(label="🎁 مهامي اليومية", style=discord.ButtonStyle.secondary, custom_id="mqg_quests")
+        @discord.ui.button(label="🎁 المكافأة اليومية | Daily", style=discord.ButtonStyle.success, custom_id="mqg_daily", row=1)
+        async def btn_daily(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            await runtime.daily_cmd.callback(interaction)
+
+        @discord.ui.button(label="🎟️ دعوتي | My invite", style=discord.ButtonStyle.primary, custom_id="mqg_invites", row=1)
+        async def btn_invites(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_invite_card_ephemeral(interaction)
+
+        @discord.ui.button(label="🎯 نشاطات ولعب | Activities", style=discord.ButtonStyle.secondary, custom_id="mqg_activities", row=1)
+        async def btn_activities(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await send_member_activities_card(interaction)
+
+
+    class LevelUpQuickView(_SafeView):
+        """أزرار واجهة الترقيات — تنفيذ مباشر بنتائج ephemeral لروم الترقيات."""
+        def __init__(self):
+            super().__init__(timeout=None)
+
+        @discord.ui.button(label="📈 مستواي الآن | My level", style=discord.ButtonStyle.success, custom_id="lvl_my_level")
+        async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await runtime.send_quick_level_ephemeral(interaction)
+
+        @discord.ui.button(label="🏆 ترتيبي الخاص | My rank", style=discord.ButtonStyle.secondary, custom_id="lvl_top")
+        async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None:
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=runtime._build_leaderboard_embed(interaction.guild_id, "all", interaction.user.id),
+                view=runtime.LeaderboardView(interaction.guild_id, interaction.user.id, active="all"),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+
+        @discord.ui.button(label="🪪 بطاقتي | My profile", style=discord.ButtonStyle.primary, custom_id="lvl_profile", row=1)
+        async def btn_profile(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            await runtime.profile_cmd.callback(interaction)
+
+        @discord.ui.button(label="🎁 المكافأة اليومية | Daily", style=discord.ButtonStyle.success, custom_id="lvl_daily", row=1)
+        async def btn_daily(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            await runtime.daily_cmd.callback(interaction)
+
+        @discord.ui.button(label="🎯 مهامي اليومية | Quests", style=discord.ButtonStyle.secondary, custom_id="lvl_quests", row=1)
         async def btn_quests(self, interaction: discord.Interaction, button: discord.ui.Button):
             await runtime.F.send_quests_ephemeral(interaction)
 
 
-    class LevelUpQuickView(_SafeView):
-        """أزرار مختصرة ومخصّصة لروم الترقيات فقط (بدون زر أوامري)."""
-        def __init__(self):
-            super().__init__(timeout=None)
-
-        @discord.ui.button(label="📈 مستواي الآن", style=discord.ButtonStyle.success, custom_id="lvl_my_level")
-        async def btn_level(self, interaction: discord.Interaction, button: discord.ui.Button):
-            await runtime.send_quick_level_ephemeral(interaction)
-
-        @discord.ui.button(label="📈 ترتيبي الخاص", style=discord.ButtonStyle.secondary, custom_id="lvl_top")
-        async def btn_top(self, interaction: discord.Interaction, button: discord.ui.Button):
-            if interaction.guild is None:
-                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-            await interaction.response.send_message(
-                embed=runtime._build_leaderboard_embed(interaction.guild_id, "all", interaction.user.id),
-                view=runtime.LeaderboardView(interaction.guild_id, interaction.user.id, active="all"),
-                ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
-
-
     def _commands_guide_embed() -> discord.Embed:
-        """الدليل الثابت لأوامر الأعضاء في قناة الأوامر."""
-        return discord.Embed(
-            title="⌨️ دليل أوامر الأعضاء",
+        """واجهة الأعضاء الثابتة في قناة الأوامر — نمط لوحات التحكم الكاملة."""
+        e = discord.Embed(
+            title="⌨️ واجهة الأعضاء | Member Interface",
             description=C.bilingual_text(
-                "**طريقة الاستخدام**\n"
-                "استخدم أوامر البوت في هذه القناة، أو اضغط **أوامري حسب رتبتي** لعرض المتاح لك فقط.\n\n"
-                "**الحساب والتقدّم**\n"
-                "• `/profile` — بطاقة بياناتك الخاصة ومستواك.\n"
-                "• `/daily` — مكافأتك اليومية وسلسلة الحضور (خاص).\n"
-                "• `/quests` — مهامك اليومية (خاص).\n"
-                "• `/leaderboard` — ترتيبك الشخصي فقط (خاص).\n"
-                "• `/invites` — رابط الدعوة وإحصاءاتها لك وحدك (خاص).\n"
-                "• `/cosmetics` — إطارات الملف الشخصي والألقاب (خاص).\n"
-                "• `/gift` — إهداء نقاط برسالة خاصة.\n\n"
-                "**الألعاب والتواصل**\n"
-                "• `/when` — تنظيم موعد لعب عام بمشاركة اختيارية.\n"
-                "• `/whenis` — تحويل وقت مصر إلى توقيتك المحلي (خاص).\n"
-                "• `/squad` — سجل لعبك الصوتي الخاص.\n"
-                "• `/salute` — تزكية شرف عامة ترسلها باختيارك.\n"
-                "• `/creators` — قائمة قنوات البث والفيديو حسب الصانع والمنصة.\n"
-                "• `/creator` — لوحة خاصة لصانع المحتوى المعتمد لإدارة حساباته وقوالبه.\n"
-                "• `/gameroom` — التحكم في روم اللعب الذكي.",
-                "Use slash commands in this channel. Press the button below to see the commands available to your role; results are private to you.",
+                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
+                "1️⃣ **أوامري** — دليل ذكي يعرض المتاح لرتبتك فقط.\n"
+                "2️⃣ **بطاقتي** — بطاقة مستواك وبياناتك الشخصية.\n"
+                "3️⃣ **مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.\n"
+                "4️⃣ **مهامي اليومية** — مهامك ومكافآتها.\n"
+                "5️⃣ **ترتيبي الخاص** — موقعك في السيرفر.\n"
+                "6️⃣ **المكافأة اليومية** — استلام متصاعد كل يوم.\n"
+                "7️⃣ **دعوتي** — رابط دعوتك وإحصاءاتها لك وحدك.\n"
+                "8️⃣ **نشاطات ولعب** — سجل اللعب والسهرات والتزكيات بأوامر جاهزة للضغط.",
+                "### Press the buttons below — every result is private to you and auto-vanishes\n"
+                "1. My commands (role-aware)  2. My profile card  3. My level snapshot  4. Daily quests\n"
+                "5. My leaderboard rank  6. Daily reward  7. My invite card  8. Activities & play shortcuts",
             ),
             color=0x00D4FF)
+        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+        return C.bidi_fix_embed(e)
 
 
     def _staff_security_matrix_embed() -> discord.Embed:
@@ -577,8 +670,73 @@ def _make_components(runtime, _SafeView):
             color=0xE74C3C)
 
 
+    class _AnnounceQuickModal(runtime._SafeModal, title="📣 إعلان رسمي | Official announcement"):
+        """مودال الإعلان السريع — يستدعي نفس دالة /announce الرسمية (مصدر واحد للحقيقة)."""
+
+        announce_text = discord.ui.TextInput(
+            label="نص الإعلان | Announcement text",
+            style=discord.TextStyle.paragraph, required=True, max_length=3900)
+        event_time = discord.ui.TextInput(
+            label="وقت الإيفنت (اختياري): 2026-12-20 21:00 بتوقيت مصر",
+            style=discord.TextStyle.short, required=False, max_length=32)
+
+        async def on_submit(self, interaction: discord.Interaction):
+            await runtime.announce_cmd.callback(
+                interaction, str(self.announce_text.value).strip(),
+                str(self.event_time.value).strip() or None)
+
+
+    class _MVPQuickView(_SafeView):
+        """معاينة MVP الأسبوعي/الشهري — نفس دالة /mvp بنشر=False (معاينة ephemeral)."""
+        def __init__(self):
+            super().__init__(timeout=120)
+
+        @discord.ui.button(label="⭐ نجم الأسبوع | Weekly", style=discord.ButtonStyle.primary)
+        async def weekly(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await runtime.mvp_cmd.callback(
+                interaction, app_commands.Choice(name="⭐ نجم الأسبوع | Weekly MVP", value="weekly"), False)
+
+        @discord.ui.button(label="♛ نجم الشهر | Monthly", style=discord.ButtonStyle.secondary)
+        async def monthly(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await runtime.mvp_cmd.callback(
+                interaction, app_commands.Choice(name="♛ نجم الشهر | Monthly MVP", value="monthly"), False)
+
+
+    class _RaidModeQuickView(_SafeView):
+        """وضع الطوارئ من اللوحة: الحالة الحالية + تفعيل/إنهاء بتأكيد — نفس مسار /raidmode."""
+        def __init__(self):
+            super().__init__(timeout=180)
+
+        @discord.ui.button(label="🚨 تفعيل الطوارئ | Lockdown", style=discord.ButtonStyle.danger)
+        async def start_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await interaction.response.defer(ephemeral=True)
+            status = await runtime.start_lockdown(
+                interaction.guild, "manual",
+                f"🚨 **طوارئ يدوي** | Manual lockdown بواسطة {interaction.user.mention}")
+            if status == "ok":
+                text = "🚨 تم تطبيق وضع الطوارئ على القنوات المحددة. | Lockdown applied."
+            elif status == "already":
+                text = "ℹ️ وضع الطوارئ مسجل بالفعل؛ راجع حالة القنوات. | Lockdown already active."
+            else:
+                text = "⚠️ تطبيق الطوارئ جزئي أو غير مؤكد؛ راجع القنوات والسجل. | Partial or uncertain."
+            await interaction.followup.send(text, ephemeral=True)
+
+        @discord.ui.button(label="🔓 إنهاء الطوارئ | Release", style=discord.ButtonStyle.success)
+        async def end_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+            await interaction.response.defer(ephemeral=True)
+            status = await runtime.end_lockdown(interaction.guild, str(interaction.user.mention))
+            if status == "ok":
+                text = "🔓 تم فك الطوارئ."
+            elif status == "partial":
+                text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
+                        "راجع القنوات والسجل قبل إعادة المحاولة. | Review channels before retrying.")
+            else:
+                text = "مفيش طوارئ شغّال."
+            await interaction.followup.send(text, ephemeral=True)
+
+
     class StaffOpsGuideView(_SafeView):
-        """لوحة غرفة العمليات الدائمة (مخصّصة للإدارة فقط داخل شات الإدارة)."""
+        """واجهة غرفة العمليات الدائمة — أزرار تنفيذية للإدارة + قسم المؤسس (كل النتائج ephemeral)."""
         def __init__(self):
             super().__init__(timeout=None)
 
@@ -588,13 +746,13 @@ def _make_components(runtime, _SafeView):
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
             await runtime.send_rank_help_ephemeral(interaction)
 
-        @discord.ui.button(label="🛡️ الصلاحيات والحماية | Permissions & safety", style=discord.ButtonStyle.danger, custom_id="ops_matrix")
+        @discord.ui.button(label="🛡️ الصلاحيات والحماية | Permissions", style=discord.ButtonStyle.danger, custom_id="ops_matrix")
         async def btn_ops_matrix(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
             await interaction.response.send_message(embed=runtime._staff_security_matrix_embed(), ephemeral=True)
 
-        @discord.ui.button(label="📋 دليل الإدارة | Staff guide", style=discord.ButtonStyle.secondary, custom_id="ops_ranks")
+        @discord.ui.button(label="📋 دليل الرتب | Rank guide", style=discord.ButtonStyle.secondary, custom_id="ops_ranks")
         async def btn_ops_ranks(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
                 return await interaction.response.send_message("❌ اللوحة دي لفريق الإدارة فقط.", ephemeral=True)
@@ -613,39 +771,116 @@ def _make_components(runtime, _SafeView):
                 color=0xF1C40F)
             await interaction.response.send_message(embed=e, ephemeral=True)
 
+        @discord.ui.button(label="📊 فحص الصحة | Health", style=discord.ButtonStyle.secondary, custom_id="ops_health", row=1)
+        async def btn_health(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 4:
+                return await interaction.response.send_message(
+                    "❌ فحص الصحة للإدارة العليا (L4+).", ephemeral=True)
+            await runtime.health_cmd.callback(interaction)
+
+        @discord.ui.button(label="📣 إعلان | Announce", style=discord.ButtonStyle.primary, custom_id="ops_announce", row=1)
+        async def btn_announce(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 4:
+                return await interaction.response.send_message(
+                    "❌ الإعلانات للإدارة العليا (L4+).", ephemeral=True)
+            await interaction.response.send_modal(_AnnounceQuickModal())
+
+        @discord.ui.button(label="⭐ MVP | Star card", style=discord.ButtonStyle.success, custom_id="ops_mvp", row=1)
+        async def btn_mvp(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 4:
+                return await interaction.response.send_message(
+                    "❌ بطاقة MVP للإدارة العليا (L4+).", ephemeral=True)
+            await interaction.response.send_message(
+                "⭐ اختار الفترة — المعاينة تظهر لك وحدك قبل النشر:",
+                view=_MVPQuickView(), ephemeral=True)
+
+        @discord.ui.button(label="🚨 وضع الطوارئ | Raid mode", style=discord.ButtonStyle.danger, custom_id="ops_raidmode", row=2)
+        async def btn_raidmode(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 4:
+                return await interaction.response.send_message(
+                    "❌ وضع الطوارئ للإدارة العليا (L4+).", ephemeral=True)
+            ld = runtime.get_cfg(interaction.guild_id).get("lockdown", {})
+            state = "🚨 **مفعّل** | ACTIVE" if ld.get("active") else "🔓 غير مفعّل | inactive"
+            e = discord.Embed(
+                title="🚨 وضع الطوارئ | Raid Mode",
+                description=C.bilingual_text(
+                    f"**الحالة الآن:** {state}\n\n"
+                    "**التفعيل** يقفل إرسال الرسايل في القنوات العامة ويخلي الدخول مقفول أثناء الغزو.\n"
+                    "**الإنهاء** يرجّع الصلاحيات كما كانت — لو في رومات فشل استرجاعها هتتنبه وتتصلح بإعادة المحاولة.",
+                    f"**Current state:** {state}\n\n"
+                    "Lockdown freezes public channels during raids; release restores permissions.",
+                ),
+                color=0xE74C3C)
+            await interaction.response.send_message(embed=e, view=_RaidModeQuickView(), ephemeral=True)
+
+        @discord.ui.button(label="👑 أدوات المؤسس | Owner tools", style=discord.ButtonStyle.secondary, custom_id="ops_owner", row=2)
+        async def btn_owner(self, interaction: discord.Interaction, button: discord.ui.Button):
+            if runtime.staff_level(interaction.user) < 5:
+                return await interaction.response.send_message(
+                    "❌ الأدوات دي للمؤسس/المالك فقط (L5).", ephemeral=True)
+            e = discord.Embed(
+                title="👑 أدوات المؤسس | Founder Tools",
+                description=C.bilingual_text(
+                    "**اضغط اسم الأمر مباشرة لفتحه جاهزًا** — كل النتائج تظهر لك وحدك.\n"
+                    f"{_command_mention('setup')} — بناء/فحص بنية السيرفر الكاملة (معاينة ثم تأكيد).\n"
+                    f"{_command_mention('update')} — تحديثات البوت (استخدم `full_repair` بعد الإعداد).\n"
+                    f"{_command_mention('panel_publish')} — نشر/اعتماد اللوحات الثابتة بعد الإعداد.\n"
+                    f"{_command_mention('panel_audit')} — فحص سلامة كل اللوحات المنشورة.\n"
+                    f"{_command_mention('fixperms')} — إصلاح صلاحيات القنوات والرتب.\n"
+                    f"{_command_mention('wipe')} — مسح كامل (يتطلب تأكيد مزدوج).\n\n"
+                    "🔒 التحديث الذاتي معطّل للمراجعة • النسخ الاحتياطي على القرص معطّل (صفر قرص).",
+                    "**Press a command name directly** — everything stays private to you.\n"
+                    "setup • update (full_repair) • panel_publish • panel_audit • fixperms • wipe.",
+                ),
+                color=0xF1C40F)
+            e.set_footer(text="المستوى 5 فقط • Owner only (L5) — ephemeral")
+            await interaction.response.send_message(embed=e, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
 
     def _staff_ops_guide_embed() -> discord.Embed:
-        """لوحة غرفة العمليات: ملخص واضح للأوامر حسب مستوى الصلاحية."""
-        return discord.Embed(
-            title="🔐 دليل الإدارة",
+        """واجهة غرفة العمليات الثابتة: أزرار تنفيذية للإدارة والمؤسس."""
+        e = discord.Embed(
+            title="🔐 واجهة الإدارة | Staff Ops Interface",
             description=C.bilingual_text(
-                "**الصلاحيات حسب المستوى**\n"
-                "• **الدعم الفني:** التذاكر، التحذير والكتم.\n"
-                "• **المشرف:** صلاحيات الدعم، إضافة إلى مسح الرسائل والطرد وإدارة رومات اللعب.\n"
-                "• **الإدارة العليا:** الحظر والإعلانات وأدوات إدارة السيرفر المتاحة عبر البوت.\n"
-                "• **المؤسس:** الإعداد والصيانة الكاملة.\n\n"
-                "**طريقة العرض**\n"
-                "اضغط **أوامري الإدارية** لعرض أوامر رتبتك، أو **مصفوفة الصلاحيات** لمراجعة الحدود الأمنية.\n"
-                "كل عملية إدارية حساسة تُسجّل تلقائيًا.",
-                "Staff commands depend on your rank. Use the buttons below to view available commands and security limits. Sensitive actions are logged.",
+                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
+                "1️⃣ **أوامري الإدارية** — دليل أوامر رتبتك بالضبط.\n"
+                "2️⃣ **الصلاحيات والحماية** — مصفوفة الحدود الأمنية والسلّم الإداري.\n"
+                "3️⃣ **دليل الرتب** — تفصيل أوامر كل مستوى (L2 ← L5).\n"
+                "4️⃣ **فحص الصحة** — RAM / المهام / DB / التحديث (L4+).\n"
+                "5️⃣ **إعلان** — إعلان رسمي + إيفنت اختياري عبر مودال (L4+).\n"
+                "6️⃣ **MVP** — معاينة نجم الأسبوع/الشهر قبل النشر (L4+).\n"
+                "7️⃣ **وضع الطوارئ** — حالة القفل وتفعيل/إنهاء فوري (L4+).\n"
+                "8️⃣ **أدوات المؤسس** — setup/panel_publish/fixperms/wipe (L5).",
+                "### Press the buttons below — every result is private to you and auto-vanishes\n"
+                "1. My staff commands  2. Permissions matrix  3. Rank guide  4. Health check (L4+)\n"
+                "5. Announce modal (L4+)  6. MVP preview (L4+)  7. Raid mode (L4+)  8. Founder tools (L5)",
             ),
             color=0xF1C40F)
+        e.set_footer(text="كل عملية إدارية حساسة تُسجّل تلقائيًا • Sensitive actions are logged")
+        return C.bidi_fix_embed(e)
 
 
     def _levelup_guide_embed() -> discord.Embed:
-        """دليل ثابت ومختصر للمستويات والترقيات."""
-        return discord.Embed(
-            title="⭐ المستويات والترقيات",
+        """واجهة الترقيات الثابتة: أزرار تنفيذية لكل ما يخص الخبرة."""
+        e = discord.Embed(
+            title="⭐ واجهة المستويات | Level Interface",
             description=C.bilingual_text(
-                "**كيف تكسب الخبرة؟**\n"
-                "تفاعل في القنوات، شارك في الأنشطة، واستخدم المكافآت والمهام اليومية.\n\n"
-                "**سلّم الترقية**\n"
-                "• تبدأ بعد التحقق برتبة اللاعب.\n"
-                f"{runtime._progression_thresholds_text()}\n\n"
-                "استخدم أزرار اللوحة لمعرفة مستواك وترتيبك. وللأوامر، راجع قناة الأوامر.",
-                "Earn XP through participation, activities, daily rewards, and quests. Activity ranks unlock at levels 5, 10, 18, and 30; consistent participation may qualify you earlier.",
+                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
+                "1️⃣ **مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.\n"
+                "2️⃣ **ترتيبي الخاص** — موقعك في السيرفر (كل الأوقات/الشهر/الأسبوع).\n"
+                "3️⃣ **بطاقتي** — بطاقة بياناتك الشخصية كاملة.\n"
+                "4️⃣ **المكافأة اليومية** — استلام متصاعد يكبر كل يوم.\n"
+                "5️⃣ **مهامي اليومية** — مهام سريعة بمكافآت XP.\n\n"
+                "**كيف تكسب الخبرة؟** تفاعل في القنوات، شارك في الأنشطة، وكمّل مهامك اليومية.\n"
+                f"**سلّم الترقية:**\n{runtime._progression_thresholds_text()}",
+                "### Press the buttons below — every result is private to you and auto-vanishes\n"
+                "1. My level  2. My rank  3. My profile  4. Daily reward  5. Daily quests\n"
+                "Earn XP through participation, activities, dailies. Ranks unlock at 5, 10, 18, and 30.",
             ),
             color=0xFF8C2A)
+        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+        return C.bidi_fix_embed(e)
 
 
     @app_commands.command(name="help", description="🧭 دليل أوامرك الذكي — يعرض فقط الأوامر والاختصارات المتاحة لرتبتك")
@@ -1355,24 +1590,7 @@ def _make_components(runtime, _SafeView):
         @discord.ui.button(label="🎟️ بطاقة ورابط دعوتي | My Card",
                            style=discord.ButtonStyle.success, custom_id="inv_hub_mine")
         async def my_card_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-            if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-            wait = runtime._invite_btn_cd(interaction.guild.id, interaction.user.id, 5.0, action="mine")
-            if wait > 0:
-                return await interaction.response.send_message(
-                    f"⏳ انتظر {wait}ث قبل المحاولة مرة أخرى.", ephemeral=True)
-            await interaction.response.defer(ephemeral=True)
-            row, err = await runtime._ensure_personal_invite(interaction.guild, interaction.user)
-            if err or row is None:
-                return await interaction.followup.send(err or "❌ تعذر إنشاء رابط الدعوة.", ephemeral=True)
-            tier = runtime._invite_tier_for_member(interaction.guild, interaction.user)
-            meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
-            header = (
-                f"🔒 **هذه بطاقتك الخاصة — لا تظهر لبقية الأعضاء.** ({meta['emoji']} {meta['label_ar']})\n"
-                "♾️ رابط دائم بلا انتهاء واستخدامات غير محدودة؛ يمكنك تغيير اللغة أو المدة من الأزرار.\n"
-                f"📊 إحصاءاتك: ✅ فعلي `{row['real_joins']}` • 📥 إجمالي `{row['total_joins']}` • 🚪 غادر `{row['left_joins']}`"
-            )
-            await runtime._send_private_invite_card(interaction, row, header_note=header)
+            await send_invite_card_ephemeral(interaction)
 
         @discord.ui.button(label="📋 شارك بطاقتي | Share Copy",
                            style=discord.ButtonStyle.primary, custom_id="inv_hub_copy")
@@ -1778,6 +1996,12 @@ def _make_components(runtime, _SafeView):
         make_invite_card=make_invite_card,
         _welcome_static_panel_embed=_welcome_static_panel_embed,
         send_rank_help_ephemeral=send_rank_help_ephemeral,
+        _command_mention=_command_mention,
+        send_invite_card_ephemeral=send_invite_card_ephemeral,
+        send_member_activities_card=send_member_activities_card,
+        _AnnounceQuickModal=_AnnounceQuickModal,
+        _MVPQuickView=_MVPQuickView,
+        _RaidModeQuickView=_RaidModeQuickView,
         MemberQuickGuideView=MemberQuickGuideView,
         LevelUpQuickView=LevelUpQuickView,
         _commands_guide_embed=_commands_guide_embed,
