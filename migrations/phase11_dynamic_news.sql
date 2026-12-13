@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 CREATE TABLE IF NOT EXISTS guild_dynamic_news_games (
     guild_id INTEGER NOT NULL,
     app_id INTEGER NOT NULL CHECK (app_id BETWEEN 1 AND 4294967295),

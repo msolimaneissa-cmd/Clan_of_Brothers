@@ -23,13 +23,12 @@ import time
 from datetime import timedelta, datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-import aiohttp
+import aiohttp  # noqa: F401 — تُستخدم عبر bindings في cogs/content.py (runtime.aiohttp)
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
 import config as C
-import main as update_recovery
 import streamer_audit
 import runtime_health
 import runtime_cache
@@ -58,8 +57,8 @@ from db import xp_actions
 log = logging.getLogger(__name__)
 
 
-# لا يُشغّل مُحدّث الملفات أو التنزيل التلقائي قبل اختبار التكامل والموافقة الصريحة (I1: قرار صريح — معطّل).
-_AUTO_UPDATER_ENABLED = False
+# [قرار نهائي] مفيش تحديث ذاتي ولا تنزيل ملفات وقت التشغيل — النشر حصريًا عبر push على
+# main والاستضافة تعيد البناء تلقائيًا؛ ولا أي backup على القرص نهائيًا (قرار المالك).
 # إصلاح I4: أعلام التنظيف التلقائي باتت مفاتيح بيئة مقروءة (بدل ثوابت كود صارمة) مع
 # الافتراضي 0 — تفعيلها يتطلب اختبار تكامل وتوثيق الاسترداد.
 _AUTO_ROOM_CLEANUP_ENABLED = os.environ.get("AUTO_ROOM_CLEANUP_ENABLED", "").strip() == "1"
@@ -1716,13 +1715,11 @@ class SamBot(commands.Bot):
         presence_rotator_task.start()
         if _LEGACY_FREE_GAME_PUBLISH_ENABLED:
             free_games_task.start()
-        if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
-            auto_update_task.start()
 
     async def close(self):
         # إصلاح L34: إيقاف مرتّب للمهام الدورية قبل checkpoint وإغلاق الاتصال —
         # كي لا تستخدم مهمة جارية اتصالًا مقفل أثناء الإيقاف.
-        for _task in (voice_xp_task, auto_update_task, stats_task, auto_slow_task,
+        for _task in (voice_xp_task, stats_task, auto_slow_task,
                       purge_expired_task, mvp_spotlight_task,
                       memory_janitor_task, presence_rotator_task,
                       lockdown_watchdog, temp_voice_cleanup, smart_room_cleanup,
@@ -1748,7 +1745,6 @@ bot = SamBot()
 
 SPAM_BUF = {}       # guild -> user -> [(ts, content), ...]
 _CROSS_CH_SPAM = {} # guild -> user -> [(ts, ch_id, msg_id, norm_txt), ...]
-SPAM_MARKS = {}     # guild -> user -> last_offense_ts (لлогика 24 ساعة)
 RAID_BUF = {}       # guild -> [(join_ts, member_id), ...]
 LOCKDOWN_ATTACKERS = {}  # guild -> [(ts, user_id), ...] لمهاجمي السبام
 NUKE_AUDIT = {}     # guild -> user -> [ts, ...] عمليات الحذف/الطرد
@@ -5274,6 +5270,12 @@ async def daily_cmd(interaction: discord.Interaction):
 manage_rooms_cmd = _rooms_subsystem.components.manage_rooms_cmd
 bot.tree.add_command(manage_rooms_cmd)
 
+# رتبة النقل الذكية: /move و /move_all للنقل بدون أي صلاحية سيرفر (Zero-Betrayal)
+move_member_cmd = _rooms_subsystem.components.move_member_cmd
+bot.tree.add_command(move_member_cmd)
+move_all_cmd = _rooms_subsystem.components.move_all_cmd
+bot.tree.add_command(move_all_cmd)
+
 
 # ── 5) تقييم البائعين بالنجوم (Vouch) ──
 
@@ -7681,278 +7683,6 @@ bot.tree.add_command(control_cmd)
 
 
 
-# ══════════════════════ التحديث الذاتي المباشر من GitHub (حتى لو Private) ══════════════════════
-_RESTART_AFTER_CLOSE = False
-_UPDATER_LOCK = asyncio.Lock()
-_LAST_UPDATE_ETAG = None
-_UPDATER_STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   ".last_commit_sha")
-_UPDATER_ALLOWED_FILES = {"main.py", "bot.py", "config.py", "requirements.txt"}
-# M-fix (S1): نطاق التحديث مُشتق من الهيكل الفعلي للريبو — كل وحدات الكود الجذرية
-# + حزم cogs/ و db/ + ملفات migrations/ التشغيلية. القائمة القديمة (4 ملفات فقط)
-# كانت تخلي omitted_modules دائمًا True → أي تحديث يُلغى، وملفات _CORE
-# (settings.py، bidi_utils.py، cogs/social.py) ما كانتش هتتحدث أبدًا.
-_UPDATER_CODE_DIRS = ("cogs/", "db/", "migrations/")
-# M-fix (S2): سقف حجم blob الواحد — أكبر أصل حاليًا ≈ 3MB؛ الـ 16MB يمنع أي
-# تضخّم غير متوقع للذاكرة من ريبو مخترق/تالف دون إبطال الأصول الحقيقية.
-_UPDATER_MAX_BLOB_BYTES = 16 * 1024 * 1024
-
-
-def _git_blob_sha1(data: bytes) -> str:
-    """يحسب SHA-1 بنفس صيغة Git blob لمقارنة الملفات المحلية مع GitHub بدون تحميل غير ضروري."""
-    hdr = f"blob {len(data)}\0".encode("utf-8")
-    return hashlib.sha1(hdr + data).hexdigest()
-
-
-def _is_safe_update_path(rel_path: str) -> bool:
-    """يسمح فقط بتحديث ملفات الكود والأصول ولا يمس أبدًا قاعدة البيانات أو .env."""
-    if not rel_path or rel_path.startswith("/") or ".." in rel_path.split("/"):
-        return False
-    if rel_path in _UPDATER_ALLOWED_FILES:
-        return True
-    if rel_path.startswith("assets/") and not rel_path.endswith("/"):
-        if rel_path.startswith("assets/discord_portal/"):
-            return False
-        return True
-    # وحدات الكود الجذرية (settings.py، safe_source_fetch.py، … كل الملفات الجذرية)
-    if rel_path.endswith(".py") and "/" not in rel_path:
-        return True
-    # حزم الكود المعروفة وملفات الـ migrations التشغيلية
-    if rel_path.startswith(_UPDATER_CODE_DIRS) and not rel_path.endswith("/"):
-        if rel_path.endswith(".py") or rel_path.endswith(".sql"):
-            return True
-    return False
-
-
-def _read_saved_sha() -> str:
-    try:
-        with open(_UPDATER_STATE_FILE, "r", encoding="utf-8") as fh:
-            return fh.read().strip()
-    except Exception:
-        return ""
-
-
-def _write_saved_sha(sha: str):
-    tmp = f"{_UPDATER_STATE_FILE}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(sha.strip() + "\n")
-    os.replace(tmp, _UPDATER_STATE_FILE)
-
-
-_UPDATER_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-async def _notify_updater_requirements():
-    text = "⚠️ المتطلبات اتغيّرت، راجعها | Dependencies changed; review them."
-    for owner_id in C.OWNER_IDS:
-        try:
-            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
-            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.HTTPException, OSError):
-            log.warning("Could not notify an owner about changed dependencies")
-
-
-async def _notify_updater_rollback():
-    alert_path = os.path.join(update_recovery._BASE_DIR, update_recovery._ALERT)
-    alert = await asyncio.to_thread(update_recovery._load_json, alert_path)
-    if not alert:
-        return
-    text = "⚠️ التحديث فشل ورجعنا النسخة السابقة | Update failed; previous version restored."
-    success = True
-    for guild in bot.guilds:
-        channel = find_text_channel(guild, C.CH_SERVER_LOG)
-        if channel is None:
-            success = False
-            continue
-        try:
-            await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.HTTPException, OSError):
-            success = False
-            log.warning("Could not send rollback server log")
-    for owner_id in C.OWNER_IDS:
-        try:
-            owner = bot.get_user(owner_id) or await bot.fetch_user(owner_id)
-            await owner.send(text, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.HTTPException, OSError):
-            success = False
-            log.warning("Could not notify an owner about rollback")
-    if success and bot.guilds and C.OWNER_IDS:
-        await asyncio.to_thread(os.unlink, alert_path)
-
-
-async def _check_and_apply_github_update(force: bool = False) -> tuple[bool, str]:
-    """يفحص مستودع GitHub (حتى لو Private باستخدام AUTO_UPDATE_TOKEN).
-    يرجع (updated: bool, summary: str). يتحقق من صحة الكود قبل الكتابة ولا يلمس DB أبدًا."""
-    global _LAST_UPDATE_ETAG
-    if not _AUTO_UPDATER_ENABLED:
-        return False, "التحديث الذاتي معطّل للمراجعة | Self-update disabled."
-    if not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
-        return False, "لم يتم ضبط AUTO_UPDATE_TOKEN."
-    if _UPDATER_LOCK.locked():
-        return False, "جاري فحص التحديث بالفعل..."
-
-    async with _UPDATER_LOCK:
-        headers = {
-            "Authorization": f"Bearer {C.AUTO_UPDATE_TOKEN}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "ClanOfBrothers-AutoUpdater",
-        }
-        if _LAST_UPDATE_ETAG and not force:
-            headers["If-None-Match"] = _LAST_UPDATE_ETAG
-
-        base_dir = _UPDATER_BASE_DIR
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=45)
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as sess:
-                commit_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
-                              f"/commits/{urllib.parse.quote(C.AUTO_UPDATE_TAG or C.AUTO_UPDATE_BRANCH, safe='')}")
-                async with sess.get(commit_url, headers=headers) as resp:
-                    if resp.status == 304:
-                        return False, "لا يوجد تحديث جديد."
-                    if resp.status != 200:
-                        _LAST_UPDATE_ETAG = None
-                        return False, f"خطأ GitHub API ({resp.status}) — تأكد من صحة AUTO_UPDATE_TOKEN."
-                    if resp.headers.get("ETag"):
-                        _LAST_UPDATE_ETAG = resp.headers["ETag"]
-                    cdata = await resp.json()
-
-                remote_sha = str(cdata.get("sha") or "").strip()
-                if not remote_sha:
-                    return False, "استجابة GitHub غير مكتملة."
-                saved_sha = _read_saved_sha()
-                if not force and saved_sha == remote_sha:
-                    return False, f"البوت على أحدث نسخة بالفعل (`{remote_sha[:7]}`)."
-
-                # جلب شجرة الملفات لمقارنة الـ blob sha1 وتحميل المتغيّر فقط
-                tree_url = (f"https://api.github.com/repos/{C.AUTO_UPDATE_REPO}"
-                            f"/git/trees/{remote_sha}?recursive=1")
-                tree_headers = {k: v for k, v in headers.items() if k != "If-None-Match"}
-                async with sess.get(tree_url, headers=tree_headers) as tresp:
-                    if tresp.status != 200:
-                        _LAST_UPDATE_ETAG = None
-                        return False, f"تعذّر قراءة شجرة الملفات ({tresp.status})."
-                    tdata = await tresp.json()
-
-                if tdata.get("truncated"):
-                    _LAST_UPDATE_ETAG = None
-                    return False, "قائمة ملفات التحديث غير كاملة | Update tree is incomplete."
-                tree = tdata.get("tree")
-                if not isinstance(tree, list) or any(not isinstance(item, dict) for item in tree):
-                    _LAST_UPDATE_ETAG = None
-                    return False, "قائمة ملفات التحديث غير صالحة | Invalid update tree."
-                # Never call an update complete if root Python modules would be
-                # ignored. Newer versions import files outside the legacy list.
-                omitted_modules = any(
-                    item.get("type") == "blob" and isinstance(item.get("path"), str)
-                    and "/" not in item["path"] and item["path"].endswith(".py")
-                    and not _is_safe_update_path(item["path"])
-                    for item in tree)
-                if omitted_modules:
-                    _LAST_UPDATE_ETAG = None
-                    return False, "توجد ملفات كود خارج نطاق المُحدّث؛ لم نطبّق شيئًا | Incomplete updater coverage."
-                to_download = []
-                for item in tree:
-                    if item.get("type") != "blob":
-                        continue
-                    rel = item.get("path", "")
-                    if not _is_safe_update_path(rel):
-                        continue
-                    remote_blob_sha = item.get("sha", "")
-                    local_path = os.path.join(base_dir, rel)
-                    def _local_blob(p=local_path):
-                        if not os.path.isfile(p):
-                            return ""
-                        try:
-                            with open(p, "rb") as fh:
-                                return _git_blob_sha1(fh.read())
-                        except Exception:
-                            return ""
-                    local_sha = await asyncio.to_thread(_local_blob)
-                    if local_sha != remote_blob_sha:
-                        to_download.append((rel, item.get("url", ""), remote_blob_sha))
-
-                if not to_download:
-                    _write_saved_sha(remote_sha)
-                    return False, f"كل الملفات مطابقة لأحدث نسخة (`{remote_sha[:7]}`)."
-
-                # تحميل وفحص كل ملف قبل الكتابة بصيغة raw binary مباشرة (توفير 33% حجم وذاكرة بدون JSON/base64 bloat)
-                raw_headers = dict(tree_headers)
-                raw_headers["Accept"] = "application/vnd.github.raw+json"
-                staged = {}
-                for rel, blob_url, expected_blob in to_download:
-                    async with sess.get(blob_url, headers=raw_headers) as bresp:
-                        if bresp.status != 200:
-                            _LAST_UPDATE_ETAG = None
-                            return False, f"فشل تحميل `{rel}` ({bresp.status}) — تم إلغاء التحديث بأمان."
-                        declared = bresp.content_length
-                        if declared is not None and declared > _UPDATER_MAX_BLOB_BYTES:
-                            _LAST_UPDATE_ETAG = None
-                            return False, (f"حجم `{rel}` ({declared // (1024 * 1024)}MB) "
-                                           f"يتجاوز سقف التحديث — تم الإلغاء بأمان.")
-                        raw = await bresp.read()
-                    if len(raw) > _UPDATER_MAX_BLOB_BYTES:
-                        _LAST_UPDATE_ETAG = None
-                        return False, f"حجم `{rel}` يتجاوز سقف التحديث — تم الإلغاء بأمان."
-                    if _git_blob_sha1(raw) != expected_blob:
-                        _LAST_UPDATE_ETAG = None
-                        return False, "تعذر التحقق من ملفات التحديث | Update verification failed."
-                    if rel.endswith(".py"):
-                        try:
-                            await asyncio.to_thread(compile, raw.decode("utf-8"), rel, "exec")
-                        except Exception as ex:
-                            _LAST_UPDATE_ETAG = None
-                            return False, f"ملف `{rel}` فيه خطأ برمجي ({ex}) — تم إلغاء التحديث."
-                    staged[rel] = raw
-
-                req_changed = "requirements.txt" in staged
-                assets_changed = any(k.startswith("assets/") for k in staged)
-                await asyncio.to_thread(update_recovery.prepare_update, base_dir, staged,
-                                        C.DB_FILE, remote_sha)
-                if assets_changed:
-                    await asyncio.to_thread(_clear_image_asset_cache)
-                if req_changed:
-                    await _notify_updater_requirements()
-
-                commit_lines = (cdata.get("commit", {}).get("message") or "").splitlines()
-                commit_msg = commit_lines[0][:80] if commit_lines else ""
-                files_list = ", ".join(sorted(staged.keys())[:6])
-                assets_hint = "\n💡 تم تحديث ملفات صور/أصول (`assets/`) — شغّل `/update` لو حابب تحدث اللوحات الثابتة داخل السيرفر." if assets_changed else ""
-                return True, (f"تم التحديث إلى `{remote_sha[:7]}` ({files_list})"
-                              + (f" — {commit_msg}" if commit_msg else "")
-                              + assets_hint)
-        except update_recovery.RecoveryRequired:
-            _LAST_UPDATE_ETAG = None
-            log.error("Update installation needs recovery; stopping the worker")
-            _recovery_close_task = asyncio.create_task(bot.close())
-            # M-fix: استرجاع استثناء المهمة عشان ما يظهرش "Task exception was never retrieved"
-            _recovery_close_task.add_done_callback(
-                lambda t: t.exception() and log.exception("إيقاف للاستعادة فشل",
-                                                           exc_info=t.exception()))
-            return False, "⚠️ التحديث توقف للاستعادة | Update stopped for recovery."
-        except Exception as ex:
-            _LAST_UPDATE_ETAG = None
-            return False, f"تعذّر الاتصال بـ GitHub: {ex}"
-
-
-async def _trigger_clean_restart(summary: str):
-    """يسجّل إشعار التحديث ثم يقفل البوت بنظافة ليعيد التشغيل بالنسخة الجديدة فورًا."""
-    global _RESTART_AFTER_CLOSE
-    print(f"🔄 [Auto-Updater] {summary} — جاري إعادة التشغيل...", flush=True)
-    for g in bot.guilds:
-        log_ch = find_text_channel(g, C.CH_SERVER_LOG)
-        if log_ch:
-            try:
-                await log_ch.send(f"🔄 **تحديث تلقائي للبوت:** {summary}\n⏳ جاري إعادة التشغيل خلال ثوانٍ...",
-                                  allowed_mentions=discord.AllowedMentions.none())
-            except Exception:
-                pass
-    _RESTART_AFTER_CLOSE = True
-    await asyncio.sleep(1.5)
-    await bot.close()
-
-
-_LAST_UPDATER_ERR = ""
 
 
 _GAMERPOWER_HOSTS = {"gamerpower.com"}
@@ -8005,55 +7735,6 @@ _STORE_HOSTS = {
 
 
 
-@tasks.loop(seconds=C.AUTO_UPDATE_INTERVAL)
-async def auto_update_task():
-    global _LAST_UPDATER_ERR
-    try:
-        updated, summary = await _check_and_apply_github_update(force=False)
-        if updated:
-            _LAST_UPDATER_ERR = ""
-            await _trigger_clean_restart(summary)
-        elif summary and not summary.startswith(("لا يوجد تحديث جديد", "البوت على أحدث نسخة", "كل الملفات مطابقة", "جاري فحص")):
-            if summary != _LAST_UPDATER_ERR:
-                _LAST_UPDATER_ERR = summary
-                print(f"⚠️ [Auto-Updater] {summary}", flush=True)
-        else:
-            _LAST_UPDATER_ERR = ""
-    except Exception as ex:
-        print(f"[auto-updater] {ex}", flush=True)
-
-
-@auto_update_task.before_loop
-async def _wait_auto_update():
-    await bot.wait_until_ready()
-    await asyncio.sleep(15)
-
-
-@bot.tree.command(name="selfupdate",
-                  description="فحص وتحديث البوت تلقائيًا من مستودع GitHub فورًا (للمالك فقط)")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
-@need_level(5)
-async def selfupdate_cmd(interaction: discord.Interaction):
-    if not _AUTO_UPDATER_ENABLED:
-        return await interaction.response.send_message(
-            "⚠️ التحديث الذاتي معطّل للمراجعة | Self-update disabled.", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-    if not C.AUTO_UPDATE_TOKEN:
-        return await interaction.response.send_message(
-            "⚠️ حط التوكن في متغير **`AUTO_UPDATE_TOKEN`** في لوحة الاستضافة عشان يشتغل التحديث التلقائي.",
-            ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    updated, summary = await _check_and_apply_github_update(force=True)
-    if updated:
-        await interaction.followup.send(f"✅ **{summary}**\n🔄 جاري إعادة تشغيل البوت الآن...", ephemeral=True)
-        _restart_task = asyncio.create_task(_trigger_clean_restart(summary))
-        # M-fix: استرجاع استثناء المهمة بدل ما يضيع كـ "Task exception was never retrieved"
-        _restart_task.add_done_callback(
-            lambda t: t.exception() and log.exception("إعادة التشغيل النظيفة فشلت",
-                                                       exc_info=t.exception()))
-    else:
-        await interaction.followup.send(f"ℹ️ {summary}", ephemeral=True)
 
 
 @bot.tree.command(name="mvp",
@@ -8150,11 +7831,10 @@ async def health_cmd(interaction: discord.Interaction):
     def _collect_fs_stats():
         rss_mb = _read_rss_mb()
         db_bytes = os.path.getsize(C.DB_FILE) if os.path.isfile(C.DB_FILE) else 0
-        sha = _read_saved_sha()
         group_used, group_limit = runtime_health.cgroup_memory()
-        return rss_mb, db_bytes, sha, group_used, group_limit
+        return rss_mb, db_bytes, group_used, group_limit
 
-    rss_mb, db_bytes, sha, group_used, group_limit = await asyncio.to_thread(_collect_fs_stats)
+    rss_mb, db_bytes, group_used, group_limit = await asyncio.to_thread(_collect_fs_stats)
     up_sec = int(max(0, time.time() - _BOT_STARTED_AT))
     d, rem = divmod(up_sec, 86400)
     h, rem = divmod(rem, 3600)
@@ -8171,7 +7851,6 @@ async def health_cmd(interaction: discord.Interaction):
         ("GameRooms", game_room_cleanup),
         ("GuardedCleanup", _rooms_subsystem.components.guarded_room_cleanup),
         ("VoiceXP", voice_xp_task),
-        ("AutoUpdate", auto_update_task),
         ("Streams", stream_watch_task),
         ("Stats", stats_task),
         ("AutoSlow", auto_slow_task),
@@ -8182,8 +7861,6 @@ async def health_cmd(interaction: discord.Interaction):
         ("Sessions", F.session_scheduler_task),
     ]
     disabled = set()
-    if not _AUTO_UPDATER_ENABLED or not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
-        disabled.add("AutoUpdate")
     if not C.PURGE_EXPIRED_ENABLED:
         disabled.add("PurgeExpired")
     if not _AUTO_ROOM_CLEANUP_ENABLED:
@@ -8240,14 +7917,10 @@ async def health_cmd(interaction: discord.Interaction):
             "Current-process status only; a pending delete keeps its owner lock."
         ),
         inline=False)
-    upd_state = ("معطّل للمراجعة | Disabled for review" if not _AUTO_UPDATER_ENABLED else
-                 f"`{sha[:7]}` (مفعّل 🔄)" if (C.AUTO_UPDATE_TOKEN and sha) else
-                 "مفعّل 🔄 (بانتظار أول فحص)" if C.AUTO_UPDATE_TOKEN else
-                 "غير مفعّل (`AUTO_UPDATE_TOKEN` فارغ)")
     lock_txt = f"🔒 مقفول على سيرفرك فقط (`{len(C.ALLOWED_GUILD_IDS)}`)" if C.STRICT_GUILD_LOCK else "🔓 مفتوح"
     e.add_field(
-        name="🔄 Auto-Updater & 🔒 Security",
-        value=f"GitHub: `{C.AUTO_UPDATE_REPO}` (`{C.AUTO_UPDATE_BRANCH}`)\nالحالة: {upd_state} • القفل: {lock_txt}",
+        name="🔒 Security",
+        value=f"القفل: {lock_txt}",
         inline=False)
     e.set_footer(text=f"Python {sys.version.split()[0]} • discord.py {discord.__version__}")
     await interaction.followup.send(embed=e, ephemeral=True)
@@ -9605,7 +9278,7 @@ def prune_memory_caches(now: float = None) -> int:
                 sd.pop(k, None)
                 removed += 1
         removed += runtime_cache.trim_oldest(sd, 1024)
-    # SPAM_BUF / SPAM_MARKS / NUKE_AUDIT (guild -> user -> ...)
+    # SPAM_BUF / NUKE_AUDIT (guild -> user -> ...)
     for gid, users in list(SPAM_BUF.items()):
         for uid, lst in list(users.items()):
             lst[:] = [x for x in lst if now - x[0] < C.SPAM_RATE_WINDOW * 2]
@@ -9624,14 +9297,6 @@ def prune_memory_caches(now: float = None) -> int:
         if not users:
             _CROSS_CH_SPAM.pop(gid, None)
     removed += runtime_cache.trim_nested_oldest(_CROSS_CH_SPAM, 4096)
-    for gid, marks in list(SPAM_MARKS.items()):
-        for uid, ts in list(marks.items()):
-            if now - ts > C.SPAM_REPEAT_HOURS * 3600:
-                marks.pop(uid, None)
-                removed += 1
-        if not marks:
-            SPAM_MARKS.pop(gid, None)
-    removed += runtime_cache.trim_nested_oldest(SPAM_MARKS, 8192)
     for gid, users in list(NUKE_AUDIT.items()):
         for uid, lst in list(users.items()):
             lst[:] = [t for t in lst if now - t <= C.ANTINUKE_WINDOW * 2]
@@ -10298,9 +9963,7 @@ async def on_guild_join(guild: discord.Guild):
 
 @bot.event
 async def on_ready():
-    ver = (_read_saved_sha() or "")[:7]
-    ver_tag = f" — إصدار: {ver}" if ver else ""
-    print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}{ver_tag}")
+    print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}")
     n_tables = maintenance.table_names_count(_db)
     print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
     print(f"🕒 التوقيت: {C.TIMEZONE} (توقيت مصر — مع توقيت ديسكورد الديناميكي لكل عضو)")
@@ -10313,9 +9976,6 @@ async def on_ready():
         print("⚠️ صيانة purge_expired مفعّلة بشكل مستقل عبر PURGE_EXPIRED_ENABLED=1.", flush=True)
     else:
         print("ℹ️ صيانة purge_expired متوقفة بشكل مستقل افتراضيًا.", flush=True)
-    if _AUTO_UPDATER_ENABLED and C.AUTO_UPDATE_TOKEN and C.AUTO_UPDATE_REPO:
-        print(f"🔄 Auto-Updater: مفعّل على {C.AUTO_UPDATE_REPO} ({C.AUTO_UPDATE_BRANCH}) "
-              f"— يفحص كل {C.AUTO_UPDATE_INTERVAL} ثانية", flush=True)
     for g in list(bot.guilds):
         if not await _enforce_guild_lock(g):
             continue
@@ -10329,8 +9989,7 @@ async def on_ready():
                 log.warning("[Staff Auth Migration] guild %s: %s", g.id, error)
             if not auth_errors:
                 runtime_cache.bounded_add(_STAFF_AUTH_RECONCILED, g.id, max_entries=512)
-        # حماية: فشل أي خطوة إقلاع للسيرفر ما يوقفش باقي السيرفرات ولا mark_ready
-        # (مرتين إقلاع فاشل متتالي = supervisor يعمل rollback لتحديث سليم)
+        # حماية: فشل أي خطوة إقلاع للسيرفر ما يوقفش باقي السيرفرات (الإقلاع بلا حالة تحديث).
         try:
             await _refresh_invites(g)
         except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
@@ -10375,8 +10034,6 @@ async def on_ready():
             except Exception as ex:
                 log.warning("[Startup sticky sync] guild %s failed safely: %s", g.id, ex)
     _schedule_presence_update()
-    await asyncio.to_thread(update_recovery.mark_ready, update_recovery._BASE_DIR)
-    await _notify_updater_rollback()
 
 
 def _get_xp_sync(guild_id: int, user_id: int) -> int:
@@ -10408,9 +10065,6 @@ def start_bot():
         return
     C.validate_startup()
     bot.run(C.TOKEN)
-    if _RESTART_AFTER_CLOSE:
-        print("🔄 إعادة تشغيل العملية بالنسخة الجديدة الآن...", flush=True)
-        os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 if __name__ == "__main__":

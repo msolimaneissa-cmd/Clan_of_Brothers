@@ -1,4 +1,4 @@
--- Proposal: applied only by the backup-first startup runner when explicitly enabled.
+-- Proposal: applied only by the no-backup startup runner when explicitly enabled.
 -- This stores explicit per-member opt-ins and at-most-once DM receipts; it sends nothing itself.
 CREATE TABLE IF NOT EXISTS member_content_subscriptions (
     guild_id INTEGER NOT NULL CHECK (guild_id > 0),

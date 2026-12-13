@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- An unresolved attempt may mean Discord acted. Never expire or resend it automatically.
 CREATE TABLE IF NOT EXISTS shop_service_controls (
     guild_id INTEGER NOT NULL,

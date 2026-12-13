@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Reserved/unknown Discord effects never expire into an automatic retry.
 CREATE TABLE IF NOT EXISTS streamer_effect_intents (
     intent_id TEXT NOT NULL,

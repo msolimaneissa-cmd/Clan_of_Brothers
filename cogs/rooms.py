@@ -5653,6 +5653,92 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await asyncio.sleep(0)
         return {"requested": requested, "status": room_cleanup_status()}
 
+    def _mover_authorized(member: discord.Member) -> bool:
+        """النقل محصور على رتبة النقل أو الدعم الفني فما فوق.
+
+        [Zero-Betrayal] رتبة النقل صلاحياتها صفر على مستوى السيرفر — النقل يتم حصريًا
+        عبر أمر البوت المسجّل والمراقَب، فتقدر تعمل «ناقل أعضاء» بدون administrator
+        ولا أي صلاحية خطيرة، وكل عملية تُسجّل في punishment-log باسم المنفّذ.
+        """
+        if runtime.staff_level(member) >= 2:
+            return True
+        mover = runtime.get_role(member.guild, C.MOVER_ROLE)
+        return bool(mover and mover in member.roles)
+
+    @app_commands.command(name="move",
+                          description="🚚 نقل عضو لروم صوتي (رتبة النقل/الإدارة) | Move a member")
+    @app_commands.guild_only()
+    @app_commands.describe(member="العضو المراد نقله", channel="الروم الصوتي الهدف")
+    async def move_member_cmd(interaction: discord.Interaction, member: discord.Member,
+                              channel: discord.VoiceChannel):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("❌ للسيرفر فقط | Server only.", ephemeral=True)
+        if not _mover_authorized(interaction.user):
+            return await interaction.response.send_message(
+                f"❌ النقل محصور على رتبة **{C.MOVER_ROLE}** أو الإدارة الفنية فما فوق.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        if member.bot:
+            return await interaction.response.send_message("❌ لا يمكن نقل البوتات.", ephemeral=True)
+        source = member.voice.channel if member.voice else None
+        if source is None:
+            return await interaction.response.send_message(
+                f"❌ {member.display_name} مش في أي روم صوتي الآن.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        if source.id == channel.id:
+            return await interaction.response.send_message(
+                "⚠️ العضو في الروم الهدف أصلًا.", ephemeral=True)
+        try:
+            await member.move_to(channel, reason=f"نقل عبر /move بواسطة {interaction.user}")
+        except Exception:
+            return await interaction.response.send_message(
+                "❌ تعذّر النقل — تأكد إن العضو لسه في الفويس وأن البوت يقدر يشوف الرومين.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.send_message(
+            f"✅ تم نقل **{member.display_name}** من `{source.name}` إلى `{channel.name}`.",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await runtime.log_action(
+            interaction.guild, "🚚 نقل عضو عبر /move",
+            f"المنفّذ: {interaction.user.mention}\nالعضو: {member.mention}\n"
+            f"من `{source.name}` إلى `{channel.name}`", 0x16A085)
+
+    @app_commands.command(name="move_all",
+                          description="🚚 نقل كل أعضاء روم صوتي لروم آخر (رتبة النقل/الإدارة) | Mass move")
+    @app_commands.guild_only()
+    @app_commands.describe(source="الروم المصدر", target="الروم الهدف")
+    async def move_all_cmd(interaction: discord.Interaction, source: discord.VoiceChannel,
+                           target: discord.VoiceChannel):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("❌ للسيرفر فقط | Server only.", ephemeral=True)
+        if not _mover_authorized(interaction.user):
+            return await interaction.response.send_message(
+                f"❌ النقل محصور على رتبة **{C.MOVER_ROLE}** أو الإدارة الفنية فما فوق.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        if source.id == target.id:
+            return await interaction.response.send_message(
+                "⚠️ المصدر والهدف نفس الروم.", ephemeral=True)
+        members = [m for m in source.members if not m.bot]
+        if not members:
+            return await interaction.response.send_message(
+                f"❌ روم `{source.name}` فاضي (مفيش أعضاء بشر).", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        moved, failed = 0, 0
+        for m in members:
+            try:
+                await m.move_to(target, reason=f"نقل جماعي /move_all بواسطة {interaction.user}")
+                moved += 1
+            except Exception:
+                failed += 1
+        result_txt = (f"✅ تم نقل **{moved}/{len(members)}** من `{source.name}` إلى `{target.name}`."
+                      + (f"\n⚠️ فشل نقل {failed} عضو/أعضاء." if failed else ""))
+        await interaction.followup.send(result_txt,
+                                        ephemeral=True,
+                                        allowed_mentions=discord.AllowedMentions.none())
+        await runtime.log_action(
+            interaction.guild, "🚚 نقل جماعي عبر /move_all",
+            f"المنفّذ: {interaction.user.mention}\n"
+            f"من `{source.name}` إلى `{target.name}` — نجح {moved} وفشل {failed}", 0x16A085)
+
     return SimpleNamespace(
         _before_game_room_cleanup=_before_game_room_cleanup,
         game_room_cleanup=game_room_cleanup,
@@ -5789,6 +5875,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _arm_critical_channel_names=_arm_critical_channel_names,
         _arm_room_owner_id=_arm_room_owner_id,
         manage_rooms_cmd=manage_rooms_cmd,
+        move_member_cmd=move_member_cmd,
+        move_all_cmd=move_all_cmd,
+        _mover_authorized=_mover_authorized,
     )
 
 

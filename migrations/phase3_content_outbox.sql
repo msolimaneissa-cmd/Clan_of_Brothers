@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Network actions are never part of a SQLite transaction.
 CREATE TABLE IF NOT EXISTS content_outbox (
     guild_id INTEGER NOT NULL,

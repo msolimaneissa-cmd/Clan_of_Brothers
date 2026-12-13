@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Uncertain Discord outcomes are retained; no automatic expiry or retry.
 CREATE TABLE IF NOT EXISTS game_room_cleanup_attempts (
     guild_id INTEGER NOT NULL,

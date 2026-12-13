@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- These preferences are not connected to publication or scheduled fetching.
 CREATE TABLE IF NOT EXISTS guild_content_game_preferences (
     guild_id INTEGER NOT NULL,

@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Reserved/unknown effects never expire and must not be blindly retried.
 CREATE TABLE IF NOT EXISTS legacy_effect_intents (
     guild_id INTEGER NOT NULL,

@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 CREATE TABLE IF NOT EXISTS xp_wipe_epochs (
     guild_id INTEGER PRIMARY KEY,
     cutoff_snowflake INTEGER NOT NULL

@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Unknown Discord delete outcomes remain permanent retry fences for manual review.
 CREATE TABLE IF NOT EXISTS temp_voice_delete_intents (
     intent_id INTEGER PRIMARY KEY AUTOINCREMENT,

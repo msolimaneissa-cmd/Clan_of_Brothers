@@ -1,4 +1,4 @@
--- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, after a verified backup.
+-- Proposal: applied at startup only when AUTO_MIGRATIONS_ENABLED=1, without any disk backup (owner decision: zero backups).
 -- Receipt makes one Discord interaction idempotent, not distinct retries.
 CREATE TABLE IF NOT EXISTS gift_transfers (
     guild_id INTEGER NOT NULL,

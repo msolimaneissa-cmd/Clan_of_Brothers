@@ -202,10 +202,9 @@ _CONTROL_SERVICES = (
     {"key": "operations.auto_migrations", "category": "operations", "title": "Startup migrations",
      "description": "فحص schema للقراءة فقط؛ التطبيق عند بدء التشغيل فقط ولا تنفّذ اللوحة أي migration.",
      "mode": "migrations", "route": "schema"},
-    {"key": "operations.auto_update", "category": "operations", "title": "Self-update",
-     "description": "التحديث الذاتي معطّل في الكود للمراجعة؛ لا تُعرض بيانات اعتماد ولا يوجد تشغيل من اللوحة.",
-     "mode": "policy", "task_paths": ("auto_update_task",),
-     "policy_reason": "التحديث الذاتي مغلق للمراجعة؛ النشر/إعادة التشغيل يتطلبان موافقة منفصلة."},
+    {"key": "operations.self_deploy", "category": "operations", "title": "Deployment policy",
+     "description": "لا تحديث ذاتي ولا تنزيل ملفات وقت التشغيل ولا أي backup على القرص؛ النشر حصريًا عبر push على main والاستضافة تعيد البناء تلقائيًا.",
+     "mode": "policy", "policy_reason": "قرار نهائي من المالك: النشر عبر GitHub فقط — إزالة المُحدّث الذاتي ومسارات النسخ الاحتياطي بالكامل."},
 )
 
 _CONTROL_SERVICE_BY_KEY = {item["key"]: item for item in _CONTROL_SERVICES}

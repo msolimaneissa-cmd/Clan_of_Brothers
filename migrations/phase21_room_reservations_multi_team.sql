@@ -1,4 +1,4 @@
--- Proposal: applied at startup only by the backup-first runner (phase 21).
+-- Proposal: applied at startup only by the no-backup runner (phase 21).
 -- إصلاح M32: المفتاح الأساسي لسجل الحجز كان (guild_id, game_id) — لا يسمح بفريقين
 -- لنفس اللعبة في السيرفر، بينما مصمم الغرف يسمح بذلك صراحة. يعاد البناء بمفتاح
 -- (guild_id, game_id, attempt_nonce) كي يصبح كل فريق/محاولة صفًا مستقلًا، مع بقاء

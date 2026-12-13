@@ -155,16 +155,9 @@ SPY_WORDS = [
 # ── التوقيت: توقيت مصر (Africa/Cairo) + توقيت ديسكورد الديناميكي لكل عضو ببلده ──
 TIMEZONE = os.environ.get("BOT_TIMEZONE", "Africa/Cairo")
 
-# ── التحديث الذاتي المباشر من مستودع GitHub (حتى لو Private ومجانًا 100%) ──
-AUTO_UPDATE_REPO = os.environ.get("AUTO_UPDATE_REPO", "msolimaneissa-cmd/Clan_of_Brothers").strip()
-AUTO_UPDATE_BRANCH = os.environ.get("AUTO_UPDATE_BRANCH", "main").strip()
-AUTO_UPDATE_TAG = os.environ.get("AUTO_UPDATE_TAG", "").strip()
-AUTO_UPDATE_TOKEN = (
-    os.environ.get("AUTO_UPDATE_TOKEN")
-    or os.environ.get("GH_TOKEN")
-    or os.environ.get("GIT_TOKEN", "")
-).strip()
-AUTO_UPDATE_INTERVAL = max(120, settings.env_int("AUTO_UPDATE_INTERVAL", 300))
+# [قرار نهائي] لا تحديث ذاتي ولا نزّل ملفات من GitHub وقت التشغيل — النشر حصريًا عبر
+# push على main والاستضافة تعيد البناء تلقائيًا؛ أي نسخ احتياطية على القرص ممنوعة نهائيًا
+# (قرار المالك: صفر backup على القرص — مساحة الاستضافة صغيرة ولا تُهدر).
 
 
 def _resolve_tz(name: str):
@@ -225,6 +218,10 @@ INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁�
 
 NEWS_ROLE = "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀"
 PING_ROLE = "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀"
+# رتبة النقل الذكية: صلاحياتها صفر على مستوى السيرفر — النقل يتم حصريًا عبر أوامر البوت
+# /move و/move_all المُسجّلة والمراقَبة، فتقدر تعمل «ناقل أعضاء» بدون administrator ولا
+# أي صلاحية خطيرة (Zero-Betrayal: كل العملية تتسجل في punishment-log باسم المنفّذ).
+MOVER_ROLE = "🚚 ┇ ناقل الأعضاء · 𝗠𝗼𝘃𝗲𝗿𝘀"
 
 # خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup أو /update (بدون تكرار)
 LEGACY_ROLE_RENAMES = {
@@ -283,6 +280,8 @@ ROLE_HIERARCHY = [
     BOTS_ROLE, INTERNATIONAL_ROLE,
     # التنبيهات
     NEWS_ROLE, PING_ROLE,
+    # النقل الذكي عبر أوامر البوت
+    MOVER_ROLE,
 ]
 
 # رتب التنبيهات — mentionable=False لحماية السيرفر من Mass-Ping الأعضاء العاديين؛
@@ -336,6 +335,7 @@ SPECIAL_ROLE_DEFS = [
     (INTERNATIONAL_ROLE, None, False),
     (NEWS_ROLE, 0x1ABC9C, False),
     (PING_ROLE, 0xF1C40F, False),
+    (MOVER_ROLE, 0x16A085, False),   # صلاحيات صفر — النقل عبر /move و /move_all فقط
 ]
 
 # رتب المستويات والاستمرارية التلقائية:
@@ -990,8 +990,12 @@ SPAM_MAX_LINES = 18          # أقصى عدد سطور في رسالة واحد
 SPAM_MAX_CHARS = 1400        # أقصى عدد حروف لرسالة عادية (منع جدران النص)
 SPAM_MENTION_MAX_ALLOWED = 3 # أقصى عدد منشن مسموح به في الرسالة الواحدة (3 أشخاص بالكتير)
 SPAM_MENTION_COUNT = 4       # 4 منشن فأكثر (تجاوز الحد 3) = سبام وحذف فوري
-SPAM_FIRST_TIMEOUT_MIN = 60  # أول مخالفة: تايم آوت ساعة
-SPAM_REPEAT_HOURS = 24       # تكرار خلال 24 ساعة → حظر نهائي + مسح رسايله
+SPAM_FIRST_TIMEOUT_MIN = 60  # [سلّم إغراق الشات النصي] كتم ساعة للمخالفة الثانية
+# [سلّم الرسائل المشبوهة/السبام — قرار المالك] timeout متصاعد بدل الحظر الفوري:
+# المخالفة الأولى → كتم 10 دقايق، الثانية → كتم ساعة، الثالثة → حظر نهائي.
+# العدّاد محفوظ في قاعدة البيانات (profanity_strikes) ويُصفّر تلقائيًا بعد 7 أيام التزام.
+SPAM_LADDER_MIN = (10, 60)   # (الأولى، الثانية) بالدقايق
+SPAM_BAN_STRIKE = 3          # المخالفة الثالثة: حظر + مسح رسايله
 
 # النطاقات والامتدادات المسموحة للروابط داخل قنوات الميديا واللقطات (لمنع سبام الروابط الغريبة)
 MEDIA_ALLOWED_DOMAINS = (

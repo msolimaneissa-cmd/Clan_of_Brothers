@@ -1,4 +1,4 @@
--- Proposal: applied at startup only by the backup-first runner (phase 20).
+-- Proposal: applied at startup only by the no-backup runner (phase 20).
 -- إصلاح L36: المفتاح الأساسي لـ shop_service_attempts كان attempt_id عالميًا عبر
 -- كل السيرفرات؛ يعاد بناؤه بمفتاح مركّب (guild_id, attempt_id) مع نسخ الصفوف
 -- الحالية. البناء القياسي في SQLite: جدول جديد + INSERT SELECT + DROP القديم +
