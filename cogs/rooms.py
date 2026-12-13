@@ -690,6 +690,33 @@ def _make_components(runtime, _SafeView, _SafeModal):
             color=0x9B59B6, timestamp=discord.utils.utcnow())
 
 
+    def hangout_hub_panel_embed() -> discord.Embed:
+        """اللوحة الثابتة لروم «🏠・hangout-rooms» — بتوصف كل حاجة عن الروومات الترفيهية."""
+        e = discord.Embed(
+            title="🏠 Hangout Rooms | الروومات الترفيهية والسينما",
+            description=C.bilingual_text(
+                "### 🛋️ ده بيت التجمعات الهادية — دردشة وتجمّع وسينما\n"
+                "**💬 تجمّع (Hangout):** روم دردشة + فويس لأي قعدة مع الأصحاب.\n"
+                "**🎬 سينما (Cinema):** مشاهدة جماعية لبث أو فيلم مع بعض.\n"
+                "**👑 أنت المالك:** قفل 🔒 • اسم ✏️ • حد أعضاء 👥 • طرد ⛔ • تسليم 👑 • حذف 🗑️ "
+                "— من كارت الروم الحي اللي بيتحدث لوحده بالأعضاء والذروة.\n"
+                "**➕ الإنشاء:** إنشاء أي روم موحّد من مدخل واحد → `🎮・game-rooms` "
+                "وزر **«إنشاء غرفة فريق»** — بعد ما الروم تتعمل بتنزل هنا كارتها الحي.\n"
+                "**🛠️ الإدارة (Level 3+):** تنشئ أو تعدل أو تحذف أي روم من `🛠️・manage-rooms`.\n"
+                "**⏳ الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا (disabled) للمراجعة الآمنة.",
+                "### The home of relaxed gatherings — chat, hangouts and cinema\n"
+                "**💬 Hangout:** a chat + voice room for any casual gathering.\n"
+                "**🎬 Cinema:** watch a stream or a movie together.\n"
+                "**👑 As the owner:** lock 🔒 • rename ✏️ • limit 👥 • kick ⛔ • transfer 👑 • delete 🗑️ — from the live room card that auto-updates members and peak.\n"
+                "**➕ Creating:** room creation is unified in one entry → `🎮・game-rooms` with the **Create team room** button; new hangout rooms appear here with their live card.\n"
+                "**🛠️ Staff (Level 3+):** create/edit/delete any room from `🛠️・manage-rooms`.\n"
+                "-# ⚠️ Auto cleanup is **disabled** by default • Empty rooms are flagged for manual review",
+            ),
+            color=0x9B59B6, timestamp=discord.utils.utcnow())
+        e.set_footer(text="Live cards update automatically • One unified creation entry")
+        return C.bidi_fix_embed(e)
+
+
     async def create_smart_room(guild: discord.Guild, owner: discord.Member,
                                 kind: str, game_tuple=None):
         """Legacy route disabled; all new rooms use the team-room wizard."""
@@ -2729,20 +2756,34 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     def game_hub_panel_embed() -> discord.Embed:
-        """Single entry panel for independent, owner-scoped gaming teams."""
+        """Full rooms-system guide — single entry panel for all rooms of the clan."""
         e = discord.Embed(
-            title="🎮 Game Rooms | غرف الفرق",
+            title="🎮 Room System | نظام الروومات الكامل",
             description=C.bilingual_text(
-                "**أنشئ غرفة فريق مستقلة**\n"
-                "• اختر لعبتك، حجم الفريق، واسم القناة (اللعبة أو المالك) من هذا المدخل فقط.\n"
-                "• يمكن لفرق متعددة اختيار اللعبة نفسها؛ لكل فريق قناة منفصلة.\n"
-                "• السعة تشمل المالك، وتُحدّ ضمن حدود Discord؛ عضوية غرفة أخرى لا تُحسب ملكية.\n"
-                "• استأذن المالك قبل دخول الغرف المقفولة.\n"
-                "• مهام التنظيف الآلي متوقفة افتراضيًا؛ لا نعتبر اختفاء القناة من الكاش حذفًا مؤكدًا.",
-                "Create an independent team room here. Choose a game, team size and game/owner-based name. Multiple teams may choose the same game. The owner counts toward Discord's channel limit; joining someone else's room is not ownership. Automatic cleanup is disabled by default.",
+                "### 🏠 ده البيت بتاع كل الروومات — كل حاجة من هنا\n"
+                "**🎮 إنشاء غرفة فريق** — اضغط «إنشاء غرفة فريق» تحت:\n"
+                "• اختار اللعبة وحجم الفريق واسم القناة (اللعبة أو اسمك) — لكل فريق قناة منفصلة حتى للعبة واحدة.\n"
+                "• الروم بتتولد بفويس + لوحة تحكم كاملة للمالك: قفل 🔒 • اسم ✏️ • حد أعضاء 👥 • طرد ⛔ • تسليم 👑 • حالة 💬 • حذف 🗑️.\n"
+                "• السعة تشمل المالك، وحدود كل الأوضاع ضمن حدود Discord.\n"
+                "**🔔 الدخول:** الروم المفتوحة ادخلها مباشرة من لستة الفويس؛ المقفولة اضغط «استئذان للدخول» والمالك يقبل من عنده.\n"
+                "**📣 تجميع فريق:** كارت البحث عن فريق بيتحدث لوحده بالأعضاء والمقاعد الفاضية ويتقفل أول ما السكواد يتم.\n"
+                "**💬 الشات:** الكتابة في شات الروم لأهل الروم بس — المقفولة أو الممتلئة تتحقق صلاحياتها تلقائيًا.\n"
+                "### 🏠 الروومات الترفيهية (Hangout/Cinema) → `🏠・hangout-rooms`\n"
+                "### 🛠️ الإدارة تنشئ/تعدل/تحذف أي روم → `🛠️・manage-rooms`\n"
+                "-# ⚠️ Auto cleanup is **disabled** by default • Single creation entry • Owner included in capacity\n"
+                "⚠️ التنظيف التلقائي متوقف افتراضيًا (disabled) للمراجعة اليدوية الآمنة.",
+                "### The home of every room — everything starts here\n"
+                "**🎮 Create a team room** with the button below: pick a game, team size and channel name (game or owner). Multiple teams may share one game; each gets its own channel.\n"
+                "• Every room gets a voice channel + a full owner panel: lock 🔒 • rename ✏️ • limit 👥 • kick ⛔ • transfer 👑 • status 💬 • delete 🗑️.\n"
+                "• The owner counts toward capacity; all limits stay within Discord's bounds.\n"
+                "**🔔 Joining:** open rooms are joinable directly; locked rooms need «Knock» approval from the owner.\n"
+                "**📣 LFG:** the find-team card auto-updates with members and free seats and closes when the squad is full.\n"
+                "**💬 Chat:** room chat is for room members; locked/full rooms sync permissions automatically.\n"
+                "### 🏠 Hangout/Cinema rooms → `🏠・hangout-rooms` • 🛠️ Staff tools → `🛠️・manage-rooms`\n"
+                "-# ⚠️ Auto cleanup is **disabled** by default • Single creation entry • Owner included in capacity",
             ),
             color=0x5865F2)
-        e.set_footer(text="One creation entry • Separate teams • Owner included in capacity")
+        e.set_footer(text="Single creation entry • Separate teams • One panel for the whole system")
         return C.bidi_fix_embed(e)
 
 
@@ -3377,6 +3418,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     try:
                         await left_ch.send(
                             "⏳ الروم فاضية؛ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.",
+                            delete_after=15,
                             allowed_mentions=discord.AllowedMentions.none())
                     except Exception:
                         log.exception("Room operation failed")
@@ -5773,6 +5815,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _sr_card_embed=_sr_card_embed,
         _sr_panel_embed=_sr_panel_embed,
         sr_panel_embed=sr_panel_embed,
+        hangout_hub_panel_embed=hangout_hub_panel_embed,
         create_smart_room=create_smart_room,
         _create_smart_room_inner=_create_smart_room_inner,
         _sr_announce_lfg=_sr_announce_lfg,

@@ -623,6 +623,112 @@ async def _reply_stale_click(interaction):
         log.debug("Stale interaction could not be answered (likely expired)")
 
 
+# ══════════════════════ تنظيف ردود البوت المؤقتة تلقائيًا (EPHEMERAL_MSG_TTL) ══════════════════════
+# [قرار المالك] أي رد مؤقت (ephemeral) للبوت يُحذف تلقائيًا بعد C.EPHEMERAL_MSG_TTL ثانية
+# عشان ما تفضلش رسايل البوت موجودة طول الوقت. التنظيف مركزي هنا بغطاء على
+# discord.InteractionResponse.send_message و discord.Webhook.send (الـ followups) —
+# فمفيش حاجة تتكتب في كل موقع استدعاء (أكثر من 1100 موقع).
+# الاستثناءات المحفوظة:
+#   • الرسايل التفاعلية (فيها أزرار/قوائم) → تُحذف عند انتهاء مهلة الواجهة نفسها (on_timeout).
+#   • الرسايل العامة غير المؤقتة (اللوحات الأساسية: القوانين/التفعيل/الروومات/المتجر…) →
+#     مش ephemeral أصلًا فالغطاء ما يلمسهاش.
+#   • من حدّد delete_after بنفسه → قيمته تحترم كما هي.
+_AUTO_CLEAN_TASKS: set[asyncio.Task] = set()
+_MISSING = discord.utils.MISSING
+
+
+def _spawn_auto_clean(coro) -> None:
+    """مهمة حذف مؤجّلة محمية من GC وسكوت تجاه الفشل المتوقع (توكن منتهي/رسالة ممسوحة)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # لا حلقة أحداث (اختبارات متزامنة/مسارات ثابتة) — لا تنظيف مجدول ممكن أصلًا
+        coro.close()
+        return
+    task = loop.create_task(coro)
+    _AUTO_CLEAN_TASKS.add(task)
+    task.add_done_callback(_AUTO_CLEAN_TASKS.discard)
+
+
+async def _delete_when_expired(coro_factory, delay: float) -> None:
+    """انتظر ثم احذف بسكوت تام — فشل الحذف المتوقع (404/403) لا يُسجَّل كخطأ."""
+    try:
+        await asyncio.sleep(delay)
+    except asyncio.CancelledError:
+        coro_factory().close()
+        raise
+    try:
+        await coro_factory()
+    except discord.HTTPException:
+        pass  # الرسالة اتحذفت/اتمسحت قبل كده أو التوكن انتهى — متوقع ومقصود
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001, S110 — حذف رد قديم لا يجوز أن يقطع أي مسار تشغيل
+        pass
+
+
+def _bind_view_expiry(view, *, interaction=None, message=None) -> None:
+    """اربط حذف الرسالة المؤقتة التفاعلية بمهلة الواجهة (timeout) نفسها."""
+    if view is None or getattr(view, "timeout", None) is None:
+        return  # الواجهات الثابتة (timeout=None) — لوحات أساسية، لا تُحذف أبدًا
+    if interaction is not None:
+        view._ephemeral_interaction = interaction
+    if message is not None:
+        view._ephemeral_message = message
+
+
+def _wrap_ephemeral_response_send():
+    """غطاء مركزي على InteractionResponse.send_message — يضيف delete_after للردود المؤقتة."""
+    original = discord.InteractionResponse.send_message
+
+    async def send_message(self, content=None, **kwargs):
+        ephemeral = bool(kwargs.get("ephemeral"))
+        view = kwargs.get("view", _MISSING)
+        has_view = view is not _MISSING and view is not None
+        if (ephemeral and C.EPHEMERAL_MSG_TTL > 0
+                and kwargs.get("delete_after") is None and not has_view):
+            kwargs["delete_after"] = float(C.EPHEMERAL_MSG_TTL)
+        response = await send_message.__wrapped__(self, content, **kwargs)
+        if ephemeral and has_view:
+            _bind_view_expiry(view, interaction=self._parent)
+        return response
+
+    send_message.__name__ = original.__name__
+    send_message.__qualname__ = original.__qualname__
+    send_message.__wrapped__ = original  # للفحوصات — تسمح باستبدال الأصل بالسخرية
+    discord.InteractionResponse.send_message = send_message
+
+
+def _wrap_ephemeral_followup_send():
+    """غطاء مركزي على Webhook.send للـ followups — يضيف حذفًا مؤجلًا للرسايل المؤقتة."""
+    original = discord.Webhook.send
+
+    async def send(self, content=discord.utils.MISSING, **kwargs):
+        ephemeral = bool(kwargs.get("ephemeral"))
+        if not (ephemeral and C.EPHEMERAL_MSG_TTL > 0
+                and self.type is discord.WebhookType.application):
+            # ويبهوكس القنوات العادية وغير المؤقتة — تمر كما هي دون أي لمس
+            return await send.__wrapped__(self, content, **kwargs)
+        message = await send.__wrapped__(self, content, **kwargs)
+        view = kwargs.get("view", discord.utils.MISSING)
+        has_view = view is not discord.utils.MISSING and view is not None
+        if has_view:
+            _bind_view_expiry(view, message=message)
+        elif message is not None:
+            _spawn_auto_clean(
+                _delete_when_expired(lambda: message.delete(), C.EPHEMERAL_MSG_TTL))
+        return message
+
+    send.__name__ = original.__name__
+    send.__qualname__ = original.__qualname__
+    send.__wrapped__ = original  # للفحوصات — تسمح باستبدال الأصل بالسخرية
+    discord.Webhook.send = send
+
+
+_wrap_ephemeral_response_send()
+_wrap_ephemeral_followup_send()
+
+
 def _stale_click(interaction) -> bool:
     """True لو الضغطة وصلت للبوت بعد انتهاء صلاحيتها.
     ديسكورد بيسمح بالرد خلال 3 ثواني من الضغطة بس — لو الجهاز كان مشغول
@@ -649,7 +755,42 @@ def _stale_click(interaction) -> bool:
 
 
 class _SafeView(discord.ui.View):
-    """أساس كل أزرار البوت — بيرفض الضغطات المتأخرة قبل ما توصل للكود نفسه."""
+    """أساس كل أزرار البوت — بيرفض الضغطات المتأخرة قبل ما توصل للكود نفسه.
+
+    وكمان بيربط الرسالة المؤقتة (ephemeral) اللي شايلة الواجهة بعمرها: لما المهلة
+    تخلص بتحذف الرسالة تلقائيًا (قرار المالك: رسايل البوت المؤقتة ليها حد عمر) —
+    الواجهات الثابتة (timeout=None) زي اللوحات العامة ما بتتأثرش إطلاقًا.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # تُملآن تلقائيًا من غطاء التنظيف المركزي عند إرسال واجهة مؤقتة
+        self._ephemeral_interaction = None
+        self._ephemeral_message = None
+
+    async def _cleanup_expired_ephemeral(self) -> None:
+        """حذف الرسالة المؤقتة المنتهية بسكوت تام — لا يقطع ولا يسجل أخطاء متوقعة."""
+        message = self._ephemeral_message
+        interaction = self._ephemeral_interaction
+        self._ephemeral_message = None
+        self._ephemeral_interaction = None
+        if message is not None:
+            try:
+                await message.delete()
+            except (discord.HTTPException, asyncio.CancelledError):
+                return
+            except Exception:  # noqa: BLE001 — فشل حذف تنظيف لا يوقف أي شيء
+                return
+        if interaction is not None:
+            try:
+                await interaction.delete_original_response()
+            except (discord.HTTPException, asyncio.CancelledError):
+                pass
+            except Exception:  # noqa: BLE001, S110 — الفشل المتوقع مسكت بالكامل
+                pass
+
+    async def on_timeout(self):
+        await self._cleanup_expired_ephemeral()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if _stale_click(interaction):
@@ -816,6 +957,7 @@ _sr_color = _rooms_subsystem.components._sr_color
 _sr_card_embed = _rooms_subsystem.components._sr_card_embed
 _sr_panel_embed = _rooms_subsystem.components._sr_panel_embed
 sr_panel_embed = _rooms_subsystem.components.sr_panel_embed
+hangout_hub_panel_embed = _rooms_subsystem.components.hangout_hub_panel_embed
 create_smart_room = _rooms_subsystem.components.create_smart_room
 _create_smart_room_inner = _rooms_subsystem.components._create_smart_room_inner
 _sr_announce_lfg = _rooms_subsystem.components._sr_announce_lfg
@@ -3476,6 +3618,15 @@ async def run_setup(guild: discord.Guild, progress=None):
                                     GameHubPanelView(), image_name="gaming", panel_key="game_hub"))
         except Exception as e:
             errors.append(f"لوحة روومات الألعاب: {e}")
+    if hangout_ch is not None:
+        try:
+            # لوحة الروومات الترفيهية (Hangout/Cinema) — بتوصف كل حاجة وتوجّه للمدخل الموحّد
+            await _publish_panel(
+                guild, hangout_ch, "smart_hub",
+                await _panel_sender(hangout_ch, hangout_hub_panel_embed(), None,
+                                    panel_key="smart_hub"))
+        except Exception as e:
+            errors.append(f"لوحة الروومات الترفيهية: {e}")
 
     # ── 9) السوق والدعم (الدعم والتذاكر ← السوق) ──
     shop_cat = cats[C.CAT_SHOP]
@@ -6200,7 +6351,8 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
             try:
                 await target.send(
                     f"{interaction.user.mention} {msg}\n"
-                    f"ابدأ من قناة التفعيل `{C.CH_VERIFY}`، ثم اختر دولتك من قناة الرتب `{C.CH_ROLES}`.")
+                    f"ابدأ من قناة التفعيل `{C.CH_VERIFY}`، ثم اختر دولتك من قناة الرتب `{C.CH_ROLES}`.",
+                    delete_after=C.PUBLIC_REPORT_TTL)
                 posted = True
             except Exception:
                 posted = False
@@ -6218,12 +6370,14 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
                 log.warning("تعذّر فحص/إزالة قناة الإبقاء %s: %s", ch.id, ex)
         if kept_channels:
             await interaction.followup.send(
-                f"✅ التقرير اتبعت في {target.mention}. أُبقيت {len(kept_channels)} قناة إعداد كما هي لاحتوائها على رسائل أو لتعذّر فحصها؛ لم تُحذف رسائل.")
+                f"✅ التقرير اتبعت في {target.mention}. أُبقيت {len(kept_channels)} قناة إعداد كما هي لاحتوائها على رسائل أو لتعذّر فحصها؛ لم تُحذف رسائل.",
+                delete_after=C.PUBLIC_REPORT_TTL)
         else:
             await interaction.followup.send(
-                f"✅ التقرير اتبعت في {target.mention} — حُذفت قناة الإبقاء لأنها كانت خالية.")
+                f"✅ التقرير اتبعت في {target.mention} — حُذفت قناة الإبقاء لأنها كانت خالية.",
+                delete_after=C.PUBLIC_REPORT_TTL)
     else:
-        await interaction.followup.send(msg)
+        await interaction.followup.send(msg, delete_after=C.PUBLIC_REPORT_TTL)
 
 
 async def _setup_preflight(guild: discord.Guild) -> tuple[str, str]:

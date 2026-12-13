@@ -527,6 +527,7 @@ def _make_components(runtime, _SafeView):
             (C.CH_TICKETS, "tickets", runtime.ticket_panel_embed, runtime.TicketPanelView, "tickets"),
             (C.CH_SHOP, "shop", runtime.shop_panel_embed, runtime.ShopPanelView, "shop"),
             (C.CH_GAME_PLAY, "game_hub", runtime.game_hub_panel_embed, runtime.GameHubPanelView, "gaming"),
+            (C.CH_SMART_ROOM, "smart_hub", runtime.hangout_hub_panel_embed, None, None),
             (C.CH_ADMIN_ROOMS, "admin_rooms", runtime.admin_rooms_panel_embed, runtime.AdminRoomManagerView, None),
             (C.CH_WELCOME, "welcome_card", runtime._welcome_static_panel_embed, None, "welcome"),
         )
