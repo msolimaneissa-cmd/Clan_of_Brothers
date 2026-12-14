@@ -10,7 +10,16 @@ import sqlite3
 
 
 class ConfigCorruptionError(RuntimeError):
-    """Stored guild_cfg JSON is corrupt and must not be silently reset."""
+    """Stored guild_cfg row is corrupt and must not be silently reset."""
+
+
+class PanelReferenceChanged(RuntimeError):
+    """المرجع المحمي تغيّر أثناء انتظار ديسكورد؛ الكاتب الآخر لا يُسحق.
+
+    [إصلاح سباق مرجع اللوحة] ترفع داخل دالة الحفظ من المستدعين عندما
+    يكشف القراءة الطازجة داخل معاملة cfg_update أن مرجع اللوحة/الخانة
+    لم يعد يطابق القيمة الملتقطة قبل الانتظار. رفعها يتراجع الكل
+    ويبقي تسجيل المسار المتزامن سليمًا.Stored guild_cfg JSON is corrupt and must not be silently reset."""
 
 
 def _decode(row, guild_id):

@@ -3,10 +3,17 @@
 The runner uses one short SQLite transaction per file and a checksum ledger. It
 refuses untracked migration objects or schema drift instead of guessing what a
 legacy database contains. It performs no Discord or other network I/O.
+
+إصلاح بصمة الترحيل: الـ checksum يُحسب على نص SQL بعد إزالة التعليقات (وليس نص
+الملف الخام)، فتعديل التعليقات وحده لا يغيّر البصمة أبدًا. ولضمان التوافق مع
+سجلات قديمة خُزّنت بصمة ملفها الخام: اختلاف البصمة لا يرفع خطأ فورًا؛ يُرفع فقط
+إذا فشل التحقق الحيّ لمخطط الكائنات المطبّقة (_sql_tokens). إذا نجح التحقق الحيّ
+تُحدَّث بصمات السجل تلقائيًا في معاملة واحدة (reconciliation) ويُسجَّل تحذير.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 import sqlite3
@@ -16,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import migration_readiness
+
+log = logging.getLogger(__name__)
 
 
 _SCHEMA_MIGRATIONS_SQL = """CREATE TABLE schema_migrations (
@@ -55,6 +64,8 @@ class Migration:
     name: str
     sql: str
     statements: tuple[str, ...]
+    # بصمة دلالية: sha256 لنص الجمل بعد إزالة التعليقات — تعديل تعليق الملف
+    # لا يغيّرها؛ تعديل SQL فعلي يغيّرها ويُكتشف عبر التحقق الحيّ أيضًا.
     checksum: str
 
 
@@ -166,9 +177,13 @@ def load_migrations(directory=None) -> tuple[Migration, ...]:
             statements = _split_statements(sql)
         except (OSError, UnicodeError) as exc:
             raise MigrationError(f"Could not read migration: {name}") from exc
+        # بصمة دلالية على الجمل بعد إزالة التعليقات: تعديل تعليقات الملف وحده
+        # (كتنظيف نص "backup-first" القديم) لا يكسر سجلات قواعد مطبّقة سابقًا.
+        canonical = "\n;\n".join(
+            _strip_sql_comments(statement).strip().strip(";") for statement in statements)
         result.append(Migration(
             phase=int(match.group(1)), name=name, sql=sql, statements=statements,
-            checksum=hashlib.sha256(sql.encode("utf-8")).hexdigest(),
+            checksum=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         ))
     return tuple(result)
 
@@ -195,9 +210,9 @@ def has_any_migration_object(db) -> bool:
 def pending_names(db, directory=None) -> tuple[str, ...]:
     """Migration files not yet recorded in the ledger (read-only check).
 
-    إصلاح C5: يُستخدم لاتخاذ قرار النسخ الاحتياطي قبل المigrations — لا نسخة
-    قبل المigrations إلا إذا وُجدت migrations معلقة فعليًا، كي لا تمنع حصة النسخ
-    الممتلئة إقلاع قاعدة مطبَّق عليها كل شيء بالفعل. سجل غائب = كل الملفات معلقة.
+    قراءة بلا كتابة: تُعيد أسماء ملفات الترحيل غير المسجّلة بعد في السجل.
+    سجل غائب = كل الملفات معلقة. (استخدامها القديم كقرار نسخ احتياطي أُلغي —
+    قرار المالك النهائي: صفر نسخ على القرص.)
     """
     migrations = load_migrations(directory)
     has_ledger = db.execute(
@@ -279,26 +294,63 @@ def _create_ledger(db):
 
 
 def _recorded_rows(db, migrations):
+    """Read the ledger; return (recorded, stale_checksum_names).
+
+    إصلاح بصمة الترحيل: اختلاف checksum بصيغة سليمة لا يرفع خطأ فورًا — قد يكون
+    مجرد إعادة حساب البصمة (خام قديم مقابل دلالي جديد). تُعاد الأسماء المختلفة
+    ليقرر apply_pending بعد التحقق الحيّ من المخطط: نجاح التحقق = تحديث بصمات
+    السجل (self-heal)، وفشله = خطأ انحراف حقيقي مغلق كما هو. الميتاداتا الأخرى
+    (مرحلة/ترتيب/وقت/صيغة البصمة) تبقى فحصًا صارمًا يرفع خطأ فورًا.
+    """
     by_name = {migration.name: migration for migration in migrations}
     rows = db.execute(
         "SELECT migration_name, phase, checksum, applied_at FROM schema_migrations")
     recorded = {}
+    stale_checksums = []
     for name, phase, checksum, applied_at in rows.fetchall():
         migration = by_name.get(name) if isinstance(name, str) else None
         if migration is None:
             raise MigrationError("schema_migrations contains an unknown migration")
         if (type(phase) is not int or phase != migration.phase
                 or not isinstance(checksum, str) or not _CHECKSUM_RE.fullmatch(checksum)
-                or checksum != migration.checksum
                 or type(applied_at) not in (int, float) or not math.isfinite(applied_at)
                 or applied_at <= 0):
-            raise MigrationError(f"Migration ledger checksum or metadata mismatch: {name}")
+            raise MigrationError(f"Migration ledger metadata mismatch: {name}")
+        if checksum != migration.checksum:
+            stale_checksums.append(name)
         recorded[name] = (phase, checksum)
     names = [migration.name for migration in migrations]
     recorded_names = [name for name in names if name in recorded]
     if names[:len(recorded_names)] != recorded_names:
         raise MigrationError("Applied migrations are not an ordered inventory prefix")
-    return recorded
+    return recorded, tuple(stale_checksums)
+
+
+def _reconcile_ledger_checksums(db, migrations, stale_names):
+    """Refresh stale ledger checksums after live-schema validation succeeded.
+
+    التسوية تِتم في معاملة BEGIN IMMEDIATE واحدة، وبعد أن أثبت التحقق الحيّ أن
+    كل كائن مطبق يطابق اقتراح الملف الحالي على مستوى الرموز (التعليقات والمسافات
+    غير مؤثرة). فشل الصف أو اختفاؤه وسط التسوية يُرجع كل شيء ويرفع خطأ مغلق.
+    """
+    by_name = {migration.name: migration for migration in migrations}
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        for name in stale_names:
+            cursor = db.execute(
+                "UPDATE schema_migrations SET checksum=? WHERE migration_name=?",
+                (by_name[name].checksum, name))
+            if cursor.rowcount != 1:
+                raise MigrationError(
+                    f"Ledger row vanished during checksum reconciliation: {name}")
+        db.commit()
+    except BaseException:
+        if db.in_transaction:
+            db.rollback()
+        raise
+    log.warning(
+        "Migration ledger checksums reconciled after live-schema verification: %s",
+        ", ".join(sorted(stale_names)))
 
 
 def _validate_applied_objects(db, migrations, recorded, object_map, expected):
@@ -346,9 +398,13 @@ def apply_pending(db, directory=None) -> tuple[str, ...]:
                 "object (compare each DDL with migration_readiness.inspect), record the "
                 "audited inventory in schema_migrations with operator approval.")
         _create_ledger(db)
-    recorded = _recorded_rows(db, migrations)
+    recorded, stale_checksums = _recorded_rows(db, migrations)
     stage_expected = _cumulative_snapshot(recorded, migrations, snapshots)
+    # التحقق الحيّ يسبق أي تسوية: انحراف المخطط يرفع الخطأ الأصلي مغلقًا، ولا
+    # تُحدّث بصمات السجل إلا بعد إثبات تطابق الكائنات المطبقة مع الملفات الحالية.
     _validate_applied_objects(db, migrations, recorded, object_map, stage_expected)
+    if stale_checksums:
+        _reconcile_ledger_checksums(db, migrations, stale_checksums)
 
     applied = []
     for migration in migrations:

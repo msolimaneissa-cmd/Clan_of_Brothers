@@ -24,6 +24,31 @@ log = logging.getLogger(__name__)
 
 _TICKET_KINDS = frozenset({"support", "streamer", "princess", "appeal"})
 
+
+class TicketFreezeError(RuntimeError):
+    """فشل تجميد الكتابة قبل الأرشفة؛ يحمل أزواج الصلاحيات المحفوظة للاستعادة.
+
+    [إصلاح تجميد التذكرة] القديم كان يرفع استثناء عاديًا فيفقد قاموس saved
+    المسجل قبل التعديلات — نجاح تعديل أول وفشل ثانٍ يترك الأول دون
+    استعادة. الآن الاستثناء يحمل saved دائمًا، والداخل يستعيد ما نُفّذ فعلًا.
+    """
+
+    def __init__(self, message, saved):
+        super().__init__(message)
+        self.saved = dict(saved or {})
+
+class TicketFreezeError(RuntimeError):
+    """فشل تجميد الكتابة قبل الأرشفة؛ يحمل أزواج الصلاحيات المحفوظة للاستعادة.
+
+    [إصلاح تجميد التذكرة] القديم كان يرفع استثناء عاديًا فيضيع قاموس saved
+    المسجل قبل التعديلات — نجاح تعديل أول وفشل ثانٍ يترك التعديل الأول دون
+    استعادة. الآن الاستثناء يحمل saved دائمًا، والداخل يستعيد ما نُفّذ فعلًا.
+    """
+
+    def __init__(self, message, saved):
+        super().__init__(message)
+        self.saved = dict(saved or {})
+
 # [M23] سجل التذاكر يجلب أحدث الرسائل فقط (وليست الأقدم) كي لا يضيع أحدث دليل،
 # ثم يُعاد ترتيبها زمنيًا قبل الحفظ. موحّد مع سجل الصفقات في cogs/shop.py.
 TRANSCRIPT_MESSAGE_LIMIT = 500
@@ -72,7 +97,12 @@ async def freeze_ticket_writes(channel, default_role, opener=None):
 
     يرفض الكتابة على @everyone وعلى مالك التذكرة صراحةً، ويُرجع قاموس
     (allow, deny) المحفوظ لكل هدف كي يستعاد عند أي فشل لاحق. التقاط
-    الأزواج يتم قبل أي تعديل؛ ففشل منتصف العملية يستعاد بالكامل دون فقدان.
+    الأزواج يتم قبل أي تعديل.
+
+    [إصلاح تجميد التذكرة] فشل تعديل بعد نجاح آخر كان يُضيع saved ويترك
+    التعديلات المنفذة قائمة. الآن: أي فشل يستعيد كل ما نُفّذ فعلًا
+    (تراجع داخلي) ثم يرفع TicketFreezeError يحمل saved كاملًا — والطبقة
+    الأعلى تستطيع إعادة المحاولة بأمان لأن الاستعادة تتخطى الأزواج الطابقة أصلًا.
     """
     targets = [target for target in (default_role, opener) if target is not None]
     saved = {}
@@ -80,18 +110,45 @@ async def freeze_ticket_writes(channel, default_role, opener=None):
         ow = channel.overwrites_for(target)
         allow, deny = ow.pair()
         saved[target.id] = (allow.value, deny.value)
+    applied = []
+    failure = None
     for target in targets:
         ow = channel.overwrites_for(target)
         if ow.send_messages is False:
             continue
         ow.send_messages = False
-        await channel.set_permissions(
-            target, overwrite=ow, reason="تجميد الكتابة قبل أرشفة سجل التذكرة")
+        try:
+            await channel.set_permissions(
+                target, overwrite=ow, reason="تجميد الكتابة قبل أرشفة سجل التذكرة")
+            applied.append((target, saved[target.id]))
+        except Exception as exc:
+            failure = exc
+            break
+    if failure is not None:
+        # تراجع داخلي لكل ما نُفّذ فعلًا بالأزواج المسجلة قبل أي تعديل.
+        for target, pair in applied:
+            try:
+                allow_value, deny_value = pair
+                await channel.set_permissions(
+                    target,
+                    overwrite=discord.PermissionOverwrite.from_pair(
+                        discord.Permissions(allow_value), discord.Permissions(deny_value)),
+                    reason="تراجع تجميد الكتابة بعد فشل متوسط")
+            except Exception:
+                log.exception("Could not roll back freeze edit for target %s",
+                              getattr(target, "id", None))
+        raise TicketFreezeError(
+            "تجميد الكتابة فشل بعد تعديل جزئي؛ استُعيد ما نُفّذ",
+            saved) from failure
     return saved
 
 
 async def restore_ticket_writes(channel, saved, resolver):
-    """استعادة أزواج الصلاحيات المحفوظة بعد فشل الأرشفة (resolver(id) → target)."""
+    """استعادة أزواج الصلاحيات المحفوظة بعد فشل الأرشفة (resolver(id) → target).
+
+    [إصلاح تجميد التذكرة] آمنة للإعادة بعد تراجع داخلي جزئي: الهدف الذي زوجُه الحالي
+    يطابق المحفوظ يُتخطى، فلا تُكرّر أي تعديلات على ما تم استعادته أصلًا.
+    """
     for target_id, (allow_value, deny_value) in saved.items():
         target = resolver(target_id)
         if target is None:
@@ -848,12 +905,46 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # [إصلاح البند 12] تجميد الكتابة قبل اللقطة: أي رسالة بعد اللقطة
                 # المضمونة لن تضيع، لأن الأعضاء لا يستطيعون الكتابة أصلًا.
                 freeze_saved = None
+                freeze_failed = False
                 try:
                     opener_member = guild.get_member(opener_id) if opener_id else None
                     freeze_saved = await freeze_ticket_writes(ch, guild.default_role, opener_member)
+                except TicketFreezeError as exc:
+                    # [إصلاح تجميد التذكرة] لا أرشفة ولا إغلاق بدون تجميد مثبت:
+                    # ما بعد اللقطة قد يضيع من الدليل إذا استمرّ الكتاب.
+                    freeze_failed = True
+                    freeze_saved = exc.saved or None
+                    log.warning("Ticket write freeze failed before archival; close aborted: %s", exc)
                 except Exception:
+                    freeze_failed = True
                     freeze_saved = None
                     log.exception("Could not freeze ticket writes before archival snapshot")
+                if freeze_failed:
+                    # استعادة كاملة (تتخطى الأزواج الطابقة أصلًا) ثم إيقاف الإغلاق
+                    # واحتفاظ بالقناة للمراجعة الدولية — نفس مسار فشل الأرشفة.
+                    if freeze_saved:
+                        try:
+                            await restore_ticket_writes(
+                                ch, freeze_saved, lambda tid: guild.get_member(tid)
+                                or (guild.default_role if tid == guild.default_role.id else None))
+                        except Exception:
+                            log.exception("Could not restore ticket write permissions after failed freeze")
+                    if tracking_started:
+                        try:
+                            await asyncio.to_thread(
+                                ticket_lifecycle.finish_close, C.DB_FILE, guild.id, ch.id,
+                                deleted=False)
+                        except (sqlite3.Error, OSError, ValueError, TypeError,
+                                ticket_lifecycle.TicketLifecycleConflict):
+                            log.exception("Could not record aborted close after freeze failure")
+                    try:
+                        await interaction.followup.send(
+                            "⚠️ تعذّر تجميد الكتابة قبل حفظ السجل؛ أُلغي الإغلاق "
+                            "واحتُفظ بالقناة. حاول لاحقًا أو راجع الإدارة.",
+                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                    except Exception:
+                        log.exception("Could not notify user about freeze failure")
+                    return
                 # Publish a bounded archive before deleting the channel.
                 transcript_saved = False
                 try:

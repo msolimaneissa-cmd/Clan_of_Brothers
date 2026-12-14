@@ -445,6 +445,9 @@ def _make_components(runtime, _SafeView):
         cfg = runtime.get_cfg(guild.id)
         panels = cfg.setdefault("panels", {})
         entry = panels.get(key)
+        # [إصلاح سباق مرجع اللوحة] قيمة المرجع الملتقطة قبل أي انتظار لديسكورد؛
+        # الحفظ لاحقاً يتحقق منها داخل المعاملة قبل أي كتابة.
+        expected_msg = entry.get("msg") if isinstance(entry, dict) else None
         tracked_msg = None
         # إصلاح M33: المقياس ثابت بنيويًا (لا dedup في هذا الموديول) — الشرح أعلاه عند التعريف.
         duplicates_cleaned = _PANELS_DEDUP_ACTIONS
@@ -491,8 +494,18 @@ def _make_components(runtime, _SafeView):
         # [إصلاح البند 1] كل الكتابات الآن عبر cfg_update الذرية — قراءة جديدة
         # داخل معاملة BEGIN IMMEDIATE تمنع استبدال أي تعديل متزامن آخر
         # (مثل سجل قفل يدوي) بنسخة قديمة من الإعدادات.
-        def _persist_panel_entry(doc, ch_id, msg_id):
-            doc.setdefault("panels", {})[key] = {
+        def _persist_panel_entry(doc, ch_id, msg_id, expected_msg):
+            # [إصلاح سباق مرجع اللوحة] القراءة داخل المعاملة تأكد أن مرجع المفتاح
+            # لم يتغيّر أثناء انتظار ديسكورد؛ تغيّره = تراجع كامل دون سحق
+            # تسجيل كاتب آخر (الرسالة المنشورة تصبح مرشحًا يكشفه الفحص).
+            panels_doc = doc.setdefault("panels", {})
+            current = panels_doc.get(key)
+            current_msg = current.get("msg") if isinstance(current, dict) else None
+            if (current_msg or None) != (expected_msg or None):
+                raise runtime.PanelReferenceChanged(
+                    f"مرجع اللوحة {key} تغيّر أثناء النشر "
+                    f"(المتوقع={expected_msg}، الحالي={current_msg})؛ تُرك الأحدث دون استبدال")
+            panels_doc[key] = {
                 "ch": ch_id, "msg": msg_id, "hash": fp, "img_sha": img_sha,
             }
 
@@ -515,8 +528,13 @@ def _make_components(runtime, _SafeView):
             if skip_if_unchanged and fp and image_is_current and content_matches:
                 # نقارن الرسالة الفعلية؛ بصمة الإعداد وحدها لا تكفي إذا عُدّلت الرسالة يدويًا.
                 if entry.get("hash") != fp or entry.get("img_sha", "") != img_sha:
-                    await asyncio.to_thread(runtime.cfg_update, 
-                        guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
+                    try:
+                        await asyncio.to_thread(runtime.cfg_update,
+                            guild.id, lambda doc: _persist_panel_entry(
+                                doc, channel.id, tracked_msg.id, expected_msg))
+                    except runtime.PanelReferenceChanged:
+                        log.warning("Panel %s fingerprint refresh skipped: "
+                                    "reference changed concurrently", key)
                 return duplicates_cleaned
 
             # التعديل في مكان الرسالة يحافظ على التثبيت والمعرّف ولا ينشئ نسخة ثانية.
@@ -525,8 +543,17 @@ def _make_components(runtime, _SafeView):
                 detail = " | ".join(sender._upsert_errors[-4:]) or "تعذّر تعديل الرسالة"
                 raise RuntimeError(f"فشل تعديل اللوحة {key}; أُبقيت القديمة: {detail}")
             sender._last_changed = True
-            await asyncio.to_thread(runtime.cfg_update, 
-                guild.id, lambda doc: _persist_panel_entry(doc, channel.id, tracked_msg.id))
+            try:
+                await asyncio.to_thread(runtime.cfg_update,
+                    guild.id, lambda doc: _persist_panel_entry(
+                        doc, channel.id, tracked_msg.id, expected_msg))
+            except runtime.PanelReferenceChanged as ex:
+                # تعديل ديسكورد تم فعلًا لكن مرجعًا أحدث سجّله مسار آخر أثناء
+                # الانتظار؛ لا سحق له — فشل مغلق يعرض للمراجعة.
+                sender._last_changed = False
+                raise RuntimeError(
+                    f"تعارض مرجع اللوحة {key} أثناء التعديل؛ التسجيل الأحدث "
+                    f"بقي دون استبدال — راجع الأرشيف ({ex})") from ex
             # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
             return duplicates_cleaned
 
@@ -536,8 +563,17 @@ def _make_components(runtime, _SafeView):
             detail = " | ".join(sender._upsert_errors[-4:]) or "لم تُرجع واجهة Discord رسالة"
             raise RuntimeError(f"فشل نشر اللوحة {key}: {detail}")
         sender._last_changed = True
-        await asyncio.to_thread(runtime.cfg_update, 
-            guild.id, lambda doc: _persist_panel_entry(doc, channel.id, replacement.id))
+        try:
+            await asyncio.to_thread(runtime.cfg_update,
+                guild.id, lambda doc: _persist_panel_entry(
+                    doc, channel.id, replacement.id, None))
+        except runtime.PanelReferenceChanged as ex:
+            # مرجع أحدث تسجّل أثناء الإرسال؛ لا سحق — النسخة الجديدة
+            # ستوجدها أدوات الفحص كمرشّح للمعالجة الدولية.
+            sender._last_changed = False
+            raise RuntimeError(
+                f"تضارب مع تسجيل مرجع أحدث للوحة {key} أثناء النشر؛ الأحدث "
+                f"بقي دون استبدال — راجع الأرشيف ({ex})") from ex
         return duplicates_cleaned
 
 
@@ -608,11 +644,19 @@ def _make_components(runtime, _SafeView):
         if silent_fingerprint_only:
             if len(roles_msgs) == len(ems) and all(roles_msgs) and not prev_hashes:
                 # [إصلاح البند 1] كتابة ذرية على نسخة جديدة داخل المعاملة.
+                # [إصلاح سباق مرجع اللوحة] الباطّنة تأكد داخل المعاملة أن البصمات
+                # لم تتولّد من مسار آخر أثناء الانتظار؛ وإلا تراجع الكامل.
                 def _persist_hashes(d):
                     p = d.setdefault("panels", {})
+                    if p.get("roles_multi_hashes"):
+                        raise runtime.PanelReferenceChanged(
+                            "بصمات لوحات الرتب وُلّدت أثناء الانتظار؛ تُرك الأحدث دون استبدال")
                     p["roles_multi_hashes"] = new_hashes
                     p["roles_img_sha"] = img_sha
-                await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_hashes)
+                try:
+                    await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_hashes)
+                except runtime.PanelReferenceChanged:
+                    log.info("roles panel hashes seed skipped: generated concurrently")
             return 0, 0, []
 
         # نحتفظ بمعرّف كل لوحة في موضعه، ولا نحذف النسخة القديمة قبل نجاح البديل وحفظه.
@@ -700,15 +744,30 @@ def _make_components(runtime, _SafeView):
         if kept_ids:
             # [إصلاح البند 1] كتابة ذرية: القراءة داخل المعاملة تمنع فقدان
             # تعديلات اللوحات/الأقفال المتزامنة بين القراءة والحفظ.
+            # [إصلاح سباق مرجع اللوحة] المقارنة داخل المعاملة ترفض كتابة
+            # قائمة معرفات أقدم على اعتماد أحدث تم أثناء انتظار ديسكورد.
+            snapshot_roles = [int(v or 0) for v in roles_msgs[:3]] \
+                if isinstance(raw_roles_msgs, (list, tuple)) else None
+
             def _persist_roles(d):
                 p = d.setdefault("panels", {})
+                current = p.get("roles_multi")
+                current_norm = [int(v or 0) for v in current] \
+                    if isinstance(current, (list, tuple)) else None
+                if current_norm != snapshot_roles:
+                    raise runtime.PanelReferenceChanged(
+                        f"خانات لوحات الرتب تغيّرت أثناء المزامنة "
+                        f"(المتوقع={snapshot_roles}، الحالي={current_norm})؛ تُرك الأحدث دون استبدال")
                 p["roles_multi"] = kept_ids
                 p["roles_multi_hashes"] = final_hashes[:len(kept_ids)]
                 if final_hashes and final_hashes[0] == new_hashes[0]:
                     p["roles_img_sha"] = img_sha
                 elif prev_img_sha:
                     p["roles_img_sha"] = prev_img_sha
-            await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_roles)
+            try:
+                await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_roles)
+            except runtime.PanelReferenceChanged as ex:
+                errs.append(f"لوحات الرتب: تعارض كتابة متزامنة؛ تُرك الأحدث دون استبدال ({ex})")
 
         if unregistered_slots:
             log.info(

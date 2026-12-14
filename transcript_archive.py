@@ -21,6 +21,11 @@ MAX_ATTACHMENTS = 100
 # كل جزء يحترم نفس الحدود أعلاه، وإجمالي الأجزاء محدود كي يبقى الحمل ذا حدود.
 MAX_ARCHIVE_PARTS = 4
 TRANSCRIPT_PART_MESSAGES = 500
+# [إصلاح تقسيم الأرشيف] ميزانية الجزء تحسب النص المتراكم أيضًا، لا المرفقات فقط:
+# الهامش يغطي رؤوس ZIP وmanifest.json وفروق الانضمام بـ '\n' بين المجموعات،
+# كي ينجح build_transcript_archive لكل جزء دائمًا بعد نجاح القسمة.
+_SPLIT_HEADROOM_BYTES = 128 * 1024
+_PART_BUDGET_BYTES = MAX_ARCHIVE_BYTES - _SPLIT_HEADROOM_BYTES
 
 
 async def build_transcript_archive(messages, lines):
@@ -115,8 +120,11 @@ def split_transcript_parts(messages, line_groups):
     """[إصلاح البند 13] قسّم (رسائل + سطورها) إلى أجزاء تحترم كل حدود الأرشفة.
 
     كل جزء يحمل حتى TRANSCRIPT_PART_MESSAGES رسالة ويحترم حدود المرفقات
-    والحجم. مرفق واحد يتجاوز الحد الأقصى يرفض القسمة كلها (فشل آمن يُبقي
-    القناة للمراجعة اليدوية). عدد الأجزاء محدود بـ MAX_ARCHIVE_PARTS.
+    والنص والحجم. [إصلاح تقسيم الأرشيف] الميزانية تجمع النص المتراكم للجزء
+    الحالي (cur_text_bytes) مع بايتات المرفقات — القسمة القديمة كانت تُحسب
+    نص الرسالة الحالية فقط، فتتضخم الواحدة حتى يرفض بناؤها بدل تقسيمها.
+    مرفق/رسالة واحدة تتجاوز الميزانية يرفض القسمة كلها (فشل آمن يُبقي القناة
+    للمراجعة اليدوية). عدد الأجزاء محدود بـ MAX_ARCHIVE_PARTS.
     """
     if len(messages) != len(line_groups):
         raise ValueError('Message/line group count mismatch')
@@ -125,15 +133,17 @@ def split_transcript_parts(messages, line_groups):
     cur_lines = []
     cur_att_count = 0
     cur_att_bytes = 0
+    cur_text_bytes = 0
 
     def _flush():
-        nonlocal cur_messages, cur_lines, cur_att_count, cur_att_bytes
+        nonlocal cur_messages, cur_lines, cur_att_count, cur_att_bytes, cur_text_bytes
         if cur_messages:
             parts.append((cur_messages, cur_lines))
         cur_messages = []
         cur_lines = []
         cur_att_count = 0
         cur_att_bytes = 0
+        cur_text_bytes = 0
 
     for message, group in zip(messages, line_groups):
         attachments = list(getattr(message, 'attachments', None) or ())
@@ -146,14 +156,19 @@ def split_transcript_parts(messages, line_groups):
             if size > MAX_ATTACHMENT_BYTES:
                 raise ValueError('Single attachment exceeds archive limit')
             message_att_bytes += size
+        # عنصر واحد لا يُقسَّم أكثر: تجاوز ميزانية الجزء كاملًا = فشل مغلق صريح.
+        if group_bytes + message_att_bytes > _PART_BUDGET_BYTES:
+            raise ValueError('Single message exceeds the archive part budget')
         if cur_messages and (
                 cur_att_count + len(attachments) > MAX_ATTACHMENTS
                 or cur_att_bytes + message_att_bytes > MAX_ATTACHMENT_BYTES
-                or group_bytes + 1 + cur_att_bytes + message_att_bytes > MAX_ARCHIVE_BYTES
+                or cur_text_bytes + cur_att_bytes + group_bytes + message_att_bytes
+                > _PART_BUDGET_BYTES
                 or len(cur_messages) >= TRANSCRIPT_PART_MESSAGES):
             _flush()
         cur_messages.append(message)
         cur_lines.extend(group)
+        cur_text_bytes += group_bytes
         cur_att_count += len(attachments)
         cur_att_bytes += message_att_bytes
     _flush()

@@ -248,6 +248,10 @@ def cfg_update(guild_id: int, fn):
     """Mutate guild config inside the database's immediate write transaction."""
     return config_store.cfg_update(_db, guild_id, fn)
 
+
+# [إصلاح سباق مرجع اللوحة] متاح للـ runtime.… في الوحدات دون وادي استيراد.
+PanelReferenceChanged = config_store.PanelReferenceChanged
+
 # ══════════════════════ مساعدات عامة ══════════════════════
 
 def get_role(guild, name):
@@ -3482,31 +3486,60 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
             continue
         published += 1
 
+        # [إصلاح سباق مرجع اللوحة] قيم الخانة الملتقطة قبل الانتظار لديسكورد؛
+        # الحفظ لاحقاً يتحقق منها داخل المعاملة قبل أي كتابة.
+        _snap_channels = [int(v or 0) for v in raw_channels] \
+            if isinstance(raw_channels := panels.get("roles_multi_channels"), (list, tuple)) else []
+        _snap_hashes = [str(v or "") for v in raw_hashes] \
+            if isinstance(raw_hashes := panels.get("roles_multi_hashes"), (list, tuple)) else []
+
+        _slot = int(msgs[idx] or 0)
+        _slot_ch = _snap_channels[idx] if idx < len(_snap_channels) else 0
+        _slot_h = _snap_hashes[idx] if idx < len(_snap_hashes) else ""
+
         def _persist(doc, _idx=idx, _msg=sent.id, _fp=sender._meta["fingerprint"],
-                     _sha=img_sha):
+                     _sha=img_sha, _slot=_slot, _slot_ch=_slot_ch, _slot_h=_slot_h):
             p = doc.setdefault("panels", {})
-            m_list = p.get("roles_multi")
-            m_list = [int(v or 0) for v in m_list] if isinstance(m_list, (list, tuple)) else []
-            while len(m_list) < len(ems):
-                m_list.append(0)
+            cur_m = p.get("roles_multi")
+            cur_m_norm = [int(v or 0) for v in cur_m] \
+                if isinstance(cur_m, (list, tuple)) else []
+            while len(cur_m_norm) < len(ems):
+                cur_m_norm.append(0)
+            cur_c = p.get("roles_multi_channels")
+            cur_c_norm = [int(v or 0) for v in cur_c] \
+                if isinstance(cur_c, (list, tuple)) else []
+            while len(cur_c_norm) < len(ems):
+                cur_c_norm.append(0)
+            cur_h = p.get("roles_multi_hashes")
+            cur_h_norm = [str(v or "") for v in cur_h] \
+                if isinstance(cur_h, (list, tuple)) else []
+            while len(cur_h_norm) < len(ems):
+                cur_h_norm.append("")
+            if cur_m_norm[_idx] != _slot or cur_c_norm[_idx] != _slot_ch \
+                    or cur_h_norm[_idx] != _slot_h:
+                raise PanelReferenceChanged(
+                    f"خانة لوحة الرتب #{_idx + 1} تغيّرت أثناء النشر؛ "
+                    "تُرك الأحدث دون استبدال")
+            m_list = cur_m_norm
             m_list[_idx] = _msg
             p["roles_multi"] = m_list
-            c_list = p.get("roles_multi_channels")
-            c_list = [int(v or 0) for v in c_list] if isinstance(c_list, (list, tuple)) else []
-            while len(c_list) < len(ems):
-                c_list.append(0)
+            c_list = cur_c_norm
             c_list[_idx] = roles_ch.id
             p["roles_multi_channels"] = c_list
-            h_list = p.get("roles_multi_hashes")
-            h_list = [str(v or "") for v in h_list] if isinstance(h_list, (list, tuple)) else []
-            while len(h_list) < len(ems):
-                h_list.append("")
+            h_list = cur_h_norm
             h_list[_idx] = _fp
             p["roles_multi_hashes"] = h_list
             if _idx == 0:
                 p["roles_img_sha"] = _sha
         try:
             await asyncio.to_thread(cfg_update, guild.id, _persist)
+        except PanelReferenceChanged as ex:
+            # [إصلاح سباق مرجع اللوحة] مرجع أحدث سجّله مسار آخر أثناء الانتظار؛
+            # لا سحق — الرسالة المنشورة يتم عدها مرشّحًا للمعالجة الدولية.
+            errors.append(
+                f"لوحة الرتب #{idx + 1} ({key}): تضارب مع تسجيل مرجع أحدث أثناء "
+                "النشر — راجع اللوحات واعتمد الصحيح من /panel_recover")
+            log.warning("Roles panel %s reference save raced a concurrent update: %s", key, ex)
         except Exception as ex:
             errors.append(
                 f"لوحة الرتب #{idx + 1} ({key}): نُشرت لكن تعذّر حفظ المرجع — "
