@@ -1,0 +1,40 @@
+# بوابة CI مصغرة: compileall + ruff + pytest على Python 3.12 عند كل push أو PR إلى main.
+# Minimal CI gate: compileall + ruff + pytest on Python 3.12 for every push/PR to main.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Byte-compile all sources (compileall)
+        run: python -m compileall -q bot.py main.py config.py settings.py cogs/ db/ migrations/ *.py
+
+      - name: Lint (ruff)
+        run: python -m ruff check .
+
+      - name: Tests (pytest)
+        run: python -m pytest -q
