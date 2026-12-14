@@ -3132,8 +3132,13 @@ async def _find_panel_history_matches(guild, channel, key, meta) -> tuple[list, 
 
 
 async def _publish_panel(guild, channel, key, sender):
-    """إصلاح setup يحدّث المسجل فقط؛ النشر الجديد يحتاج مسارًا منفصلًا."""
-    return await upsert_panel(guild, channel, key, sender, allow_create=False)
+    """ينشر لوحة داخل /setup: يعدّل المسجَّل في مكانه، وينشئ الغائب بأمان.
+
+    allow_create=True آمن هنا: مسار الإنشاء في upsert_panel يفحص سجل القناة أولًا
+    (_find_panel_history_matches) ويرفض النشر عند أي مرشّح محتمل — فلا تتكرّر
+    نسخة فوق لوحة قديمة غير مسجّلة؛ على السيرفر الجديد الفارغ تُنشأ اللوحة مباشرة.
+    """
+    return await upsert_panel(guild, channel, key, sender, allow_create=True)
 
 
 
@@ -3393,10 +3398,147 @@ async def final_structure_audit(guild: discord.Guild, cats: dict, errors: list) 
     return audit
 
 
+_PANEL_ROLE_SLOT_KEYS = ("roles_countries", "roles_ranks", "roles_alerts")
+
+
+async def _publish_roles_panels_if_missing(guild: discord.Guild,
+                                           roles_ch: discord.TextChannel | None,
+                                           errors: list[str]) -> int:
+    """ينشر خانات لوحات الرتب الثلاث الغائبة تلقائيًا داخل /setup و/update.
+
+    الخانة المتتبَّعة برسالة بوت صالحة يكفيها مسار المزامنة؛ الخانة الفارغة
+    تُنشأ بعد فحص سجل القناة ضد التكرار (_find_panel_history_matches)، ويُحفظ
+    مرجعها فورًا عبر cfg_update الذرية (roles_multi/القنوات/البصمات).
+    يرجع عدد الخانات التي نُشرت فعلًا.
+    """
+    if roles_ch is None or getattr(roles_ch, "archived", False):
+        errors.append("لوحات الرتب: قناة الرتب غير متاحة | Roles channel unavailable")
+        return 0
+    ems = roles_panel_embeds()
+    views = (NationPanelView(guild), GamesPanelView(guild), StreamerPanelView(guild))
+    roles_path = asset_path("roles")
+    cfg = get_cfg(guild.id)
+    panels = cfg.setdefault("panels", {}) if isinstance(cfg, dict) else {}
+
+    def _slot_list(name, filler):
+        raw = panels.get(name) if isinstance(panels, dict) else None
+        vals = list(raw) if isinstance(raw, (list, tuple)) else []
+        while len(vals) < len(ems):
+            vals.append(filler)
+        return vals
+
+    msgs = _slot_list("roles_multi", 0)
+    own_id = getattr(getattr(bot, "user", None), "id", None)
+    tracked: list[bool] = []
+    unresolved: set[int] = set()
+    for idx in range(len(ems)):
+        ok = False
+        try:
+            slot_id = int(msgs[idx] or 0)
+        except (TypeError, ValueError):
+            slot_id = 0
+        if slot_id and own_id is not None:
+            try:
+                m = await roles_ch.fetch_message(slot_id)
+                ok = getattr(getattr(m, "author", None), "id", None) == own_id
+            except discord.NotFound:
+                ok = False
+            except Exception as ex:
+                # غير محسوم: لا ننشر نسخة فوق مرجع مجهول — تخطَّ هذا الخانة فقط.
+                unresolved.add(idx)
+                errors.append(
+                    f"لوحة الرتب #{idx + 1}: تعذّر التحقق من المرجع المسجّل "
+                    f"({type(ex).__name__})؛ تُركت دون نشر | Untracked reference kept")
+                log.warning("Roles panel slot %s reference check failed: %s", idx, ex)
+        tracked.append(ok)
+    if all(tracked):
+        return 0
+
+    img_sha = await asyncio.to_thread(_asset_file_sha1, roles_path)
+    published = 0
+    for idx, (em, vw) in enumerate(zip(ems, views, strict=False)):
+        if tracked[idx] or idx in unresolved:
+            continue
+        key = _PANEL_ROLE_SLOT_KEYS[idx]
+        try:
+            sender = await _panel_sender(
+                roles_ch, em, vw,
+                image_name="roles" if (idx == 0 and roles_path) else None,
+                panel_key=key)
+            exact, identified = await _find_panel_history_matches(
+                guild, roles_ch, key, sender._meta)
+            if exact or identified:
+                errors.append(
+                    f"لوحة الرتب #{idx + 1} ({key}): وجدنا لوحة محتملة في القناة — "
+                    "اعتمدها يدويًا من /panel_recover بدل نشر نسخة | Needs /panel_recover")
+                continue
+            sent = await sender(None)
+            if sent is None:
+                detail = " | ".join(sender._upsert_errors[-2:]) or "تعذّر الإرسال"
+                errors.append(f"لوحة الرتب #{idx + 1} ({key}): {detail}")
+                continue
+        except Exception as ex:
+            errors.append(f"لوحة الرتب #{idx + 1} ({key}): {ex}")
+            continue
+        published += 1
+
+        def _persist(doc, _idx=idx, _msg=sent.id, _fp=sender._meta["fingerprint"],
+                     _sha=img_sha):
+            p = doc.setdefault("panels", {})
+            m_list = p.get("roles_multi")
+            m_list = [int(v or 0) for v in m_list] if isinstance(m_list, (list, tuple)) else []
+            while len(m_list) < len(ems):
+                m_list.append(0)
+            m_list[_idx] = _msg
+            p["roles_multi"] = m_list
+            c_list = p.get("roles_multi_channels")
+            c_list = [int(v or 0) for v in c_list] if isinstance(c_list, (list, tuple)) else []
+            while len(c_list) < len(ems):
+                c_list.append(0)
+            c_list[_idx] = roles_ch.id
+            p["roles_multi_channels"] = c_list
+            h_list = p.get("roles_multi_hashes")
+            h_list = [str(v or "") for v in h_list] if isinstance(h_list, (list, tuple)) else []
+            while len(h_list) < len(ems):
+                h_list.append("")
+            h_list[_idx] = _fp
+            p["roles_multi_hashes"] = h_list
+            if _idx == 0:
+                p["roles_img_sha"] = _sha
+        try:
+            await asyncio.to_thread(cfg_update, guild.id, _persist)
+        except Exception as ex:
+            errors.append(
+                f"لوحة الرتب #{idx + 1} ({key}): نُشرت لكن تعذّر حفظ المرجع — "
+                "أعد /setup أو اعتمدها من /panel_recover")
+            log.warning("Roles panel %s reference save failed: %s", key, ex)
+    return published
+
+
 async def run_setup(guild: discord.Guild, progress=None):
     """يبني السيرفر بالكامل — يرجع (created_roles, errors)."""
     errors = []
     created = 0
+    panels_published = 0
+
+    async def _setup_publish(ch, key, factory, view_factory=None, image_name=None,
+                             *, pin=False):
+        """ينشر لوحة واحدة داخل /setup ويحتسب النجاح؛ فشلها يُسجّل ولا يوقف الباقي."""
+        nonlocal panels_published
+        if ch is None:
+            errors.append(f"لوحة {key}: القناة غير متاحة")
+            return
+        try:
+            sender = await _panel_sender(ch, factory(), view_factory() if view_factory else None,
+                                         image_name=image_name, panel_key=key)
+            await _publish_panel(guild, ch, key, sender)
+            if sender._last_changed:
+                panels_published += 1
+            if pin:
+                await _pin_panel(ch, key, errors=errors)
+        except Exception as ex:
+            errors.append(f"لوحة {key}: {ex}")
+
     me = guild.me
     if not me.guild_permissions.administrator:
         return 0, ["❌ محتاج صلاحية **Administrator** — أعد دعوة البوت بصلاحية كاملة."], {
@@ -3537,14 +3679,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         except Exception:
             pass
         # كارت التحذير الثابت جوه المصيدة (بصورة warning.gif)
-        try:
-            await _publish_panel(guild, trap, "trap_warn",
-                               await _panel_sender(trap, C.trap_warning_embed(),
-                                                   None, image_name="warning", panel_key="trap_warn"))
-        except Exception as e:
-            errors.append(f"تحذير المصيدة: {e}")
-        # التحذير مثبت فوق — مطابق للنص في topic الروم
-        await _pin_panel(trap, "trap_warn", errors=errors)
+        await _setup_publish(trap, "trap_warn", C.trap_warning_embed, None, "warning", pin=True)
 
     # ترتيب البوابة بدقة: القوانين ← التفعيل ← الترحيب ← الرتب ← المصيدة (آخر روم)
     await _order_channels([rules_ch, verify_ch, welcome_ch, roles_ch, trap])
@@ -3613,22 +3748,13 @@ async def run_setup(guild: discord.Guild, progress=None):
     await _order_channels([ch_chat, ch_cmds, ch_inv, ch_intro, ch_media, ch_sugg, stats_v])
     await _order_channels([game_play_ch, hangout_ch])
     if game_play_ch is not None:
-        try:
-            await _publish_panel(
-                guild, game_play_ch, "game_hub",
-                await _panel_sender(game_play_ch, game_hub_panel_embed(),
-                                    GameHubPanelView(), image_name="gaming", panel_key="game_hub"))
-        except Exception as e:
-            errors.append(f"لوحة روومات الألعاب: {e}")
+        # لوحة نظام الروومات الكامل — مدخل الإنشاء الموحّد مع أزرار الواجهة الاحترافية
+        await _setup_publish(game_play_ch, "game_hub", game_hub_panel_embed,
+                             GameHubPanelView, "gaming")
     if hangout_ch is not None:
-        try:
-            # لوحة الروومات الترفيهية (Hangout/Cinema) — بتوصف كل حاجة وتوجّه للمدخل الموحّد
-            await _publish_panel(
-                guild, hangout_ch, "smart_hub",
-                await _panel_sender(hangout_ch, hangout_hub_panel_embed(), None,
-                                    panel_key="smart_hub"))
-        except Exception as e:
-            errors.append(f"لوحة الروومات الترفيهية: {e}")
+        # لوحة الروومات الترفيهية (Hangout/Cinema) — بتوصف كل حاجة وبتجيب واجهة الأزرار
+        # (إصلاح: كانت تُنشر بلا أزرار من /setup رغم أن /panel_publish ينشرها بـ HangoutHubView)
+        await _setup_publish(hangout_ch, "smart_hub", hangout_hub_panel_embed, HangoutHubView)
 
     # ── 9) السوق والدعم (الدعم والتذاكر ← السوق) ──
     shop_cat = cats[C.CAT_SHOP]
@@ -3654,13 +3780,8 @@ async def run_setup(guild: discord.Guild, progress=None):
     )
     await _order_channels([op_chat, admin_rooms_ch, op_plog, op_slog])
     if admin_rooms_ch is not None:
-        try:
-            await _publish_panel(
-                guild, admin_rooms_ch, "admin_rooms",
-                await _panel_sender(admin_rooms_ch, admin_rooms_panel_embed(),
-                                    AdminRoomManagerView(), panel_key="admin_rooms"))
-        except Exception as e:
-            errors.append(f"لوحة إدارة الرومات: {e}")
+        await _setup_publish(admin_rooms_ch, "admin_rooms", admin_rooms_panel_embed,
+                             AdminRoomManagerView)
 
     # ── 10.5) AutoMod أصلي — طبقة تحمي السيرفر حتى لو البوت وقع مؤقتًا ──
     try:
@@ -3773,53 +3894,39 @@ async def run_setup(guild: discord.Guild, progress=None):
             g_chat, g_news, g_free_games, *gaming_voices,
         ])
 
-    # ── 12) تحديث اللوحات المسجّلة فقط، كل لوحة مستقلة عن إخفاق الأخرى ──
-    for panel_ch, key, factory, view_factory, image_name in (
-        (verify_ch, "gate", C.gate_embed, GateView, "verify"),
-        (rules_ch, "rules", C.rules_embed, None, "rules"),
-        (tickets_ch, "tickets", ticket_panel_embed, TicketPanelView, "tickets"),
-        (shop_ch, "shop", shop_panel_embed, ShopPanelView, "shop"),
-        (ch_inv, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites"),
+    # ── 12) تحديث/إنشاء اللوحات الأساسية — كل لوحة مستقلة عن إخفاق الأخرى ──
+    # (إصلاح: لوحة القوانين كانت تُنشر بلا زر «فهمت القوانين» من /setup)
+    for panel_ch, key, factory, view_factory, image_name, pin in (
+        (verify_ch, "gate", C.gate_embed, GateView, "verify", False),
+        (rules_ch, "rules", C.rules_embed, RulesAckView, "rules", True),
+        (tickets_ch, "tickets", ticket_panel_embed, TicketPanelView, "tickets", False),
+        (shop_ch, "shop", shop_panel_embed, ShopPanelView, "shop", False),
+        (ch_inv, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites", False),
     ):
-        if panel_ch is None:
-            continue
-        try:
-            sender = await _panel_sender(panel_ch, factory(), view_factory() if view_factory else None,
-                                         image_name=image_name, panel_key=key)
-            await _publish_panel(guild, panel_ch, key, sender)
-            if key == "rules":
-                await _pin_panel(panel_ch, key, errors=errors)
-        except Exception as ex:
-            errors.append(f"لوحة {key}: {ex}")
+        await _setup_publish(panel_ch, key, factory, view_factory, image_name, pin=pin)
     try:
         _, _, roles_errors = await _sync_roles_panels(guild, tracked_only=True)
         errors.extend(f"لوحات الرتب: {item}" for item in roles_errors)
     except Exception as ex:
         errors.append(f"لوحات الرتب: {ex}")
+    # الخانات الثلاث غير المتتبّعة تُنشر هنا تلقائيًا — السيرفر الجديد يخرج من
+    # /setup بكل لوحات الرتب منشورة ومتتبّعة بلا /panel_publish يدوي.
+    try:
+        panels_published += await _publish_roles_panels_if_missing(guild, roles_ch, errors)
+    except Exception as ex:
+        errors.append(f"لوحات الرتب: {ex}")
 
     # ── 13) بطاقة الترحيب — يحتفظ بالمطابقة ويستبدل النسخة المتغيرة دون تكرار ──
-    try:
-        if welcome_ch:
-            w_embed = _welcome_static_panel_embed()
-            await _publish_panel(guild, welcome_ch, "welcome_card",
-                               await _panel_sender(welcome_ch, w_embed, None,
-                                                   image_name="welcome", panel_key="welcome_card"))
-    except Exception as ex:
-        errors.append(f"بطاقة الترحيب: {ex}")
+    await _setup_publish(welcome_ch, "welcome_card", _welcome_static_panel_embed,
+                         None, "welcome")
     # ── 13.5) اللوحات المثبّتة المخصّصة: روم الأوامر للأعضاء + الترقيات + غرفة العمليات للإدارة ──
     for g_ch_name, g_key, g_emb_fn, g_vw_fn in (
         (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
         (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
         (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
     ):
-        g_ch = find_text_channel(guild, g_ch_name)
-        if g_ch is not None:
-            try:
-                await _publish_panel(guild, g_ch, g_key,
-                                   await _panel_sender(g_ch, g_emb_fn(), g_vw_fn(), panel_key=g_key))
-                await _pin_panel(g_ch, g_key, errors=errors)
-            except Exception as ex:
-                errors.append(f"دليل {g_key}: {ex}")
+        await _setup_publish(find_text_channel(guild, g_ch_name), g_key,
+                             g_emb_fn, g_vw_fn, pin=True)
 
     try:
         _legacy_cleaned, legacy_errors = await _cleanup_legacy_bot_news_guides(guild)
@@ -3868,6 +3975,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         "roles_created": created,
         "categories": len(guild.categories),
         "channels": total_channels,
+        "panels_published": panels_published,
         "planned_channels": sum(len(chs) for chs in C.CATEGORY_CHANNEL_PLAN.values()),
         "audit_misplaced": audit["misplaced"],
         "audit_fixed": audit["fixed"],
@@ -6320,7 +6428,8 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
         "⚠️ **اكتمل البناء جزئيًا؛ راجع الأخطاء أدناه | Setup partially completed**\n"
     )
     msg = (heading +
-           "ℹ️ نشر اللوحات الجديدة معطّل لحين اختبار الأمان | New panel publication is disabled.\n"
+           f"🖼️ اللوحات المنشورة/المحدّثة تلقائيًا: **{info.get('panels_published', 0)}** — "
+           "كل اللوحات وأزرارها تُنشر وتُثبّت بلا خطوات يدوية | All panels published automatically\n"
            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
            f"🎭 رتب جديدة: **{info['roles_created']}** | 🗂️ تصنيفات: **{info['categories']}** "
            f"| 💬 رومات: **{info['channels']}**\n"
@@ -6892,12 +7001,14 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     stats["channels_ordered"] = moved
 
     # 6) تحديث المصيدة ولوحات الرتب فقط عند تغيّر المحتوى الفعلي (بصمة SHA-1 — صفر تعديل للثابت)
+    # allow_create=True: الخانة الغائبة تُنشأ بأمان — فحص السجل ضد التكرار يمنع أي نسخة ثانية.
     trap_ch = find_text_channel(guild, C.CH_TRAP)
     if trap_ch is not None:
         try:
             snd = await _panel_sender(trap_ch, C.trap_warning_embed(), None, image_name="warning", panel_key="trap_warn")
             stats["duplicates_cleaned"] += await upsert_panel(
-                guild, trap_ch, "trap_warn", snd, skip_if_unchanged=True)
+                guild, trap_ch, "trap_warn", snd, skip_if_unchanged=True,
+                allow_create=True)
             if snd._last_changed:
                 await _pin_panel(trap_ch, "trap_warn", errors=errors)
                 stats["panels_refreshed"] += 1
@@ -6908,6 +7019,12 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
     stats["panels_refreshed"] += r_changed
     stats["duplicates_cleaned"] += r_cleaned
     errors.extend(r_errs)
+    # الخانات الغائبة من لوحات الرتب تُنشأ هنا أيضًا — full_repair يصلح سيرفرًا ناقصًا بلا خطوات يدوية.
+    try:
+        roles_ch = find_text_channel(guild, C.CH_ROLES)
+        stats["panels_refreshed"] += await _publish_roles_panels_if_missing(guild, roles_ch, errors)
+    except Exception as ex:
+        errors.append(f"لوحات الرتب: {ex}")
 
     # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF فقط إذا تغيّر محتواها أو كانت مفقودة (لا يلمس الثابت أبدًا)
     for ch_name, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs():
@@ -6916,7 +7033,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             try:
                 snd = await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm, panel_key=key)
                 stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, tch, key, snd, skip_if_unchanged=True)
+                    guild, tch, key, snd, skip_if_unchanged=True,
+                    allow_create=True)
                 if snd._last_changed:
                     stats["panels_refreshed"] += 1
             except Exception as ex:
@@ -6933,7 +7051,8 @@ async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
             try:
                 snd = await _panel_sender(g_ch, g_emb_fn(), g_vw_fn(), panel_key=g_key)
                 stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, g_ch, g_key, snd, skip_if_unchanged=True)
+                    guild, g_ch, g_key, snd, skip_if_unchanged=True,
+                    allow_create=True)
                 if snd._last_changed:
                     await _pin_panel(g_ch, g_key, errors=errors)
                     stats["member_guides"] += 1
