@@ -8,7 +8,6 @@
 """
 import asyncio
 import sqlite3
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -83,7 +82,7 @@ def test_member_invite_button_reuses_shared_helper():
         inter = _interaction()
         view = bot.MemberQuickGuideView()
         btn = next(x for x in view.children if x.custom_id == "mqg_invites")
-        comps = bot._community_subsystem.components
+        bot._community_subsystem.components  # تهيئة الكوج قبل الوصول للوحة
         row = {"code": "abc123", "real_joins": 3, "total_joins": 5, "left_joins": 1}
         async def fake_ensure(guild, member):
             return row, None
@@ -146,8 +145,8 @@ def test_announce_modal_submits_through_announce_command():
         inter = _interaction()
         modal_type = bot._community_subsystem.components._AnnounceQuickModal
         modal = modal_type()
-        modal.announce_text._value = "إعلان تجريبي"
-        modal.event_time._value = ""
+        modal.announce_text.component._value = "إعلان تجريبي"
+        modal.event_time.component._value = ""
         stub_announce = SimpleNamespace(callback=AsyncMock())
         with patch.object(bot, "announce_cmd", stub_announce):
             await modal.on_submit(inter)
@@ -202,7 +201,7 @@ def test_hangout_hub_my_panel_opens_owner_controls(rooms_db):
         view = bot.HangoutHubView()
         btn = next(x for x in view.children if x.custom_id == "hh_my_panel")
         with (patch.object(bot.C, "DB_FILE", rooms_db),
-              patch.object(bot, "_db", sqlite3.connect(rooms_db)) as db_mock,
+              patch.object(bot, "_db", sqlite3.connect(rooms_db)),
               patch.object(bot._rooms_subsystem.components, "_sr_row",
                            return_value={"guild_id": 1, "category_id": 777, "chat_id": 888,
                                          "voice_ids": [999], "owner_id": 2, "kind": "game",

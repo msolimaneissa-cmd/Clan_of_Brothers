@@ -37,18 +37,6 @@ class TicketFreezeError(RuntimeError):
         super().__init__(message)
         self.saved = dict(saved or {})
 
-class TicketFreezeError(RuntimeError):
-    """فشل تجميد الكتابة قبل الأرشفة؛ يحمل أزواج الصلاحيات المحفوظة للاستعادة.
-
-    [إصلاح تجميد التذكرة] القديم كان يرفع استثناء عاديًا فيضيع قاموس saved
-    المسجل قبل التعديلات — نجاح تعديل أول وفشل ثانٍ يترك التعديل الأول دون
-    استعادة. الآن الاستثناء يحمل saved دائمًا، والداخل يستعيد ما نُفّذ فعلًا.
-    """
-
-    def __init__(self, message, saved):
-        super().__init__(message)
-        self.saved = dict(saved or {})
-
 # [M23] سجل التذاكر يجلب أحدث الرسائل فقط (وليست الأقدم) كي لا يضيع أحدث دليل،
 # ثم يُعاد ترتيبها زمنيًا قبل الحفظ. موحّد مع سجل الصفقات في cogs/shop.py.
 TRANSCRIPT_MESSAGE_LIMIT = 500
@@ -702,6 +690,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         await interaction.response.send_message(
             f"⛔ تم رفض طلب صانع المحتوى لصاحب التذكرة <@{opener_id}>. "
             "ممكن تقفل التذكرة بعد إرسال أي توضيح مناسب.",
+            ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -901,7 +890,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "⏳ التذكرة بتتقفل دلوقتي بالفعل...", ephemeral=True)
             try:
-                await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...")
+                await interaction.response.send_message("🔒 بتسجل وقفل التذكرة...", ephemeral=True)
                 # [إصلاح البند 12] تجميد الكتابة قبل اللقطة: أي رسالة بعد اللقطة
                 # المضمونة لن تضيع، لأن الأعضاء لا يستطيعون الكتابة أصلًا.
                 freeze_saved = None
@@ -1157,7 +1146,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             }
             e = discord.Embed(title=f"{kind_label} | Ticket",
                               description=f"{member.mention}\n\n{intro_map.get(kind_key, '')}"
-                                          + (f"\n\n📋 **طلبك:**\n{intro}" if intro else ""),
+                                          + (f"\n\n📋 **طلبك:**\n{C.safe_external_text(intro, limit=900)}"
+                                             if intro else ""),
                               color=0x95A5A6, timestamp=discord.utils.utcnow())
             e.set_footer(text=f"ticket:{kind_key} • اضغط 🔒 للإغلاق + حفظ transcript")
             view = StreamerTicketCloseView() if kind_key == "streamer" else TicketCloseView()

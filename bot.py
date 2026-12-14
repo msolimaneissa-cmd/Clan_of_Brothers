@@ -254,7 +254,8 @@ PanelReferenceChanged = config_store.PanelReferenceChanged
 
 # ══════════════════════ مساعدات عامة ══════════════════════
 
-def get_role(guild, name):
+def _get_role_by_name(guild, name):
+    """الحل بالاسم فقط (بدون سجل الأدوار المحمية) — الأساس الذي تعتمده مسارات المعرّف."""
     if guild is None or not name:
         return None
     r = discord.utils.get(guild.roles, name=name)
@@ -265,6 +266,22 @@ def get_role(guild, name):
         if C.normalize_discord_name(role.name) == target:
             return role
     return None
+
+
+def get_role(guild, name):
+    if guild is None or not name:
+        return None
+    # [إصلاح H-1] الأدوار المحمية (Verified/Mover/سلّم المستويات/الدول) تُحلّ بالمعرّف
+    # المسجّل أولًا كي لا تنتحلها رتبة مقلّدة بنفس الاسم؛ الاسم fallback للسيرفرات
+    # القديمة قبل السجل. باقي الرتب تبقى بالاسم كما هي (غير أمنية-حرجة).
+    if name in _PROTECTED_NAME_TO_KEY:
+        key = _PROTECTED_NAME_TO_KEY[name]
+        role_id = _protected_role_records_cached(guild.id).get(key)
+        if role_id:
+            role = guild.get_role(role_id)
+            if role is not None:
+                return role
+    return _get_role_by_name(guild, name)
 
 
 async def _fetch_guild_roles(guild):
@@ -361,6 +378,68 @@ def _is_trusted_staff_role(guild, role) -> bool:
 
 def _register_trusted_staff_role(guild_id: int, role_name: str, role_id: int) -> None:
     staff_roles.register(_db, guild_id, role_name, role_id, C.STAFF_LEVELS)
+
+
+# [إصلاح H-1] سجل معرّفات الأدوار المحمية لكل سيرفر (Verified / Mover / سلّم المستويات /
+# الدول): الحل بالمعرّف المسجّل أولًا يمنع خداع الحل بالاسم (رتبة مقلّدة بنفس الاسم أو
+# إعادة تسمية غدرية) — الاسم fallback فقط عند غياب المعرّف (سيرفرات قدمت قبل هذا السجل).
+_PROTECTED_ROLE_KEYS = frozenset(
+    ["verified", "mover",
+     *[f"level:{nm}" for nm in C.PROGRESSION_ROLE_NAMES],
+     *[f"nation:{nm}" for nm in C.ALL_NATION_NAMES + [C.INTERNATIONAL_ROLE]]])
+_PROTECTED_NAME_TO_KEY = {
+    C.VERIFIED_ROLE: "verified", C.MOVER_ROLE: "mover",
+    **{nm: f"level:{nm}" for nm in C.PROGRESSION_ROLE_NAMES},
+    **{nm: f"nation:{nm}" for nm in C.ALL_NATION_NAMES + [C.INTERNATIONAL_ROLE]},
+}
+
+# كاش قصير العمر لقراءة السجل — get_role مسار ساخن (كل رسالة/تفاعل) وقراءة SQLite
+# في كل نداء كانت ستدفع ثمنًا بلا داعٍ؛ 5 ثوانٍ تكفي للتزامن مع التعديلات.
+_PROTECTED_RECORDS_CACHE: dict[int, tuple[float, dict[str, int]]] = {}
+_PROTECTED_RECORDS_TTL = 5.0
+
+
+def _protected_role_records(guild_id: int) -> dict[str, int]:
+    return staff_roles.protected_records(_db, guild_id, _PROTECTED_ROLE_KEYS)
+
+
+def _protected_role_records_cached(guild_id: int) -> dict[str, int]:
+    now = time.monotonic()
+    cached = _PROTECTED_RECORDS_CACHE.get(guild_id)
+    if cached is not None and now - cached[0] < _PROTECTED_RECORDS_TTL:
+        return cached[1]
+    records = _protected_role_records(guild_id)
+    _PROTECTED_RECORDS_CACHE[guild_id] = (now, records)
+    return records
+
+
+def _invalidate_protected_records_cache(guild_id: int | None = None):
+    if guild_id is None:
+        _PROTECTED_RECORDS_CACHE.clear()
+    else:
+        _PROTECTED_RECORDS_CACHE.pop(guild_id, None)
+
+
+def resolve_protected_role(guild, expected_name: str):
+    """H-1: حل رتبة محمية بالمعرّف المسجّل أولًا؛ الاسم fallback عند غياب السجل.
+    نفس منطق get_role للمسمّيات المحمية — موجودة كنقطة استدعاء صريحة للتوثيق."""
+    return get_role(guild, expected_name)
+
+
+def _persist_protected_role_ids(guild) -> int:
+    """يحفظ معرّفات الأدوار المحمية أثناء /setup — الحل الأمني اللاحق يعتمد المعرّف حصريًا."""
+    saved = 0
+    for expected_name, key in _PROTECTED_NAME_TO_KEY.items():
+        role = _get_role_by_name(guild, expected_name)
+        if role is None or role.managed:
+            continue
+        try:
+            staff_roles.protected_register(_db, guild.id, key, role.id, _PROTECTED_ROLE_KEYS)
+            saved += 1
+        except Exception as ex:
+            log.warning("Protected role %s registration failed: %s", key, ex)
+    _invalidate_protected_records_cache(guild.id)
+    return saved
 
 
 def _bootstrap_trusted_staff_roles(guild) -> int:
@@ -551,13 +630,28 @@ async def log_channel(guild, name: str):
     return find_text_channel(guild, name)
 
 
+# [إصلاح M-6] حالة throttle مسار MOD-LOG-FALLBACK (لكل قناة سجل): آخر تحذير + عدد المكتوم.
+_MOD_LOG_FALLBACK_STATE: dict[str, tuple[float, int]] = {}
+_MOD_LOG_FALLBACK_INTERVAL = 300.0
+
+
 async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNISH_LOG):
     ch = await log_channel(guild, channel_name)
     if ch is None:
         # [إصلاح البند 20] غياب قناة السجل لا يُضعف الإجراء بصمت — السطر
         # يُكتب في السجل الدوّار (.runtime/bot.log) كدليل دائم قابل للتدقيق.
-        log.warning("[MOD-LOG-FALLBACK] قناة السجل %s غير متاحة — %s: %s",
-                    channel_name, title, desc)
+        # [إصلاح M-6] throttle زمني: مع غياب قناة السجل، كل إجراء كان يطبع تحذيرًا
+        # كاملاً فتغرق السجلات في فيض — التحذير مرة كل 5 دقائق مع عدّ صادق للمكتوم.
+        now = time.monotonic()
+        last_ts, suppressed = _MOD_LOG_FALLBACK_STATE.get(channel_name, (0.0, 0))
+        if now - last_ts >= _MOD_LOG_FALLBACK_INTERVAL:
+            extra = (f" (+{suppressed} سجل آخر تم تخزينه في الذاكرة فقط خلال آخر "
+                     f"{_MOD_LOG_FALLBACK_INTERVAL / 60:.0f} دقيقة)") if suppressed else ""
+            _MOD_LOG_FALLBACK_STATE[channel_name] = (now, 0)
+            log.warning("[MOD-LOG-FALLBACK] قناة السجل %s غير متاحة — %s: %s%s",
+                        channel_name, title, desc, extra)
+        else:
+            _MOD_LOG_FALLBACK_STATE[channel_name] = (last_ts, suppressed + 1)
         return
     try:
         e = discord.Embed(title=title, description=desc, color=color,
@@ -900,11 +994,9 @@ _verified_slash_guard = _verification_subsystem.components._verified_slash_guard
 _panels_subsystem = Panels(globals(), _SafeView)
 roles_panel_embeds = _panels_subsystem.components.roles_panel_embeds
 _set_nation = _panels_subsystem.components._set_nation
-_set_games = _panels_subsystem.components._set_games
 ArabNationSelect = _panels_subsystem.components.ArabNationSelect
 nation_role_name_safe = _panels_subsystem.components.nation_role_name_safe
 ForeignNationSelect = _panels_subsystem.components.ForeignNationSelect
-GamesSelect = _panels_subsystem.components.GamesSelect
 StreamerFollowSelect = _panels_subsystem.components.StreamerFollowSelect
 NationPanelView = _panels_subsystem.components.NationPanelView
 GamesPanelView = _panels_subsystem.components.GamesPanelView
@@ -943,10 +1035,8 @@ room_cleanup_status = _rooms_subsystem.components.room_cleanup_status
 start_room_cleanup_tasks = _rooms_subsystem.components.start_room_cleanup_tasks
 stop_room_cleanup_tasks = _rooms_subsystem.components.stop_room_cleanup_tasks
 handle_temp_voice_join = _rooms_subsystem.components.handle_temp_voice_join
-TempVoiceNameModal = _rooms_subsystem.components.TempVoiceNameModal
 _tv_build_overwrites = _rooms_subsystem.components._tv_build_overwrites
 _tv_sync_overwrites = _rooms_subsystem.components._tv_sync_overwrites
-TempVoiceControlView = _rooms_subsystem.components.TempVoiceControlView
 TempVoiceMoveView = _rooms_subsystem.components.TempVoiceMoveView
 TempVoiceLimitView = _rooms_subsystem.components.TempVoiceLimitView
 _sr_row = _rooms_subsystem.components._sr_row
@@ -1608,7 +1698,8 @@ class _StreamerThemeSelect(discord.ui.Select):
         theme_key = self.values[0]
         if theme_key not in C.STREAMER_THEMES:
             return await interaction.response.send_message("❌ القالب غير صالح.", ephemeral=True)
-        await interaction.response.defer()
+        # [إصلاح F-18] الـ defer كان عامًا فيتركد تأكيد حفظ القالب رسالة دائمة — ephemeral مثل باقي اللوحات.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         changed = await asyncio.to_thread(streamer_registry.set_theme, C.DB_FILE,
                                           interaction.guild_id, self.owner_id, theme_key)
         if not changed:
@@ -2388,12 +2479,62 @@ def afk_voice_ows(guild):
     return ows
 
 
+# [إصلاح I13] pacing موحّد لإنشاء موارد ديسكورد داخل /setup — يخفف الضغط على
+# حدود المعدل، وعند تجاوز الحد (429) يعيد المحاولة مرتين إضافيتين بانتظار صحيح
+# بدل فشل صامت يترك السيرفر ناقصًا.
+_SETUP_CREATE_PACE = 0.25
+
+
+async def _setup_create_resource(factory, label: str, errors: list, **kwargs):
+    """ينفّذ factory (إنشاء قسم/روم/فويس) مع pacing وقفلة وإعادة محاولة عند 429."""
+    last_ex = None
+    for attempt in range(3):
+        try:
+            await asyncio.sleep(_SETUP_CREATE_PACE)
+            return await factory(**kwargs)
+        except discord.RateLimited as ex:
+            last_ex = ex
+            retry_after = min(getattr(ex, "retry_after", 1.0) or 1.0, 15.0)
+            await asyncio.sleep(retry_after + 0.5)
+        except discord.HTTPException as ex:
+            if ex.status != 429:
+                raise
+            last_ex = ex
+            await asyncio.sleep(1.5 * (attempt + 1))
+    errors.append(f"{label}: تجاوز الحد المسموح (429) حتى بعد إعادة المحاولة — {last_ex}")
+    return None
+
+
+def _detect_duplicate_planned_channels(guild: discord.Guild, errors: list) -> int:
+    """[إصلاح I14] كشف مبكر لازدواج القنوات المخططة قبل أي إنشاء.
+    الازدواج يجعل find_text_channel يلتقط نسخة عشوائية فيتكسر النشر والترتيب
+    والتدقيق — بلاغ صريح من البداية بدل أخطاء مشوّشة في آخر الإعداد."""
+    planned = {name for names in C.CATEGORY_CHANNEL_PLAN.values() for name in names}
+    counts: dict[str, int] = {}
+    for ch in guild.text_channels:
+        if ch.name in planned:
+            counts[ch.name] = counts.get(ch.name, 0) + 1
+    for ch in guild.voice_channels:
+        if ch.name in planned:
+            counts[ch.name] = counts.get(ch.name, 0) + 1
+    duplicates = {nm: cnt for nm, cnt in counts.items() if cnt > 1}
+    for nm, cnt in sorted(duplicates.items()):
+        errors.append(
+            f"ازدواج مبكر: قناة {nm} موجودة {cnt} مرات في السيرفر — "
+            "سيبني /setup المواصفة الأولى؛ راجع النسخ الزائدة يدويًا أو /update full_repair")
+    return len(duplicates)
+
+
 async def ensure_category(guild, name, overwrites, errors):
     expected = dict(overwrites or {})
     cat = find_category(guild, name)
     if cat is None:
         try:
-            cat = await guild.create_category(name, overwrites=expected, reason="/setup")
+            cat = await _setup_create_resource(
+                guild.create_category, f"تصنيف {name}", errors,
+                name=name, overwrites=expected, reason="/setup")
+            if cat is None:  # فشل 429 حتى بعد إعادة المحاولة — بلاغه مسجّل بالفعل
+                return None
         except Exception as ex:
             errors.append(f"تصنيف {name}: {ex}")
             return None
@@ -2430,13 +2571,12 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
         ch = find_text_channel(guild, name)
     if ch is None:
         try:
-            ch = await cat.create_text_channel(
-                name,
-                topic=final_topic,
-                slowmode_delay=desired_slow,
-                overwrites=expected_overwrites,
-                reason="/setup",
-            )
+            ch = await _setup_create_resource(
+                cat.create_text_channel, f"روم {name}", errors,
+                name=name, topic=final_topic, slowmode_delay=desired_slow,
+                overwrites=expected_overwrites, reason="/setup")
+            if ch is None:  # فشل 429 حتى بعد إعادة المحاولة — بلاغه مسجّل بالفعل
+                return None
         except Exception as ex:
             errors.append(f"روم {name}: {ex}")
             return None
@@ -2532,8 +2672,11 @@ async def ensure_voice(guild, cat, name, errors, overwrites=None):
     ch = find_voice_channel(guild, name, cat=cat)
     if ch is None:
         try:
-            ch = await cat.create_voice_channel(
-                name, overwrites=expected_overwrites, reason="/setup")
+            ch = await _setup_create_resource(
+                cat.create_voice_channel, f"فويس {name}", errors,
+                name=name, overwrites=expected_overwrites, reason="/setup")
+            if ch is None:  # فشل 429 حتى بعد إعادة المحاولة — بلاغه مسجّل بالفعل
+                return None
         except Exception as ex:
             errors.append(f"فويس {name}: {ex}")
             return None
@@ -3464,30 +3607,8 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
         if tracked[idx] or idx in unresolved:
             continue
         key = _PANEL_ROLE_SLOT_KEYS[idx]
-        try:
-            sender = await _panel_sender(
-                roles_ch, em, vw,
-                image_name="roles" if (idx == 0 and roles_path) else None,
-                panel_key=key)
-            exact, identified = await _find_panel_history_matches(
-                guild, roles_ch, key, sender._meta)
-            if exact or identified:
-                errors.append(
-                    f"لوحة الرتب #{idx + 1} ({key}): وجدنا لوحة محتملة في القناة — "
-                    "اعتمدها يدويًا من /panel_recover بدل نشر نسخة | Needs /panel_recover")
-                continue
-            sent = await sender(None)
-            if sent is None:
-                detail = " | ".join(sender._upsert_errors[-2:]) or "تعذّر الإرسال"
-                errors.append(f"لوحة الرتب #{idx + 1} ({key}): {detail}")
-                continue
-        except Exception as ex:
-            errors.append(f"لوحة الرتب #{idx + 1} ({key}): {ex}")
-            continue
-        published += 1
-
-        # [إصلاح سباق مرجع اللوحة] قيم الخانة الملتقطة قبل الانتظار لديسكورد؛
-        # الحفظ لاحقاً يتحقق منها داخل المعاملة قبل أي كتابة.
+        # [إصلاح سباق مرجع اللوحة] قيم الخانة الملتقطة قبل أي انتظار لديسكورد؛
+        # الحفظ لاحقًا يتحقق منها داخل المعاملة قبل أي كتابة.
         _snap_channels = [int(v or 0) for v in raw_channels] \
             if isinstance(raw_channels := panels.get("roles_multi_channels"), (list, tuple)) else []
         _snap_hashes = [str(v or "") for v in raw_hashes] \
@@ -3496,8 +3617,48 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
         _slot = int(msgs[idx] or 0)
         _slot_ch = _snap_channels[idx] if idx < len(_snap_channels) else 0
         _slot_h = _snap_hashes[idx] if idx < len(_snap_hashes) else ""
+        sent_id = None
+        fingerprint = ""
+        adopted = False
+        try:
+            sender = await _panel_sender(
+                roles_ch, em, vw,
+                image_name="roles" if (idx == 0 and roles_path) else None,
+                panel_key=key)
+            fingerprint = sender._meta["fingerprint"]
+            exact, identified = await _find_panel_history_matches(
+                guild, roles_ch, key, sender._meta)
+            if len(exact) == 1 and not identified:
+                # [إصلاح I21] التبني التلقائي الآمن للوحات الرتب: مطابقة تامة (كاتب = البوت
+                # + المحتوى + المرفقات + الأزرار — بصمة كاملة) لعنصر واحد فقط تُعتمد
+                # وتُسجّل مرجعها ذريًا بدل إجبار الإدارة على /panel_recover يدويًا.
+                # المطابقات الجزئية (identified) أو التعدد (أكثر من نسخة) تبقى للمراجعة
+                # اليدوية لأنها قد تعني نسخًا مكررة أو محتوى معدّلًا خارج الخطة.
+                sent_id = exact[0].id
+                adopted = True
+            elif exact or identified:
+                errors.append(
+                    f"لوحة الرتب #{idx + 1} ({key}): وجدنا لوحة محتملة في القناة "
+                    f"({len(exact)} مطابقة تامة، {len(identified)} مطابقة جزئية) — "
+                    "اعتمدها يدويًا من /panel_recover بدل نشر نسخة | Needs /panel_recover")
+                continue
+            else:
+                sent = await sender(None)
+                if sent is None:
+                    detail = " | ".join(sender._upsert_errors[-2:]) or "تعذّر الإرسال"
+                    errors.append(f"لوحة الرتب #{idx + 1} ({key}): {detail}")
+                    continue
+                sent_id = sent.id
+        except Exception as ex:
+            errors.append(f"لوحة الرتب #{idx + 1} ({key}): {ex}")
+            continue
+        published += 1
 
-        def _persist(doc, _idx=idx, _msg=sent.id, _fp=sender._meta["fingerprint"],
+        if adopted:
+            log.info("Roles panel %s auto-adopted existing bot message %s "
+                     "(single exact author+fingerprint match)", key, sent_id)
+
+        def _persist(doc, _idx=idx, _msg=sent_id, _fp=fingerprint,
                      _sha=img_sha, _slot=_slot, _slot_ch=_slot_ch, _slot_h=_slot_h):
             p = doc.setdefault("panels", {})
             cur_m = p.get("roles_multi")
@@ -3554,6 +3715,15 @@ async def run_setup(guild: discord.Guild, progress=None):
     created = 0
     panels_published = 0
 
+    async def _stage(txt: str):
+        """[إصلاح I16] بث مراحل الإعداد لرسالة حالة حية — فشل التحديث لا يوقف البناء."""
+        if progress is None:
+            return
+        try:
+            await progress(txt)
+        except Exception:
+            log.debug("setup progress callback failed", exc_info=True)
+
     async def _setup_publish(ch, key, factory, view_factory=None, image_name=None,
                              *, pin=False):
         """ينشر لوحة واحدة داخل /setup ويحتسب النجاح؛ فشلها يُسجّل ولا يوقف الباقي."""
@@ -3578,6 +3748,14 @@ async def run_setup(guild: discord.Guild, progress=None):
         "roles_created": 0, "categories": 0, "channels": 0,
         "trap": "❌", "verify": "❌", "roles_panel": "❌"}
 
+    await _stage("كشف الازدواجيات وترقية الأسماء القديمة…")
+    # [إصلاح I14] كشف مبكر لازدواج القنوات المخططة قبل أي إنشاء.
+    try:
+        duplicates_found = _detect_duplicate_planned_channels(guild, errors)
+    except Exception as ex:
+        duplicates_found = 0
+        errors.append(f"فحص الازدواج المبكر: {ex}")
+
     # ── 0.5) ترقية أسماء الرتب والتصنيفات القديمة تلقائيًا بدون تكرار ──
     for old_nm, new_nm in C.LEGACY_ROLE_RENAMES.items():
         if get_role(guild, new_nm) is None:
@@ -3585,8 +3763,9 @@ async def run_setup(guild: discord.Guild, progress=None):
             if old_r is not None and old_r < me.top_role:
                 try:
                     await old_r.edit(name=new_nm, reason="/setup — ترقية اسم الرتبة")
-                except Exception:
-                    pass
+                except Exception as ex:
+                    # [إصلاح I17] كانت تُبتلع بـ pass — فشل الترقية يبقى مجهولًا وتبقى الرتبة القديمة.
+                    errors.append(f"ترقية رتبة قديمة {old_nm}: {ex}")
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
         if new_cat_nm == C.CAT_STREAMS:
             continue  # لا ننشئ تصنيفًا عامًا؛ الأقسام الجديدة تُنشأ لكل صانع.
@@ -3621,14 +3800,20 @@ async def run_setup(guild: discord.Guild, progress=None):
                 errors.append(f"فويس قديم {old_voice_name}: {ex}")
 
     # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
+    await _stage("إنشاء رتب الهرم الإداري والدول…")
     for name, color, hoist, keys in C.STAFF_ROLE_DEFS:
         perms = discord.Permissions(**{k: True for k in keys})
         trusted_before = _trusted_staff_role(guild, name)
         r = await _ensure_staff_role(guild, name, color, hoist, perms, errors)
         if trusted_before is None and r:
             created += 1
-    for auth_error in await _reconcile_untrusted_staff_access(guild):
-        errors.append(f"صلاحيات رتب الإدارة: {auth_error}")
+    try:
+        for auth_error in await _reconcile_untrusted_staff_access(guild):
+            errors.append(f"صلاحيات رتب الإدارة: {auth_error}")
+    except Exception as ex:
+        # [إصلاح F-07] فشل DB هنا كان يجهض الإعداد كله قبل أي بناء — يُسجّل ويُكمل الباقي.
+        log.exception("Staff access reconciliation failed during setup")
+        errors.append(f"صلاحيات رتب الإدارة: فشل غير متوقع ({type(ex).__name__}) — تُخطّى وتُكمل البقية")
     for name, color, hoist in C.SPECIAL_ROLE_DEFS:
         before = get_role(guild, name)
         r = await _ensure_role(guild, name, color, hoist, None, errors,
@@ -3644,7 +3829,16 @@ async def run_setup(guild: discord.Guild, progress=None):
     # (INTERNATIONAL_ROLE مُنشأة بالفعل ضمن SPECIAL_ROLE_DEFS — بدون تكرار)
     # لا ننشئ رتب أسماء الألعاب الـ 10 — نكتفي برتبة 🎮 جيمر فقط لمنع الفوضى في الرتب
 
+    # [إصلاح H-1] حفظ معرّفات الأدوار المحمية بعد اكتمال إنشاء الرتب —
+    # الحل الأمني اللاحق (التفعيل/النقل/السلّم/الدول) يعتمد المعرّف حصريًا.
+    try:
+        protected_saved = await asyncio.to_thread(_persist_protected_role_ids, guild)
+    except Exception as ex:
+        protected_saved = 0
+        errors.append(f"سجل الأدوار المحمية: {ex}")
+
     # ── 2) ترتيب الهرم + التقوية الأمنية + توزيع رتبة المؤسس والبوتات تلقائيًا ──
+    await _stage("ترتيب الهرم والتقوية الأمنية…")
     await edit_role_positions(guild, errors)
     await harden_guild(guild, errors)
     founder_r = _trusted_staff_role(guild, C.FOUNDER_ROLE)
@@ -3657,34 +3851,43 @@ async def run_setup(guild: discord.Guild, progress=None):
             if om and founder_r not in om.roles:
                 try:
                     await om.add_roles(founder_r, reason="/setup — تعيين رتبة المؤسس للمالك")
-                except Exception:
-                    pass
+                except Exception as ex:
+                    # [إصلاح I17] فشل تعيين رتبة المؤسس صامتًا يترك المالك بدون صلاحيات الأمر.
+                    errors.append(f"تعيين رتبة المؤسس للمالك {oid}: {ex}")
     pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
     if pro_bot_r and pro_bot_r < me.top_role and pro_bot_r not in me.roles:
         try:
             await me.add_roles(pro_bot_r, reason="/setup — رتبة نظام الكلان البارزة على اليمين")
-        except Exception:
-            pass
+        except Exception as ex:
+            errors.append(f"رتبة البوت الرسمي: {ex}")
     bots_r = get_role(guild, C.BOTS_ROLE)
     if bots_r and bots_r < me.top_role:
         for bm in guild.members:
             if bm.bot and bm.id != me.id and bots_r not in bm.roles:
                 try:
                     await bm.add_roles(bots_r, reason="/setup — رتبة البوتات التلقائية")
-                except Exception:
-                    pass
+                except Exception as ex:
+                    errors.append(f"رتبة البوتات لـ {bm.name}: {ex}")
 
     # ── 3) الأقسام الثابتة؛ أقسام الصنّاع تُنشأ منفصلة عند المزامنة ──
     # البوابة ← الأخبار ← أقسام الصنّاع ← الساحة العامة ← الألعاب والصوت ← السوق والدعم ← العمليات
+    await _stage("إنشاء الأقسام الثمانية…")
     cats = {}
-    cat_defs = _setup_category_overwrites(guild)
-    sows = staff_ows(guild)
-    psows = panel_staff_ows(guild)
+    try:
+        cat_defs = _setup_category_overwrites(guild)
+        sows = staff_ows(guild)
+        psows = panel_staff_ows(guild)
+    except Exception as ex:
+        # [إصلاح F-07] فشل قراءة قوالب الصلاحيات كان يجهض الإعداد — fallback آمن للدمج {}.
+        log.exception("Overwrite presets failed during setup; using minimal overwrites")
+        errors.append(f"قوالب صلاحيات الإدارة: فشل غير متوقع ({type(ex).__name__}) — الأقسام تُنشأ بصلاحيات أساسية وfixperms يصحح لاحقًا")
+        cat_defs, sows, psows = {}, {}, {}
     for name, ows in cat_defs.items():
         cats[name] = await ensure_category(guild, name, ows, errors)
 
 
     # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
+    await _stage("بناء البوابة (قوانين/تفعيل/ترحيب/مصيدة)…")
     # 🔒 الغريب قبل التفعيل يرى القوانين + التفعيل + المصيدة (كلها قراءة فقط) — الترحيب والرتب مخفيان حتى يتفعّل،
     # وقناة التفعيل تختفي بعد التوثيق، والمصيدة تظل مفتوحة الكتابة للموثّقين فقط لاصطياد الحسابات المخترقة.
     gw = cats[C.CAT_GATEWAY]
@@ -3749,6 +3952,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                                    overwrites={**verified_ows(guild, send=False), **psows})
 
     # ── 8) عدّاد الأعضاء في General + روم AFK في قسمها السفلي الخاص 🔇 ──
+    await _stage("عدّاد الأعضاء وروم AFK…")
     stats_v = None
     try:
         for v in guild.voice_channels:
@@ -3769,8 +3973,10 @@ async def run_setup(guild: discord.Guild, progress=None):
         if stats_v:
             await asyncio.to_thread(cfg_update, guild.id, lambda d: d.__setitem__("stats_channel_id",
                                                          stats_v.id))
-    except Exception:
-        pass
+    except Exception as ex:
+        # [إصلاح I17] كان يُبتلع بـ pass — فشل عدّاد الأعضاء يبقى مجهولًا والتدقيق النهائي يبلغ عنه لاحقًا فقط.
+        log.exception("Stats voice channel reconciliation failed during setup")
+        errors.append(f"قناة الإحصاءات: {ex}")
     afk_v = await ensure_voice(guild, cats[C.CAT_AFK], C.CH_AFK, errors, afk_voice_ows(guild))
     try:
         if afk_v and guild.afk_channel != afk_v:
@@ -3929,6 +4135,7 @@ async def run_setup(guild: discord.Guild, progress=None):
 
     # ── 12) تحديث/إنشاء اللوحات الأساسية — كل لوحة مستقلة عن إخفاق الأخرى ──
     # (إصلاح: لوحة القوانين كانت تُنشر بلا زر «فهمت القوانين» من /setup)
+    await _stage("نشر اللوحات الأساسية وأزرارها…")
     for panel_ch, key, factory, view_factory, image_name, pin in (
         (verify_ch, "gate", C.gate_embed, GateView, "verify", False),
         (rules_ch, "rules", C.rules_embed, RulesAckView, "rules", True),
@@ -3976,9 +4183,46 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         errors.append(f"الأشرطة الإرشادية: {ex}")
 
-    streamers_synced, streamer_channel_count, streamer_errors = await _reconcile_streamer_hubs(guild)
+    try:
+        streamers_synced, streamer_channel_count, streamer_errors = await _reconcile_streamer_hubs(guild)
+    except Exception as ex:
+        # [إصلاح F-07] فشل مزامنة الصنّاع كان يجهض الإعداد قبل اللوحات والترتيب النهائي.
+        log.exception("Streamer hubs reconciliation failed during setup")
+        streamers_synced, streamer_channel_count = 0, 0
+        streamer_errors = [f"مزامنة الصنّاع: فشل غير متوقع ({type(ex).__name__}) — أعد /setup أو /update full_repair"]
     if streamer_errors:
         errors.extend(f"قنوات صنّاع المحتوى: {item}" for item in streamer_errors)
+
+    # ── 13.9) [إصلاح I15] تقارب كامل بدون /update full_repair — كانت هذه الخطوات
+    # حبيسة دالة تحديث قديمة ميتة (run_live_update) فكان /setup وحده يترك أيتام خارج الخطة:
+    # تنظيف الموارد المتقادمة (فويس ثابتة/رتب متقاعدة/بطولات) + مزامنة أيقونة السيرفر
+    # + مزامنة سلّم رتب الترقية لكل الموثّقين الحاليين.
+    await _stage("تنظيف الموارد المتقادمة ومزامنة الأيقونة والسلّم…")
+    retired_cleaned = 0
+    try:
+        retired_cleaned = await _cleanup_retired_resources(guild, errors)
+    except Exception as ex:
+        errors.append(f"تنظيف الموارد المتقادمة: {ex}")
+    icon_updated = False
+    try:
+        icon_updated = await _sync_guild_icon(guild, errors)
+    except Exception as ex:
+        errors.append(f"مزامنة الأيقونة: {ex}")
+    level_synced = 0
+    try:
+        vr_sync = get_role(guild, C.VERIFIED_ROLE)
+        if vr_sync is not None:
+            xp_map = {int(r[0]): int(r[1]) for r in xp_store.guild_balances(_db, guild.id)}
+            for m_sync in list(guild.members):
+                if m_sync.bot or vr_sync not in m_sync.roles:
+                    continue
+                try:
+                    await grant_level_roles(m_sync, level_of(xp_map.get(m_sync.id, 0)))
+                    level_synced += 1
+                except Exception:
+                    log.exception("XP ladder sync failed for member %s", m_sync.id)
+    except Exception as ex:
+        errors.append(f"مزامنة سلّم الترقية: {ex}")
 
     # ترتيب أقسام الصنّاع المستقلة في موضعها بين الأخبار والساحة العامة.
     ordered_categories = []
@@ -3997,6 +4241,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         errors.append(f"ترتيب الأقسام: {ex}")
 
     # ── 14) التدقيق النهائي — «مفيش أخطاء صامتة»: فحص الخطة المعتمدة + إعادة فرض الصلاحيات ──
+    await _stage("التدقيق النهائي على الخطة المعتمدة…")
     try:
         audit = await final_structure_audit(guild, cats, errors)
     except Exception as ex:
@@ -4016,6 +4261,11 @@ async def run_setup(guild: discord.Guild, progress=None):
         "stream_channels_deleted": deleted_stream_channels,
         "streamers_synced": streamers_synced,
         "streamer_channels": streamer_channel_count,
+        "duplicates_found": duplicates_found,
+        "retired_cleaned": retired_cleaned,
+        "icon_updated": int(bool(icon_updated)),
+        "level_synced": level_synced,
+        "protected_roles_saved": protected_saved,
         "trap": trap.mention if trap else "❌",
         "verify": verify_ch.mention if verify_ch else "❌",
         "roles_panel": roles_ch.mention if roles_ch else "❌",
@@ -5266,7 +5516,8 @@ async def award_xp_async(guild: discord.Guild, member: discord.Member, amount: i
         try:
             await grant_level_roles(member, level_of(new))
         except Exception:
-            pass
+            # [إصلاح F-15] انقطاع منح رتب الترقية صامتًا يكسر سلّم الترقي دون أثر — سجّل.
+            log.exception("Level role grant failed for member %s at level %s", member.id, level_of(new))
     return old, new
 
 
@@ -5325,11 +5576,12 @@ async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]
     if member.bot or member.guild is None:
         return []
     target_name, _days_in, _streak_n = _compute_progression_rank(member, new_level)
-    target_role = get_role(member.guild, target_name)
+    # [إصلاح H-1] رتب السلّم محمية: الحل بالمعرّف المسجّل أولًا — الاسم fallback فقط.
+    target_role = resolve_protected_role(member.guild, target_name)
     me_top = member.guild.me.top_role if member.guild.me else None
     granted = []
     # Gamer is a permanent base role, separate from the highest progression role.
-    base_role = get_role(member.guild, C.GAMER_ROLE)
+    base_role = resolve_protected_role(member.guild, C.GAMER_ROLE)
     for role, name in ((base_role, C.GAMER_ROLE), (target_role, target_name)):
         if role is None or role in member.roles or name in granted or (me_top and role >= me_top):
             continue
@@ -5346,7 +5598,7 @@ async def grant_level_roles(member: discord.Member, new_level: int) -> list[str]
     lower_to_remove = []
     held_names = {role.name for role in member.roles}
     for rname in _progression_roles_to_remove(held_names, target_name):
-        rr = get_role(member.guild, rname)
+        rr = resolve_protected_role(member.guild, rname)
         if rr and rr in member.roles and (not me_top or rr < me_top):
             lower_to_remove.append(rr)
     if lower_to_remove:
@@ -5387,7 +5639,8 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
             await target.send(
                 f"🎉 **{member.mention} وصل للمستوى {new_lvl}!**\n"
                 "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                f"شوية كمان والمستوى **{new_lvl + 1}** في انتظارك — كمّل ⚡")
+                f"شوية كمان والمستوى **{new_lvl + 1}** في انتظارك — كمّل ⚡",
+                delete_after=120)  # [إصلاح F-18] إعلان المستوى مؤقت مثل بقية التنبيهات
         except Exception:
             pass
         granted = await grant_level_roles(member, new_lvl)
@@ -5483,7 +5736,8 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
         await message.reply(
             f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت\n"
             "───────────────\n"
-            f"Your first intro = **+{C.INTRO_XP_BONUS} XP** bonus!")
+            f"Your first intro = **+{C.INTRO_XP_BONUS} XP** bonus!",
+            delete_after=120)  # [إصلاح F-18] رد المكافأة مؤقت
     except Exception:
         pass
 
@@ -5575,6 +5829,10 @@ async def daily_cmd(interaction: discord.Interaction):
 
 manage_rooms_cmd = _rooms_subsystem.components.manage_rooms_cmd
 bot.tree.add_command(manage_rooms_cmd)
+# [إصلاح H9] أمر /room_release كان معرّفًا في cogs/rooms.py ولا يُسجّل في الشجرة
+# فلا يظهر في ديسكورد إطلاقًا — تسجيله الآن مع بقية أوامر الروومات.
+room_release_cmd = _rooms_subsystem.components.room_release_cmd
+bot.tree.add_command(room_release_cmd)
 
 # رتبة النقل الذكية: /move و /move_all للنقل بدون أي صلاحية سيرفر (Zero-Betrayal)
 move_member_cmd = _rooms_subsystem.components.move_member_cmd
@@ -6447,7 +6705,66 @@ async def make_mvp_card(member: discord.Member | None, period_kind: str,
 
 async def _execute_confirmed_setup(interaction: discord.Interaction):
     """Apply the setup only after a request-bound preview and owner confirmation."""
-    created, errors, info = await run_setup(interaction.guild)
+    # [إصلاح I16] defer فوري + رسالة حالة حية: الإعداد قد يستغرق دقائق (رتب + 26 قناة +
+    # لوحات) — دون defer يجهض التفاعل بعد 3 ثوانٍ، ودون تقدم يبدو البوت متجمدًا.
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    except Exception:
+        log.exception("Could not defer setup interaction; continuing without live progress")
+    progress_state = {"at": 0.0}
+
+    async def _setup_progress(txt: str):
+        """تحديث رسالة الحالة كل ثانيتين كحد أقصى (بدون rate limits) — فشله لا يوقف الإعداد."""
+        now = time.monotonic()
+        if now - progress_state["at"] < 2.0:
+            return
+        progress_state["at"] = now
+        try:
+            await interaction.edit_original_response(
+                content=f"🏗️ **/setup جاري التنفيذ… | Setup in progress**\n`{txt}`")
+        except Exception:
+            log.debug("setup progress edit failed (interaction may be expired)", exc_info=True)
+
+    async def _send_setup_report(content: str, *, ephemeral: bool = True):
+        """[إصلاح I18] حماية التقرير النهائي من انتهاء توكن التفاعل (15 دقيقة):
+        followup أولًا؛ وعند فشله يرسل التقرير إلى قناة إدارية ثابتة كي لا يضيع."""
+        try:
+            return await interaction.followup.send(content, ephemeral=ephemeral,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+        except (discord.NotFound, discord.HTTPException, discord.Forbidden) as ex:
+            log.warning("Setup report followup failed (%s) — falling back to a fixed staff channel",
+                        type(ex).__name__)
+        guild_obj = interaction.guild
+        if guild_obj is None:
+            log.error("Setup report lost: no guild available for fallback delivery")
+            return None
+        for ch_name in (C.CH_ADMIN, C.CH_COMMANDS, C.CH_CHAT, C.SETUP_CHANNEL):
+            fallback = find_text_channel(guild_obj, ch_name)
+            if fallback is None:
+                continue
+            try:
+                return await fallback.send(
+                    content, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Setup report fallback send failed for channel %s", ch_name)
+        log.error("Setup report could not be delivered: interaction token expired and all fallback channels failed")
+        return None
+
+    try:
+        created, errors, info = await run_setup(interaction.guild, progress=_setup_progress)
+    except Exception as exc:
+        # [إصلاح F-07] استثناء من داخل run_setup كان يضيع في سجل discord.py فقط
+        # ("Ignoring exception in view") بدون أي بلاغ للمالك — بلاغ صادق الآن مع إرشاد الاستكمال.
+        log.exception("run_setup crashed mid-way; reporting to the owner")
+        try:
+            await _send_setup_report(
+                f"❌ **توقف الإعداد بخطأ غير متوقع** ({type(exc).__name__}) في منتصف الطريق — "
+                "السيرفر قد يكون مكتملًا جزئيًا.\n"
+                "شغّل `/setup` مرة أخرى (آمن للتكرار) أو `/update full_repair` لإكمال التقارب؛ "
+                "التفاصيل الكاملة في سجلات البوت.")
+        except Exception:
+            log.exception("Could not report setup crash to the owner")
+        return
     private_cards_removed = 0
     if interaction.guild is not None:
         try:
@@ -6475,10 +6792,18 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
            f"تصحيحات صلاحيات: **{info.get('audit_fixed', 0)}** | "
            f"قنوات خارج موضعها: **{len(info.get('audit_misplaced', []))}** | "
            f"أخطاء تدقيق: **{info.get('audit_errors', 0)}**\n"
+           f"🧹 موارد متقادمة أُزيلت: **{info.get('retired_cleaned', 0)}** | "
+           f"ازدواج مبكر مكتشف: **{info.get('duplicates_found', 0)}** | "
+           f"سلّم الترقية متزامن لـ **{info.get('level_synced', 0)}** عضو | "
+           f"أيقونة السيرفر: **{'تم التحديث' if info.get('icon_updated') else 'بدون تغيير'}**\n"
            f"🔒 بطاقات الدعوة العامة القديمة أُزيلت: **{private_cards_removed}**\n"
            "🛡️ الهرم اتحط تلقائيًا تحت رتبة البوت — وكل الإعدادات متسجّلة.")
     if errors:
-        msg += "\n⚠️ أخطاء: " + " | ".join(errors[:5])
+        # [إصلاح F-08] السقف القديم (5) كان يخفي فشلاً متعددًا بصمت — عرض موسّع مع عدّاد صادق.
+        shown = errors[:15]
+        more = f" (+{len(errors) - len(shown)} أخطاء أخرى — التفاصيل الكاملة في سجلات البوت)" \
+            if len(errors) > len(shown) else ""
+        msg += f"\n⚠️ أخطاء ({len(errors)}): " + " | ".join(shown) + more
     # لو البناء جه بعد /wipe: نبعت التقرير في روم ظاهر ونمسح روم الإبقاء
     leftovers = [ch for ch in interaction.guild.text_channels
                  if ch.name == C.SETUP_CHANNEL]
@@ -6513,15 +6838,15 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
                 kept_channels.append(ch)
                 log.warning("تعذّر فحص/إزالة قناة الإبقاء %s: %s", ch.id, ex)
         if kept_channels:
-            await interaction.followup.send(
+            await _send_setup_report(
                 f"✅ التقرير اتبعت في {target.mention}. أُبقيت {len(kept_channels)} قناة إعداد كما هي لاحتوائها على رسائل أو لتعذّر فحصها؛ لم تُحذف رسائل.",
-                delete_after=C.PUBLIC_REPORT_TTL)
+                ephemeral=False)
         else:
-            await interaction.followup.send(
+            await _send_setup_report(
                 f"✅ التقرير اتبعت في {target.mention} — حُذفت قناة الإبقاء لأنها كانت خالية.",
-                delete_after=C.PUBLIC_REPORT_TTL)
+                ephemeral=False)
     else:
-        await interaction.followup.send(msg, delete_after=C.PUBLIC_REPORT_TTL)
+        await _send_setup_report(msg)
 
 
 async def _setup_preflight(guild: discord.Guild) -> tuple[str, str]:
@@ -6668,475 +6993,6 @@ async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[s
     """يستبدل الشريط المتغيّر بعد نشر بديله، ولا يلمس رسالة غير تابعة للبوت."""
     changed, _unchanged, errors = await F.refresh_sticky_guides_diff(guild)
     return changed, errors
-
-
-async def run_live_update(guild: discord.Guild) -> tuple[dict, list]:
-    """تحديث حي وذكي للسيرفر بدون مسح رسائل الأعضاء:
-    يرقّي الرتب ويرتّب الأقسام والقنوات، ويستبدل اللوحات المتغيّرة بعد نشر النسخة الجديدة وحفظها.
-    تُنظّف نسخ البوت المكررة فقط، وتُترك الرسائل البشرية دون تعديل أو حذف."""
-    errors = []
-    stats = {
-        "roles_renamed": 0, "bots_assigned": 0, "owner_assigned": 0,
-        "cats_ordered": 0, "channels_ordered": 0, "cleaned_legacy": 0,
-        "panels_refreshed": 0, "duplicates_cleaned": 0,
-        "topics_updated": 0, "member_guides": 0,
-        "private_invite_cards_removed": 0,
-    }
-    me = guild.me
-    if not me.guild_permissions.administrator:
-        return stats, ["❌ البوت محتاج صلاحية Administrator."]
-
-    # 1) ترقية أسماء الرتب القديمة للأسماء الفخمة الجديدة في مكانها (بدون فقدان أي عضو)
-    for old_nm, new_nm in C.LEGACY_ROLE_RENAMES.items():
-        if get_role(guild, new_nm) is None:
-            old_r = get_role(guild, old_nm)
-            if old_r is not None and old_r < me.top_role:
-                try:
-                    await old_r.edit(name=new_nm, reason="/update — ترقية اسم الرتبة")
-                    stats["roles_renamed"] += 1
-                except Exception as ex:
-                    errors.append(f"رتبة {old_nm}: {ex}")
-
-    # 2) حذف بقايا البطولات الملغاة إن وُجدت من /setup سابق
-    old_tr_role = get_role(guild, "🏆・البطولات｜𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀")
-    if old_tr_role and old_tr_role < me.top_role:
-        try:
-            await old_tr_role.delete(reason="/update — إزالة رتبة البطولات الملغاة")
-            stats["cleaned_legacy"] += 1
-        except Exception:
-            pass
-    old_tr_ch = find_text_channel(guild, "🏆・𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀-البطولات")
-    if old_tr_ch is not None:
-        # لا نحذف قناة كاملة؛ سجلّها قد يحتوي رسائل أعضاء، وتنظيفنا يقتصر على نسخ البوت المحددة.
-        errors.append(f"تم الإبقاء على القناة القديمة {old_tr_ch.name} لحماية سجل رسائل الأعضاء")
-
-    # 2.5) تنظيف الموارد المتقادمة المعتمدة في خطة 26 قناة:
-    # - حذف قنوات الفويس الثابتة الأربعة (صوت عند الطلب بدلًا منها؛ فويس = لا سجل رسايل)
-    # - حذف الرتب الملغاة: 🌐 إنجليزي + رتب الألعاب العشرة (تحت رتبة البوت فقط)
-    retired_voice_names = (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN, C.CH_ADMIN_VOICE)
-    for vc in list(guild.voice_channels):
-        if vc.name in retired_voice_names and vc.id != getattr(guild.afk_channel, "id", None):
-            # Never disconnect members as a side effect of structural migration.
-            # A cache without a usable membership snapshot is not proof of emptiness.
-            members = getattr(vc, "members", None)
-            if members is None or members:
-                errors.append(f"لم يُحذف الفويس {vc.name}: مشغول أو حالة الأعضاء غير معروفة")
-                continue
-            try:
-                await vc.delete(reason="/update — إلغاء الفويس الثابت (صوت عند الطلب فقط)")
-                stats["cleaned_legacy"] += 1
-            except Exception as ex:
-                errors.append(f"حذف فويس {vc.name}: {ex}")
-    retired_role_names = ["🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗁", *C.GAME_ROLE_NAMES]
-    for old_role_name in retired_role_names:
-        rr = get_role(guild, old_role_name)
-        if rr is not None and not rr.managed and rr < me.top_role:
-            try:
-                await rr.delete(reason="/update — إلغاء رتبة قديمة من الخطة المعتمدة")
-                stats["cleaned_legacy"] += 1
-            except Exception as ex:
-                errors.append(f"حذف رتبة {old_role_name}: {ex}")
-
-    # 3) ضمان وجود كل الرتب الأساسية الجديدة (بما فيها 🔥 Veteran و 🎮 Gamer و PRO_BOT و BOTS والدول) + ترتيب الهرم
-    for name, color, hoist in C.SPECIAL_ROLE_DEFS:
-        if get_role(guild, name) is None:
-            r = await _ensure_role(guild, name, color, hoist, None, errors,
-                                   mentionable=(name in C.MENTIONABLE_ROLES))
-            if r is not None:
-                stats["roles_renamed"] += 1
-    for e_fl, cn in C.ARAB_NATIONS + C.FOREIGN_NATIONS:
-        nm = C.nation_role_name(e_fl, cn)
-        if get_role(guild, nm) is None:
-            await _ensure_role(guild, nm, None, False, None, errors, mentionable=False)
-
-    pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
-    if pro_bot_r is not None and pro_bot_r < me.top_role and (pro_bot_r.color.value != 0xFF8C2A or pro_bot_r.hoist):
-        try:
-            await pro_bot_r.edit(color=discord.Color(0xFF8C2A), hoist=False,
-                                 reason="/update — إخفاء رتبة البوت (hoist=False) مع الحفاظ على الموضع الهرمي تحت المؤسس")
-        except Exception:
-            pass
-
-    bots_r = get_role(guild, C.BOTS_ROLE)
-    if bots_r is not None and bots_r < me.top_role and (bots_r.color.value != 0x00D4FF or bots_r.hoist):
-        try:
-            await bots_r.edit(color=discord.Color(0x00D4FF), hoist=False,
-                              reason="/update — إخفاء رتبة البوتات (hoist=False)")
-        except Exception:
-            pass
-
-    await edit_role_positions(guild, errors)
-    if pro_bot_r and pro_bot_r < me.top_role and pro_bot_r not in me.roles:
-        try:
-            await me.add_roles(pro_bot_r, reason="/update — إبراز البوت الرسمي على اليمين")
-            stats["bots_assigned"] += 1
-        except Exception:
-            pass
-    if bots_r and bots_r < me.top_role:
-        for bm in guild.members:
-            if bm.bot and bm.id != me.id and bots_r not in bm.roles:
-                try:
-                    await bm.add_roles(bots_r, reason="/update — رتبة البوتات التلقائية")
-                    stats["bots_assigned"] += 1
-                except Exception:
-                    pass
-    founder_r = _trusted_staff_role(guild, C.FOUNDER_ROLE)
-    if founder_r and founder_r < me.top_role:
-        owner_ids = set(C.OWNER_IDS)
-        if guild.owner_id:
-            owner_ids.add(guild.owner_id)
-        for oid in owner_ids:
-            om = guild.get_member(oid)
-            if om and founder_r not in om.roles:
-                try:
-                    await om.add_roles(founder_r, reason="/update — رتبة المؤسس للمالك")
-                    stats["owner_assigned"] += 1
-                except Exception:
-                    pass
-
-    # 4) ترقية أسماء الأقسام القديمة عدا تصنيف البث الأب الذي استُبدل بأقسام منفصلة للصنّاع.
-    for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
-        if new_cat_nm == C.CAT_STREAMS:
-            continue
-        if find_category(guild, new_cat_nm) is None:
-            old_c = find_category(guild, old_cat_nm)
-            if old_c is not None:
-                try:
-                    await old_c.edit(name=new_cat_nm, reason="/update — ترقية اسم القسم")
-                except Exception as ex:
-                    errors.append(f"قسم {old_cat_nm}: {ex}")
-
-    for old_ch_nm, new_ch_nm in C.LEGACY_CHANNEL_RENAMES.items():
-        if new_ch_nm in C.LEGACY_STREAM_PLATFORM_CHANNELS:
-            continue  # قنوات المنصات القديمة تُحذف بالاسم ولا تُعاد تسميتها قبل الترحيل.
-        if find_text_channel(guild, new_ch_nm) is None:
-            old_ch = find_text_channel(guild, old_ch_nm)
-            if old_ch is not None:
-                try:
-                    await old_ch.edit(name=new_ch_nm, reason="/update — توحيد أسماء القنوات بالإنجليزية")
-                    stats["topics_updated"] += 1
-                except Exception as ex:
-                    errors.append(f"قناة {old_ch_nm}: {ex}")
-    for old_voice_nm, new_voice_nm in C.LEGACY_VOICE_RENAMES.items():
-        if find_voice_channel(guild, new_voice_nm) is None:
-            old_voice = find_voice_channel(guild, old_voice_nm)
-            if old_voice is not None:
-                try:
-                    await old_voice.edit(name=new_voice_nm, reason="/update — توحيد أسماء قنوات الصوت بالإنجليزية")
-                    stats["topics_updated"] += 1
-                except Exception as ex:
-                    errors.append(f"فويس {old_voice_nm}: {ex}")
-
-    cats = {
-        nm: find_category(guild, nm)
-        for nm in C.MAIN_CATEGORIES
-        if nm != C.CAT_STREAMS
-    }
-    ordered_cats = []
-    for category_name in C.MAIN_CATEGORIES:
-        if category_name == C.CAT_STREAMS:
-            ordered_cats.extend(_streamer_categories_for_guild(guild))
-        elif cats.get(category_name) is not None:
-            ordered_cats.append(cats[category_name])
-
-    gw_cat = cats.get(C.CAT_GATEWAY)
-    news_cat = cats.get(C.CAT_NEWS)
-    gen_cat = cats.get(C.CAT_GENERAL)
-    community_cat = cats.get(C.CAT_COMMUNITY)
-    gam_cat = cats.get(C.CAT_GAMING)
-    shop_cat = cats.get(C.CAT_SHOP)
-    ops_cat = cats.get(C.CAT_OPS)
-
-    category_ows = _setup_category_overwrites(guild)
-    if community_cat is None:
-        community_cat = await ensure_category(
-            guild, C.CAT_COMMUNITY, category_ows[C.CAT_COMMUNITY], errors)
-        cats[C.CAT_COMMUNITY] = community_cat
-        if community_cat is not None and community_cat not in ordered_cats:
-            # Keep every section in the configured order, including creator spaces.
-            ordered_cats = []
-            for category_name in C.MAIN_CATEGORIES:
-                if category_name == C.CAT_STREAMS:
-                    ordered_cats.extend(_streamer_categories_for_guild(guild))
-                elif cats.get(category_name) is not None:
-                    ordered_cats.append(cats[category_name])
-
-    # General: كل القنوات العامة للأعضاء (الخطة المعتمدة — شات/أوامر/دعوات/تعريف/ميديا/اقتراحات)
-    gen_text = []
-    if gen_cat is not None:
-        gen_text = [
-            await ensure_text(guild, gen_cat, C.CH_CHAT, errors),
-            await ensure_text(guild, gen_cat, C.CH_COMMANDS, errors),
-            await ensure_text(guild, gen_cat, C.CH_INVITES, errors,
-                              overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}),
-            await ensure_text(guild, gen_cat, C.CH_INTRO, errors),
-            await ensure_text(guild, gen_cat, C.CH_MEDIA, errors, overwrites=media_ows(guild)),
-            await ensure_text(guild, gen_cat, C.CH_SUGGESTIONS, errors),
-        ]
-
-    community_text = []
-    stats_v = next((v for v in guild.voice_channels
-                    if v.name.startswith("👥・الأعضاء") or v.name == C.CH_STATS), None)
-    if community_cat is not None:
-        # Community: مدخلا إنشاء الروومات فقط (الألعاب + الترفيه) — الروومات الديناميكية تتولد هنا
-        community_text = [
-            await ensure_text(guild, community_cat, C.CH_GAME_PLAY, errors,
-                              overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}),
-            await ensure_text(guild, community_cat, C.CH_SMART_ROOM, errors,
-                              overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}),
-        ]
-        # روم AFK في قسمها السفلي الخاص (CAT_AFK) — آخر قسم في السيرفر
-        afk_cat = cats.get(C.CAT_AFK)
-        if afk_cat is None:
-            afk_cat = await ensure_category(
-                guild, C.CAT_AFK, _setup_category_overwrites(guild)[C.CAT_AFK], errors)
-            cats[C.CAT_AFK] = afk_cat
-        if afk_cat is not None:
-            await ensure_voice(
-                guild, afk_cat, C.CH_AFK, errors, afk_voice_ows(guild))
-        # عدّاد الأعضاء في General (الخطة المعتمدة)
-        stats_ows = {**verified_ows(guild, send=False, connect=False), **panel_staff_ows(guild)}
-        if gen_cat is not None:
-            if stats_v is None:
-                try:
-                    stats_v = await guild.create_voice_channel(
-                        C.CH_STATS, category=gen_cat, overwrites=stats_ows,
-                        reason="/update — member-count voice channel")
-                except Exception as ex:
-                    errors.append(f"قناة الإحصاءات: {ex}")
-            else:
-                try:
-                    await stats_v.edit(category=gen_cat, overwrites=stats_ows,
-                                       name=C.CH_STATS,
-                                       reason="/update — نقل عدّاد الأعضاء إلى General")
-                except Exception as ex:
-                    errors.append(f"نقل عدّاد الأعضاء: {ex}")
-            if stats_v is not None:
-                gen_text.append(stats_v)
-                await asyncio.to_thread(cfg_update, guild.id, lambda data: data.__setitem__("stats_channel_id", stats_v.id))
-
-    # Gaming: قنوات نصية ثابتة فقط — الروومات الديناميكية تتولد في Community
-    gaming_text = []
-    gaming_game_channel_groups = []
-    if gam_cat is not None:
-        gaming_text = [
-            await ensure_text(guild, gam_cat, C.GAM_CHAT, errors),
-        ]
-        gaming_text.append(await ensure_text(
-            guild, gam_cat, C.GAM_NEWS, errors,
-            overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}))
-        gaming_text.append(await ensure_text(
-            guild, gam_cat, C.GAM_FREE_GAMES, errors,
-            overwrites={**verified_ows(guild, send=False), **panel_staff_ows(guild)}))
-        if C.GAME_SECTIONS_SEPARATE:
-            game_categories = []
-            for emoji, game_name in C.GAMES:
-                game_category = await ensure_category(
-                    guild, f"{emoji} {game_name}",
-                    {**verified_ows(guild), **staff_ows(guild)}, errors)
-                if game_category is None:
-                    continue
-                game_categories.append(game_category)
-                game_chat = await ensure_text(guild, game_category, C.GCH_CHAT, errors)
-                game_clips = await ensure_text(
-                    guild, game_category, C.GCH_CLIPS, errors, overwrites=media_ows(guild))
-                gaming_game_channel_groups.append([game_chat, game_clips])
-            if game_categories:
-                insert_at = (ordered_cats.index(gam_cat) + 1
-                             if gam_cat in ordered_cats else len(ordered_cats))
-                ordered_cats[insert_at:insert_at] = game_categories
-
-    old_voice_cat = find_category(guild, C.LEGACY_VOICE_CAT_NAME)
-    if old_voice_cat is not None and old_voice_cat.channels:
-        errors.append(
-            f"القسم الصوتي القديم ما زال يحتوي موارد محفوظة: {old_voice_cat.name}; لم نحذفها")
-    if gam_cat is not None:
-        try:
-            await _ensure_free_games_channel(guild)
-        except Exception as ex:
-            errors.append(f"قناة الألعاب المجانية: {ex}")
-
-    # 5.8) فرض التحصين الشامل ضد الغدر + عزل الغرباء (القوانين والتفعيل فقط!) + AutoMod + مزامنة سلّم رتب الموثّقين
-    try:
-        fixed_p, fp_errs = await run_fixperms(guild)
-        stats["perms_locked"] = fixed_p
-        errors.extend(fp_errs[:3])
-    except Exception as ex:
-        errors.append(f"fixperms: {ex}")
-    # ضمان وجود قاعدة AutoMod لحجب روابط الاحتيال والدعوات الخارجية
-    try:
-        existing_am = {r.name for r in await guild.fetch_automod_rules()}
-        if "🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites" not in existing_am:
-            # إصلاح إنتاجي: كائنات Role وليس أرقام — create_automod_rule يقرأ .id بنفسه
-            staff_role_objs = [
-                role for _name, _level, role in _trusted_staff_roles(guild)
-                if getattr(role, "id", None)]
-            await guild.create_automod_rule(
-                name="🛡️・منع الروابط الاحتيالية والدعوات | Anti-Scam & Invites",
-                event_type=discord.AutoModRuleEventType.message_send,
-                trigger=discord.AutoModTrigger(
-                    type=discord.AutoModRuleTriggerType.keyword,
-                    keyword_filter=[
-                        "*discord.gg/*", "*discordapp.com/invite/*", "*dsc.gg/*",
-                        "*dlscord*", "*discorcl*", "*grabify.link*", "*iplogger.*",
-                        "*free-nitro*", "*discordgift*",
-                    ]),
-                actions=[discord.AutoModRuleAction(
-                    type=discord.AutoModRuleActionType.block_message)],
-                exempt_roles=staff_role_objs, enabled=True,
-                reason="/update — AutoMod scam & external invite backstop")
-    except Exception:
-        pass
-    # مزامنة سلّم الترقي (🎮 Gamer ← ⚡ Active ← 🔥 Veteran ← 🦁 Brotherhood ← 👑 Legend) للموثّقين الحاليين
-    vr_sync = get_role(guild, C.VERIFIED_ROLE)
-    if vr_sync is not None:
-        xp_map = {
-            int(r[0]): int(r[1])
-            for r in xp_store.guild_balances(_db, guild.id)
-        }
-        for m_sync in list(guild.members):
-            if m_sync.bot or vr_sync not in m_sync.roles:
-                continue
-            try:
-                await grant_level_roles(m_sync, level_of(xp_map.get(m_sync.id, 0)))
-            except Exception:
-                pass
-
-    # تحديث أوصاف القنوات (channel.topic)
-    for ch in guild.text_channels:
-        spec = C.CHANNEL_SPECS.get(ch.name)
-        if spec:
-            wanted_topic, _wanted_slow = spec
-            if (ch.topic or "") != wanted_topic:
-                try:
-                    await ch.edit(topic=wanted_topic, reason="/update — تحديث اختصارات ووصف القناة")
-                    stats["topics_updated"] += 1
-                except Exception:
-                    pass
-
-    # ترتيب الأقسام الثابتة وأقسام الصنّاع المنفصلة مع القنوات في طلب PATCH مجمّع.
-    order_plan = [
-        ordered_cats,
-        [find_text_channel(guild, n, cat=gw_cat) for n in C.CATEGORY_CHANNEL_PLAN[C.CAT_GATEWAY]] if gw_cat else [],
-        [find_text_channel(guild, n, cat=news_cat) for n in C.CATEGORY_CHANNEL_PLAN[C.CAT_NEWS]] if news_cat else [],
-        ([*gen_text] if gen_cat else []),
-        ([*community_text] if community_cat else []),
-        ([*gaming_text,
-          *sorted(list(gam_cat.voice_channels), key=lambda channel: channel.position)]
-         if gam_cat else []),
-        *gaming_game_channel_groups,
-        [find_text_channel(guild, n, cat=shop_cat) for n in C.CATEGORY_CHANNEL_PLAN[C.CAT_SHOP]] if shop_cat else [],
-        ([find_text_channel(guild, n, cat=ops_cat) for n in C.CATEGORY_CHANNEL_PLAN[C.CAT_OPS]]) if ops_cat else [],
-        ([find_voice_channel(guild, C.CH_AFK, cat=afk_cat)] if cats.get(C.CAT_AFK) else []),
-    ]
-    moved = await _bulk_order_positions(guild, order_plan, reason="/update — ترتيب الأقسام والقنوات دفعة واحدة")
-    stats["cats_ordered"] = len(ordered_cats)
-    stats["channels_ordered"] = moved
-
-    # 6) تحديث المصيدة ولوحات الرتب فقط عند تغيّر المحتوى الفعلي (بصمة SHA-1 — صفر تعديل للثابت)
-    # allow_create=True: الخانة الغائبة تُنشأ بأمان — فحص السجل ضد التكرار يمنع أي نسخة ثانية.
-    trap_ch = find_text_channel(guild, C.CH_TRAP)
-    if trap_ch is not None:
-        try:
-            snd = await _panel_sender(trap_ch, C.trap_warning_embed(), None, image_name="warning", panel_key="trap_warn")
-            stats["duplicates_cleaned"] += await upsert_panel(
-                guild, trap_ch, "trap_warn", snd, skip_if_unchanged=True,
-                allow_create=True)
-            if snd._last_changed:
-                await _pin_panel(trap_ch, "trap_warn", errors=errors)
-                stats["panels_refreshed"] += 1
-        except Exception as ex:
-            errors.append(f"لوحة المصيدة: {ex}")
-
-    r_changed, r_cleaned, r_errs = await _sync_roles_panels(guild)
-    stats["panels_refreshed"] += r_changed
-    stats["duplicates_cleaned"] += r_cleaned
-    errors.extend(r_errs)
-    # الخانات الغائبة من لوحات الرتب تُنشأ هنا أيضًا — full_repair يصلح سيرفرًا ناقصًا بلا خطوات يدوية.
-    try:
-        roles_ch = find_text_channel(guild, C.CH_ROLES)
-        stats["panels_refreshed"] += await _publish_roles_panels_if_missing(guild, roles_ch, errors)
-    except Exception as ex:
-        errors.append(f"لوحات الرتب: {ex}")
-
-    # 7) تحديث اللوحات الأساسية بالبانرات الـ GIF فقط إذا تغيّر محتواها أو كانت مفقودة (لا يلمس الثابت أبدًا)
-    for ch_name, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs():
-        tch = find_text_channel(guild, ch_name)
-        if tch is not None:
-            try:
-                snd = await _panel_sender(tch, emb_fn(), vw_fn() if vw_fn else None, image_name=img_nm, panel_key=key)
-                stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, tch, key, snd, skip_if_unchanged=True,
-                    allow_create=True)
-                if snd._last_changed:
-                    stats["panels_refreshed"] += 1
-            except Exception as ex:
-                errors.append(f"لوحة {key}: {ex}")
-
-    # 8) تنظيف أدلة الأخبار القديمة التابعة للبوت فقط؛ لا تُحذف إعلانات أو رسائل أعضاء.
-    legacy_guides_cleaned, legacy_guides_errors = await _cleanup_legacy_bot_news_guides(guild)
-    stats["duplicates_cleaned"] += legacy_guides_cleaned
-    errors.extend(legacy_guides_errors)
-
-    for g_ch_name, g_key, g_emb_fn, g_vw_fn in _get_guide_panel_specs():
-        g_ch = find_text_channel(guild, g_ch_name)
-        if g_ch is not None:
-            try:
-                snd = await _panel_sender(g_ch, g_emb_fn(), g_vw_fn(), panel_key=g_key)
-                stats["duplicates_cleaned"] += await upsert_panel(
-                    guild, g_ch, g_key, snd, skip_if_unchanged=True,
-                    allow_create=True)
-                if snd._last_changed:
-                    await _pin_panel(g_ch, g_key, errors=errors)
-                    stats["member_guides"] += 1
-            except Exception as ex:
-                errors.append(f"دليل {g_key}: {ex}")
-
-    try:
-        # لا ننشر بدائل ولا نغيّر توقيت أشرطة Sticky المسجّلة.
-        sticky_changed, sticky_errors = await _refresh_sticky_guides_safe(guild)
-        stats["stickies"] = sticky_changed
-        errors.extend(sticky_errors)
-    except Exception as ex:
-        stats["stickies"] = 0
-        errors.append(f"تحديث أشرطة Sticky: {ex}")
-
-    # 9) تنظيف رسائل نظام ديسكورد «pinned a message to this channel» من كل القنوات النصية
-    pins_cleaned = 0
-    for tch in guild.text_channels:
-        try:
-            pins_cleaned += await _clean_pin_system_msgs(tch, limit=25)
-        except Exception:
-            pass
-    stats["pins_cleaned"] = pins_cleaned
-
-    # 10) مزامنة أيقونة السيرفر تلقائيًا باللوجو الرسمي الجديد (عند تغيّر assets/cb_logo.png فقط)
-    stats["icon_updated"] = 0
-    if guild.me and guild.me.guild_permissions.manage_guild:
-        try:
-            logo_path = os.path.join(C.ASSETS_DIR, "cb_logo.png")
-            def _read_logo():
-                if not os.path.isfile(logo_path):
-                    return None, ""
-                with open(logo_path, "rb") as fh:
-                    raw = fh.read()
-                return raw, hashlib.sha1(raw).hexdigest()
-            logo_bytes, logo_sha = await asyncio.to_thread(_read_logo)
-            if logo_bytes and get_cfg(guild.id).get("logo_icon_sha") != logo_sha:
-                await guild.edit(icon=logo_bytes, reason="تحديث أيقونة السيرفر بشعار Clan of Brothers الرسمي")
-                await asyncio.to_thread(cfg_update, guild.id, lambda d, s=logo_sha: d.__setitem__("logo_icon_sha", s))
-                stats["icon_updated"] = 1
-        except Exception:
-            pass
-
-    try:
-        removed_cards, invite_card_errors = await _cleanup_public_personal_invite_cards(guild)
-        stats["private_invite_cards_removed"] = removed_cards
-        errors.extend(invite_card_errors)
-    except Exception as ex:
-        errors.append(f"تنظيف بطاقات الدعوة العامة القديمة: {ex}")
-
-    return stats, errors
 
 
 # ══════════════════════ محرّك التحديثات التفاضلية الذكي (Delta / Versioned Updates) ══════════════════════
@@ -7552,8 +7408,17 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
             await _delete_confirmed(message, channel_id, message_id, None)
 
         try:
-            async for message in history(limit=None):
+            # [إصلاح F-11] كان limit=None يمسح التاريخ كله بلا سقف — ساعة إرسال وrate-limits
+            # على قناة كبيرة. سقف سخي (5000) يكفي كل بطاقات البوت مع بلاغ صادق عند بلوغه.
+            scanned = 0
+            _SCAN_BOUND = 5000
+            async for message in history(limit=_SCAN_BOUND):
+                scanned += 1
                 await _inspect(message)
+            if scanned >= _SCAN_BOUND:
+                errors.append(
+                    f"قناة الدعوات {channel_id}: بلغ سقف الفحص ({_SCAN_BOUND} رسالة) — "
+                    "قد توجد بطاقات أقدم؛ أعد التشغيل أو افحص يدويًا")
         except Exception as ex:
             errors.append(f"تعذّر فحص سجل قناة الدعوات {channel_id}: {ex}")
         pins = getattr(channel, "pins", None)
@@ -7844,8 +7709,80 @@ def build_update_status_text(guild: discord.Guild) -> str:
     return C.bidi_fix("\n".join(lines))
 
 
+async def _cleanup_retired_resources(guild: discord.Guild, errors: list[str]) -> int:
+    """تنظيف الموارد المتقادمة المعتمدة خارج خطة الـ26 قناة.
+
+    [إصلاح F-06] كانت هذه الخطوات حبيسة دالة تحديث قديمة لا يستدعيها أحد، فكان
+    full_repair يترك أيتام خارج الخطة لأجل غير مسمى. المنطق منقول كما هو:
+    - حذف قنوات الفويس الثابتة الأربعة (بشرط الفراغ المؤكد — لا قطع اتصال أبدًا)
+    - حذف رتبة البطولات الملغاة والرتب المتقاعدة (الإنجليزي + رتب الألعاب العشرة)
+      تحت رتبة البوت فقط وغير مُدارة.
+    """
+    cleaned = 0
+    me = guild.me
+    old_tr_role = get_role(guild, "🏆・البطولات｜𝗧𝗼𝘂𝗿𝗻𝗮𝗺𝗲𝗻𝘁𝘀")
+    if old_tr_role and old_tr_role < me.top_role:
+        try:
+            await old_tr_role.delete(reason="/update — إزالة رتبة البطولات الملغاة")
+            cleaned += 1
+        except Exception:
+            pass
+    retired_voice_names = (C.CH_VOICE_MAIN, C.CH_TEMP_VOICE, C.CH_GAME_JOIN, C.CH_ADMIN_VOICE)
+    for vc in list(guild.voice_channels):
+        if vc.name in retired_voice_names and vc.id != getattr(guild.afk_channel, "id", None):
+            # Never disconnect members as a side effect of structural migration.
+            # A cache without a usable membership snapshot is not proof of emptiness.
+            members = getattr(vc, "members", None)
+            if members is None or members:
+                errors.append(f"لم يُحذف الفويس {vc.name}: مشغول أو حالة الأعضاء غير معروفة")
+                continue
+            try:
+                await vc.delete(reason="/update — إلغاء الفويس الثابت (صوت عند الطلب فقط)")
+                cleaned += 1
+            except Exception as ex:
+                errors.append(f"حذف فويس {vc.name}: {ex}")
+    retired_role_names = ["🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗁", *C.GAME_ROLE_NAMES]
+    for old_role_name in retired_role_names:
+        rr = get_role(guild, old_role_name)
+        if rr is not None and not rr.managed and rr < me.top_role:
+            try:
+                await rr.delete(reason="/update — إلغاء رتبة قديمة من الخطة المعتمدة")
+                cleaned += 1
+            except Exception as ex:
+                errors.append(f"حذف رتبة {old_role_name}: {ex}")
+    return cleaned
+
+
+async def _sync_guild_icon(guild: discord.Guild, errors: list[str]) -> bool:
+    """مزامنة أيقونة السيرفر تلقائيًا باللوجو الرسمي عند تغيّر assets/cb_logo.png فقط.
+
+    [إصلاح F-06] منقولة من مسار تحديث قديم ميت كي يعمل full_repair بها فعلًا.
+    """
+    if not (guild.me and guild.me.guild_permissions.manage_guild):
+        return False
+    try:
+        logo_path = os.path.join(C.ASSETS_DIR, "cb_logo.png")
+
+        def _read_logo():
+            if not os.path.isfile(logo_path):
+                return None, ""
+            with open(logo_path, "rb") as fh:
+                raw = fh.read()
+            return raw, hashlib.sha1(raw).hexdigest()
+
+        logo_bytes, logo_sha = await asyncio.to_thread(_read_logo)
+        if logo_bytes and get_cfg(guild.id).get("logo_icon_sha") != logo_sha:
+            await guild.edit(icon=logo_bytes, reason="تحديث أيقونة السيرفر بشعار Clan of Brothers الرسمي")
+            await asyncio.to_thread(cfg_update, guild.id, lambda d, s=logo_sha: d.__setitem__("logo_icon_sha", s))
+            return True
+    except Exception as ex:
+        errors.append(f"مزامنة أيقونة السيرفر: {ex}")
+    return False
+
+
 async def run_full_setup_repair(guild: discord.Guild):
-    """يشغّل الترحيلات ويطابق موارد /setup؛ يحذف أسماء القنوات العامة القديمة المحددة فقط ويحفظ بقية المحتوى."""
+    """يشغّل الترحيلات ويطابق موارد /setup ثم ينظف الموارد المتقادمة ويزامن الأيقونة؛
+    يحذف أسماء القنوات العامة القديمة المحددة فقط ويحفظ بقية المحتوى."""
     migrations_done, errors = await run_delta_update(guild)
     try:
         roles_created, setup_errors, setup_stats = await run_setup(guild)
@@ -7854,6 +7791,16 @@ async def run_full_setup_repair(guild: discord.Guild):
         roles_created = 0
         setup_stats = {}
         errors.append(f"إعادة توفيق موارد /setup: {ex}")
+    # [إصلاح F-06] هاتان الخطوتان كانتا حبيستين مسارًا ميتًا لا يُستدعى — دونها
+    # لم يكن full_repair يحقق التقارب الكامل على السيرفر المتسخ (أيتام خارج الخطة).
+    try:
+        setup_stats["retired_cleaned"] = await _cleanup_retired_resources(guild, errors)
+    except Exception as ex:
+        errors.append(f"تنظيف الموارد المتقادمة: {ex}")
+    try:
+        setup_stats["icon_updated"] = await _sync_guild_icon(guild, errors)
+    except Exception as ex:
+        errors.append(f"مزامنة الأيقونة: {ex}")
     return migrations_done, roles_created, setup_stats, errors
 
 
@@ -7869,7 +7816,7 @@ _TEXT_CATALOG_CHOICES = (
     ("التنبيهات | Alerts", "roles_alerts"),
     ("شريط الشات | Chat bar", "sticky_chat"), ("شريط التعارف | Intro bar", "sticky_intro"),
     ("شريط الاقتراحات | Suggestions bar", "sticky_suggestions"),
-    ("شريط الوسائط | Media bar", "sticky_media"), ("شريط الكلان | Clan bar", "sticky_clan"),
+    ("شريط الوسائط | Media bar", "sticky_media"),
     ("شريط الألعاب | Gaming bar", "sticky_gaming"), ("شريط البث | Streams bar", "sticky_streams"),
 )
 
@@ -8301,6 +8248,7 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
     await ch.send(
         content=ping.mention if ping else None,
         embed=e,
+        delete_after=C.PUBLIC_REPORT_TTL,  # [إصلاح F-18] الإعلان الرسمي مؤقت — التنبيه وصل بالمنشن
         allowed_mentions=discord.AllowedMentions(
             everyone=False, users=False, roles=[ping] if ping else False))
     push_presence_alert(
@@ -8326,8 +8274,12 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
             evt = await guild.create_scheduled_event(**kw)
             evt_note = (f"\n📅 اتعمل إيفنت: **{evt.name}** "
                         f"{C.discord_ts_full(vt)}")
-        except Exception as ex:
-            evt_note = f"\n⚠️ الإيفنت متعملش: {ex}"
+        except Exception:
+            # [إصلاح M-5] نص الاستثناء الخام كان يُرسل للمستخدم — رسالة ثابتة آمنة
+            # مع تسجيل التفاصيل داخليًا في السجلات.
+            log.exception("Scheduled event creation failed for announce")
+            evt_note = ("\n⚠️ الإعلان اتمنشر عادي، لكن إنشاء الإيفنت فشل — "
+                        "التفاصيل في سجلات البوت؛ جرّب تاني أو اعمل الإيفنت يدويًا.")
     await interaction.followup.send(
         f"✅ اتنشر في {ch.mention}{evt_note}", ephemeral=True)
 
@@ -8419,11 +8371,14 @@ async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
         return await interaction.response.send_message(
             "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
     try:
+        # [إصلاح M26] فحوصات الرتب الحقيقية تستغرق وقتًا وقد يضيع توكن التفاعل في 3 ثوانٍ
+        # قبل وصول رد المكافأة — defer قبل أي استدعاء Discord API يمنع Unknown interaction.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await member.add_roles(r, reason=f"منح من {interaction.user}")
     except discord.Forbidden:
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             "❌ البوت مش قادر يضيف الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         "✅ تم منح الرتبة المحددة للعضو.",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
@@ -8462,11 +8417,13 @@ async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
         return await interaction.response.send_message(
             "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
     try:
+        # [إصلاح M26] نفس تأمين /giverank: defer قبل API كي لا يجهض التفاعل بانهيار المهلة.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         await member.remove_roles(r, reason=f"سحب من {interaction.user}")
     except discord.Forbidden:
-        return await interaction.response.send_message(
+        return await interaction.followup.send(
             "❌ البوت مش قادر يسحب الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.response.send_message(
+    await interaction.followup.send(
         "✅ تم سحب الرتبة المحددة من العضو.",
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
@@ -8561,6 +8518,7 @@ async def creators_cmd(interaction: discord.Interaction):
     embed.set_footer(text="كل قناة تخص صانعًا ومنصة محددين؛ لا توجد قنوات عامة ثابتة للمنصات.")
     await interaction.response.send_message(
         embed=embed,
+        ephemeral=True,  # [إصلاح F-17] رد أمر عام كان يبقى للأبد في القناة
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
@@ -9706,13 +9664,20 @@ async def on_message(message: discord.Message):
     if message.webhook_id is not None and (bot.user is None or message.author.id != bot.user.id):
         wh_txt = message.content or ""
         if message.mention_everyone or _EVERYONE_HERE_RX.search(wh_txt) or _has_blocked_link(wh_txt):
+            # [إصلاح F-13] لا نزعم الحذف لو فشل: Forbidden/أي خطأ يُسجّل ويظهر في السجل بصدق.
+            deleted = True
             try:
                 await message.delete()
+            except discord.Forbidden:
+                deleted = False
+                log.warning("Webhook spam delete forbidden (missing Manage Messages?) in channel %s", message.channel.id)
             except Exception:
-                pass
+                deleted = False
+                log.exception("Webhook spam delete failed in channel %s", message.channel.id)
             await log_action(
                 message.guild, "🛡️ حظر سبام Webhook",
-                f"تم حذف رسالة Webhook مشبوهة في {message.channel.mention} (`webhook_id={message.webhook_id}`):\n`{wh_txt[:120]}`",
+                ("تم حذف" if deleted else "تعذّر حذف")
+                + f" رسالة Webhook مشبوهة في {message.channel.mention} (`webhook_id={message.webhook_id}`):\n`{wh_txt[:120]}`",
                 0xE74C3C)
         return
     if message.author.bot:
@@ -9771,11 +9736,13 @@ async def on_message(message: discord.Message):
     # 9) خبرة الشات + مهمة اليوم + تحديث شريط الدليل الذكي الثابت أسفل الروم
     await give_chat_xp(message, member)
     try:
-        F.mark_quest_done(message.guild.id, member.id, 1)
+        # [إصلاح F-09] كتابة المهمة اليومية كانت متزامنة على حلقة الأحداث لكل رسالة شات؛
+        # SharedConnection آمن للتفريغ المحصور عبر to_thread وفق عقد run_serialized_async.
+        await asyncio.to_thread(F.mark_quest_done, message.guild.id, member.id, 1)
         if isinstance(message.channel, discord.TextChannel):
             F.schedule_sticky_refresh(message.channel)
     except Exception:
-        pass
+        log.exception("Daily quest / sticky maintenance failed")
 
 
 @bot.event
@@ -9845,18 +9812,23 @@ async def on_member_join(member: discord.Member):
                 welcome_file = discord.File(wbuf, "welcome_card.png")
                 await ch.send(content=member.mention, embed=e,
                               file=welcome_file, view=w_view,
+                              delete_after=C.WELCOME_MSG_TTL,  # [إصلاح F-17] بطاقة الترحيب ذاتية التنظيف
                               allowed_mentions=discord.AllowedMentions(users=True))
             else:
                 welcome_asset = _attach_image(e, "welcome")
                 if welcome_asset:
                     await ch.send(content=member.mention, embed=e,
                                   file=welcome_asset, view=w_view,
+                                  delete_after=C.WELCOME_MSG_TTL,
                                   allowed_mentions=discord.AllowedMentions(users=True))
                 else:
                     await ch.send(content=member.mention, embed=e, view=w_view,
+                                  delete_after=C.WELCOME_MSG_TTL,
                                   allowed_mentions=discord.AllowedMentions(users=True))
         except Exception:
-            pass
+            # [إصلاح F-14] فشل بطاقة الترحيب كان صامتًا كليًا — مسار التوثيق للعضو
+            # الجديد يتوقف دون أي أثر في السجلات.
+            log.exception("Welcome card send failed for member %s", getattr(member, "id", None))
         finally:
             if welcome_file is not None:
                 welcome_file.close()
@@ -10264,7 +10236,7 @@ async def _enforce_guild_lock(guild: discord.Guild) -> bool:
                     "-# 🔒 البوت مقفول على سيرفرك الرسمي فقط (`STRICT_GUILD_LOCK`)."
                 ),
                 color=0xE74C3C, timestamp=discord.utils.utcnow())
-            await owner_u.send(embed=e)
+            await owner_u.send(embed=e, delete_after=600)  # [إصلاح F-18] تنبيه أمني للمالك يُنظّف بعد 10 دقائق
         except Exception:
             pass
     try:

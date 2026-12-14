@@ -640,7 +640,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             "Only recorded events are counted; historical/untracked activity may be absent."
         )
         try:
-            message = await channel.send(content=body, allowed_mentions=discord.AllowedMentions.none())
+            message = await channel.send(content=body, allowed_mentions=discord.AllowedMentions.none(),
+                                         delete_after=600)  # [إصلاح F-18] ملخص العمليات اليومي مؤقت (المعرّف يُسجّل قبل التنظيف)
             message_id = getattr(message, "id", None)
             if type(message_id) is not int or message_id <= 0:
                 raise ValueError("Daily report send result could not be verified")
@@ -972,8 +973,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 lines.append("\n**التحديثات المطبّقة:**")
                 lines.extend(f"• `{uid}` — {title}" for uid, title, _detail in migrations_done[:8])
             if errors:
-                lines.append("\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة:**")
-                lines.extend(f"• {error}" for error in errors[:8])
+                # [إصلاح F-08] السقف القديم (8) كان يخفي فشلاً متعددًا — عرض موسّع مع عدّاد صادق.
+                lines.append(f"\n⚠️ **أخطاء/موارد تحتاج إعادة محاولة ({len(errors)}):**")
+                lines.extend(f"• {error}" for error in errors[:15])
+                if len(errors) > 15:
+                    lines.append(f"• … (+{len(errors) - 15} أخرى — التفاصيل الكاملة في سجلات البوت)")
                 lines.append("\n⏳ العناصر الفاشلة لا تُعتبر مكتملة؛ عالج السبب ثم أعد تشغيل `/update`.")
             else:
                 lines.append("\n✅ لا توجد أخطاء مُبلّغ عنها في هذه الجولة.")
@@ -1139,7 +1143,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         app_commands.Choice(name="🛠️ تنفيذ الإصلاح الشامل والترحيلات", value="full_repair"),
         app_commands.Choice(name="📋 معاينة حالة التحديثات فقط (الافتراضي)", value="status"),
         app_commands.Choice(name="🧭 ملخص الترقية الشامل للمعاينة", value="review_all"),
-        app_commands.Choice(name="🔄 حالة التحديث التلقائي", value="updater_status"),
+        # [إصلاح F-10] خيار updater_status حذف من القائمة: كل رموز التحديث الذاتي
+        # (الـ task والtoken والrepo وread_saved_sha) أزيلت من الكود بقرار المالك،
+        # وكنده كان يضمن AttributeError في كل استدعاء.
         app_commands.Choice(name="🔎 معاينة اللوحات المسجّلة دون تعديل", value="preview_panels"),
         app_commands.Choice(name="🏗️ معاينة مبدئية للهيكل دون تعديل", value="preview_structure"),
         app_commands.Choice(name="🔐 معاينة جزئية لصلاحيات البوابة", value="preview_gateway"),
@@ -1192,23 +1198,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         if scope == "updater_status":
-            saved_sha = await asyncio.to_thread(runtime._read_saved_sha)
-            saved = saved_sha[:7] if runtime.re.fullmatch(r"[0-9a-fA-F]{40}", saved_sha) else None
-            if not runtime._AUTO_UPDATER_ENABLED:
-                state = "متوقف للحماية | Disabled for safety"
-            elif not C.AUTO_UPDATE_TOKEN or not C.AUTO_UPDATE_REPO:
-                state = "الإعداد غير مكتمل | Configuration missing"
-            elif runtime.auto_update_task.is_running():
-                state = "مهمة الفحص تعمل | Polling task running"
-            else:
-                state = "مهمة الفحص لا تعمل | Polling task stopped"
-            version = f"`{saved}`" if saved else "غير معروف | Unknown"
+            # [إصلاح F-10] النسخة القديمة كانت تستدعي رموزًا محذوفة (تحديث ذاتي مُزال
+            # بقرار المالك في 7639974/10cefd2) فتضمن AttributeError — رسالة صادقة الآن
+            # للمساحات المخبأة عند ديسكورد حتى تنسى الخيار.
             return await interaction.followup.send(
-                "🔄 **حالة التحديث الذاتي | Self-update status**\n"
-                f"الحالة: {state}.\n"
-                f"آخر معرّف محفوظ: {version} (قد لا يطابق النسخة العاملة).\n"
-                "الدمج على GitHub لا يثبت وصول التحديث للاستضافة؛ عند التوقف لن يظهر إشعار تحديث تلقائي. "
-                "هذه معاينة فقط؛ لم نتصل بـGitHub أو نحدّث الملفات.",
+                "🔄 نظام التحديث التلقائي أُزيل من البوت بقرار المالك (سياسة zero-disk-backup "
+                "ولا self-updater). التحديث يتم بنشر commit إلى main فيتولّى الاستضافة نشره "
+                "تلقائيًا، والحالة تُتابع من لوحة الاستضافة مباشرة.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         if scope == "review_all":
@@ -1590,8 +1586,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlNewsGameModal(_SafeModal, title="➕ إضافة أخبار Steam"):
-        game_name = discord.ui.TextInput(label="اسم اللعبة | Game name", min_length=1, max_length=80)
-        app_id = discord.ui.TextInput(label="Steam App ID", min_length=1, max_length=10)
+        game_name = discord.ui.Label(text="اسم اللعبة | Game name", component=discord.ui.TextInput(min_length=1, max_length=80))
+        app_id = discord.ui.Label(text="Steam App ID", component=discord.ui.TextInput(min_length=1, max_length=10))
 
         def __init__(self, requester_id, guild_id):
             super().__init__(timeout=120)
@@ -1601,7 +1597,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (getattr(interaction.guild, "id", None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            text = str(self.app_id.value)
+            text = str(self.app_id.component.value)
             if not text.isascii() or not text.isdigit() or text.startswith('0') or not 1 <= int(text) <= 2**32 - 1:
                 return await interaction.response.send_message("❌ App ID غير صالح | Invalid app ID.", ephemeral=True,
                                                                allowed_mentions=discord.AllowedMentions.none())
@@ -1626,7 +1622,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                                        allowed_mentions=discord.AllowedMentions.none())
             try:
                 await asyncio.to_thread(dynamic_news_games.add, C.DB_FILE, self.guild_id, int(text),
-                                        str(self.game_name.value), channel.id)
+                                        str(self.game_name.component.value), channel.id)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.warning("Dynamic news addition failed or is uncertain")
                 return await interaction.followup.send(
@@ -1862,8 +1858,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
     _room_control_locks = WeakValueDictionary()
 
     class ControlRoomSettingsModal(_SafeModal, title="🎮 إعدادات الروم | Room settings"):
-        locked = discord.ui.TextInput(label="قفل: 1 / فتح: 0 | Lock 1 / open 0", min_length=1, max_length=1)
-        limit = discord.ui.TextInput(label="الحد 0 إلى 99 | Limit 0–99 (0 = unlimited)", min_length=1, max_length=2)
+        locked = discord.ui.Label(text="قفل: 1 / فتح: 0 | Lock 1 / open 0", component=discord.ui.TextInput(min_length=1, max_length=1))
+        limit = discord.ui.Label(text="الحد 0 إلى 99 | Limit 0–99 (0 = unlimited)", component=discord.ui.TextInput(min_length=1, max_length=2))
 
         def __init__(self, requester_id, guild_id, channel_id):
             super().__init__(timeout=120)
@@ -1873,7 +1869,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            locked, limit = str(self.locked.value), str(self.limit.value)
+            locked, limit = str(self.locked.component.value), str(self.limit.component.value)
             if locked not in ('0', '1') or not limit.isascii() or not limit.isdigit() or not 0 <= int(limit) <= 99:
                 return await interaction.response.send_message("❌ قيم غير صالحة | Invalid values.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -2288,12 +2284,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlShopCreateModal(_SafeModal, title="➕ إضافة خدمة | Add service"):
-        seller = discord.ui.TextInput(label="معرف البائع | Seller ID", min_length=1, max_length=19)
-        service_title = discord.ui.TextInput(label="العنوان | Title", min_length=1, max_length=100)
-        description = discord.ui.TextInput(label="الوصف | Description", style=discord.TextStyle.paragraph,
-                                           min_length=1, max_length=1000)
-        price = discord.ui.TextInput(label="السعر | Price", min_length=1, max_length=100)
-        contact = discord.ui.TextInput(label="التواصل | Contact", min_length=1, max_length=100)
+        seller = discord.ui.Label(text="معرف البائع | Seller ID", component=discord.ui.TextInput(min_length=1, max_length=19))
+        service_title = discord.ui.Label(text="العنوان | Title", component=discord.ui.TextInput(min_length=1, max_length=100))
+        description = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, min_length=1, max_length=1000))
+        price = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(min_length=1, max_length=100))
+        contact = discord.ui.Label(text="التواصل | Contact", component=discord.ui.TextInput(min_length=1, max_length=100))
 
         def __init__(self, requester_id, guild_id):
             super().__init__(timeout=120)
@@ -2303,11 +2299,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            seller = str(self.seller.value)
+            seller = str(self.seller.component.value)
             if not seller.isascii() or not seller.isdigit() or not 1 <= int(seller) <= 2**63 - 1:
                 return await interaction.response.send_message("❌ معرف البائع غير صالح | Invalid seller ID.", ephemeral=True)
-            values = dict(seller_id=int(seller), title=str(self.service_title.value), description=str(self.description.value),
-                          price=str(self.price.value), contact=str(self.contact.value))
+            values = dict(seller_id=int(seller), title=str(self.service_title.component.value), description=str(self.description.component.value),
+                          price=str(self.price.component.value), contact=str(self.contact.component.value))
             try:
                 shop_control._values(**values)
             except ValueError:
@@ -2320,12 +2316,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlShopEditModal(_SafeModal, title="✏️ تعديل خدمة | Edit service"):
-        service = discord.ui.TextInput(label="معرف الخدمة | Service ID", min_length=1, max_length=19)
-        service_title = discord.ui.TextInput(label="العنوان | Title", min_length=1, max_length=100)
-        description = discord.ui.TextInput(label="الوصف | Description", style=discord.TextStyle.paragraph,
-                                           min_length=1, max_length=1000)
-        price = discord.ui.TextInput(label="السعر | Price", min_length=1, max_length=100)
-        contact = discord.ui.TextInput(label="التواصل | Contact", min_length=1, max_length=100)
+        service = discord.ui.Label(text="معرف الخدمة | Service ID", component=discord.ui.TextInput(min_length=1, max_length=19))
+        service_title = discord.ui.Label(text="العنوان | Title", component=discord.ui.TextInput(min_length=1, max_length=100))
+        description = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, min_length=1, max_length=1000))
+        price = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(min_length=1, max_length=100))
+        contact = discord.ui.Label(text="التواصل | Contact", component=discord.ui.TextInput(min_length=1, max_length=100))
 
         def __init__(self, requester_id, guild_id):
             super().__init__(timeout=120)
@@ -2335,7 +2331,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            raw = str(self.service.value)
+            raw = str(self.service.component.value)
             if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1:
                 return await interaction.response.send_message("❌ معرف غير صالح | Invalid ID.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -2343,9 +2339,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 snapshot = await asyncio.to_thread(shop_control.read, C.DB_FILE, self.guild_id, int(raw))
                 if snapshot is None:
                     raise ValueError('Service missing')
-                values = dict(seller_id=snapshot[0], title=str(self.service_title.value),
-                              description=str(self.description.value), price=str(self.price.value),
-                              contact=str(self.contact.value))
+                values = dict(seller_id=snapshot[0], title=str(self.service_title.component.value),
+                              description=str(self.description.component.value), price=str(self.price.component.value),
+                              contact=str(self.contact.component.value))
                 shop_control._values(**values)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 return await interaction.followup.send("⚠️ الخدمة أو البيانات غير متاحة | Invalid or unavailable.",
@@ -2360,8 +2356,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlShopStatusModal(_SafeModal, title="⏯️ حالة خدمة | Service status"):
-        service = discord.ui.TextInput(label="معرف الخدمة | Service ID", min_length=1, max_length=19)
-        status = discord.ui.TextInput(label="تفعيل 1 / تعطيل 0 | Enabled 1 / disabled 0", min_length=1, max_length=1)
+        service = discord.ui.Label(text="معرف الخدمة | Service ID", component=discord.ui.TextInput(min_length=1, max_length=19))
+        status = discord.ui.Label(text="تفعيل 1 / تعطيل 0 | Enabled 1 / disabled 0", component=discord.ui.TextInput(min_length=1, max_length=1))
 
         def __init__(self, requester_id, guild_id):
             super().__init__(timeout=120)
@@ -2371,7 +2367,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            raw, status = str(self.service.value), str(self.status.value)
+            raw, status = str(self.service.component.value), str(self.status.component.value)
             if (not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1
                     or status not in ('0', '1')):
                 return await interaction.response.send_message("❌ قيم غير صالحة | Invalid values.", ephemeral=True)
@@ -2560,30 +2556,31 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ControlReconcileModal(_SafeModal, title="⚠️ تسوية يدوية | Manual reconciliation"):
-        identity = discord.ui.TextInput(label="نوع السجل ومعرّفه: جزء1|جزء2", min_length=3, max_length=245)
-        action = discord.ui.TextInput(label="confirm ID / fail / release", min_length=4, max_length=30)
-        reason = discord.ui.TextInput(label="سبب القرار | Reason", min_length=3, max_length=500,
-                                      style=discord.TextStyle.paragraph)
-        evidence = discord.ui.TextInput(label="معرّف الدليل | Evidence reference", min_length=3, max_length=300)
-        attestation = discord.ui.TextInput(label="اكتب STOPPED بعد إيقاف وفحص العمال", min_length=7, max_length=7)
+        identity = discord.ui.Label(text="نوع السجل ومعرّفه: جزء1|جزء2", component=discord.ui.TextInput(min_length=3, max_length=245))
+        action = discord.ui.Label(text="confirm ID / fail / release", component=discord.ui.TextInput(min_length=4, max_length=30))
+        reason = discord.ui.Label(text="سبب القرار | Reason", component=discord.ui.TextInput(
+            min_length=3, max_length=500, style=discord.TextStyle.paragraph))
+        evidence = discord.ui.Label(text="معرّف الدليل | Evidence reference", component=discord.ui.TextInput(min_length=3, max_length=300))
+        attestation = discord.ui.Label(text="اكتب STOPPED بعد إيقاف وفحص العمال", component=discord.ui.TextInput(min_length=7, max_length=7))
 
         def __init__(self, requester_id, guild_id, kind):
             super().__init__(timeout=180)
             self.requester_id, self.guild_id, self.kind = requester_id, guild_id, kind
             # إصلاح I11: مسار التذاكر العالقة — تلميحات إدخال خاصة بالنوع.
+            # [إصلاح I23] الترحيل إلى discord.ui.Label: الحقول عبر .component.
             if kind == 'ticket_lifecycle':
-                self.identity.placeholder = "channel_id|support أو streamer أو princess أو appeal أو deal"
-                self.action.placeholder = "closed / open"
+                self.identity.component.placeholder = "channel_id|support أو streamer أو princess أو appeal أو deal"
+                self.action.component.placeholder = "closed / open"
 
         async def on_submit(self, interaction):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or not await control_authorized(interaction, self.requester_id)):
                 return await deny_control(interaction)
-            parts = str(self.identity.value).split('|', 1)
-            command = str(self.action.value).split()
-            reason, evidence = str(self.reason.value).strip(), str(self.evidence.value).strip()
+            parts = str(self.identity.component.value).split('|', 1)
+            command = str(self.action.component.value).split()
+            reason, evidence = str(self.reason.component.value).strip(), str(self.evidence.component.value).strip()
             try:
-                if len(parts) != 2 or str(self.attestation.value) != 'STOPPED' or not command or len(command) > 2:
+                if len(parts) != 2 or str(self.attestation.component.value) != 'STOPPED' or not command or len(command) > 2:
                     raise ValueError('Invalid input')
                 if self.kind == 'shop':
                     if not parts[0].isascii() or not parts[0].isdigit():
@@ -3629,14 +3626,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     or not (1 << 22) <= command_id < (1 << 63)
                     or not (1 << 22) <= confirmation_id < (1 << 63)):
                 return await interaction.followup.send(
-                    "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.")
+                    "❌ تعذّر التحقق من توقيت المسح؛ لم يبدأ | Invalid wipe timestamp.",
+                    ephemeral=True)
             wipe_id = max(command_id, confirmation_id)
             try:
                 await asyncio.to_thread(wipe_store.preflight, C.DB_FILE)
             except (sqlite3.Error, OSError, ValueError):
                 log.exception("Wipe schema preflight failed")
                 return await interaction.followup.send(
-                    "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.")
+                    "❌ قاعدة البيانات غير جاهزة للمسح الآمن؛ لم يبدأ المسح | Schema not ready.",
+                    ephemeral=True)
             if (self._cancelled
                     or not _wipe_requester_authorized(interaction, self.requester_id, self.guild_id)):
                 return await interaction.followup.send(
@@ -3662,7 +3661,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if kept is None:
                 return await interaction.followup.send(
                     "❌ مقدرتش أسيب روم للإبقاء — اتأكد البوت عنده صلاحية إنشاء رومات "
-                    "وجرّب تاني. **(ممسحتش حاجة)**")
+                    "وجرّب تاني. **(ممسحتش حاجة)**", ephemeral=True)
             try:
                 await kept.edit(
                     name=C.SETUP_CHANNEL, category=None, slowmode_delay=0,
@@ -3674,7 +3673,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.exception("تعذر تجهيز قناة الإبقاء أثناء wipe في السيرفر %s", guild.id)
                 return await interaction.followup.send(
                     "❌ مقدرتش أجهّز روم الإبقاء — اتأكد من صلاحيات البوت وجرّب تاني. "
-                    "**(ممسحتش حاجة)**")
+                    "**(ممسحتش حاجة)**", ephemeral=True)
             kept_id = kept.id
             preserved_note = {
                 "recorded": "🛡️ روم الإبقاء: قناة نظام/سجل مسجّلة في إعدادات السيرفر (guild_cfg).",
@@ -3689,7 +3688,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     f"من الصفر: رتب + رومات + ألواح + حماية.\n"
                     f"{preserved_note}\n"
                     "───────────────\n"
-                    "Everything is wiped — type **/setup** here to rebuild from scratch.")
+                    "Everything is wiped — type **/setup** here to rebuild from scratch.",
+                    delete_after=600)  # [إصلاح F-17] تعليمات ما بعد المسح ذاتية التنظيف بعد 10 دقائق
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass
 
@@ -3871,13 +3871,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.followup.send(
                     f"🛑 **ممسحتش حاجة من Discord فعلًا** — كل المحاولات ({skipped}) فشلت "
                     "بدون صلاحيات كافية، وبالتالي **ممسحناش قاعدة البيانات** حماية للبيانات. "
-                    "اضبط صلاحيات البوت وجرّب `/wipe` تاني؛ أو اعمل مسح بيانات فقط بتأكيد صريح منفصل.")
+                    "اضبط صلاحيات البوت وجرّب `/wipe` تاني؛ أو اعمل مسح بيانات فقط بتأكيد صريح منفصل.",
+                    ephemeral=True)
             try:
                 await asyncio.to_thread(wipe_store.clear, C.DB_FILE, guild.id, wipe_id)
             except (sqlite3.Error, OSError, ValueError):
                 log.exception("Wipe database transaction failed")
                 return await interaction.followup.send(
-                    "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.")
+                    "⚠️ فشل مسح قاعدة البيانات؛ قد تكون بعض عناصر Discord حُذفت. راجع الإدارة | Partial wipe.",
+                    ephemeral=True)
 
             # ── 6) الرد ──
             cleaned_note = "، ".join(resets_done)
@@ -3892,7 +3894,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     f"ويبهوكس **{webhooks_deleted}**.\n"
                     + (f"🧼 اتظفّت كمان: {cleaned_note}.\n" if cleaned_note else "")
                     + f"🛡️ اتحافظ على **{skipped}** عنصر تقنيًا ماينفعش يتلمس "
-                    "(رتب فوق صلاحيات البوت + رتب البوتات/التكاملات المندمجة).")
+                    "(رتب فوق صلاحيات البوت + رتب البوتات/التكاملات المندمجة).",
+                    ephemeral=True)
             except Exception:  # noqa: BLE001, S110 — preserved legacy behavior
                 pass   # لو روم الأصل اتمسح — الرد الظاهر موجود في روم الإبقاء أصلًا
             try:   # نقفل رسالة التأكيد — الزر مايفضلش شغال بعد ما خلصنا

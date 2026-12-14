@@ -44,6 +44,7 @@ async def send_rating_request(guild, *, path, channel_id, user_id, service_id, s
             f"{english_note} Tap one star rating; no written comment is collected.",
             view=view,
             allowed_mentions=discord.AllowedMentions.none(),
+            delete_after=1800,  # [إصلاح F-18] طلب التقييم مؤقت — نافذة 30 دقيقة للتصويت
         )
         message_id = getattr(message, "id", None)
         if type(message_id) is not int or message_id <= 0:

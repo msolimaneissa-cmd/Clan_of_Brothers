@@ -35,6 +35,7 @@ def _acquire_instance_lock():
     except ImportError:
         return None
     path = os.path.join(_BASE_DIR, _INSTANCE_LOCK)
+    fd = None
     try:
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -44,6 +45,11 @@ def _acquire_instance_lock():
             os.write(fd, str(os.getpid()).encode("ascii"))
         return fd
     except OSError:
+        # [إصلاح M-6] فشل القفل بعد فتح الملف كان يترك الوصف مفتوحًا (تسريب fd) —
+        # نغلق الوصف هنا؛ حرر القفل تلقائيًا عند موت العملية، والفتح ليس قفلًا.
+        if fd is not None:
+            with suppress(OSError):
+                os.close(fd)
         return None
 
 

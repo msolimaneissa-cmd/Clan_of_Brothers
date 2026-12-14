@@ -619,8 +619,8 @@ async def test_room_settings_modal_requires_confirmation(database):
     cls = bot._admin_subsystem.components.ControlRoomSettingsModal
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         modal = cls(102, 1, 500)
-        modal.locked._value = '1'
-        modal.limit._value = '5'
+        modal.locked.component._value = '1'
+        modal.limit.component._value = '5'
         await modal.on_submit(i)
         assert isinstance(i.followup.send.await_args.kwargs['view'],
                           bot._admin_subsystem.components.ControlRoomSettingsConfirm)
@@ -646,7 +646,7 @@ async def test_shop_control_modals_create_edit_and_disable_with_rechecks(databas
         assert isinstance(modal, components.ControlShopCreateModal)
         for field, value in ((modal.seller, '103'), (modal.service_title, 'test'),
                              (modal.description, 'description'), (modal.price, '10'), (modal.contact, 'contact')):
-            field._value = value
+            field.component._value = value
         await modal.on_submit(i)
         confirm = i.response.send_message.await_args.kwargs['view']
         with sqlite3.connect(database) as db:
@@ -667,20 +667,20 @@ async def test_shop_control_modals_create_edit_and_disable_with_rechecks(databas
         edit = i.response.send_modal.await_args.args[0]
         for field, value in ((edit.service, '1'), (edit.service_title, 'updated'),
                              (edit.description, 'new'), (edit.price, '20'), (edit.contact, 'contact')):
-            field._value = value
+            field.component._value = value
         await edit.on_submit(i)
         edit_confirm = i.followup.send.await_args.kwargs['view']
         await edit_confirm.confirm.callback(i)
         assert shop_control.read(database, 1, sid)[1] == 'updated'
         await tab.status.callback(i)
         status = i.response.send_modal.await_args.args[0]
-        status.service._value, status.status._value = '1', '1'
+        status.service.component._value, status.status.component._value = '1', '1'
         await status.on_submit(i)
         enable = i.followup.send.await_args.kwargs['view']
         await enable.confirm.callback(i)
         assert shop_control.read(database, 1, sid)[7] == 1
         status = components.ControlShopStatusModal(102, 1)
-        status.service._value, status.status._value = '1', '0'
+        status.service.component._value, status.status.component._value = '1', '0'
         await status.on_submit(i)
         disable = i.followup.send.await_args.kwargs['view']
         await disable.confirm.callback(i)
@@ -705,7 +705,7 @@ async def test_reconciliation_modal_confirmation_rechecks_founder_and_writes_aud
         for field, value in ((modal.identity, 'steam-free|123'), (modal.action, 'fail'),
                              (modal.reason, 'independent review'), (modal.evidence, 'CASE-42'),
                              (modal.attestation, 'STOPPED')):
-            field._value = value
+            field.component._value = value
         await modal.on_submit(i)
         confirmation = i.followup.send.await_args.kwargs['view']
         with sqlite3.connect(database) as db:
@@ -732,12 +732,12 @@ async def test_reconciliation_rejects_invalid_attestation_and_wrong_guild(databa
     for field, value in ((modal.identity, '7|' + 'b' * 32), (modal.action, 'release'),
                          (modal.reason, 'reason'), (modal.evidence, 'CASE-42'),
                          (modal.attestation, 'RUNNING')):
-        field._value = value
+        field.component._value = value
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         await modal.on_submit(i)
         assert 'Invalid' in i.response.send_message.await_args.args[0]
         wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
-        modal.attestation._value = 'STOPPED'
+        modal.attestation.component._value = 'STOPPED'
         await modal.on_submit(wrong)
         assert 'Owner only' in wrong.response.send_message.await_args.args[0]
 
@@ -776,11 +776,11 @@ async def test_stuck_ticket_settle_via_control_panel(database):
     components = bot._admin_subsystem.components
     i = interaction(member(102, [42]))
     modal = components.ControlReconcileModal(102, 1, 'ticket_lifecycle')
-    assert modal.identity.placeholder and 'support' in modal.identity.placeholder
+    assert modal.identity.component.placeholder and 'support' in modal.identity.component.placeholder
     for field, value in ((modal.identity, '555|support'), (modal.action, 'closed'),
                          (modal.reason, 'channel verified deleted'), (modal.evidence, 'AUDIT-7'),
                          (modal.attestation, 'STOPPED')):
-        field._value = value
+        field.component._value = value
     view = components.ControlReconcileView(102, 1)
     assert 'التذاكر' in view.tickets.label
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
@@ -809,7 +809,7 @@ async def test_stuck_ticket_settle_rejects_recent_attempt(database):
     for field, value in ((modal.identity, '777|deal'), (modal.action, 'closed'),
                          (modal.reason, 'assumed gone'), (modal.evidence, 'AUDIT-9'),
                          (modal.attestation, 'STOPPED')):
-        field._value = value
+        field.component._value = value
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         await modal.on_submit(i)
         confirmation = i.followup.send.await_args.kwargs['view']

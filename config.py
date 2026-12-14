@@ -28,6 +28,15 @@ TOKEN = os.environ.get("DISCORD_TOKEN") or os.environ.get("BOT_TOKEN", "")
 OWNER_IDS = settings.env_ids("OWNER_IDS")
 GUILD_ID = settings.env_int("GUILD_ID")
 PRIMARY_GUILD_ID = settings.env_int("PRIMARY_GUILD_ID")
+# [إصلاح H10] توحيد هوية السيرفر الأساسية: أيّ من المعرّفين يصلح fallback للآخر
+# كي لا يتعارض الإقلاع (validate_startup يطلب PRIMARY_GUILD_ID) مع مزامنة الأوامر
+# (تستخدم GUILD_ID) عند ضبط واحد منهما فقط في بيئة الاستضافة.
+# إن جاء الاثنان بقيمتين مختلفتين فعليتين تُرفض البيئة بدل التخمين الصامت.
+if GUILD_ID and PRIMARY_GUILD_ID and GUILD_ID != PRIMARY_GUILD_ID:
+    raise settings.ConfigurationError(
+        'GUILD_ID and PRIMARY_GUILD_ID conflict — set one identity only')
+GUILD_ID = GUILD_ID or PRIMARY_GUILD_ID
+PRIMARY_GUILD_ID = PRIMARY_GUILD_ID or GUILD_ID
 # Explicit opt-in; changing this does not configure a guild destination.
 CONTENT_AUTOPUBLISH_ENABLED = os.environ.get("CONTENT_AUTOPUBLISH_ENABLED", "").strip() == "1"
 MEMBER_CONTENT_NOTIFICATIONS_ENABLED = os.environ.get("MEMBER_CONTENT_NOTIFICATIONS_ENABLED", "").strip() == "1"
@@ -95,6 +104,26 @@ bidi_name = _bidi.bidi_name
 _bidi_fit = _bidi._bidi_fit
 bidi_fix_embed = _bidi.bidi_fix_embed
 bilingual_text = _bidi.bilingual_text
+
+
+# ── [إصلاح H-1/M-1] تنقية نصوص المستخدمين القادمة من مودالات أو مصادر خارجية ──
+# (المتجر، بطاقة التعريف، التزكية، مقدمة التذكرة…) قبل نشرها في إيمبدات أو رسائل:
+# تهريب ماركداون ومنشنات كي لا يكسر المستخدم بنية الرسالة أو ينتحل تنسيق النظام.
+_MD_ESCAPE_RX = re.compile(r"([\\`*_~<>|\[\]])")
+
+
+def safe_external_text(value, *, limit: int = 0, collapse: bool = False) -> str:
+    """تنظيف أي نص من مصدر خارجي قبل وضعه في إيمبد/رسالة/اسم ثريد:
+    تهريب ماركداون (بما فيها علامات الإيمبد والأقسام) وتعطيل منشنات الجميع،
+    وطي الأسطر الجديدة اختياريًا، ثم قص الطول على الحد المطلوب."""
+    text = str(value or "").strip()
+    if collapse:
+        text = " ".join(text.splitlines()).strip()
+    text = text.replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
+    text = _MD_ESCAPE_RX.sub(r"\\\1", text)
+    if limit and limit > 0:
+        text = text[:limit]
+    return text.strip()
 
 
 def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
@@ -369,6 +398,9 @@ PUBLIC_CHAT_LOCKDOWN = True
 EPHEMERAL_MSG_TTL = 120
 # ⏳ عمر تقارير الأوامر العامة (تقرير إتمام /setup مثلًا) قبل حذفها تلقائيًا.
 PUBLIC_REPORT_TTL = 600
+# ⏳ [إصلاح F-17] عمر بطاقة الترحيب قبل حذفها تلقائيًا — لواحدة لكل عضو جديد
+# وبتتراكم في روم الترحيب للأبد بدونها. زر الترحيب (+10XP) يظل شغالًا خلال النافذة.
+WELCOME_MSG_TTL = 900
 # 🔒 صلاحيات @everyone الحد الأدنى المطلق — مفيش أي غريب يشوف أو يكتب أو يدخل فويس قبل التفعيل!
 # القناتان الوحيدتان المفتوحتان للزوار قبل التفعيل عبر Channel Overwrites صريحة هما: القوانين + التفعيل فقط!
 EVERYONE_SAFE_PERMS = [
@@ -1213,6 +1245,34 @@ AUTO_SLOW_INTERVAL = 60
 
 MEDIA_ONLY_CHANNELS = [CH_MEDIA, GCH_CLIPS]
 SUGGESTIONS_CHANNEL = CH_SUGGESTIONS
+
+# ── [إصلاح M-3] كولداون لكل مستخدم ضد فيضان بطاقات المواعيد والاقتراحات ──
+WHEN_COOLDOWN = 600        # ثوانٍ بين كل ميعاد `/when` وآخر لنفس العضو (10 دقائق)
+SUGGEST_COOLDOWN = 900     # ثوانٍ بين كل اقتراح وآخر لنفس العضو (15 دقيقة)
+SALUTE_WEEKLY_LIMIT = 3    # [إصلاح M-4] الحد الأسبوعي للتزكيات (ذرية الفحص والإدراج)
+SALUTE_MONTH_SAME_DAYS = 30  # منع تزكية نفس الشخصين خلال 30 يومًا
+
+# ── [إصلاح F-17/16] القائمة البيضاء للرسائل الدائمة ──
+# البطاقات الوظيفية التفاعلية الـ 14 المستثناة صراحةً من سياسة delete_after:
+# كل واحدة منها تربط أزرار persistent views لازم تفضل شغالة بعد أي restart،
+# وحذفها تلقائيًا يكسر الوظيفة (تصويت/حضور/تحكم روم/تفعيل). كل ما عداها
+# رسالة مؤقتة بقيمة delete_after من الثوابت أعلاه.
+PERSISTENT_CARD_WHITELIST = (
+    "welcome_greet_card",   # 1) بطاقة التحية العمومية + زر الترحيب (+10XP يومي)
+    "gate_panel",           # 2) بوابة التفعيل (Captcha + أزرار التوثيق)
+    "rules_panel",          # 3) القوانين (زر «فهمت القوانين»)
+    "tickets_panel",        # 4) لوحة التذاكر + كارت التذكرة (إغلاق/تقييم)
+    "shop_panel",           # 5) لوحة المتجر + كارت الخدمة/الصفقة (أقسام المتجر)
+    "invites_hub_panel",    # 6) مركز الدعوات
+    "game_hub_panel",       # 7) لوحة الروومات (الألعاب)
+    "smart_hub_panel",      # 8) لوحة الروومات الترفيهية
+    "admin_rooms_panel",    # 9) لوحة إدارة الروومات (الإشراف)
+    "roles_panels",         # 10) لوحات الرتب الثلاث (الدول/الرتب/التنبيهات)
+    "guide_panels",         # 11) الأدلة الثابتة (أوامر/ترقيات/إدارة) + شريط كل روم sticky
+    "suggestion_card",      # 12) بطاقة الاقتراح (تصويت + ثريد نقاش)
+    "session_card",         # 13) بطاقة الميعاد (حضور/جاي + تذكير)
+    "social_game_cards",    # 14) تحدي السكواد wildcard + جولة التجسس + بطاقة GG/التزكية
+)
 
 # ══════════════════════ نصوص ثنائية اللغة (AR | EN) ══════════════════════
 DM_TRAP_TEXT = (

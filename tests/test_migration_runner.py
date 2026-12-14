@@ -1,5 +1,4 @@
 """Startup migration tests use only synthetic SQLite databases and temporary backups."""
-import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 

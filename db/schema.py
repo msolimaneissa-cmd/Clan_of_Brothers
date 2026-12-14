@@ -204,6 +204,15 @@ def initialize_schema(db, platform_meta):
         PRIMARY KEY (guild_id, role_name),
         UNIQUE (guild_id, role_id)
     )""")
+    # [إصلاح H-1] سجل معرّفات الأدوار المحمية (Verified/Mover/سلّم المستويات/الدول)
+    # لكل سيرفر: الحل الأمني يعتمد المعرّف أولًا بدل الاسم القابل للانتحال.
+    db.execute("""CREATE TABLE IF NOT EXISTS protected_role_ids (
+        guild_id INTEGER NOT NULL,
+        role_key TEXT NOT NULL,
+        role_id INTEGER NOT NULL,
+        PRIMARY KEY (guild_id, role_key),
+        UNIQUE (guild_id, role_id)
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS xp_month (
         guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, month TEXT NOT NULL,
         xp INTEGER NOT NULL DEFAULT 0,

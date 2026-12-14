@@ -116,7 +116,10 @@ def reserve(path, guild_id, key, channel_id, expected_ref, attempt_marker):
                          (guild_id, key, channel_id, attempt_marker))
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            # [إصلاح F-12] ROLLBACK المباشر بلا معاملة نشطة يرفع OperationalError
+            # ويغطي الخطأ الأصلي — الفحص أولًا يجعل التراجع آمنًا في كل المسارات.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
 
 
@@ -143,7 +146,10 @@ def record_sent(path, guild_id, key, channel_id, message_id, expected_ref, attem
                          "WHERE guild_id=? AND panel_key=?", (message_id, guild_id, key))
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            # [إصلاح F-12] ROLLBACK المباشر بلا معاملة نشطة يرفع OperationalError
+            # ويغطي الخطأ الأصلي — الفحص أولًا يجعل التراجع آمنًا في كل المسارات.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
 
 
@@ -170,7 +176,10 @@ def adopt(path, guild_id, key, channel_id, message_id, expected_ref):
             _save_cfg(conn, guild_id, cfg)
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            # [إصلاح F-12] ROLLBACK المباشر بلا معاملة نشطة يرفع OperationalError
+            # ويغطي الخطأ الأصلي — الفحص أولًا يجعل التراجع آمنًا في كل المسارات.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
 
 
@@ -200,5 +209,8 @@ def adopt_without_ledger(path, guild_id, key, channel_id, message_id, expected_r
             _save_cfg(conn, guild_id, cfg)
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            # [إصلاح F-12] ROLLBACK المباشر بلا معاملة نشطة يرفع OperationalError
+            # ويغطي الخطأ الأصلي — الفحص أولًا يجعل التراجع آمنًا في كل المسارات.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise

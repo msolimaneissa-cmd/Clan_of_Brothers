@@ -22,3 +22,26 @@ def register(db, guild_id, role_name, role_id, allowed_names):
         (guild_id, role_name, int(role_id)),
     )
     db.commit()
+
+
+def protected_records(db, guild_id, allowed_keys):
+    """[إصلاح H-1] معرّفات الأدوار المحمية (Verified/Mover/المستويات/الدول) لكل سيرفر."""
+    try:
+        rows = db.execute(
+            "SELECT role_key,role_id FROM protected_role_ids WHERE guild_id=?",
+            (guild_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(key): int(role_id) for key, role_id in rows if key in allowed_keys and role_id}
+
+
+def protected_register(db, guild_id, role_key, role_id, allowed_keys):
+    if role_key not in allowed_keys or int(role_id) <= 0:
+        raise ValueError("مفتاح الرتبة المحمية أو معرّفها غير صالح")
+    db.execute(
+        "INSERT INTO protected_role_ids(guild_id,role_key,role_id) VALUES(?,?,?) "
+        "ON CONFLICT(guild_id,role_key) DO UPDATE SET role_id=excluded.role_id",
+        (guild_id, role_key, int(role_id)),
+    )
+    db.commit()

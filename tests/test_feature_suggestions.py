@@ -43,6 +43,7 @@ class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
         modal = features.SuggestModal()
         modal.title_in.component._value = "إضافة روم للعبة"
         modal.body_in.component._value = "اقتراح تجريبي"
+        features._SUGGEST_CD.clear()  # [M-3] الكولداون حالة مشتركة بين الاختبارات — يُصفّر لكل اختبار
 
         with (patch.object(features, "db", db),
               patch.object(features, "mark_quest_done"),
@@ -78,6 +79,7 @@ class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
         modal.title_in.component._value = "فكرة"
         modal.body_in.component._value = "تفاصيل"
         mark_quest = MagicMock()
+        features._SUGGEST_CD.clear()  # [M-3] الكولداون حالة مشتركة بين الاختبارات — يُصفّر لكل اختبار
 
         with (patch.object(features, "db", db),
               patch.object(features, "mark_quest_done", mark_quest),

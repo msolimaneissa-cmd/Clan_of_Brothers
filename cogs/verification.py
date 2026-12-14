@@ -405,6 +405,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
             log.warning("Verified role is missing or unresolvable in guild %s — "
                         "slash-command guard refuses all commands (fail-closed)",
                         interaction.guild.id)
+            # [إصلاح M27] الإرجاع الصامت كان يبدو للمستخدم كأن البوت تجاهله تمامًا —
+            # رسالة ephemeral صريحة تشرح أن السيرفر غير مهيّأ وأن الإدارة تعلم بالخلل.
+            try:
+                if not interaction.response.is_done():
+                    await interaction.response.send_message(
+                        "⚠️ **رتبة التفعيل غير موجودة في السيرفر — شغّل `/setup` لإصلاح الهيكل.**\n"
+                        "> الأوامر معطّلة مؤقتًا حتى تهيئة السيرفر؛ بلّغ الإدارة.\n"
+                        "───────────────\n"
+                        "> ⚠️ **The verification role is missing — ask staff to run `/setup`.**",
+                        ephemeral=True)
+            except Exception:
+                log.exception("Unable to send missing-verification-role guard response")
             return False
         if vr in member.roles:
             return True

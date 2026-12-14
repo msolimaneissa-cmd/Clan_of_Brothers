@@ -28,7 +28,6 @@ def test_rooms_cog_registration_and_persistent_ids():
             bot._rooms_subsystem.register_persistent_views(instance)
             actual = {type(v).__name__: {item.custom_id for item in v.children} for v in instance.persistent_views}
             assert actual == {
-                'TempVoiceControlView': {'tv_lock', 'tv_rename', 'tv_limit', 'tv_claim', 'tv_move'},
                 'SmartRoomCreateView': {'sr_new'}, 'SmartCardView': {'sr_ctl', 'sr_claim'},
                 'GameHubPanelView': {'ghub_create', 'ghub_autodetect', 'ghub_knock',
                                      'ghub_my_rooms', 'ghub_howto'},
@@ -242,83 +241,8 @@ def test_game_room_transfer_moves_a_reviewed_legacy_room_and_keeps_its_ledger():
     asyncio.run(run())
 
 
-def test_temp_voice_claim_refuses_a_new_owner_who_already_has_a_room():
-    async def run():
-        with tempfile.TemporaryDirectory(prefix='cb-temp-claim-') as root:
-            db_path = Path(root) / 'rooms.sqlite3'
-            with sqlite3.connect(db_path) as db:
-                initialize_schema(db, {})
-                db.execute("INSERT INTO temp_voices VALUES (1,20,11,1)")
-                db.execute(
-                    "INSERT INTO game_rooms (channel_id,guild_id,owner_id,game,created_at) "
-                    "VALUES (30,1,12,'Valorant',1)"
-                )
-            with sqlite3.connect(db_path, check_same_thread=False) as db:
-                channel = MagicMock(spec=discord.VoiceChannel)
-                channel.id = 20
-                channel.members = []
-                member = MagicMock(spec=discord.Member)
-                member.id = 12
-                member.mention = '<@12>'
-                member.voice = SimpleNamespace(channel=channel)
-                guild = SimpleNamespace(
-                    id=1,
-                    get_channel=lambda channel_id: channel if channel_id == channel.id else None,
-                    get_member=lambda _user_id: None,
-                )
-                i = interaction(user=member, guild=guild, channel=channel)
-                view = bot.TempVoiceControlView(channel_id=channel.id)
-                claim = next(child for child in view.children if child.custom_id == 'tv_claim')
-                with (patch.object(bot, '_db', db),
-                      patch.object(bot.C, 'DB_FILE', str(db_path)),
-                      patch.object(bot, '_tv_sync_overwrites', new=AsyncMock()) as sync):
-                    await claim.callback(i)
-
-            sync.assert_not_awaited()
-            i.followup.send.assert_awaited_once()
-            assert 'لديك غرفة أخرى' in i.followup.send.await_args.args[0]
-            with sqlite3.connect(db_path) as db:
-                assert db.execute(
-                    "SELECT owner_id FROM temp_voices WHERE guild_id=1 AND channel_id=20"
-                ).fetchone() == (11,)
-    asyncio.run(run())
-
-
-def test_temp_voice_claim_detects_owner_in_voice_even_when_member_cache_misses():
-    async def run():
-        with tempfile.TemporaryDirectory(prefix='cb-temp-claim-owner-') as root:
-            db_path = Path(root) / 'rooms.sqlite3'
-            with sqlite3.connect(db_path) as db:
-                initialize_schema(db, {})
-                db.execute("INSERT INTO temp_voices VALUES (1,20,11,1)")
-            with sqlite3.connect(db_path, check_same_thread=False) as db:
-                channel = MagicMock(spec=discord.VoiceChannel)
-                channel.id = 20
-                channel.members = [SimpleNamespace(id=11)]
-                member = MagicMock(spec=discord.Member)
-                member.id = 12
-                member.voice = SimpleNamespace(channel=channel)
-                guild = SimpleNamespace(
-                    id=1,
-                    get_channel=lambda channel_id: channel if channel_id == channel.id else None,
-                    get_member=lambda _user_id: None,
-                )
-                i = interaction(user=member, guild=guild, channel=channel)
-                view = bot.TempVoiceControlView(channel_id=channel.id)
-                claim = next(child for child in view.children if child.custom_id == 'tv_claim')
-                with (patch.object(bot, '_db', db),
-                      patch.object(bot.C, 'DB_FILE', str(db_path)),
-                      patch.object(bot, '_tv_sync_overwrites', new=AsyncMock()) as sync):
-                    await claim.callback(i)
-
-            i.response.send_message.assert_awaited_once()
-            i.response.defer.assert_not_awaited()
-            sync.assert_not_awaited()
-            with sqlite3.connect(db_path) as db:
-                assert db.execute(
-                    "SELECT owner_id FROM temp_voices WHERE guild_id=1 AND channel_id=20"
-                ).fetchone() == (11,)
-    asyncio.run(run())
+# [إصلاح I22] اختبارات TempVoiceControlView حُذفت مع اللوحة الميتة نفسها —
+# منطق استلام الملكية الآمن مغطى باختبارات transfer_legacy_owner وSmartCardView.
 
 
 def test_smart_claim_detects_owner_in_voice_even_when_member_cache_misses():

@@ -176,7 +176,7 @@ class PanelBootSyncTests(unittest.IsolatedAsyncioTestCase):
                                           "duplicates_cleaned": 0}, []))
         sticky = AsyncMock(return_value=(0, 0, []))
         delta = AsyncMock()
-        recovery = SimpleNamespace(mark_ready=Mock(), _BASE_DIR="/tmp/test-recovery")
+        SimpleNamespace(mark_ready=Mock(), _BASE_DIR="/tmp/test-recovery")  # عنصر معلمة للمسار فقط
 
         with (patch.object(bot, "bot", fake_bot),
               patch.object(bot, "_db", SimpleNamespace(execute=lambda *_: [])),

@@ -159,7 +159,28 @@ class PublishRolesPanelsIfMissingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(senders), 2)
         self.assertEqual(cfg["panels"]["roles_multi"], [31, 900, 901])
 
-    async def test_history_candidates_block_creation_with_reported_error(self):
+    async def test_exact_single_match_is_auto_adopted_with_reference_recorded(self):
+        """[إصلاح I21] التبني التلقائي الآمن: مطابقة تامة واحدة (كاتب + بصمة) تُعتمد
+        وتُسجّل مرجعها — لا /panel_recover يدوي ولا نشر نسخة مكررة."""
+        exact_msg = SimpleNamespace(id=777, author=SimpleNamespace(id=77))
+        cfg = {"panels": {}}
+        channel = FakeRolesChannel()
+
+        async def fake_panel_sender(ch, embed, view, *args, **kwargs):
+            return _fake_sender(900)
+
+        with self._patches(cfg, matches=([exact_msg], [])), \
+                patch.object(bot, "_panel_sender", new=fake_panel_sender):
+            published = await bot._publish_roles_panels_if_missing(
+                SimpleNamespace(id=1), channel, [])
+
+        self.assertEqual(published, 3)
+        self.assertEqual(cfg["panels"]["roles_multi"], [777, 777, 777])
+        self.assertEqual(cfg["panels"]["roles_multi_channels"], [55, 55, 55])
+        self.assertEqual(cfg["panels"]["roles_multi_hashes"], ["fp-x", "fp-x", "fp-x"])
+
+    async def test_identified_candidates_block_creation_with_reported_error(self):
+        """المطابقات الجزئية أو المتعددة تبقى للمراجعة اليدوية (/panel_recover)."""
         cfg = {"panels": {}}
         channel = FakeRolesChannel()
         errors = []
@@ -167,7 +188,28 @@ class PublishRolesPanelsIfMissingTests(unittest.IsolatedAsyncioTestCase):
         async def fake_panel_sender(ch, embed, view, *args, **kwargs):
             return _fake_sender(900)
 
-        with self._patches(cfg, matches=(["candidate"], [])), \
+        with self._patches(cfg, matches=([], ["candidate"])), \
+                patch.object(bot, "_panel_sender", new=fake_panel_sender):
+            published = await bot._publish_roles_panels_if_missing(
+                SimpleNamespace(id=1), channel, errors)
+
+        self.assertEqual(published, 0)
+        self.assertEqual(cfg["panels"], {})
+        self.assertEqual(len(errors), 3)
+        self.assertTrue(all("panel_recover" in item for item in errors))
+
+    async def test_multiple_exact_matches_block_creation_with_reported_error(self):
+        """أكثر من مطابقة تامة = نسخ مكررة محتملة — يُرفض التبني ويُبلّغ يدويًا."""
+        cfg = {"panels": {}}
+        channel = FakeRolesChannel()
+        errors = []
+
+        async def fake_panel_sender(ch, embed, view, *args, **kwargs):
+            return _fake_sender(900)
+
+        exact_a = SimpleNamespace(id=701, author=SimpleNamespace(id=77))
+        exact_b = SimpleNamespace(id=702, author=SimpleNamespace(id=77))
+        with self._patches(cfg, matches=([exact_a, exact_b], [])), \
                 patch.object(bot, "_panel_sender", new=fake_panel_sender):
             published = await bot._publish_roles_panels_if_missing(
                 SimpleNamespace(id=1), channel, errors)
@@ -188,7 +230,7 @@ class PublishRolesPanelsIfMissingTests(unittest.IsolatedAsyncioTestCase):
     async def test_unresolved_tracked_reference_is_never_replaced(self):
         """مرجع غير محسوم (فحص فاشل) لا يُستبدل بنسخة عمياء."""
         cfg = {"panels": {"roles_multi": [77, 0, 0]}}
-        channel = FakeRolesChannel()  # fetch_message يفشل بخطأ شبكة غير NotFound
+        # fetch_message يفشل بخطأ شبكة غير NotFound
         errors = []
 
         class NetworkFailChannel(FakeRolesChannel):

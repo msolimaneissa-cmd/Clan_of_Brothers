@@ -24,6 +24,20 @@ from db import gifts, receipts, xp, xp_actions
 log = logging.getLogger(__name__)
 
 
+def _check_cooldown(store: dict, user_id: int, ttl: int) -> int:
+    """[إصلاح M-3] كولداون لكل مستخدم مع تنظيف ذاتي للمخزن — يرجع الثواني المتبقية (0 = مسموح)."""
+    now = time.time()
+    if len(store) > 4096:
+        cutoff = now - max(ttl, 60) * 2
+        for k in [k for k, ts in store.items() if ts < cutoff]:
+            store.pop(k, None)
+    last = store.get(user_id, 0.0)
+    if now - last < ttl:
+        return max(1, int(ttl - (now - last)))
+    store[user_id] = now
+    return 0
+
+
 def _central_game_room_entry(guild):
     """Return the central game-room channel only when its cached identity is unique."""
     channels = [channel for channel in getattr(guild, "text_channels", ())
@@ -533,8 +547,10 @@ def _build_components(social, _SafeView, _SafeModal):
             return "suggestions"
         if nm in (C.CH_MEDIA, C.GAM_CLIPS):
             return "media"
-        if nm == C.CH_CLAN_CHAT:
-            return "clan"
+        # [إصلاح I20] حسم sticky_clan الميتة: قناة ⚔️・clan-chat ليست في الخطة المعتمدة
+        # (CATEGORY_CHANNEL_PLAN — 26 قناة) فلا تُنشأ أبدًا، وكان الربط هنا يضيف شريطًا
+        # لا يمكن أن يُنشر أصلًا (خانة ميتة في الكتالوج). تعريف النص "clan" يبقى في
+        # _STICKY_DEFS لأن زر «دليل الكلان» في أشرطة أخرى يستهلكه.
         if nm == C.GAM_CHAT:
             return "gaming"
         return None
@@ -577,13 +593,18 @@ def _build_components(social, _SafeView, _SafeModal):
             ch = interaction.channel
             if guild is None or not isinstance(member, discord.Member) or not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            # [إصلاح M-2] حقول التعريف نصوص عضو — تنقية قبل النشر في البطاقة العامة.
+            intro_name = C.safe_external_text(self.name_in.component.value, limit=50)
+            intro_country = C.safe_external_text(self.country_in.component.value, limit=40)
+            intro_games = C.safe_external_text(self.games_in.component.value, limit=120)
+            intro_bio = C.safe_external_text(self.bio_in.component.value, limit=300)
             await interaction.response.defer(ephemeral=True)
             e = discord.Embed(
                 description=(
                     f"# 👋 أهلاً بـ {member.mention} في **Clan of Brothers**!\n"
-                    f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {self.name_in.component.value}', f'البلد: {self.country_in.component.value}'], 'green')}"
-                    f"🎮 **الألعاب:** {self.games_in.component.value}\n"
-                    f"💬 **نبذة:** {self.bio_in.component.value}\n"
+                    f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {intro_name}', f'البلد: {intro_country}'], 'green')}"
+                    f"🎮 **الألعاب:** {intro_games}\n"
+                    f"💬 **نبذة:** {intro_bio}\n"
                     "-# ✦ رحّبوا بأخوكم الجديد بـ ❤️"
                 ),
                 color=0x1ABC9C, timestamp=discord.utils.utcnow())
@@ -631,11 +652,20 @@ def _build_components(social, _SafeView, _SafeModal):
             ch = interaction.channel
             if guild is None or not isinstance(ch, discord.TextChannel):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            # [إصلاح M-3] كولداون لكل مستخدم ضد سبام بطاقات الاقتراحات.
+            wait = _check_cooldown(social._SUGGEST_CD, interaction.user.id, C.SUGGEST_COOLDOWN)
+            if wait:
+                return await interaction.response.send_message(
+                    f"⏳ تقديم الاقتراحات متاح مرة كل **{C.SUGGEST_COOLDOWN // 60} دقائق** — حاول بعد **{wait} ثانية**.",
+                    ephemeral=True)
+            # [إصلاح M-2] عنوان ونص الاقتراح نصوص عضو — تنقية قبل النشر.
+            sug_title = C.safe_external_text(self.title_in.component.value, limit=90, collapse=True)
+            sug_body = C.safe_external_text(self.body_in.component.value, limit=600)
             await interaction.response.defer(ephemeral=True)
             e = discord.Embed(
                 description=(
-                    f"## 💡 {self.title_in.component.value}\n"
-                    f"> {self.body_in.component.value}\n\n"
+                    f"## 💡 {sug_title}\n"
+                    f"> {sug_body}\n\n"
                     f"👤 **مقترح من:** {interaction.user.mention}\n"
                     "-# ✦ صوّت تحت — أعلى الاقتراحات بتتنفّذ من الإدارة"
                 ),
@@ -680,7 +710,10 @@ def _build_components(social, _SafeView, _SafeModal):
                                        placeholder="مثال: 10pm أو 22:30", max_length=30))
 
         async def on_submit(self, interaction: discord.Interaction):
-            await social._create_scheduled_session(interaction, self.game_in.component.value, self.time_in.component.value)
+            # [إصلاح M-2] اسم اللعبة/الوقت نصوص عضوية — تنقية قبل إنشاء بطاقة الميعاد.
+            game_txt = C.safe_external_text(self.game_in.component.value, limit=50, collapse=True)
+            time_txt = C.safe_external_text(self.time_in.component.value, limit=30, collapse=True)
+            await social._create_scheduled_session(interaction, game_txt, time_txt)
 
     social.QuickWhenModal = QuickWhenModal
 
@@ -835,6 +868,8 @@ def _build_components(social, _SafeView, _SafeModal):
             try:
                 sent = await ch.send(embed=social._build_sticky_embed(kind), view=social._build_sticky_view(kind),
                                      allowed_mentions=discord.AllowedMentions.none())
+                # F-09 ملاحظة: كتابة الحالة تُبقى متزامنة عمدًا — ترددها منخفض (كل 4 رسائل)
+                # وبعض مسارات الاختبار تستخدم اتصالات عادية بلا check_same_thread=False.
                 social.db.execute(
                     "INSERT INTO sticky_state (channel_id, guild_id, kind, message_id) VALUES (?,?,?,?) "
                     "ON CONFLICT(channel_id) DO UPDATE SET kind=excluded.kind, message_id=excluded.message_id",
@@ -848,6 +883,28 @@ def _build_components(social, _SafeView, _SafeModal):
             return True
 
     social._post_or_refresh_sticky = _post_or_refresh_sticky
+
+
+    def _sticky_task_done(task: asyncio.Task) -> None:
+        """[إصلاح F-16] استرجاع استثناء مهام الشريط كي لا تموت في صمت
+        بـ Task exception was never retrieved (نفس حارس rooms)._"""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error("Sticky refresh task failed: %s", exc)
+
+    social._sticky_task_done = _sticky_task_done
+
+
+    def _spawn_sticky_task(ch_id: int, coro):
+        """[إصلاح F-16] تشغيل موحّد لمهام الشريط (مطابق لـ _spawn_background في rooms):
+        مرجع حي في _STICKY_TASKS + استرجاع استثناء عبر _sticky_task_done
+        كي لا تموت المهمة في صمت (Task exception was never retrieved)."""
+        task = asyncio.create_task(coro)
+        task.add_done_callback(social._sticky_task_done)
+        social._STICKY_TASKS[ch_id] = task
+        return task
 
 
     def schedule_sticky_refresh(ch: discord.TextChannel, immediate: bool = False):
@@ -874,7 +931,7 @@ def _build_components(social, _SafeView, _SafeModal):
                         pass
                     except RuntimeError:  # noqa: BLE001 — CacheCapacityError وأمثالها
                         log.exception("Sticky refresh (delayed) failed safely for channel %s", ch.id)
-                social._STICKY_TASKS[ch.id] = asyncio.create_task(_delayed())
+                _spawn_sticky_task(ch.id, _delayed())
             return
         # وصل 4 رسايل أو طلب فوري → نلغي المؤقت المؤجل ونحدّث بعد ثانية ونصف
         t = social._STICKY_TASKS.get(ch.id)
@@ -890,7 +947,7 @@ def _build_components(social, _SafeView, _SafeModal):
                 pass
             except RuntimeError:  # noqa: BLE001 — CacheCapacityError وأمثالها
                 log.exception("Sticky refresh (quick) failed safely for channel %s", ch.id)
-        social._STICKY_TASKS[ch.id] = asyncio.create_task(_quick())
+        _spawn_sticky_task(ch.id, _quick())
 
     social.schedule_sticky_refresh = schedule_sticky_refresh
 
@@ -1181,21 +1238,58 @@ def _build_components(social, _SafeView, _SafeModal):
             guild = interaction.guild
             if guild is None:
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+            # [إصلاح M-2] سبب التزكية يُنشر علنًا — تنقية قبل الحفظ والنشر.
+            reason = C.safe_external_text(self.reason_in.component.value, limit=160)
             now = time.time()
-            social.db.execute(
-                "INSERT INTO salutes (guild_id, from_id, to_id, reason, created_at) VALUES (?,?,?,?,?)",
-                (guild.id, interaction.user.id, self.target.id, self.reason_in.component.value.strip(), now))
-            social.db.commit()
-            social.mark_quest_done(guild.id, interaction.user.id, 3)
-            total = social.db.execute(
-                "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND to_id=?",
-                (guild.id, self.target.id)).fetchone()[0]
+            # [إصلاح M-4] الحصص الأسبوعية/الشهرية + الإدراج في معاملة واحدة ذرية —
+            # كانا منفصلين (فحص في /salute والإدراج هنا) فكان فتح عدة مودالات
+            # وتنفيذها معًا يتجاوز الحد (سباق TOCTOU).
+            def _record(db):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    week = db.execute(
+                        "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND from_id=? AND created_at >= ?",
+                        (guild.id, interaction.user.id, now - 7 * 86400)).fetchone()[0]
+                    if week >= C.SALUTE_WEEKLY_LIMIT:
+                        db.rollback()
+                        return "week_limit", 0
+                    month_same = db.execute(
+                        "SELECT 1 FROM salutes WHERE guild_id=? AND from_id=? AND to_id=? AND created_at >= ?",
+                        (guild.id, interaction.user.id, self.target.id,
+                         now - C.SALUTE_MONTH_SAME_DAYS * 86400)).fetchone()
+                    if month_same:
+                        db.rollback()
+                        return "month_limit", 0
+                    db.execute(
+                        "INSERT INTO salutes (guild_id, from_id, to_id, reason, created_at) VALUES (?,?,?,?,?)",
+                        (guild.id, interaction.user.id, self.target.id, reason, now))
+                    total = db.execute(
+                        "SELECT COUNT(*) FROM salutes WHERE guild_id=? AND to_id=?",
+                        (guild.id, self.target.id)).fetchone()[0]
+                    db.commit()
+                    return "ok", total
+                except BaseException:
+                    db.rollback()
+                    raise
+            try:
+                status, total = _record(social.db)
+            except sqlite3.Error:
+                log.exception("Salute recording failed")
+                return await interaction.response.send_message(
+                    "⚠️ تعذّر تسجيل التزكية — حاول بعد قليل.", ephemeral=True)
+            if status == "week_limit":
+                return await interaction.response.send_message(
+                    "⏳ وصلت للحد الأسبوعي (3 تزكيات في الأسبوع).", ephemeral=True)
+            if status == "month_limit":
+                return await interaction.response.send_message(
+                    f"⏳ زكّيت **{self.target.display_name}** خلال آخر 30 يوم — تقدر تزكّي أخ تاني!",
+                    ephemeral=True)
             new_title = next((t for req, t in C.HONOR_TITLES if total == req), None)
             unlock_txt = f"\n🏆 **فتح لقب جديد:** {new_title}!" if new_title else ""
             e = discord.Embed(
                 description=(
                     f"## 🫡 تزكية شرف موثّقة!\n"
-                    f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {self.reason_in.component.value.strip()}'], 'gold')}"
+                    f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {reason}'], 'gold')}"
                     f"🎖️ إجمالي شرف **{self.target.display_name}**: **`{total}`**{unlock_txt}"
                 ),
                 color=0xF1C40F, timestamp=discord.utils.utcnow())
@@ -1362,6 +1456,12 @@ def _build_components(social, _SafeView, _SafeModal):
         guild = interaction.guild
         if guild is None:
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        # [إصلاح M-3] كولداون لكل مستخدم ضد سبام بطاقات المواعيد (/when + زر الميعاد).
+        wait = _check_cooldown(social._WHEN_CD, interaction.user.id, C.WHEN_COOLDOWN)
+        if wait:
+            return await interaction.response.send_message(
+                f"⏳ نشر المواعيد متاح مرة كل **{C.WHEN_COOLDOWN // 60} دقائق** — حاول بعد **{wait} ثانية**.",
+                ephemeral=True)
         dt = social._parse_time_cairo(time_str)
         if dt is None:
             return await interaction.response.send_message(
@@ -1400,6 +1500,7 @@ def _build_components(social, _SafeView, _SafeModal):
                     await member.send(
                         content,
                         allowed_mentions=discord.AllowedMentions.none(),
+                        delete_after=300,  # [إصلاح F-18] تذكير المواعيد في الخاص مؤقت
                     )
                 except (discord.Forbidden, discord.HTTPException):
                     pass
@@ -2131,7 +2232,8 @@ def _build_components(social, _SafeView, _SafeModal):
             placeholder="مثال: أسطورة السكواد 🔥", max_length=22))
 
         async def on_submit(self, interaction: discord.Interaction):
-            title = self.title_in.component.value.strip()
+            # [إصلاح M-2] اللقب المخصص يظهر على البروفايل — تنقية قبل الحفظ.
+            title = C.safe_external_text(self.title_in.component.value, limit=22)
             ok, _ = await social._purchase_cosmetic(interaction, "title", title, C.CUSTOM_TITLE_PRICE)
             if ok:
                 await interaction.followup.send(f"✅ تم شراء وتفعيل لقبك: **`{title}`**!", ephemeral=True)
@@ -2323,6 +2425,7 @@ def _build_components(social, _SafeView, _SafeModal):
                 await member.send(
                     embed=recipient_notice,
                     allowed_mentions=discord.AllowedMentions.none(),
+                    delete_after=300,  # [إصلاح F-18] إشعار استلام الهدية مؤقت
                 )
             except (discord.Forbidden, discord.HTTPException):
                 pass
@@ -2413,6 +2516,9 @@ class Social(commands.Cog):
         self._WILDCARD_CD = {}
         self._WILDCARD_DONE = {}
         self._GG_DAILY = {}
+        # [إصلاح M-3] كولداون لكل مستخدم لـ /when والاقتراحات ضد فيضان البطاقات.
+        self._WHEN_CD = {}
+        self._SUGGEST_CD = {}
         self._LAST_MARKS_CLEANUP = 0.0
         _build_components(self, safe_view, safe_modal)
         self.register_features(bot, db, self.services)

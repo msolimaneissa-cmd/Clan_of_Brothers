@@ -8,7 +8,6 @@
 4. مرجع اللوحة: كتابة المرجع تتحقق داخليًا ألا تغيّر أثناء انتظار ديسكورد.
 """
 import asyncio
-import sqlite3
 import types
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -18,9 +17,8 @@ import discord
 import pytest
 
 import db.migration_runner as migration_runner
-import db.config_store as config_store
 import transcript_archive as ta
-from db.connection import open_shared, open_runtime
+from db.connection import open_runtime
 
 import importlib  # Deferred until the synthetic DB path is set.
 import atexit
@@ -146,8 +144,6 @@ def test_freeze_full_failure_carries_saved_for_caller():
 
 def test_confirmed_close_aborts_without_delete_when_freeze_fails():
     """فشل التجميد في التدفق الحقيقي: لا أرشفة ولا حذف، والقناة تبقى."""
-    from unittest.mock import patch as _patch
-    from cogs import tickets as tk
 
     async def run():
         member = SimpleNamespace(id=2, bot=False, mention='<@2>')

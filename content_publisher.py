@@ -204,7 +204,8 @@ async def _deliver_member_notification(path, guild, member, bot_id, game_id, kin
     try:
         message = await member.send(
             embed=_member_notification_embed(kind, item),
-            allowed_mentions=discord.AllowedMentions.none())
+            allowed_mentions=discord.AllowedMentions.none(),
+            delete_after=300)  # [إصلاح F-18] إشعار المحتوى في الخاص مؤقت (الإيصال يُسجّل فورًا)
         if not _verified_member_dm(message, member, bot_id):
             raise ValueError('Private message result could not be verified')
     except Exception:

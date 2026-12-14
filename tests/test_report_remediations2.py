@@ -13,7 +13,6 @@ import importlib
 import os
 import sqlite3
 import tempfile
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -194,7 +193,6 @@ def test_repeat_spam_logs_ban_when_it_succeeds():
     async def run():
         member = Member(10)
         message = _spam_message(member, ban_fails=False)
-        now = time.time()
         with (patch.object(bot, "SPAM_BUF", {}), patch.object(bot, "_CROSS_CH_SPAM", {}),
               patch.object(bot, "_record_profanity_strike", new=AsyncMock(return_value=3)),
               patch.object(bot, "LOCKDOWN_ATTACKERS", {}),
@@ -214,7 +212,6 @@ def test_repeat_spam_logs_fallback_timeout_when_ban_fails():
         member = Member(10)
         member.edit = AsyncMock()
         message = _spam_message(member, ban_fails=True)
-        now = time.time()
         with (patch.object(bot, "SPAM_BUF", {}), patch.object(bot, "_CROSS_CH_SPAM", {}),
               patch.object(bot, "_record_profanity_strike", new=AsyncMock(return_value=3)),
               patch.object(bot, "LOCKDOWN_ATTACKERS", {}),

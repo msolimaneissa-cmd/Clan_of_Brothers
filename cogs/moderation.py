@@ -272,7 +272,7 @@ def _make_components(runtime, _SafeView):
             dm_lines.append(
                 (" Disconnected from voice." if kicked_voice else "")
                 + (" Verified role removed due to repeat offenses." if verified_stripped else ""))
-            await member.send("\n".join(dm_lines))
+            await member.send("\n".join(dm_lines), delete_after=300)  # [إصلاح F-18] إشعار المخالفة في الخاص مؤقت
         except Exception:
             log.exception("Moderation operation failed")
 
@@ -320,7 +320,7 @@ def _make_components(runtime, _SafeView):
         if alert_allowed:
             # رسالة خاصة بالعربي والإنجليزي
             try:
-                await member.send(C.DM_TRAP_TEXT)
+                await member.send(C.DM_TRAP_TEXT, delete_after=300)  # [إصلاح F-18] رسالة المصيدة مؤقتة
             except Exception:
                 log.exception("Moderation operation failed")
             # تنبيه سجل الإدارة بأزرار فك التايم آوت / الحظر
@@ -417,8 +417,12 @@ def _make_components(runtime, _SafeView):
             target = member or discord.Object(id=target_id)
             try:
                 await guild.ban(target, reason=f"حظر من مصيدة dont-type بواسطة {interaction.user}")
-            except Exception as err:  # noqa: BLE001 - preserve existing behavior
-                return await interaction.response.send_message(f"❌ {err}", ephemeral=True)
+            except Exception:  # noqa: BLE001 - preserve existing behavior
+                # [إصلاح M-5] نص الاستثناء الخام كان يظهر للمستخدم (وقد يكشف تفاصيل داخلية) —
+                # رسالة ثابتة آمنة للمستخدم + التفاصيل كاملة في السجل داخليًا.
+                log.exception("Trap-ban failed for target %s in guild %s", target_id, guild.id)
+                return await interaction.response.send_message(
+                    "❌ تعذّر تنفيذ الحظر — راجع سجلات الإدارة أو جرّب تاني بعد قليل.", ephemeral=True)
             await interaction.response.send_message("🔨 اتحظر نهائيًا.", ephemeral=True)
             await runtime.log_action(guild, "🔨 حظر (مصيدة)",
                              f"<@{target_id}> بواسطة {interaction.user.mention}",
@@ -573,7 +577,8 @@ def _make_components(runtime, _SafeView):
             try:
                 await member.send(
                     f"🔨 اتحظرت نهائيًا — مخالفة السبام رقم {spam_strikes}.\n"
-                    f"You were banned for repeated spam (strike {spam_strikes}).")
+                    f"You were banned for repeated spam (strike {spam_strikes}).",
+                    delete_after=300)
             except Exception:
                 log.exception("Moderation operation failed")
             ban_ok = False
@@ -597,11 +602,13 @@ def _make_components(runtime, _SafeView):
                     if fallback_ok:
                         await member.send(
                             "⚠️ تعذر تنفيذ الحظر الدائم — طُبّق بدله كتم 7 أيام. "
-                            "The ban failed; a 7-day timeout was applied instead.")
+                            "The ban failed; a 7-day timeout was applied instead.",
+                            delete_after=300)
                     else:
                         await member.send(
                             "⚠️ تعذّر تنفيذ الحظر والكتم البديل — المخالفة معلّقة لمراجعة الإدارة. "
-                            "Both the ban and the fallback timeout failed; staff will review.")
+                            "Both the ban and the fallback timeout failed; staff will review.",
+                            delete_after=300)
                 except Exception:
                     log.exception("Moderation operation failed")
             # [R2] السجل بيقول الحقيقة: نوثّق النتيجة الفعلية (حظر/كتم بديل/فشل كلي).
@@ -663,7 +670,8 @@ def _make_components(runtime, _SafeView):
                     f"⚠️ مخالفة سبام #{spam_strikes} — اتكتمت **{strike_label}**.\n"
                     f"{nxt_ar}\n{nxt_en}\n"
                     f"───────\n"
-                    f"Strike **#{spam_strikes}**: muted **{strike_label_en}**.")
+                    f"Strike **#{spam_strikes}**: muted **{strike_label_en}**.",
+                    delete_after=300)
             except Exception:
                 log.exception("Moderation operation failed")
 
@@ -836,7 +844,8 @@ def _make_components(runtime, _SafeView):
             try:
                 await member.send(
                     "🚨 اتحظرت لإرسال روابط احتيالية متكررة (نيترو وهمي/نصب).\n"
-                    "Banned for repeated scam/fake-nitro links.")
+                    "Banned for repeated scam/fake-nitro links.",
+                    delete_after=300)
             except Exception:
                 log.exception("Moderation operation failed")
             ban_ok = False
@@ -1590,7 +1599,7 @@ def _make_components(runtime, _SafeView):
                "Fixes applied to permissions/topics only — no renames.")
         if errors:
             msg += "\n⚠️: " + " | ".join(errors[:5])
-        await interaction.followup.send(msg)
+        await interaction.followup.send(msg, ephemeral=True)
 
 
     @app_commands.command(name="raidmode", description="تفعيل أو إنهاء الطوارئ | Start or release lockdown")
@@ -1655,7 +1664,8 @@ def _make_components(runtime, _SafeView):
         dm_reason = reason if len(reason) <= reason_limit else reason[:max(0, reason_limit - 1)] + "…"
         try:
             await member.send(runtime._format_outgoing_text(dm_header + dm_reason),
-                              allowed_mentions=discord.AllowedMentions.none())
+                              allowed_mentions=discord.AllowedMentions.none(),
+                              delete_after=300)  # [إصلاح F-18] إشعار الإنذار مؤقت
             delivery = "✅ أرسلنا إشعار الخاص | DM sent."
         except discord.Forbidden:
             log.info("Warning recorded but DM was forbidden for member %s", member.id)
@@ -1788,7 +1798,8 @@ def _make_components(runtime, _SafeView):
                   f"| You were timed out for {minutes} minutes.\nالسبب / Reason: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
-                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
+                                   allowed_mentions=discord.AllowedMentions.none(),
+                                   delete_after=300), timeout=3)
         except Exception:
             # Timeout was confirmed, but a lost DM response is not retried.
             log.warning("Timeout notice unavailable or uncertain for member %s", member.id)
@@ -1846,7 +1857,8 @@ def _make_components(runtime, _SafeView):
                   f"| A moderator is considering a kick.\nالسبب / Reason: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
-                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
+                                   allowed_mentions=discord.AllowedMentions.none(),
+                                   delete_after=300), timeout=3)
         except Exception:
             # Notice delivery may be uncertain; it must not block moderation.
             log.warning("Kick notice unavailable or uncertain for member %s", member.id)
@@ -1883,7 +1895,8 @@ def _make_components(runtime, _SafeView):
                   f"| A moderator is considering a ban.\nالسبب / Reason: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
-                                   allowed_mentions=discord.AllowedMentions.none()), timeout=3)
+                                   allowed_mentions=discord.AllowedMentions.none(),
+                                   delete_after=300), timeout=3)
         except Exception:
             # Notice delivery may be uncertain; it must not block moderation.
             log.warning("Ban notice unavailable or uncertain for member %s", member.id)
@@ -2013,7 +2026,9 @@ def _make_components(runtime, _SafeView):
             # [إصلاح البند 5] رسالة صادقة عن حدود التغطية — لا ادعاء منع شامل.
             "ℹ️ التغطية: @everyone وأعلى 25 رتبة. Overwrite خاص لعضو، أو صلاحية "
             "Administrator، قد يسمح لعضو بالكتابة رغم القفل.\n"
-            "Coverage: @everyone + top 25 roles; member overwrites or Administrator may bypass.")
+            "Coverage: @everyone + top 25 roles; member overwrites or Administrator may bypass.",
+            # [إصلاح F-17] الأعضاء لازم يشوفوا سبب منع الكتابة — ظاهرة مؤقتًا مع تنظيف تلقائي.
+            delete_after=120, allowed_mentions=discord.AllowedMentions.none())
         await runtime.log_action(interaction.guild, "🔒 قفل روم",
                          f"{ch.mention} من {interaction.user.mention} "
                          f"(تغطية everyone + أعلى {_LOCK_MAX_ROLES} رتبة)", 0xE67E22)
@@ -2139,7 +2154,9 @@ def _make_components(runtime, _SafeView):
             + ("\n⚠️ رتب كانت متعدلة أثناء القفل ورجعت لحالة ما قبل القفل: "
                + ", ".join(f"@{r.name}" for r in modified_during_lock[:8])
                + (" …" if len(modified_during_lock) > 8 else "")
-               if modified_during_lock else ""))
+               if modified_during_lock else ""),
+            # [إصلاح F-17] ظاهرة مؤقتًا للأعضاء مع تنظيف تلقائي بعد دقيقتين.
+            delete_after=120, allowed_mentions=discord.AllowedMentions.none())
         await runtime.log_action(
             interaction.guild, "🔓 فتح روم",
             f"{ch.mention} من {interaction.user.mention}"
@@ -2174,7 +2191,8 @@ def _make_components(runtime, _SafeView):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.followup.send(
             f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية. | Slowmode: **{seconds}** seconds.",
-            allowed_mentions=discord.AllowedMentions.none())
+            # [إصلاح F-17] إشعار مؤقت مرئي للأعضاء (ليه ما يقدروش يكتبوا) مع تنظيف تلقائي.
+            delete_after=120, allowed_mentions=discord.AllowedMentions.none())
         await runtime.log_action(interaction.guild, "🐢 السلو مود | Slowmode",
                                  f"{ch.mention} • {interaction.user.mention} • {seconds}s", 0xE67E22)
 

@@ -254,6 +254,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 embed=e,
                 file=file,
                 view=btns if safe_url else None,
+                delete_after=600,  # [إصلاح F-18] تنبيه البث المباشر مؤقت — المنشن يوصل فورًا
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, users=False, roles=[fr] if fr else False))
         except Exception:  # noqa: BLE001 - preserve existing behavior
@@ -727,6 +728,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         try:
             await channel.send(
                 embed=embed,
+                delete_after=600,  # [إصلاح F-18] كشف البث التلقائي مؤقت
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return True
@@ -771,6 +773,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         try:
             await channel.send(
                 embed=embed,
+                delete_after=600,  # [إصلاح F-18] نشر الفيديو الجديد مؤقت
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return True

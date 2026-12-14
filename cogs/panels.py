@@ -191,11 +191,10 @@ def _make_components(runtime, _SafeView):
         await interaction.followup.send(msg, ephemeral=True)
 
 
-    async def _set_games(interaction, values):
-        # Old persistent components can still be clicked; never assign per-game roles.
-        await interaction.response.send_message(
-            "🎮 الألعاب تُكتشف من نشاط Discord داخل الروم؛ لا توجد رتب منفصلة للألعاب.",
-            ephemeral=True)
+    # [إصلاح I19] واجهة GamesSelect المعطلة حُذفت نهائيًا: كانت وعدًا كاذبًا
+    # («اختر ألعابك… يفتح تشانلات اللعبة») في وقت لا توجد رتب ألعاب ولا قنوات لكل لعبة،
+    # ولم تكن مرتبطة بأي View مسجّل — أي ضغطة عليها كانت لا تصل لأي معالج.
+    # الألعاب تُكتشف من نشاط Discord داخل الروم، ولوحة الرتب الفعلية هي GamesPanelView.
 
 
     class ArabNationSelect(discord.ui.Select):
@@ -230,22 +229,6 @@ def _make_components(runtime, _SafeView):
 
         async def callback(self, interaction: discord.Interaction):
             await runtime._set_nation(interaction, self.values[0])
-
-
-    class GamesSelect(discord.ui.Select):
-        def __init__(self):
-            opts = [discord.SelectOption(label=n, emoji=e,
-                                         value=runtime.nation_role_name_safe(e, n),
-                                         description="يفتح تشانلات اللعبة")
-                    for e, n in C.GAMES]
-            opts.append(discord.SelectOption(label="شيل كل ألعابي", emoji="🧹",
-                                             value="__none__"))
-            super().__init__(placeholder="🎮 اختار ألعابك (لحد 4)",
-                             options=opts, min_values=1, max_values=4,
-                             custom_id="sel_games")
-
-        async def callback(self, interaction: discord.Interaction):
-            await runtime._set_games(interaction, list(self.values))
 
 
     class StreamerFollowSelect(discord.ui.Select):
@@ -1381,11 +1364,9 @@ def _make_components(runtime, _SafeView):
         _PANELS_DEDUP_ACTIONS=_PANELS_DEDUP_ACTIONS,
         roles_panel_embeds=roles_panel_embeds,
         _set_nation=_set_nation,
-        _set_games=_set_games,
         ArabNationSelect=ArabNationSelect,
         nation_role_name_safe=nation_role_name_safe,
         ForeignNationSelect=ForeignNationSelect,
-        GamesSelect=GamesSelect,
         StreamerFollowSelect=StreamerFollowSelect,
         NationPanelView=NationPanelView,
         GamesPanelView=GamesPanelView,

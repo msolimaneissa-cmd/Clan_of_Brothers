@@ -1,4 +1,5 @@
 """The update status must not run migrations or mutate stored state."""
+import asyncio  # Used to verify the setup progress callback is a coroutine function.
 import importlib  # Deferred until the synthetic DB path is set.
 import atexit
 import os
@@ -187,7 +188,12 @@ class SetupConfirmationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(confirmation, bot.SetupConfirmView)
 
             await confirmation.confirm.callback(interaction)
-            setup.assert_awaited_once_with(interaction.guild)
+            # [إصلاح I16] /setup الآن يمرّر كولبك تقدم حي (progress) مع السيرفر؛
+            # الكولبك يحدّث رسالة الحالة كل ثانيتين ولا يغيّر نتائج الإعداد.
+            setup.assert_awaited_once()
+            setup_kwargs = setup.await_args.kwargs
+            self.assertIn("progress", setup_kwargs)
+            self.assertTrue(asyncio.iscoroutinefunction(setup_kwargs["progress"]))
             self.assertIn("تم بناء السيرفر", interaction.followup.send.await_args.args[0])
             await confirmation.confirm.callback(interaction)
             setup.assert_awaited_once()

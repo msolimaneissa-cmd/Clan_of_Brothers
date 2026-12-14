@@ -241,7 +241,8 @@ def _make_components(runtime, _SafeView):
                     await interaction.message.edit(embed=e, view=None)
                 except Exception:
                     log.exception("Community operation failed")
-            await interaction.followup.send(f"{label} بواسطة {interaction.user.mention}")
+            await interaction.followup.send(f"{label} بواسطة {interaction.user.mention}",
+                                            delete_after=120)  # [إصلاح F-18] إشعار القرار مؤقت — الكارت نفسه يعرض الحالة دائمًا
             # إغلاق ثريد النقاش — الثريد بيتبني من رسالة الكارت نفسها
             try:
                 th = getattr(interaction.message, "thread", None)
@@ -673,17 +674,15 @@ def _make_components(runtime, _SafeView):
     class _AnnounceQuickModal(runtime._SafeModal, title="📣 إعلان رسمي | Official announcement"):
         """مودال الإعلان السريع — يستدعي نفس دالة /announce الرسمية (مصدر واحد للحقيقة)."""
 
-        announce_text = discord.ui.TextInput(
-            label="نص الإعلان | Announcement text",
-            style=discord.TextStyle.paragraph, required=True, max_length=3900)
-        event_time = discord.ui.TextInput(
-            label="وقت الإيفنت (اختياري): 2026-12-20 21:00 بتوقيت مصر",
-            style=discord.TextStyle.short, required=False, max_length=32)
+        announce_text = discord.ui.Label(text="نص الإعلان | Announcement text", component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, required=True, max_length=3900))
+        event_time = discord.ui.Label(text="وقت الإيفنت (اختياري): 2026-12-20 21:00 بتوقيت مصر", component=discord.ui.TextInput(
+            style=discord.TextStyle.short, required=False, max_length=32))
 
         async def on_submit(self, interaction: discord.Interaction):
             await runtime.announce_cmd.callback(
-                interaction, str(self.announce_text.value).strip(),
-                str(self.event_time.value).strip() or None)
+                interaction, str(self.announce_text.component.value).strip(),
+                str(self.event_time.component.value).strip() or None)
 
 
     class _MVPQuickView(_SafeView):
@@ -1981,7 +1980,8 @@ def _make_components(runtime, _SafeView):
                         description=("🔒 إشعار خاص بصاحب البطاقة.\n"
                                      f"وصلت إلى **`{target_n}` دعوة حقيقية** وحصلت على مكافأة **`+{bonus_xp} XP`**!"),
                         color=meta["color"]))
-                    await inv_member.send(embed=me_emb, allowed_mentions=discord.AllowedMentions.none())
+                    await inv_member.send(embed=me_emb, allowed_mentions=discord.AllowedMentions.none(),
+                                          delete_after=300)  # [إصلاح F-18] إشعار خاص مؤقت
                 except Exception:
                     log.exception("Invite milestone notification failed after commit")
         return inviter_obj, tier_key

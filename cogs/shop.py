@@ -174,6 +174,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             count_limit = C.MAX_SERVICES_PER_SELLER
             title, desc = str(self.title_f.component.value), str(self.desc_f.component.value)
             price, contact = str(self.price_f.component.value), str(self.contact_f.component.value)
+            # [إصلاح M-1] نصوص المستخدم تُنقّى من المصدر قبل الحفظ والنشر كي لا تكسر
+            # بنية الإيمبد أو تنتحل تنسيق النظام في أي مسار عرض لاحق.
+            title = C.safe_external_text(title, limit=80)
+            desc = C.safe_external_text(desc, limit=500)
+            price = C.safe_external_text(price, limit=40)
+            contact = C.safe_external_text(contact, limit=80)
+            if not title or not desc:
+                return await interaction.response.send_message(
+                    "❌ اسم الخدمة والوصف مطلوبان بعد التنظيف — أعد المحاولة بنص صالح.", ephemeral=True)
 
             # [M22] إنشاء الخدمة في معاملة واحدة (فحص الحد + الإدراج) على اتصال المشترك
             # حتى لا يتجاوز حد الخدمات في سباق متزامن. الرسالة تُنشر فقط بعد نجاح
@@ -296,7 +305,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.user.send(
                     f"🤝 **{title}** — البائع: <@{seller_id}>\n"
                     "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!\n"
-                    "For your safety, open a **Deal Ticket** from the listing before paying.")
+                    "For your safety, open a **Deal Ticket** from the listing before paying.",
+                    delete_after=300)  # [إصلاح F-18] بيانات البائع في الخاص مؤقتة
                 await interaction.response.send_message("📩 بعتتلك بيانات البائع في الخاص!",
                                                         ephemeral=True)
             except Exception:
@@ -417,11 +427,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
 
     class ServiceLookupModal(_SafeModal, title="🔎 خدمة بالمعرّف | Service by ID"):
-        service = discord.ui.TextInput(label="معرف الخدمة | Service ID", min_length=1, max_length=19)
+        service = discord.ui.Label(text="معرف الخدمة | Service ID", component=discord.ui.TextInput(min_length=1, max_length=19))
 
         async def on_submit(self, interaction):
             guild = interaction.guild
-            raw = str(self.service.value)
+            raw = str(self.service.component.value)
             if (guild is None or not isinstance(interaction.user, discord.Member) or not raw.isascii()
                     or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1):
                 return await interaction.response.send_message("❌ معرف غير صالح | Invalid ID.", ephemeral=True)
@@ -629,6 +639,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         """الطبقة الثانية من حماية المتجر: إنشاء تذكرة صفقة خاصة بين المشتري والبائع بإشراف الإدارة."""
         guild = interaction.guild
         buyer = interaction.user
+        # [إصلاح M-1] نصوص المودال تُنقّى قبل الحفظ والنشر في كارت التذكرة والسجل.
+        details = C.safe_external_text(details, limit=500)
+        price = C.safe_external_text(price, limit=120)
+        service_title = C.safe_external_text(service_title, limit=80)
         if guild is None or not isinstance(buyer, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         cat = discord.utils.get(guild.categories, name=C.CAT_SHOP)
@@ -934,7 +948,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.response.send_message(
                     f"🎉 **تم تأكيد إتمام الصفقة #{did} بنجاح!**\n"
                     f"🕒 {C.discord_ts_full(time.time())}\n"
-                    "⭐ المشتري يقدر يقيّم البائع من كارت الخدمة في المتجر، وتقدروا تقفلوا التذكرة دلوقتي.")
+                    "⭐ المشتري يقدر يقيّم البائع من كارت الخدمة في المتجر، وتقدروا تقفلوا التذكرة دلوقتي.",
+                    # [إصلاح F-17] تنسيق مشترك بين الطرفين — ظاهر مؤقتًا مع تنظيف تلقائي.
+                    delete_after=120)
                 await runtime.log_action(
                     interaction.guild, f"✅ اكتمال صفقة #{did}",
                     f"المشتري: <@{buyer_id}> • البائع: {seller_txt}\n"
@@ -952,12 +968,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             elif not seller_id and uid == buyer_id:
                 await interaction.response.send_message(
                     "✅ تم تسجيل تأكيدك يا مشتري — الصفقات بدون بائع محدد بتكتمل "
-                    "بتأكيد إدارة المستوى 3+.")
+                    "بتأكيد إدارة المستوى 3+.", delete_after=120)
             else:
                 who = "المشتري" if uid == buyer_id else "البائع"
                 waiting = f"<@{seller_id}>" if uid == buyer_id else f"<@{buyer_id}>"
                 await interaction.response.send_message(
-                    f"✅ أكد **{who}** الإتمام — في انتظار تأكيد {waiting}.")
+                    f"✅ أكد **{who}** الإتمام — في انتظار تأكيد {waiting}.", delete_after=120)
 
         @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة | Dispute",
                            style=discord.ButtonStyle.danger, custom_id="deal_dispute")
@@ -980,7 +996,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             ch = interaction.channel
             await interaction.response.send_message(
                 f"🚨 **تم رفع حالة نزاع للصفقة #{did}** بواسطة {interaction.user.mention}!\n"
-                "🔒 تم قفل الإغلاق على الإدارة فقط — يرجى ترك جميع الأدلة والصور هنا دون حذف.")
+                "🔒 تم قفل الإغلاق على الإدارة فقط — يرجى ترك جميع الأدلة والصور هنا دون حذف.",
+                delete_after=600)  # [إصلاح F-18] تعليمات النزاع مؤقتة (نافذة كافية لإرفاق الأدلة)
             await runtime.log_action(
                 interaction.guild, f"🚨 نزاع صفقة متجر #{did}",
                 f"التذكرة: {ch.mention}\nالمشتري: <@{buyer_id}> • البائع: <@{seller_id}>\n"
@@ -1048,7 +1065,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         f"{f'<@{seller_id}>' if seller_id else 'بدون بائع محدد'}\n"
                         f"🕒 {C.discord_ts_full(time.time())}",
                         0xE67E22, C.CH_PUNISH_LOG)
-                await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...")
+                await interaction.response.send_message("🔒 جاري حفظ سجل الصفقة وإغلاق التذكرة...", ephemeral=True)
                 # [M22+R3] نسخ السجل (النسخة الاحتياطية للأدلة) يحدث قبل تسجيل إغلاق الصفقة —
                 # كانت الحالة تتقفل في قاعدة البيانات قبل الحفظ فتضيع الأدلة عند فشله.
                 # [إصلاح البند 12] تجميد الكتابة قبل اللقطة كي لا تضيع رسالة وصلت بعد النسخ.

@@ -19,7 +19,7 @@ class PanelReferenceChanged(RuntimeError):
     [إصلاح سباق مرجع اللوحة] ترفع داخل دالة الحفظ من المستدعين عندما
     يكشف القراءة الطازجة داخل معاملة cfg_update أن مرجع اللوحة/الخانة
     لم يعد يطابق القيمة الملتقطة قبل الانتظار. رفعها يتراجع الكل
-    ويبقي تسجيل المسار المتزامن سليمًا.Stored guild_cfg JSON is corrupt and must not be silently reset."""
+    ويبقي تسجيل المسار المتزامن سليمًا."""
 
 
 def _decode(row, guild_id):

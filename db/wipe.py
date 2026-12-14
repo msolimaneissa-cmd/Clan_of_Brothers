@@ -24,7 +24,7 @@ TABLES = (
     'user_cosmetics', 'mvp_period_runs', 'voice_pairs',
     'wildcard_challenges',  # I8: حالة تحدي السكواد في cogs/social.py (لها عمود guild_id)
     # سجلات «تم التطبيق/المُرسل» والحالة لكل سيرفر (كانت غائبة — C6)
-    'applied_updates', 'trusted_staff_roles', 'panel_publish_attempts',
+    'applied_updates', 'trusted_staff_roles', 'protected_role_ids', 'panel_publish_attempts',
     'admin_reconciliation_audit', 'shop_service_controls', 'shop_service_attempts',
     'streamer_applications', 'streamer_channels', 'streamer_platform_state',
     'streamer_effect_intents', 'legacy_effect_intents',

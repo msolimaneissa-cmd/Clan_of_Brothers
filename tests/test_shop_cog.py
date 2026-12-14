@@ -630,7 +630,7 @@ def test_shop_lookup_quotes_enabled_unpublished_service_and_blocks_disabled(db):
             i = interaction(guild, Member(2))
             await button(bot.ShopPanelView(), 'shop_service_lookup').callback(i)
             modal = i.response.send_modal.await_args.args[0]
-            modal.service._value = str(sid)
+            modal.service.component._value = str(sid)
             await modal.on_submit(i)
             assert 'غير متاحة' in i.followup.send.await_args.args[0]
             values = dict(zip(('seller_id', 'title', 'description', 'price', 'contact'), snapshot[:5], strict=True))

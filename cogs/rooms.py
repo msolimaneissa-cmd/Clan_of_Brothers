@@ -96,41 +96,6 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return None
 
 
-    class TempVoiceNameModal(_SafeModal, title="✏️ تغيير اسم الروم"):
-        new_name = discord.ui.Label(text="الاسم الجديد", component=discord.ui.TextInput(max_length=32))
-
-        def __init__(self, channel_id: int):
-            super().__init__()
-            self.channel_id = channel_id
-
-        async def on_submit(self, interaction: discord.Interaction):
-            try:
-                ch = interaction.guild.get_channel(self.channel_id) if interaction.guild else None
-                if ch is None:
-                    return await interaction.response.send_message("❌ الروم مش موجود.",
-                                                                   ephemeral=True)
-                val = str(self.new_name.component.value).strip()
-                if not val:
-                    return await interaction.response.send_message("❌ الاسم فاضي.", ephemeral=True)
-                if runtime.staff_level(interaction.user) < 3 and (
-                        runtime.profanity_hit(val) is not None or runtime._has_blocked_link(val)):
-                    return await interaction.response.send_message(
-                        "❌ الاسم ده غير مسموح به.", ephemeral=True)
-                safe_name = C.bidi_name(val, 32)
-                await ch.edit(name=safe_name, reason="rename by owner")
-                await interaction.response.send_message(f"✅ اتسمّي `{val}`",
-                                                        ephemeral=True)
-            except Exception:
-                # إصلاح L8: فشل النموذج لا يترك الرسالة معلقة بدون رد
-                log.exception("Temp voice rename modal failed")
-                try:
-                    await interaction.followup.send(
-                        "❌ حصل خطأ غير متوقع أثناء تغيير الاسم؛ جرّب تاني.",
-                        ephemeral=True)
-                except Exception:
-                    log.exception("Room operation failed")
-
-
     def _tv_build_overwrites(guild: discord.Guild, ch: discord.VoiceChannel,
                              owner_id: int, *, locked: bool) -> dict:
         """بناء صلاحيات الفويس المؤقت: لو الروم مقفولة أو مكتملة العدد (full)،
@@ -199,154 +164,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             log.exception("Room operation failed")
 
 
-    class TempVoiceControlView(_SafeView):
-        """لوحة تحكم الفويس المؤقت — stateless: الروم = interaction.channel
-        والمالك يتقرا من جدول temp_voices (تشتغل بعد أي restart)."""
-        def __init__(self, channel_id: int = 0, owner_id: int = 0):
-            super().__init__(timeout=None)
-            self.channel_id = channel_id
-            self.owner_id = owner_id
-
-        def _owner_of(self, ch_id: int) -> int:
-            row = runtime._db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
-                              (ch_id,)).fetchone()
-            return row[0] if row else 0
-
-        async def _resolve_channel(self, interaction) -> discord.VoiceChannel | None:
-            """بيجيب روم الفويس الصحيح — أو يرد برسالة خطأ ويرجّع None.
-            async + awaited send عشان يشتغل صح ومفيش رسايل واقفة."""
-            ch = interaction.channel
-            if self.channel_id:
-                ch = interaction.guild.get_channel(self.channel_id) or ch
-            if not isinstance(ch, discord.VoiceChannel):
-                try:
-                    await interaction.response.send_message("❌ الروم مش موجود.",
-                                                            ephemeral=True)
-                except Exception:
-                    log.exception("Room operation failed")
-                return None
-            return ch
-
-        def _owner_of_ch(self, ch_id: int) -> int:
-            return self._owner_of(ch_id)
-
-        def _is_manager(self, interaction, owner_id: int) -> bool:
-            """القفل/الاسم/العدد/النقل: لصاحب الروم أو الإدارة بس —
-            الباقيين جوه الروم ما يقدروش يلمسوا إعدادات روم حد تاني."""
-            return (interaction.user.id == owner_id or
-                    runtime.staff_level(interaction.user) >= 3)
-
-        @discord.ui.button(label="🔒/فتح قفل | Lock", style=discord.ButtonStyle.secondary,
-                           custom_id="tv_lock")
-        async def lock(self, interaction: discord.Interaction, button: discord.ui.Button):
-            ch = await self._resolve_channel(interaction)
-            if ch is None:
-                return
-            owner_id = self.owner_id or self._owner_of(ch.id)
-            if not self._is_manager(interaction, owner_id):
-                return await interaction.response.send_message(
-                    "❌ القفل لصاحب الروم أو الإدارة فقط.", ephemeral=True)
-            vr = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
-            target_role = vr or interaction.guild.default_role
-            ow = ch.overwrites_for(target_role)
-            # لو connect مش False يبقى الروم مفتوح وهنقفله دلوقتي
-            will_lock = (ow.connect is not False)
-            new_ows = runtime._tv_build_overwrites(interaction.guild, ch, owner_id, locked=will_lock)
-            await ch.edit(overwrites=new_ows, reason="temp voice lock")
-            await interaction.response.send_message(
-                "🔒 اتقفل الروم وشاته — محدش جديد يقدر يدخل أو يكتب من برّه." if will_lock
-                else "🔓 اتفتح الروم للجميع.", ephemeral=True)
-
-        @discord.ui.button(label="✏️ تغيير الاسم | Rename", style=discord.ButtonStyle.primary,
-                           custom_id="tv_rename")
-        async def rename(self, interaction: discord.Interaction, button: discord.ui.Button):
-            ch = await self._resolve_channel(interaction)
-            if ch is None:
-                return
-            owner_id = self.owner_id or self._owner_of(ch.id)
-            if not self._is_manager(interaction, owner_id):
-                return await interaction.response.send_message(
-                    "❌ الاسم لصاحب الروم أو الإدارة فقط.", ephemeral=True)
-            await interaction.response.send_modal(runtime.TempVoiceNameModal(ch.id))
-
-        @discord.ui.button(label="👥 تحديد العدد | Limit", style=discord.ButtonStyle.secondary,
-                           custom_id="tv_limit")
-        async def limit(self, interaction: discord.Interaction, button: discord.ui.Button):
-            ch = await self._resolve_channel(interaction)
-            if ch is None:
-                return
-            owner_id = self.owner_id or self._owner_of(ch.id)
-            if not self._is_manager(interaction, owner_id):
-                return await interaction.response.send_message(
-                    "❌ تحديد العدد لصاحب الروم أو الإدارة فقط.", ephemeral=True)
-            await interaction.response.send_message(
-                "اختار أقصى عدد:", ephemeral=True,
-                view=runtime.TempVoiceLimitView(ch.id))
-
-        @discord.ui.button(label="👑 استلام الملكية | Claim", style=discord.ButtonStyle.success,
-                           custom_id="tv_claim")
-        async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
-            """متاح لأي حد جوه الروم — بس لو صاحب الروم الأصلي خرج."""
-            ch = await self._resolve_channel(interaction)
-            if ch is None:
-                return
-            member = interaction.user
-            if not isinstance(member, discord.Member) or not member.voice or \
-                    member.voice.channel != ch:
-                return await interaction.response.send_message(
-                    "❌ لازم تكون داخل الروم الأول.", ephemeral=True)
-            # الملكية بتنتقل لو الأصل مش موجود
-            row = runtime._db.execute(
-                "SELECT owner_id FROM temp_voices WHERE guild_id=? AND channel_id=?",
-                (interaction.guild.id, ch.id),
-            ).fetchone()
-            if row is None:
-                return await interaction.response.send_message(
-                    "❌ سجل ملكية الروم غير متاح؛ لم ننقل الملكية.", ephemeral=True)
-            old_owner_id = row[0]
-            current_members = getattr(ch, "members", None)
-            if not isinstance(current_members, list):
-                return await interaction.response.send_message(
-                    "⚠️ مش قادرين نتحقق من وجود صاحب الروم؛ لم ننقل الملكية.", ephemeral=True)
-            if any(getattr(current, "id", None) == old_owner_id
-                   for current in current_members):
-                return await interaction.response.send_message(
-                    "❌ صاحب الروم لسه موجود جواه.", ephemeral=True)
-            old_owner = interaction.guild.get_member(old_owner_id)
-            if old_owner and old_owner.voice and old_owner.voice.channel == ch:
-                return await interaction.response.send_message(
-                    "❌ صاحب الروم لسه موجود جواه.", ephemeral=True)
-            await interaction.response.defer(ephemeral=True)
-            try:
-                await asyncio.to_thread(
-                    room_instances.transfer_legacy_owner, C.DB_FILE,
-                    interaction.guild.id, "temp_voices", ch.id,
-                    old_owner_id, member.id)
-            except (room_instances.RoomInstanceConflict, sqlite3.Error,
-                    OSError, ValueError, TypeError):
-                return await interaction.followup.send(
-                    "⚠️ لم يتم استلام الملكية؛ لديك غرفة أخرى أو يوجد سجل غير محسوم.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            await runtime._tv_sync_overwrites(ch, reason="claim ownership")
-            await interaction.followup.send(
-                f"👑 {member.mention} استلم ملكية الروم!", ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none())
-
-        @discord.ui.button(label="↔️ نقل عضو | Move", style=discord.ButtonStyle.secondary,
-                           custom_id="tv_move")
-        async def move_member(self, interaction: discord.Interaction,
-                              button: discord.ui.Button):
-            ch = await self._resolve_channel(interaction)
-            if ch is None:
-                return
-            owner_id = self.owner_id or self._owner_of(ch.id)
-            if not self._is_manager(interaction, owner_id):
-                return await interaction.response.send_message(
-                    "❌ النقل لصاحب الروم أو الإدارة فقط.", ephemeral=True)
-            await interaction.response.send_message(
-                "↔️ اختار **العضو** الأول، وبعدين **الروم الوجهة**، وضغط انقل:",
-                ephemeral=True, view=runtime.TempVoiceMoveView(ch))
-
+    # [إصلاح I22] TempVoiceControlView و TempVoiceNameModal الميّتتان حُذفتا:
+    # لم تُنشر اللوحة قط في أي رسالة إنتاجية (فحص المستودع كاملًا) — الفويس المؤقت
+    # يتُحكم فيه من GameRoomPanelView الموحّدة ومن الردود ephemeral (Limit/Move).
+    # منطق استلام الملكية الآمن محفوظ في db/room_instances.transfer_legacy_owner
+    # ومسار SmartCardView الفعلي.
 
     class TempVoiceMoveView(_SafeView):
         """↔️ نقل عضو من روم لروم — stateless بيشتغل من الـ selects."""
@@ -754,7 +576,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         f"👥 الحد لكل فويس: {room['limit_n'] or 'بلا حدود'}\n"
                         f"🕒 فتحت: {C.discord_ts_full(room['created_at'])}\n" +
                         (f"⬅️ ادخل من {chat.mention}" if chat else "")),
-                    color=0x3498DB, timestamp=discord.utils.utcnow()))
+                    color=0x3498DB, timestamp=discord.utils.utcnow()),
+                delete_after=600)  # [إصلاح F-18] إعلان فتح الروم مؤقت (المنشن وصل فورًا)
         except Exception:
             log.exception("Room operation failed")
 
@@ -1042,7 +865,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if chat:
             try:
                 await chat.send(f"👑 {new_owner.mention} بقى **مالك الروم** | "
-                                f"new room owner!")
+                                f"new room owner!", delete_after=120)  # [إصلاح F-18] إعلان نقل الملكية مؤقت
             except Exception:
                 log.exception("Room operation failed")
 
@@ -1639,7 +1462,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                 "👑 **صاحب الروم ساب السيرفر!**\n"
                                 "اللي عايز ياخدها يدوس زر **👑 استلام الملكية** "
                                 "في كارت الروم فوق.\n"
-                                "*Owner left — press **Claim** on the room card.*")
+                                "*Owner left — press **Claim** on the room card.*",
+                                delete_after=120)  # [إصلاح F-18] إعلان مغادرة المالك مؤقت (الكارت هو المرجع)
                         except Exception:
                             log.exception("Room operation failed")
 
@@ -1677,7 +1501,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                 "👑 **المالك مشي والروم لسه فيها ناس!**\n"
                                 "اللي عايز الملكية يدوس زر **👑 استلام الملكية** "
                                 "في كارت الروم فوق.\n"
-                                "*Owner left — press **Claim** on the room card.*")
+                                "*Owner left — press **Claim** on the room card.*",
+                                delete_after=120)  # [إصلاح F-18] إعلان مغادرة المالك مؤقت
                         except Exception:
                             log.exception("Room operation failed")
             # الحذف الفوري عند الفراغ — بجدولة قصيرة بدل انتظار الدورة
@@ -2936,7 +2761,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     break
                 await member.send(
                     f"🎮 لعبة {game_id}: في مكان متاح في {vc.mention} | An open room is available.",
-                    allowed_mentions=discord.AllowedMentions.none())
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    delete_after=300)  # [إصلاح F-18] إشعار المقعد المتاح مؤقت
                 notified += 1
             except (sqlite3.Error, OSError, ValueError, TypeError, discord.DiscordException,
                     aiohttp.ClientError, TimeoutError):
@@ -3451,7 +3277,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     if owner_changed and new_owner is not None:
                         try:
                             await left_ch.send(
-                                f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention} (أقدم لاعب داخل الروم)!")
+                                f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention} (أقدم لاعب داخل الروم)!",
+                                delete_after=120)  # [إصلاح F-18] إعلان الانتقال التلقائي مؤقت
                         except Exception:
                             log.exception("Room operation failed")
                     await runtime._gr_refresh_panel(room, left_ch)
@@ -3565,7 +3392,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             room["permitted_ids"], room["blocked_ids"],
                             limit_n=room["limit_n"], vc=vc)
                         await vc.edit(overwrites=ows, reason="owner left guild — guarded auto-transfer")
-                        await vc.send(f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention}!")
+                        await vc.send(f"👑 انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention}!",
+                                      delete_after=120)  # [إصلاح F-18] إعلان الانتقال التلقائي مؤقت
                     except Exception:
                         log.exception("Room operation failed")
                     await runtime._gr_refresh_panel(room, vc)
@@ -3621,7 +3449,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             try:
                                 await vc.send(
                                     f"👑 بعد إعادة تشغيل البوت، انتقلت ملكية الروم تلقائيًا إلى {new_owner.mention}!",
-                                    allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False))
+                                    allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False),
+                                    delete_after=120)  # [إصلاح F-18] إعلان الانتقال بعد إعادة التشغيل مؤقت
                             except Exception:
                                 log.exception("Room operation failed")
                     runtime._gr_save(room)
@@ -4134,7 +3963,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 await vc.send(
                     content=f"<@{room['owner_id']}>",
-                    embed=e, view=runtime.GameKnockApproveView())
+                    embed=e, view=runtime.GameKnockApproveView(),
+                    delete_after=600)  # [إصلاح F-18] كارت الاستئذان مؤقت — نافذة 10 دقائق للقبول
             except Exception:  # noqa: BLE001 - send outcome uncertain (may have arrived)
                 # [إصلاح البند 8 + 16] نتيجة الإرسال غير محسومة: الطلب قد يكون وصل
                 # فعلًا — لا نؤكد الفشل ولا نعيد المحاولة عمياء، ونظهر رسالة محدودة.
@@ -5022,7 +4852,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     f"⏳ صلاحية رابط الجلسة: **ساعة واحدة** (`1 Hour`)\n"
                     f"👉 اضغط هنا للانضمام معًا:\n"
                     f"\u200e{inv.url}"
-                ))
+                ), delete_after=600)  # [إصلاح F-18] دعوة النشاط مؤقتة (الرابط نفسه صالح ساعة)
                 await interaction.followup.send(f"✅ تم إطلاق **{em} {name}** في شات الروم!", ephemeral=True)
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 await interaction.followup.send(
@@ -5940,12 +5770,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "⚠️ العضو في الروم الهدف أصلًا.", ephemeral=True)
         try:
+            # [إصلاح M26] نقل العضو استدعاء Discord API قد يتجاوز مهلة الـ3 ثوانٍ —
+            # defer بعد الفحوصات وقبل النقل، والنتيجة عبر followup كي لا يجهض التفاعل.
+            await interaction.response.defer(ephemeral=True, thinking=True)
             await member.move_to(channel, reason=f"نقل عبر /move بواسطة {interaction.user}")
         except Exception:
-            return await interaction.response.send_message(
+            return await interaction.followup.send(
                 "❌ تعذّر النقل — تأكد إن العضو لسه في الفويس وأن البوت يقدر يشوف الرومين.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"✅ تم نقل **{member.display_name}** من `{source.name}` إلى `{channel.name}`.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await runtime.log_action(
@@ -6006,10 +5839,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         _before_tvc=_before_tvc,
         temp_voice_cleanup=temp_voice_cleanup,
         handle_temp_voice_join=handle_temp_voice_join,
-        TempVoiceNameModal=TempVoiceNameModal,
         _tv_build_overwrites=_tv_build_overwrites,
         _tv_sync_overwrites=_tv_sync_overwrites,
-        TempVoiceControlView=TempVoiceControlView,
         TempVoiceMoveView=TempVoiceMoveView,
         TempVoiceLimitView=TempVoiceLimitView,
         _sr_row=_sr_row,
@@ -6162,7 +5993,7 @@ class Rooms(commands.Cog):
 
     def register_persistent_views(self, bot):
         ui = self.components
-        for view in (ui.TempVoiceControlView, ui.SmartRoomCreateView, ui.SmartCardView,
+        for view in (ui.SmartRoomCreateView, ui.SmartCardView,
                      ui.GameHubPanelView, ui.GameRoomPanelView, ui.GameKnockApproveView,
                      ui.AdminRoomManagerView, ui.HangoutHubView):
             bot.add_view(view())
