@@ -87,21 +87,25 @@ async def _complete_transcript_messages(channel):
 
 def shop_panel_embed():
     e = discord.Embed(
-        title="🛒 واجهة السوق | Shop Interface",
+        title="🛒 واجهة السوق ｜ Shop Interface",
         description=C.bilingual_text(
-            "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
-            "1️⃣ **اعرض خدمتك** — للأعضاء من المستوى " + str(C.SHOP_MIN_LEVEL) + " فأعلى، حتى "
-            + str(C.MAX_SERVICES_PER_SELLER) + " خدمات.\n"
-            "2️⃣ **خدمة بالمعرّف** — استعلم عن خدمة برقمها (خاص لك).\n"
-            "3️⃣ **خدماتي** — قائمة خدماتك المنشورة مع الأسعار.\n"
-            "4️⃣ **تذكرة صفقة** — لكل عملية بيع/شراء بإشراف الإدارة وسجل محفوظ.\n\n"
-            "⚠️ الاحتيال يؤدي إلى حظر دائم.",
-            "### Press the buttons below — every result is private to you and auto-vanishes\n"
-            "1. Add service (L" + str(C.SHOP_MIN_LEVEL) + "+)  2. Service lookup  3. My services  4. Deal ticket\n"
-            "Use a Deal Ticket for every trade. Scams result in a permanent ban.",
+            f"{C.panel_rule()}\n"
+            "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+            "سوق الإخوة الآمن: بيع وشراء بإشراف الإدارة وسجل محفوظ.\n\n"
+            f"{C.panel_section('خدمات السوق')}\n"
+            + C.panel_steps([
+                f"**اعرض خدمتك** — للأعضاء من المستوى {C.SHOP_MIN_LEVEL} فأعلى، "
+                f"حتى {C.MAX_SERVICES_PER_SELLER} خدمات لكل بائع.",
+                "**خدمة بالمعرّف** — استعلم عن خدمة برقمها (خاص لك).",
+                "**خدماتي** — قائمة خدماتك المنشورة مع الأسعار.",
+                "**تذكرة صفقة** — لكل عملية بيع/شراء بإشراف الإدارة وسجل محفوظ.",
+            ])
+            + f"\n{C.panel_badge('off', 'الاحتيال يؤدي إلى حظر دائم — التذاكر مساحة أمان وليست للعب')}",
+            "Private results that auto-vanish: Add service (L" + str(C.SHOP_MIN_LEVEL) + "+), Service lookup, My services, Deal ticket. Scams mean a permanent ban.",
         ),
-        color=0x2ECC71)
-    e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+        color=C.PANEL_COLORS["success"])
+    e.set_footer(text=C.panel_footer(
+        "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
     return C.bidi_fix_embed(e)
 
 

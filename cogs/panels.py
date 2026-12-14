@@ -97,35 +97,46 @@ def _make_components(runtime, _SafeView):
     def roles_panel_embeds():
         rank_details = runtime._progression_thresholds_text()
         e1 = discord.Embed(
-            title="🌍 الدول والجنسيات",
+            title="🌍 الدول والجنسيات ｜ Countries",
             description=C.bilingual_text(
-                "**اختر دولتك**\n"
-                "• اختر دولة عربية من القائمة الأولى.\n"
-                "• اختر دولة أخرى من القائمة الثانية، أو حدّد «دولي» إذا لم تجدها.",
+                f"{C.panel_rule(20)}\n"
+                f"{C.panel_section('اختر دولتك')}\n"
+                + C.panel_bullets([
+                    "اختر دولة عربية من القائمة الأولى.",
+                    "اختر دولة أخرى من القائمة الثانية، أو حدّد «دولي» إذا لم تجدها.",
+                ]),
                 "Choose an Arab country from the first menu. Use the second menu for other countries, or select International if yours is not listed.",
             ),
-            color=0x3498DB)
+            color=C.PANEL_COLORS["roles"])
         e2 = discord.Embed(
-            title="🎮 الرتب والتقديمات",
+            title="🎮 الرتب والتقديمات ｜ Ranks",
             description=C.bilingual_text(
-                "**الترقي التلقائي**\n"
-                "• تبدأ بعد التحقق برتبة اللاعب.\n"
-                f"{rank_details}\n\n"
-                "**التقديم على الرتب الخاصة**\n"
-                "• استخدم أزرار التقديم لصانع المحتوى أو الرتبة الخاصة.\n"
-                "• تراجع الإدارة الطلبات يدويًا؛ رتب الإدارة يمنحها المؤسس فقط.",
+                f"{C.panel_rule(20)}\n"
+                f"{C.panel_section('الترقي التلقائي')}\n"
+                + C.panel_bullets([
+                    "تبدأ بعد التحقق برتبة اللاعب.",
+                    f"{rank_details}",
+                ])
+                + f"\n{C.panel_section('التقديم على الرتب الخاصة')}\n"
+                + C.panel_bullets([
+                    "استخدم أزرار التقديم لصانع المحتوى أو الرتبة الخاصة.",
+                    "تراجع الإدارة الطلبات يدويًا؛ رتب الإدارة يمنحها المؤسس فقط.",
+                ]),
                 "Activity unlocks ranks automatically. Special roles require an application and staff review. The founder assigns staff roles.",
             ),
-            color=0x5865F2)
+            color=C.PANEL_COLORS["primary"])
         e3 = discord.Embed(
-            title="📺 المتابعة والتنبيهات",
+            title="📺 المتابعة والتنبيهات ｜ Alerts",
             description=C.bilingual_text(
-                "**خصّص التنبيهات**\n"
-                "• تابع صانع المحتوى المفضّل لتصلك إشعارات البث.\n"
-                "• استخدم الأزرار لتشغيل تنبيهات الأخبار أو العامة، واضغط مرة أخرى لإيقافها.",
+                f"{C.panel_rule(20)}\n"
+                f"{C.panel_section('خصّص التنبيهات')}\n"
+                + C.panel_bullets([
+                    "تابع صانع المحتوى المفضّل لتصلك إشعارات البث.",
+                    "استخدم الأزرار لتشغيل تنبيهات الأخبار أو العامة، واضغط مرة أخرى لإيقافها.",
+                ]),
                 "Follow a creator for live alerts. Use the buttons to subscribe to news or general alerts; press again to unsubscribe.",
             ),
-            color=0xE74C3C)
+            color=C.PANEL_COLORS["danger"])
         # إصلاح M33: قائمة متابعة الصنّاع لقطة ثابتة تُبنى وقت تحديث اللوحة (من قاعدة
         # البيانات لحظة البناء) — الصانع المضاف/المحذوف بعدها لا يتغير في القائمة
         # حتى مزامنة اللوحات القادمة؛ نوثّق ذلك بصدق في فوتر اللوحة بدل الوهم.

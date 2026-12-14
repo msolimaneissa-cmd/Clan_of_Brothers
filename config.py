@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import bidi_utils as _bidi
+import panel_style as _panel_style
 import settings
 
 try:
@@ -105,6 +106,26 @@ _bidi_fit = _bidi._bidi_fit
 bidi_fix_embed = _bidi.bidi_fix_embed
 bilingual_text = _bidi.bilingual_text
 
+# ── هوية الألواح الموحّدة (Unified Panel Identity) ──
+# نظام التصميم الواحد لكل ما يخرج من البوت: ألوان دلالية ثابتة + زخرفة
+# متسقة (فواصل/أقسام/نقاط/شارات/دعوة للتفاعل) + تلميع تلقائي عند النشر.
+PANEL_COLORS = _panel_style.PANEL_COLORS
+panel_rule = _panel_style.panel_rule
+panel_thin_rule = _panel_style.panel_thin_rule
+panel_section = _panel_style.panel_section
+panel_bullets = _panel_style.panel_bullets
+panel_sub_bullets = _panel_style.panel_sub_bullets
+panel_steps = _panel_style.panel_steps
+panel_badge = _panel_style.panel_badge
+panel_cta = _panel_style.panel_cta
+panel_kv = _panel_style.panel_kv
+panel_footer = _panel_style.panel_footer
+
+
+def style_panel_embed(embed, *, guild=None):
+    """التلميع الموحّد قبل النشر — يبني هوية السيرفر فوق اللوحة الجاهزة."""
+    return _panel_style.style_panel_embed(embed, server_name=SERVER_NAME_PLAIN, guild=guild)
+
 
 # ── [إصلاح H-1/M-1] تنقية نصوص المستخدمين القادمة من مودالات أو مصادر خارجية ──
 # (المتجر، بطاقة التعريف، التزكية، مقدمة التذكرة…) قبل نشرها في إيمبدات أو رسائل:
@@ -185,8 +206,10 @@ SPY_WORDS = [
 TIMEZONE = os.environ.get("BOT_TIMEZONE", "Africa/Cairo")
 
 # [قرار نهائي] لا تحديث ذاتي ولا نزّل ملفات من GitHub وقت التشغيل — النشر حصريًا عبر
-# push على main والاستضافة تعيد البناء تلقائيًا؛ أي نسخ احتياطية على القرص ممنوعة نهائيًا
-# (قرار المالك: صفر backup على القرص — مساحة الاستضافة صغيرة ولا تُهدر).
+# push على main والاستضافة تعيد البناء تلقائيًا؛ أي نسخة احتياطية دائمة على القرص
+# ممنوعة نهائيًا (قرار المالك: مساحة الاستضافة صغيرة ولا تُهدر). الاستثناء الوحيد:
+# /db_backup — لقطة مؤقتة في مجلد النظام المؤقت (خارج ملفات البوت) تُرسل مرفقًا
+# في رد خاص للمالك ثم تُحذف فورًا؛ لا يبقى أي ملف على قرص الاستضافة.
 
 
 def _resolve_tz(name: str):
@@ -1304,15 +1327,21 @@ def trap_warning_embed():
     e = discord.Embed(
         title="🚨 تنبيه أمني: ممنوع الكتابة في هذه القناة",
         description=bilingual_text(
-            "هذه القناة مخصّصة لاكتشاف الحسابات المخترقة. لا تكتب فيها.\n"
-            f"• تُحذف رسائل غير الإداريين، ويُطبّق كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.\n"
-            "• إذا فتحتها بالخطأ، غادرها واستخدم قناة الشات العام.",
-            "This channel detects compromised accounts. Do not post here.\n"
-            f"• Messages from non-staff members are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
-            "• If you opened it by mistake, leave and use General Chat.",
+            f"{panel_rule()}\n"
+            f"{panel_badge('off', 'قناة أمنية — الكتابة فيها تُكشف تلقائيًا')}\n\n"
+            f"{panel_section('ليه القناة دي موجودة؟')}\n"
+            "دي فخ أمني لاكتشاف الحسابات المخترقة؛ أي عضو يكتب فيها يُكشف فورًا.\n\n"
+            f"{panel_section('اللي حاصل مع أي رسالة')}\n"
+            + panel_bullets([
+                f"رسائل غير الإداريين تُحذف فورًا، ويُطبّق كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.",
+                "فتحتها بالخطأ؟ غادرها واستخدم قناة الشات العام.",
+            ]),
+            "This is a security tripwire that detects compromised accounts.\n"
+            f"• Non-staff messages are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
+            "• Opened it by mistake? Leave and use General Chat.",
         ),
-        color=0xE74C3C)
-    e.set_footer(text="هذه القناة مخصّصة للتنبيه الأمني.")
+        color=PANEL_COLORS["danger"])
+    e.set_footer(text=panel_footer("هذه القناة مخصّصة للتنبيه الأمني."))
     return e
 
 NATION_TIP_AR = "💬 تقدر تلاقي الجميع في قناة الشات العام."
@@ -1321,19 +1350,21 @@ NATION_TIP_EN = "💬 Everyone meets in General Chat."
 def gate_embed():
     import discord
     e = discord.Embed(
-        title="🚪 تفعيل العضوية",
+        title="🚪 تفعيل العضوية ｜ Membership Gate",
         description=bilingual_text(
-            "**خطوات التفعيل**\n"
-            "1. اضغط زر **تفعيل عضويتي**.\n"
-            "2. أدخل الكود المكوّن من 5 حروف وأرقام الظاهر في الصورة.\n"
-            "3. ستظهر قنوات السيرفر بعد نجاح التحقق.",
-            "**Verify in three steps**\n"
-            "1. Press **Verify**.\n"
-            "2. Enter the 5-character code shown in the image.\n"
-            "3. Server channels unlock after verification.",
+            f"{panel_rule()}\n"
+            "بوابة الدخول الوحيدة لقنوات البيت — تحقّق مرة واحدة ومباشرة تبدأ رحلتك.\n\n"
+            f"{panel_section('خطوات التفعيل')}\n"
+            + panel_steps([
+                "اضغط زر **تفعيل عضويتي** بالأسفل.",
+                "أدخل الكود المكوّن من 5 حروف وأرقام الظاهر في الصورة.",
+                "قنوات السيرفر تُفتح لك بعد نجاح التحقق.",
+            ]),
+            "Three steps: press Verify, type the 5-character code from the image, and the server unlocks.",
         ),
-        color=0x2ECC71)
-    e.set_footer(text="تنبيه: الروابط الاحتيالية ودعوات السيرفرات الأخرى تُحذف تلقائيًا.")
+        color=PANEL_COLORS["success"])
+    e.set_footer(text=panel_footer(
+        "تنبيه: الروابط الاحتيالية ودعوات السيرفرات الأخرى تُحذف تلقائيًا."))
     return e
 
 
@@ -1341,12 +1372,19 @@ def rules_embed():
     """لوحة القوانين: فقرات قصيرة، لغة منفصلة، ومن دون أسهم ملتبسة في RTL."""
     import discord
     e = discord.Embed(
-        title="📜 قوانين السيرفر",
-        color=0xF1C40F)
-    e.set_author(name=SERVER_NAME_PLAIN)
+        title="📜 قوانين السيرفر ｜ Server Rules",
+        color=PANEL_COLORS["warning"])
     e.description = bilingual_text(
-        "**أهلًا بك في بيت الإخوة**\nاقرأ القوانين قبل المشاركة. نحافظ معًا على سيرفر آمن ومحترم.",
-        "Please read these rules before participating. Help keep the server safe and respectful.",
+        f"{panel_rule()}\n"
+        "**أهلًا بك في بيت الإخوة**\n"
+        "اقرأ القوانين قبل المشاركة — سطر واحد من الاحترام يغني عن مئة تنبيه.\n\n"
+        f"{panel_section('عقودك عند المخالفة')}\n"
+        + panel_bullets([
+            "التنبيه أولًا، ثم الكتم المتصاعد، وقد يصل إلى الحظر عند التكرار.",
+            "الإداري يوثّق كل مخالفة في سجل الإدارة؛ القرار مبنى على دليل.",
+            "لا تعترض على عقوبة في الشات العام — استخدم تذكرة استئناف من القانون 7.",
+        ]),
+        "Read these rules before participating. Penalties escalate from a warning to a mute or ban, every case is logged, and appeals go through a support ticket.",
     )
     e.add_field(
         name="1️⃣ الاحترام المتبادل",
@@ -1410,7 +1448,7 @@ def rules_embed():
             "**🇬🇧 English**\n> Appeal a punishment through a support ticket. Staff review the appeal and make the final decision."
         ),
         inline=False)
-    e.set_footer(text="شكرًا لمساعدتنا في الحفاظ على مجتمع آمن.")
+    e.set_footer(text=panel_footer("شكرًا لمساعدتنا في الحفاظ على مجتمع آمن."))
     return e
 
 def welcome_text(member_mention):

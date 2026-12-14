@@ -4,10 +4,14 @@ Services and Safe UI bases are injected; import does not open a database or
 contact Discord. Wipe and non-preview update scopes remain destructive.
 """
 import asyncio
+import gzip
 import logging
 import json
+import shutil
 import sqlite3
-from datetime import date, datetime, time, timedelta
+import tempfile
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
@@ -29,6 +33,37 @@ from db import admin_reconciliation, control_access, mvp_audit, operations, room
 from db import wipe as wipe_store
 
 log = logging.getLogger(__name__)
+
+# ── سياسة النسخ الاحتياطي (قرار المالك المحدّث) ──
+# ممنوع نهائيًا أي ملف دائم داخل ملفات البوت على الاستضافة. المسموح الوحيد:
+# لقطة مؤقتة في مجلد النظام المؤقت (خارج ملفات البوت) تُرفع كمرفق في رد خاص
+# للمالك ثم تُحذف فورًا — صفر مساحة دائمة، صفر ملفات محفوظة على الموقع.
+_BACKUP_MAX_BYTES = 24 * 1024 * 1024  # حد مرفقات ديسكورد العملي (25MB) بهامش أمان
+
+
+def _create_db_snapshot(db_path: str, tmp_dir: str) -> tuple[Path, Path]:
+    """لقطة SQLite متسقة + ضغط gzip داخل مجلد النظام المؤقت فقط.
+
+    sqlite3 backup API ينتج لقطة متسقة حتى مع WAL أثناء تشغيل البوت، والملف
+    يُكتب في tmp_dir الخارجي عن ملفات البوت نهائيًا ولا يلمس مجلد المشروع.
+    يرجع (مسار اللقطة الخام، مسار الملف المضغوط المُرسل).
+    """
+    src = Path(db_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"قاعدة البيانات غير موجودة: {db_path}")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    snapshot_path = Path(tmp_dir) / f"clan_brothers_{stamp}.sqlite"
+    gz_path = snapshot_path.with_name(snapshot_path.name + ".gz")
+    ro = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    dst = sqlite3.connect(snapshot_path)
+    try:
+        ro.backup(dst)
+    finally:
+        dst.close()
+        ro.close()
+    with open(snapshot_path, "rb") as f_in, gzip.open(gz_path, "wb", compresslevel=6) as f_out:
+        shutil.copyfileobj(f_in, f_out)
+    return snapshot_path, gz_path
 
 
 _CONTROL_CATEGORIES = (
@@ -203,8 +238,8 @@ _CONTROL_SERVICES = (
      "description": "فحص schema للقراءة فقط؛ التطبيق عند بدء التشغيل فقط ولا تنفّذ اللوحة أي migration.",
      "mode": "migrations", "route": "schema"},
     {"key": "operations.self_deploy", "category": "operations", "title": "Deployment policy",
-     "description": "لا تحديث ذاتي ولا تنزيل ملفات وقت التشغيل ولا أي backup على القرص؛ النشر حصريًا عبر push على main والاستضافة تعيد البناء تلقائيًا.",
-     "mode": "policy", "policy_reason": "قرار نهائي من المالك: النشر عبر GitHub فقط — إزالة المُحدّث الذاتي ومسارات النسخ الاحتياطي بالكامل."},
+     "description": "لا تحديث ذاتي ولا تنزيل ملفات وقت التشغيل ولا أي backup دائم على القرص؛ النشر حصريًا عبر push على main والاستضافة تعيد البناء تلقائيًا.",
+     "mode": "policy", "policy_reason": "قرار نهائي من المالك: النشر عبر GitHub فقط — إزالة المُحدّث الذاتي بالكامل؛ /db_backup هو مسار النسخ الوحيد (لقطة مؤقتة في temp تُرسل لديسكورد وتُحذف فورًا، بلا أي ملف دائم)."},
 )
 
 _CONTROL_SERVICE_BY_KEY = {item["key"]: item for item in _CONTROL_SERVICES}
@@ -3543,6 +3578,58 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return False
 
 
+    @app_commands.command(name="db_backup",
+                          description="📦 نسخة احتياطية مؤقتة من قاعدة البيانات تُرسل لك هنا وتُحذف من القرص فورًا")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @runtime.need_level(5)
+    async def db_backup_cmd(interaction: discord.Interaction):
+        """نسخة احتياطية ephemeral بلا أي أثر على قرص الاستضافة.
+
+        سياسة المالك: صفر ملفات دائمة داخل ملفات البوت. اللقطة تُبنى في مجلد
+        النظام المؤقت (خارج ملفات البوت تمامًا)، تُرفع كمرفق في رد خاص لك وحدك،
+        ثم يُحذف المجلد المؤقت فورًا في finally — لا يبقى أي شيء على القرص.
+        """
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        tmp_dir = tempfile.mkdtemp(prefix="cb-backup-")
+        try:
+            started = datetime.now(timezone.utc)
+            snapshot_path, gz_path = await asyncio.to_thread(
+                _create_db_snapshot, C.DB_FILE, tmp_dir)
+            size = gz_path.stat().st_size
+            if size > _BACKUP_MAX_BYTES:
+                return await interaction.followup.send(
+                    f"⚠️ حجم النسخة المضغوطة ({size / (1024 * 1024):.1f}MB) يتجاوز حد مرفقات "
+                    f"ديسكورد (~{_BACKUP_MAX_BYTES / (1024 * 1024):.0f}MB) — لم تُرسل ولا "
+                    "حُفظ أي ملف على القرص. راجع سجل التشغيل أو صدّر يدويًا من لوحة الاستضافة.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            duration = (datetime.now(timezone.utc) - started).total_seconds()
+            await interaction.followup.send(
+                "📦 **نسخة احتياطية مؤقتة | Temporary DB backup**\n"
+                f"• الملف: `{gz_path.name}`\n"
+                f"• الحجم المضغوط: `{size / 1024:.0f} KB`\n"
+                f"• الزمن: `{duration:.1f}s`\n"
+                "• الملف المؤقت يُحذف فورًا بعد الإرسال — لا يُخزّن أي شيء في ملفات البوت.",
+                file=discord.File(gz_path, filename=gz_path.name),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except sqlite3.OperationalError as ex:
+            log.warning("DB backup failed (sqlite): %s", ex)
+            await interaction.followup.send(
+                "⚠️ فشل إنشاء النسخة الاحتياطية بسبب قفل أو مشكلة في قاعدة البيانات؛ "
+                "لم يتغير شيء ولم يُحفظ أي ملف.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("DB backup failed")
+            await interaction.followup.send(
+                "⚠️ فشل إنشاء النسخة الاحتياطية — التفاصيل في سجل التشغيل؛ "
+                "لم يُحفظ أي ملف.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
     @app_commands.command(name="wipe", description="مسح كل شيء مع إبقاء روم واحد لكتابة /setup (خطر شديد) | Wipe all except one /setup channel")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
@@ -4032,6 +4119,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         ControlDynamicGamesView=ControlDynamicGamesView,
         control_authorized=control_authorized,
         wipe_cmd=wipe_cmd,
+        db_backup_cmd=db_backup_cmd,
         WipeConfirmView=WipeConfirmView,
         WipeNameModal=WipeNameModal,
         _wipe_channel_webhooks=_wipe_channel_webhooks,

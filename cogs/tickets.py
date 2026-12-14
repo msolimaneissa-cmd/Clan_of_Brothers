@@ -204,20 +204,25 @@ def _permission_ticket_owner(guild, channel):
 
 def ticket_panel_embed():
     e = discord.Embed(
-        title="🎫 واجهة التذاكر | Tickets Interface",
+        title="🎫 واجهة التذاكر ｜ Tickets Interface",
         description=C.bilingual_text(
-            "### اضغط الأزرار تحت — كل تذكرة تفتح روم خاص بيكتشفه الإدارة فورًا\n"
-            "1️⃣ **دعم فني** — مشكلة أو استفسار.\n"
-            "2️⃣ **تقديم ستريمر** — تقديم صانع محتوى للمراجعة.\n"
-            "3️⃣ **تقديم أميرات** — رتبة خاصة للمراجعة.\n"
-            "4️⃣ **تذكرة صفقة** — وثّق البيع أو الشراء بإشراف الإدارة.\n"
-            "5️⃣ **استئناف عقوبة** — اطلب مراجعة عقوبة.\n"
-            "6️⃣ **تذاكري** — حالة تذكرتك المفتوحة لك وحدك.",
-            "### Press the buttons below — each ticket opens a private room staff can see\n"
-            "1. Support  2. Streamer app  3. Princess app  4. Deal ticket  5. Appeal  6. My tickets",
+            f"{C.panel_rule()}\n"
+            "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+            "الخط المباشر بينك وبين الإدارة: كل تذكرة تفتح روم خاص يكتشفه فريق الإدارة فورًا.\n\n"
+            f"{C.panel_section('اختر نوع التذكرة من الأزرار بالأسفل')}\n"
+            + C.panel_steps([
+                "**دعم فني** — مشكلة أو استفسار عام.",
+                "**تقديم ستريمر** — تقديم صانع محتوى للمراجعة.",
+                "**تقديم أميرات** — رتبة خاصة للمراجعة.",
+                "**تذكرة صفقة** — وثّق البيع أو الشراء بإشراف الإدارة.",
+                "**استئناف عقوبة** — اطلب مراجعة عقوبة عليك.",
+                "**تذاكري** — حالة تذكرتك المفتوحة لك وحدك.",
+            ]),
+            "One room per ticket, visible to staff only: Support • Streamer app • Princess app • Deal ticket • Appeal • My tickets.",
         ),
-        color=0xE74C3C)
-    e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+        color=C.PANEL_COLORS["danger"])
+    e.set_footer(text=C.panel_footer(
+        "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
     return C.bidi_fix_embed(e)
 
 

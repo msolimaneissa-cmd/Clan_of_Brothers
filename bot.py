@@ -58,7 +58,8 @@ log = logging.getLogger(__name__)
 
 
 # [قرار نهائي] مفيش تحديث ذاتي ولا تنزيل ملفات وقت التشغيل — النشر حصريًا عبر push على
-# main والاستضافة تعيد البناء تلقائيًا؛ ولا أي backup على القرص نهائيًا (قرار المالك).
+# main والاستضافة تعيد البناء تلقائيًا؛ ولا أي backup دائم على القرص نهائيًا (قرار المالك).
+# الاستثناء الوحيد: /db_backup لقطة مؤقتة في temp خارج ملفات البوت تُرسل لديسكورد وتُحذف فورًا.
 # إصلاح I4: أعلام التنظيف التلقائي باتت مفاتيح بيئة مقروءة (بدل ثوابت كود صارمة) مع
 # الافتراضي 0 — تفعيلها يتطلب اختبار تكامل وتوثيق الاسترداد.
 _AUTO_ROOM_CLEANUP_ENABLED = os.environ.get("AUTO_ROOM_CLEANUP_ENABLED", "").strip() == "1"
@@ -631,7 +632,9 @@ async def log_channel(guild, name: str):
 
 
 # [إصلاح M-6] حالة throttle مسار MOD-LOG-FALLBACK (لكل قناة سجل): آخر تحذير + عدد المكتوم.
-_MOD_LOG_FALLBACK_STATE: dict[str, tuple[float, int]] = {}
+# آخر تحذير None يعني «لم يصدر تحذير بعد» — لا يعتمد على قيمة monotonic لأن
+# ساعة الأجهزة الجديدة قد تبدأ أقل من الفاصل الزمني نفسه (فشل CI الحقيقي 4 != 3).
+_MOD_LOG_FALLBACK_STATE: dict[str, tuple[float | None, int]] = {}
 _MOD_LOG_FALLBACK_INTERVAL = 300.0
 
 
@@ -643,8 +646,8 @@ async def log_action(guild, title, desc, color=0x95A5A6, channel_name=C.CH_PUNIS
         # [إصلاح M-6] throttle زمني: مع غياب قناة السجل، كل إجراء كان يطبع تحذيرًا
         # كاملاً فتغرق السجلات في فيض — التحذير مرة كل 5 دقائق مع عدّ صادق للمكتوم.
         now = time.monotonic()
-        last_ts, suppressed = _MOD_LOG_FALLBACK_STATE.get(channel_name, (0.0, 0))
-        if now - last_ts >= _MOD_LOG_FALLBACK_INTERVAL:
+        last_ts, suppressed = _MOD_LOG_FALLBACK_STATE.get(channel_name, (None, 0))
+        if last_ts is None or now - last_ts >= _MOD_LOG_FALLBACK_INTERVAL:
             extra = (f" (+{suppressed} سجل آخر تم تخزينه في الذاكرة فقط خلال آخر "
                      f"{_MOD_LOG_FALLBACK_INTERVAL / 60:.0f} دقيقة)") if suppressed else ""
             _MOD_LOG_FALLBACK_STATE[channel_name] = (now, 0)
@@ -3294,6 +3297,9 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, *, 
                         attempt_marker=None):
     """يحدّث رسالة البوت في مكانها، أو ينشئ لوحة عندما لا توجد رسالة مسجّلة."""
     if embed is not None:
+        # [هوية الألواح الموحّدة] لافتة السيرفر + التوقيت + توقيع الصانع قبل
+        # تثبيت هوية اللوحة — كل اللوحات المنشورة تخرج بمظهر واحد متسق.
+        C.style_panel_embed(embed, guild=getattr(channel, "guild", None))
         C.bidi_fix_embed(embed)
         if panel_key:
             _apply_panel_marker(embed, panel_key, attempt_marker)
@@ -8286,6 +8292,10 @@ async def announce_cmd(interaction: discord.Interaction, text: str,
 
 wipe_cmd = _admin_subsystem.components.wipe_cmd
 bot.tree.add_command(wipe_cmd)
+
+
+db_backup_cmd = _admin_subsystem.components.db_backup_cmd
+bot.tree.add_command(db_backup_cmd)
 
 
 

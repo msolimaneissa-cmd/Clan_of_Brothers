@@ -626,23 +626,27 @@ def _make_components(runtime, _SafeView):
     def _commands_guide_embed() -> discord.Embed:
         """واجهة الأعضاء الثابتة في قناة الأوامر — نمط لوحات التحكم الكاملة."""
         e = discord.Embed(
-            title="⌨️ واجهة الأعضاء | Member Interface",
+            title="⌨️ واجهة الأعضاء ｜ Member Interface",
             description=C.bilingual_text(
-                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
-                "1️⃣ **أوامري** — دليل ذكي يعرض المتاح لرتبتك فقط.\n"
-                "2️⃣ **بطاقتي** — بطاقة مستواك وبياناتك الشخصية.\n"
-                "3️⃣ **مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.\n"
-                "4️⃣ **مهامي اليومية** — مهامك ومكافآتها.\n"
-                "5️⃣ **ترتيبي الخاص** — موقعك في السيرفر.\n"
-                "6️⃣ **المكافأة اليومية** — استلام متصاعد كل يوم.\n"
-                "7️⃣ **دعوتي** — رابط دعوتك وإحصاءاتها لك وحدك.\n"
-                "8️⃣ **نشاطات ولعب** — سجل اللعب والسهرات والتزكيات بأوامر جاهزة للضغط.",
-                "### Press the buttons below — every result is private to you and auto-vanishes\n"
-                "1. My commands (role-aware)  2. My profile card  3. My level snapshot  4. Daily quests\n"
-                "5. My leaderboard rank  6. Daily reward  7. My invite card  8. Activities & play shortcuts",
+                f"{C.panel_rule()}\n"
+                "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+                "مركز التحكم الشخصي: كل اختصاراتك في مكان واحد.\n\n"
+                f"{C.panel_section('اختصاراتك اليومية')}\n"
+                + C.panel_steps([
+                    "**أوامري** — دليل ذكي يعرض المتاح لرتبتك فقط.",
+                    "**بطاقتي** — بطاقة مستواك وبياناتك الشخصية.",
+                    "**مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.",
+                    "**مهامي اليومية** — مهامك ومكافآتها.",
+                    "**ترتيبي الخاص** — موقعك في السيرفر.",
+                    "**المكافأة اليومية** — استلام متصاعد كل يوم.",
+                    "**دعوتي** — رابط دعوتك وإحصاءاتها لك وحدك.",
+                    "**نشاطات ولعب** — سجل اللعب والسهرات والتزكيات بأوامر جاهزة للضغط.",
+                ]),
+                "Your personal control center, private and auto-vanishing: 1. My commands (role-aware) 2. My profile card 3. My level snapshot 4. Daily quests 5. My leaderboard rank 6. Daily reward 7. My invite card 8. Activities & play shortcuts",
             ),
-            color=0x00D4FF)
-        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+            color=C.PANEL_COLORS["info"])
+        e.set_footer(text=C.panel_footer(
+            "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
         return C.bidi_fix_embed(e)
 
 
@@ -840,45 +844,56 @@ def _make_components(runtime, _SafeView):
     def _staff_ops_guide_embed() -> discord.Embed:
         """واجهة غرفة العمليات الثابتة: أزرار تنفيذية للإدارة والمؤسس."""
         e = discord.Embed(
-            title="🔐 واجهة الإدارة | Staff Ops Interface",
+            title="🔐 واجهة الإدارة ｜ Staff Ops Interface",
             description=C.bilingual_text(
-                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
-                "1️⃣ **أوامري الإدارية** — دليل أوامر رتبتك بالضبط.\n"
-                "2️⃣ **الصلاحيات والحماية** — مصفوفة الحدود الأمنية والسلّم الإداري.\n"
-                "3️⃣ **دليل الرتب** — تفصيل أوامر كل مستوى (L2 ← L5).\n"
-                "4️⃣ **فحص الصحة** — RAM / المهام / DB / التحديث (L4+).\n"
-                "5️⃣ **إعلان** — إعلان رسمي + إيفنت اختياري عبر مودال (L4+).\n"
-                "6️⃣ **MVP** — معاينة نجم الأسبوع/الشهر قبل النشر (L4+).\n"
-                "7️⃣ **وضع الطوارئ** — حالة القفل وتفعيل/إنهاء فوري (L4+).\n"
-                "8️⃣ **أدوات المؤسس** — setup/panel_publish/fixperms/wipe (L5).",
-                "### Press the buttons below — every result is private to you and auto-vanishes\n"
-                "1. My staff commands  2. Permissions matrix  3. Rank guide  4. Health check (L4+)\n"
-                "5. Announce modal (L4+)  6. MVP preview (L4+)  7. Raid mode (L4+)  8. Founder tools (L5)",
+                f"{C.panel_rule()}\n"
+                "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+                "غرفة عمليات البيت: كل عملية حساسة تُسجّل تلقائيًا.\n\n"
+                f"{C.panel_section('أدوات الإدارة')}\n"
+                + C.panel_steps([
+                    "**أوامري الإدارية** — دليل أوامر رتبتك بالضبط.",
+                    "**الصلاحيات والحماية** — مصفوفة الحدود الأمنية والسلّم الإداري.",
+                    "**دليل الرتب** — تفصيل أوامر كل مستوى (L2 ← L5).",
+                    "**فحص الصحة** — RAM / المهام / DB / التحديث (L4+).",
+                    "**إعلان** — إعلان رسمي + إيفنت اختياري عبر مودال (L4+).",
+                    "**MVP** — معاينة نجم الأسبوع/الشهر قبل النشر (L4+).",
+                    "**وضع الطوارئ** — حالة القفل وتفعيل/إنهاء فوري (L4+).",
+                    "**أدوات المؤسس** — setup/panel_publish/fixperms/wipe (L5).",
+                ]),
+                "Private results, auto-vanishing: 1. My staff commands 2. Permissions matrix 3. Rank guide 4. Health check (L4+) 5. Announce modal (L4+) 6. MVP preview (L4+) 7. Raid mode (L4+) 8. Founder tools (L5)",
             ),
-            color=0xF1C40F)
-        e.set_footer(text="كل عملية إدارية حساسة تُسجّل تلقائيًا • Sensitive actions are logged")
+            color=C.PANEL_COLORS["warning"])
+        e.set_footer(text=C.panel_footer(
+            "كل عملية إدارية حساسة تُسجّل تلقائيًا • Sensitive actions are logged"))
         return C.bidi_fix_embed(e)
 
 
     def _levelup_guide_embed() -> discord.Embed:
         """واجهة الترقيات الثابتة: أزرار تنفيذية لكل ما يخص الخبرة."""
         e = discord.Embed(
-            title="⭐ واجهة المستويات | Level Interface",
+            title="⭐ واجهة المستويات ｜ Level Interface",
             description=C.bilingual_text(
-                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
-                "1️⃣ **مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.\n"
-                "2️⃣ **ترتيبي الخاص** — موقعك في السيرفر (كل الأوقات/الشهر/الأسبوع).\n"
-                "3️⃣ **بطاقتي** — بطاقة بياناتك الشخصية كاملة.\n"
-                "4️⃣ **المكافأة اليومية** — استلام متصاعد يكبر كل يوم.\n"
-                "5️⃣ **مهامي اليومية** — مهام سريعة بمكافآت XP.\n\n"
-                "**كيف تكسب الخبرة؟** تفاعل في القنوات، شارك في الأنشطة، وكمّل مهامك اليومية.\n"
-                f"**سلّم الترقية:**\n{runtime._progression_thresholds_text()}",
-                "### Press the buttons below — every result is private to you and auto-vanishes\n"
-                "1. My level  2. My rank  3. My profile  4. Daily reward  5. Daily quests\n"
+                f"{C.panel_rule()}\n"
+                "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+                "تدرّجك في البيت كله محسوب هنا.\n\n"
+                f"{C.panel_section('اختصارات الخبرة')}\n"
+                + C.panel_steps([
+                    "**مستواي الآن** — خبرتك وسلسلة حضورك في لحظة.",
+                    "**ترتيبي الخاص** — موقعك في السيرفر (كل الأوقات/الشهر/الأسبوع).",
+                    "**بطاقتي** — بطاقة بياناتك الشخصية كاملة.",
+                    "**المكافأة اليومية** — استلام متصاعد يكبر كل يوم.",
+                    "**مهامي اليومية** — مهام سريعة بمكافآت XP.",
+                ])
+                + f"\n{C.panel_section('إزاي تكسب خبرة؟')}\n"
+                + C.panel_bullets([
+                    "تفاعل في القنوات، وشارك في الأنشطة، وكمّل مهامك اليومية.",
+                    f"سلّم الترقية:\n{runtime._progression_thresholds_text()}",
+                ]),
                 "Earn XP through participation, activities, dailies. Ranks unlock at 5, 10, 18, and 30.",
             ),
-            color=0xFF8C2A)
-        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+            color=C.PANEL_COLORS["orange"])
+        e.set_footer(text=C.panel_footer(
+            "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
         return C.bidi_fix_embed(e)
 
 
@@ -1299,31 +1314,31 @@ def _make_components(runtime, _SafeView):
     def invite_hub_panel_embed() -> discord.Embed:
         """لوحة مختصرة وواضحة: تعليمات، مكافآت، وقواعد العدّ في أقسام منفصلة."""
         e = discord.Embed(
-            title="🎟️ بوابة الدعوات | INVITE HUB",
+            title="🎟️ بوابة الدعوات ｜ INVITE HUB",
             description=C.bilingual_text(
-                "أنشئ بطاقة دعوة مخصّصة لرتبتك. رابطك وصورتك وإحصاءاتك تظهر لك وحدك في رد خاص؛ الرابط الافتراضي دائم وبلا حد استخدامات.",
+                f"{C.panel_rule()}\n"
+                "أنشئ بطاقة دعوة مخصّصة لرتبتك. رابطك وصورتك وإحصاءاتك تظهر لك وحدك في رد خاص؛ "
+                "الرابط الافتراضي دائم وبلا حد استخدامات.",
                 "Create a tier-styled invite card. Your link, image, and stats are private to you in an ephemeral reply; the default link never expires and has unlimited uses.",
             ),
-            color=0xFFB830,
+            color=C.PANEL_COLORS["invite"],
         )
         e.add_field(
-            name="🎁 مكافآت الدعوات | INVITE MILESTONES",
-            value=(
-                "**5 دعوات**  →  `+300 XP`\n"
-                "**15 دعوة** →  `+900 XP`\n"
-                "**30 دعوة** →  `+2,000 XP`"
-            ),
+            name=f"{C.panel_section('مكافآت الدعوات')} ｜ MILESTONES",
+            value=C.panel_bullets([
+                f"**5 دعوات**  →  `+300 XP`",
+                f"**15 دعوة** →  `+900 XP`",
+                f"**30 دعوة** →  `+2,000 XP`",
+            ]),
             inline=False,
         )
         e.add_field(
-            name="🛡️ احتساب عادل | FAIR COUNTING",
-            value=(
-                "الحسابات الأحدث من 3 أيام وإعادة الانضمام لا تُحتسب.\n"
-                "Accounts under 3 days and re-joins are excluded."
-            ),
+            name=f"{C.panel_section('احتساب عادل')} ｜ FAIR COUNTING",
+            value="الحسابات الأحدث من 3 أيام وإعادة الانضمام لا تُحتسب.\n"
+                  "Accounts under 3 days and re-joins are excluded.",
             inline=False,
         )
-        e.set_footer(text="🎟️ اضغط «بطاقتي» للبدء • Press “My Card” to begin")
+        e.set_footer(text=C.panel_footer("🎟️ اضغط «بطاقتي» للبدء • Press “My Card” to begin"))
         return C.bidi_fix_embed(e)
 
 

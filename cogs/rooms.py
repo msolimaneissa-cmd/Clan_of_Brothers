@@ -482,57 +482,76 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def _sr_panel_embed(room: dict) -> discord.Embed:
         inside = runtime._sr_in_voice(room)
         state = "🔒 مقفولة" if room["locked"] else "🔓 مفتوحة للجميع"
+        owner_mention = f"<@{room['owner_id']}>"
+        peak_txt = str(room['peak'])
+        limit_txt = room['limit_n'] or "بلا حدود"
         return discord.Embed(
-            title=f"🎛️ تحكم روم «{runtime._sr_title(room)}» | Room controls",
+            title=f"🎛️ تحكم روم «{runtime._sr_title(room)}» ｜ Room controls",
             description=(
-                f"👑 المالك: <@{room['owner_id']}>\n"
-                f"🟢 في الفويس دلوقتي: {len(inside)} — 🔥 الذروة: {room['peak']}\n"
-                f"👥 الحد لكل فويس: {room['limit_n'] or 'بلا حدود'}\n"
-                f"الحالة: {state}\n\n"
-                "⏳ الحذف التلقائي متوقف للمراجعة؛ استخدم التحكم اليدوي بحذر."),
+                f"{C.panel_rule(20)}\n"
+                + C.panel_kv("👑", "المالك", owner_mention) + "\n"
+                + C.panel_kv("🔊", "في الفويس دلوقتي", f"{len(inside)} — 🔥 الذروة: {peak_txt}") + "\n"
+                + C.panel_kv("👥", "الحد لكل فويس", limit_txt) + "\n"
+                + C.panel_kv("🔐", "الحالة", state) + "\n\n"
+                + C.panel_badge("wait", "الحذف التلقائي متوقف للمراجعة؛ استخدم التحكم اليدوي بحذر.")),
             color=runtime._sr_color(room))
 
 
     def sr_panel_embed() -> discord.Embed:
         """لوحة مصنع الروومات في روم الإنشاء."""
         return discord.Embed(
-            title="🎮 مصنع الروومات الذكية | Smart Room Factory",
+            title="🎮 مصنع الروومات الذكية ｜ Smart Room Factory",
             description=(
-                "**اضغط الزر واختار نوع الروم:**\n"
-                "• 🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
-                "بحد السكواد الصح + إعلان تلقائي في روم البحث عن فريق يجمع اللاعبين\n"
-                "• 💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع\n"
-                "• 🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض\n"
-                "• 👑 أنت المالك: قفل • اسم • حد • طرد • تسليم • حذف\n"
-                "• ⏳ الحذف التلقائي متوقف للمراجعة\n"
-                "───────────────\n"
+                f"{C.panel_rule()}\n"
+                f"{C.panel_section('اختار نوع الروم واضغط الزر')}\n"
+                + C.panel_bullets([
+                    "🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
+                    "بحد السكواد الصح + إعلان تلقائي في روم البحث عن فريق يجمع اللاعبين",
+                    "💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع",
+                    "🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض",
+                ])
+                + f"\n{C.panel_section('حقوقك كمالك')}\n"
+                + C.panel_bullets([
+                    "👑 قفل • اسم • حد • طرد • تسليم • حذف — التحكم كامل من لوحة رومك",
+                ])
+                + f"\n{C.panel_badge('wait', 'الحذف التلقائي متوقف للمراجعة')}\n"
+                + f"{C.panel_thin_rule()}\n"
                 "**EN:** press the button → 🎮 Game / 💬 Hangout / 🎬 Cinema.\n"
                 "Game rooms get a squad-sized setup + auto Find Team shoutout.\n"
                 "Automatic room cleanup is disabled for review."),
-            color=0x9B59B6, timestamp=discord.utils.utcnow())
+            color=C.PANEL_COLORS["hangout"], timestamp=discord.utils.utcnow())
 
 
     def hangout_hub_panel_embed() -> discord.Embed:
         """الواجهة الثابتة لروم «🏠・hangout-rooms» — واجهة أزرار كاملة بنتائج ephemeral."""
         e = discord.Embed(
-            title="🏠 واجهة الروومات الترفيهية | Hangout Interface",
+            title="🏠 واجهة الروومات الترفيهية ｜ Hangout Interface",
             description=C.bilingual_text(
-                "### اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا\n"
-                "1️⃣ **لوحة غرفتي** — افتح لوحة تحكم رومك فورًا: قفل 🔒 • اسم ✏️ • حد 👥 • طرد ⛔ • تسليم 👑 • حذف 🗑️.\n"
-                "2️⃣ **إنشاء غرفة فريق** — مدخل الإنشاء الموحّد: لعبة + حجم + اسم.\n"
-                "3️⃣ **غرفي النشطة** — قائمة روماتك الحية بالحالة والذروة.\n"
-                "4️⃣ **إزاي بتشتغل؟** — دليل سريع للنظام كله.\n\n"
-                "**💬 تجمّع (Hangout):** روم دردشة + فويس لأي قعدة مع الأصحاب.\n"
-                "**🎬 سينما (Cinema):** مشاهدة جماعية لبث أو فيلم — والكارت الحي بيتحدث بالأعضاء والذروة.\n"
-                "**🛠️ الإدارة (L3+):** تنشئ أو تعدل أو تحذف أي روم من `🛠️・manage-rooms`.\n"
-                "**⏳ الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة.",
+                f"{C.panel_rule()}\n"
+                "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
+                "مساحة القعدات والمشاهدات الجماعية.\n\n"
+                f"{C.panel_section('اختصارات الروم')}\n"
+                + C.panel_steps([
+                    "**لوحة غرفتي** — افتح لوحة تحكم رومك فورًا: قفل 🔒 • اسم ✏️ • حد 👥 • طرد ⛔ • تسليم 👑 • حذف 🗑️.",
+                    "**إنشاء غرفة فريق** — مدخل الإنشاء الموحّد: لعبة + حجم + اسم.",
+                    "**غرفي النشطة** — قائمة روماتك الحية بالحالة والذروة.",
+                    "**إزاي بتشتغل؟** — دليل سريع للنظام كله.",
+                ])
+                + f"\n{C.panel_section('أنواع الروومات')}\n"
+                + C.panel_bullets([
+                    "💬 **تجمّع (Hangout):** روم دردشة + فويس لأي قعدة مع الأصحاب.",
+                    "🎬 **سينما (Cinema):** مشاهدة جماعية لبث أو فيلم — والكارت الحي بيتحدث بالأعضاء والذروة.",
+                    "🛠️ **الإدارة (L3+):** تنشئ أو تعدل أو تحذف أي روم من `🛠️・manage-rooms`.",
+                    "⏳ **الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة.",
+                ]),
                 "### Press the buttons below — every result is private to you and auto-vanishes\n"
-                "1. My room panel (lock/rename/limit/kick/transfer/delete)  2. Create team room\n"
-                "3. My active rooms  4. How it works • Hangout chat rooms and Cinema watch-together, with live self-updating cards\n"
-                "-# ⚠️ Auto cleanup is **disabled** by default • Empty rooms are flagged for manual review",
+                + "1. My room panel (lock/rename/limit/kick/transfer/delete)  2. Create team room\n"
+                + "3. My active rooms  4. How it works • Hangout chat rooms and Cinema watch-together, with live self-updating cards\n"
+                + "-# ⚠️ Auto cleanup is **disabled** by default • Empty rooms are flagged for manual review",
             ),
-            color=0x9B59B6, timestamp=discord.utils.utcnow())
-        e.set_footer(text="اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface")
+            color=C.PANEL_COLORS["hangout"], timestamp=discord.utils.utcnow())
+        e.set_footer(text=C.panel_footer(
+            "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
         return C.bidi_fix_embed(e)
 
 
@@ -2580,20 +2599,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
     def game_hub_panel_embed() -> discord.Embed:
         """Full rooms-system guide — single entry panel for all rooms of the clan."""
         e = discord.Embed(
-            title="🎮 Room System | نظام الروومات الكامل",
+            title="🎮 نظام الروومات الكامل ｜ Room System",
             description=C.bilingual_text(
-                "### 🏠 ده البيت بتاع كل الروومات — كل حاجة من هنا\n"
-                "**🎮 إنشاء غرفة فريق** — اضغط «إنشاء غرفة فريق» تحت:\n"
-                "• اختار اللعبة وحجم الفريق واسم القناة (اللعبة أو اسمك) — لكل فريق قناة منفصلة حتى للعبة واحدة.\n"
-                "• الروم بتتولد بفويس + لوحة تحكم كاملة للمالك: قفل 🔒 • اسم ✏️ • حد أعضاء 👥 • طرد ⛔ • تسليم 👑 • حالة 💬 • حذف 🗑️.\n"
-                "• السعة تشمل المالك، وحدود كل الأوضاع ضمن حدود Discord.\n"
-                "**🔔 الدخول:** الروم المفتوحة ادخلها مباشرة من لستة الفويس؛ المقفولة اضغط «استئذان للدخول» والمالك يقبل من عنده.\n"
-                "**📣 تجميع فريق:** كارت البحث عن فريق بيتحدث لوحده بالأعضاء والمقاعد الفاضية ويتقفل أول ما السكواد يتم.\n"
-                "**💬 الشات:** الكتابة في شات الروم لأهل الروم بس — المقفولة أو الممتلئة تتحقق صلاحياتها تلقائيًا.\n"
-                "### 🏠 الروومات الترفيهية (Hangout/Cinema) → `🏠・hangout-rooms`\n"
-                "### 🛠️ الإدارة تنشئ/تعدل/تحذف أي روم → `🛠️・manage-rooms`\n"
-                "-# ⚠️ Auto cleanup is **disabled** by default • Single creation entry • Owner included in capacity\n"
-                "⚠️ التنظيف التلقائي متوقف افتراضيًا (disabled) للمراجعة اليدوية الآمنة.",
+                f"{C.panel_rule()}\n"
+                "🏠 ده البيت بتاع كل الروومات — كل حاجة تبدأ من هنا وبوابة إنشاء واحدة بس.\n\n"
+                f"{C.panel_section('إنشاء غرفة فريق')}\n"
+                + C.panel_bullets([
+                    "اضغط «إنشاء غرفة فريق» تحت واختار اللعبة وحجم الفريق واسم القناة (اللعبة أو اسمك).",
+                    "لكل فريق قناة منفصلة حتى للعبة واحدة — والروم بتتولد بفويس + لوحة تحكم كاملة للمالك.",
+                    "لوحة المالك: قفل 🔒 • اسم ✏️ • حد أعضاء 👥 • طرد ⛔ • تسليم 👑 • حالة 💬 • حذف 🗑️.",
+                    "السعة تشمل المالك، وحدود كل الأوضاع ضمن حدود Discord.",
+                ])
+                + f"\n{C.panel_section('أوضاع الروم')}\n"
+                + C.panel_bullets([
+                    "🔔 **الدخول:** الروم المفتوحة ادخلها مباشرة من لستة الفويس؛ المقفولة اضغط «استئذان للدخول» والمالك يقبل من عنده.",
+                    "📣 **تجميع فريق:** كارت البحث عن فريق بيتحدث لوحده بالأعضاء والمقاعد الفاضية ويتقفل أول ما السكواد يتم.",
+                    "💬 **الشات:** الكتابة في شات الروم لأهل الروم بس — المقفولة أو الممتلئة تتحقق صلاحياتها تلقائيًا.",
+                ])
+                + f"\n{C.panel_section('فروع أخرى')}\n"
+                + C.panel_bullets([
+                    "🏠 الروومات الترفيهية (Hangout/Cinema) → `🏠・hangout-rooms`",
+                    "🛠️ الإدارة تنشئ/تعدل/تحذف أي روم → `🛠️・manage-rooms`",
+                ])
+                + f"\n{C.panel_badge('wait', 'التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة')}\n"
+                + "-# ⚠️ Auto cleanup is **disabled** by default • Single creation entry • Owner included in capacity",
                 "### The home of every room — everything starts here\n"
                 "**🎮 Create a team room** with the button below: pick a game, team size and channel name (game or owner). Multiple teams may share one game; each gets its own channel.\n"
                 "• Every room gets a voice channel + a full owner panel: lock 🔒 • rename ✏️ • limit 👥 • kick ⛔ • transfer 👑 • status 💬 • delete 🗑️.\n"
@@ -2604,8 +2633,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "### 🏠 Hangout/Cinema rooms → `🏠・hangout-rooms` • 🛠️ Staff tools → `🛠️・manage-rooms`\n"
                 "-# ⚠️ Auto cleanup is **disabled** by default • Single creation entry • Owner included in capacity",
             ),
-            color=0x5865F2)
-        e.set_footer(text="Single creation entry • Separate teams • One panel for the whole system")
+            color=C.PANEL_COLORS["primary"])
+        e.set_footer(text=C.panel_footer(
+            "بوابة إنشاء واحدة • فرق منفصلة • لوحة واحدة للنظام كله"))
         return C.bidi_fix_embed(e)
 
 
@@ -2617,18 +2647,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
         lock_str = "🔒 مقفولة" if (room["locked"] or room["mode"] == "solo") else "🔓 مفتوحة"
         pin_str = "📌 مثبّت" if room["name_pinned"] else "🤖 تلقائي"
         desc_lines = [
-            f"👑 **المالك:** <@{room['owner_id']}>",
-            f"🎮 **اللعبة:** {room['emoji']} **{room['game']}** • **الوضع:** {m_icon} **{m_en}** ({m_ar})",
-            f"🔊 **اللاعبون الآن:** `{live_str}` • 🔥 **الذروة:** `{room['peak']}`",
-            f"🔐 **الحالة:** {lock_str} • 🏷️ **الاسم:** {pin_str}",
+            f"{C.panel_rule(20)}",
+            C.panel_kv("👑", "المالك", f"<@{room['owner_id']}>"),
+            C.panel_kv("🎮", "اللعبة", f"{room['emoji']} **{room['game']}**"),
+            C.panel_kv("🧩", "الوضع", f"{m_icon} **{m_en}** ({m_ar})"),
+            C.panel_kv("🔊", "اللاعبون الآن", f"`{live_str}` — 🔥 الذروة: `{room['peak']}`"),
+            C.panel_kv("🔐", "الحالة", f"{lock_str} — 🏷️ الاسم: {pin_str}"),
         ]
         if room["status_text"]:
-            desc_lines.append(f"💬 **حالة الفويس:** `{room['status_text']}`")
-        desc_lines.append("⏳ الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled.")
+            desc_lines.append(C.panel_kv("💬", "حالة الفويس", f"`{room['status_text']}`"))
+        desc_lines.append(C.panel_badge("wait", "الحذف التلقائي متوقف للمراجعة | Automatic cleanup disabled."))
         e = discord.Embed(
             title=f"🎛️ تحكم روم {room['emoji']} {room['game']}｜{m_en}",
             description="\n".join(desc_lines),
-            color=0x2ECC71 if not (room["locked"] or room["mode"] == "solo") else 0xE67E22,
+            color=C.PANEL_COLORS["success"] if not (room["locked"] or room["mode"] == "solo") else C.PANEL_COLORS["invite"],
             timestamp=discord.utils.utcnow())
         e.set_footer(text="الأزرار الأساسية تحت • باقي الأدوات وسحب اسم اللعبة في القائمة المنسدلة ⚙️")
         return C.bidi_fix_embed(e)
@@ -4891,13 +4923,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return discord.Embed(
             title="🛠️ لوحة إدارة الرومات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗥𝗼𝗼𝗺 𝗠𝗮𝗻𝗮𝗴𝗲𝗿",
             description=(
-                "### ✦ **تحكّم كامل في رومات السيرفر بضغطة زر**\n"
-                "> ➕ **إنشاء روم جديدة:** اختر القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
-                "والبوت يجمّل الاسم تلقائيًا (أول حرف كبير مضلّع + تنسيقات ديسكورد `###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!\n"
-                "> ✏️ **تعديل روم / محتوى:** غيّر الاسم أو الوصف، انشر/حدّث رسالة منسّقة ومثبتة، أو اقفل/افتح الكتابة ووضع الصور والفيديو.\n"
-                "> 🗑️ **حذف روم:** حذف آمن مع خطوة تأكيد وتسجيل فوري في سجل السيرفر.\n"
+                f"{C.panel_rule()}\n"
+                f"{C.panel_section('تحكّم كامل في رومات السيرفر بضغطة زر')}\n"
+                + C.panel_bullets([
+                    "➕ **إنشاء روم جديدة:** اختر القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
+                    "والبوت يجمّل الاسم تلقائيًا (أول حرف كبير مضلّع + تنسيقات ديسكورد `###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!",
+                    "✏️ **تعديل روم / محتوى:** غيّر الاسم أو الوصف، انشر/حدّث رسالة منسّقة ومثبتة، أو اقفل/افتح الكتابة ووضع الصور والفيديو.",
+                    "🗑️ **حذف روم:** حذف آمن مع خطوة تأكيد وتسجيل فوري في سجل السيرفر.",
+                ])
+                + f"\n{C.panel_badge('private', 'اللوحة للإدارة من المستوى الثالث فأعلى فقط')}\n"
                 "-# ✦ Staff Level 3+ Only • Auto-Beautifies English Names & Discord Formatting"),
-            color=0x5865F2, timestamp=discord.utils.utcnow())
+            color=C.PANEL_COLORS["primary"], timestamp=discord.utils.utcnow())
 
 
     def _parse_color_input(raw: str, default: int = 0x5865F2) -> int:
