@@ -749,17 +749,22 @@ def _make_components(runtime, _SafeView, _SafeModal):
             # أظهر حتى 3 من أحدث العروض الحالية عند أول تشغيل؛ سجّل الباقي بصمت حتى لا يُغرق الروم.
             now = runtime.time.time()
             initial_live = {offer["id"] for offer in offers[:max_posts]}
-            runtime._db.execute(
-                "INSERT OR IGNORE INTO free_game_sync_state(guild_id, initial_scan_at) VALUES(?,?)",
-                (guild.id, now),
-            )
-            runtime._db.executemany(
-                "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
-                "VALUES(?, ?, ?, ?)",
-                ((guild.id, offer["id"], "pending" if offer["id"] in initial_live else "baseline", now)
-                 for offer in offers),
-            )
-            runtime._db.commit()
+
+            def _seed_baseline(db):
+                db.execute(
+                    "INSERT OR IGNORE INTO free_game_sync_state(guild_id, initial_scan_at) VALUES(?,?)",
+                    (guild.id, now),
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
+                    "VALUES(?, ?, ?, ?)",
+                    ((guild.id, offer["id"], "pending" if offer["id"] in initial_live else "baseline", now)
+                     for offer in offers),
+                )
+                db.commit()
+
+            # تسجيل baseline كدفعة واحدة خارج حلقة الأحداث
+            await runtime.connection.run_serialized_async(runtime._db, _seed_baseline)
             result["baseline"] = max(0, len(offers) - len(initial_live))
         for offer in offers:
             row = runtime._db.execute(
@@ -768,12 +773,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
             ).fetchone()
             if row is None:
                 now = runtime.time.time()
-                runtime._db.execute(
-                    "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
-                    "VALUES(?, ?, 'pending', ?)",
-                    (guild.id, offer["id"], now),
-                )
-                runtime._db.commit()
+
+                def _register_offer(db, _gid=guild.id, _oid=offer["id"], _now=now):
+                    db.execute(
+                        "INSERT OR IGNORE INTO free_game_posts(guild_id, offer_id, state, first_seen_at) "
+                        "VALUES(?, ?, 'pending', ?)",
+                        (_gid, _oid, _now),
+                    )
+                    db.commit()
+
+                await runtime.connection.run_serialized_async(runtime._db, _register_offer)
                 state = "pending"
             else:
                 state = row[0]
@@ -793,12 +802,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 result["errors"].append(f"تعذر فحص التكرار للعرض {offer['id']}: {ex}")
                 continue
             if existing is not None:
-                runtime._db.execute(
-                    "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
-                    "WHERE guild_id=? AND offer_id=?",
-                    (existing.id, runtime.time.time(), guild.id, offer["id"]),
-                )
-                runtime._db.commit()
+                def _mark_recovered(db, _mid=existing.id, _gid=guild.id, _oid=offer["id"]):
+                    db.execute(
+                        "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
+                        "WHERE guild_id=? AND offer_id=?",
+                        (_mid, runtime.time.time(), _gid, _oid),
+                    )
+                    db.commit()
+
+                await runtime.connection.run_serialized_async(runtime._db, _mark_recovered)
                 result["recovered"] += 1
                 continue
 
@@ -808,12 +820,16 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     view=runtime._free_game_view(offer),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-                runtime._db.execute(
-                    "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
-                    "WHERE guild_id=? AND offer_id=?",
-                    (message.id, runtime.time.time(), guild.id, offer["id"]),
-                )
-                runtime._db.commit()
+
+                def _mark_posted(db, _mid=message.id, _gid=guild.id, _oid=offer["id"]):
+                    db.execute(
+                        "UPDATE free_game_posts SET state='posted', message_id=?, posted_at=? "
+                        "WHERE guild_id=? AND offer_id=?",
+                        (_mid, runtime.time.time(), _gid, _oid),
+                    )
+                    db.commit()
+
+                await runtime.connection.run_serialized_async(runtime._db, _mark_posted)
                 result["posted"] += 1
             except Exception as ex:  # noqa: BLE001 - preserve existing behavior
                 # يبقى السجل pending، وتتم المحاولة مجددًا في الدورة التالية؛ لا نسجّل نجاحًا وهميًا.

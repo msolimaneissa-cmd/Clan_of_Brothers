@@ -225,12 +225,16 @@ def _make_components(runtime, _SafeView):
             actions_ar.append("سحب رتبة Verified")
         if not actions_ar:
             actions_ar.append("فشلت كل الإجراءات التلقائية — مراجعة يدوية")
-        runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
-                    "VALUES (?,?,?,?,?)",
-                    (message.guild.id, member.id,
-                     f"شتيمة/إساءة — مخالفة #{strikes} ({' + '.join(actions_ar)})",
-                     runtime.bot.user.id if runtime.bot.user else 0, now))
-        runtime._db.commit()
+        def _log_warning(db):
+            db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                       "VALUES (?,?,?,?,?)",
+                       (message.guild.id, member.id,
+                        f"شتيمة/إساءة — مخالفة #{strikes} ({' + '.join(actions_ar)})",
+                        runtime.bot.user.id if runtime.bot.user else 0, now))
+            db.commit()
+
+        # تسجيل التحذير خارج حلقة الأحداث — حماية الـ event loop من أي انتظار قفل كتابة
+        await runtime.connection.run_serialized_async(runtime._db, _log_warning)
 
         # 6) تنبيه خفيف في الشات + رسالة خاصة مفصلة بتوقيت بلد العضو
         until_ts = C.discord_ts_full(until)
@@ -1650,14 +1654,19 @@ def _make_components(runtime, _SafeView):
         # Discord interactions must be acknowledged before any DM network wait.
         await interaction.response.defer(ephemeral=True, thinking=True)
         reason = str(reason or "بدون سبب").strip() or "بدون سبب"
-        cursor = runtime._db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
-                    "VALUES (?,?,?,?,?)",
-                    (interaction.guild_id, member.id, reason,
-                     interaction.user.id, runtime.time.time()))
-        warning_id = cursor.lastrowid
-        runtime._db.commit()
-        n = runtime._db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
-                        (interaction.guild_id, member.id)).fetchone()[0]
+
+        def _record_warning(db):
+            cursor = db.execute("INSERT INTO warnings (guild_id, user_id, reason, by_id, created_at) "
+                                "VALUES (?,?,?,?,?)",
+                                (interaction.guild_id, member.id, reason,
+                                 interaction.user.id, runtime.time.time()))
+            db.commit()
+            total = db.execute("SELECT COUNT(*) FROM warnings WHERE guild_id=? AND user_id=?",
+                               (interaction.guild_id, member.id)).fetchone()[0]
+            return cursor.lastrowid, total
+
+        # التسجيل والعدّ في تشغيل واحد خارج حلقة الأحداث
+        warning_id, n = await runtime.connection.run_serialized_async(runtime._db, _record_warning)
         dm_header = (f"⚠️ إنذار في **{interaction.guild.name}**\n"
                      f"Warning in **{interaction.guild.name}**\nالسبب / Reason: ")
         reason_limit = max(0, 2000 - len(dm_header))

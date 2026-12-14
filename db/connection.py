@@ -165,9 +165,13 @@ def run_serialized(db, operation, *args, **kwargs):
     A callback may use explicit transactions but must close them before returning.
     Exceptions roll back a transaction opened by the callback before the lock is
     released. This helper is intended for synchronous database work only.
+
+    Non-shared connections (per-task/per-test handles and test doubles) own no
+    process-local lock, so their callbacks run directly — call sites keep one
+    uniform ``run_serialized`` contract regardless of the handle passed in.
     """
     if not isinstance(db, SharedConnection):
-        raise TypeError("A SharedConnection is required for serialized access")
+        return operation(db, *args, **kwargs)
     _acquire_bounded(db._operation_lock)
     try:
         owner = threading.get_ident()
@@ -189,13 +193,18 @@ def run_serialized(db, operation, *args, **kwargs):
 
 
 async def run_serialized_async(db, operation, *args, **kwargs):
-    """Offload one complete callback without splitting its transaction across threads."""
-    if not isinstance(db, SharedConnection):
-        raise TypeError("A SharedConnection is required for serialized access")
-    if db._transaction_owner == threading.get_ident():
-        raise sqlite3.ProgrammingError(
-            "Do not offload the shared DB while the event-loop thread owns a transaction")
-    return await asyncio.to_thread(run_serialized, db, operation, *args, **kwargs)
+    """Offload one complete callback without splitting its transaction across threads.
+
+    Shared connections run the callback on a worker thread under the shared lock;
+    anything else (per-task connections, test doubles) has no shared lock and
+    executes inline, so the caller's ``await`` still settles the DB effect.
+    """
+    if isinstance(db, SharedConnection):
+        if db._transaction_owner == threading.get_ident():
+            raise sqlite3.ProgrammingError(
+                "Do not offload the shared DB while the event-loop thread owns a transaction")
+        return await asyncio.to_thread(run_serialized, db, operation, *args, **kwargs)
+    return run_serialized(db, operation, *args, **kwargs)
 
 
 def open_shared(path):

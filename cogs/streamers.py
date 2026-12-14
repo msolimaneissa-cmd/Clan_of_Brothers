@@ -394,15 +394,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return await interaction.followup.send(
                         "⚠️ تعذّر النشر في قناة هذه المنصة؛ تحقّق من صلاحيات البوت.", ephemeral=True)
                 try:
-                    runtime._db.execute(
-                        "INSERT INTO streamer_platform_state "
-                        "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
-                        "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                        "is_live=1,auto_live=0,live_until=excluded.live_until",
-                        (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
-                    )
-                    runtime._refresh_streamer_live_summary(guild.id, member.id)
-                    runtime._db.commit()
+                    def _save_manual_live(db):
+                        db.execute(
+                            "INSERT INTO streamer_platform_state "
+                            "(guild_id,user_id,platform,is_live,auto_live,live_until) VALUES(?,?,?,1,0,?) "
+                            "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                            "is_live=1,auto_live=0,live_until=excluded.live_until",
+                            (guild.id, member.id, self.platform_key, now + C.LIVE_COOLDOWN_SECONDS),
+                        )
+                        runtime._refresh_streamer_live_summary(guild.id, member.id)
+                        db.commit()
+
+                    await runtime.connection.run_serialized_async(runtime._db, _save_manual_live)
                     # H20: إعلان يدوي جديد ناجح = أي علم stale قديم للمنصة دي بقى ملوش لازمة
                     _STALE_LIVE.pop((guild.id, member.id, self.platform_key), None)
                 except Exception:
@@ -902,18 +905,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         )
                         if ok:
                             try:
-                                runtime._db.execute(
-                                    "INSERT INTO streamer_platform_state "
-                                    "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
-                                    "VALUES(?,?,?,1,1,?,?) "
-                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                    "is_live=1,auto_live=1,live_until=excluded.live_until, "
-                                    "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
-                                    (guild_id, user_id, platform, now + 12 * 3600,
-                                     probe.get("video_id")),
-                                )
-                                runtime._refresh_streamer_live_summary(guild_id, user_id)
-                                runtime._db.commit()
+                                def _save_auto_live(db):
+                                    db.execute(
+                                        "INSERT INTO streamer_platform_state "
+                                        "(guild_id,user_id,platform,is_live,auto_live,live_until,last_video_id) "
+                                        "VALUES(?,?,?,1,1,?,?) "
+                                        "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                        "is_live=1,auto_live=1,live_until=excluded.live_until, "
+                                        "last_video_id=COALESCE(excluded.last_video_id,streamer_platform_state.last_video_id)",
+                                        (guild_id, user_id, platform, now + 12 * 3600,
+                                         probe.get("video_id")),
+                                    )
+                                    runtime._refresh_streamer_live_summary(guild_id, user_id)
+                                    db.commit()
+
+                                await runtime.connection.run_serialized_async(runtime._db, _save_auto_live)
                                 is_live, auto_live = 1, 1
                                 # H20: إعلان جديد ناجح يسقط أي علم stale قديم
                                 _STALE_LIVE.pop(due_key, None)
@@ -928,14 +934,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
                         if auto_live:
                             await runtime._post_off(guild, user_id, platform, last_video_id)
                         # manual announcements have no end notice, but stale status is cleared too.
-                        runtime._db.execute(
-                            "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
-                            "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
-                            "WHERE guild_id=? AND user_id=? AND platform=?",
-                            (guild_id, user_id, platform),
-                        )
-                        runtime._refresh_streamer_live_summary(guild_id, user_id)
-                        runtime._db.commit()
+
+                        def _save_live_off(db):
+                            db.execute(
+                                "UPDATE streamer_platform_state SET is_live=0,auto_live=0, "
+                                "live_until=CASE WHEN auto_live=1 THEN 0 ELSE live_until END "
+                                "WHERE guild_id=? AND user_id=? AND platform=?",
+                                (guild_id, user_id, platform),
+                            )
+                            runtime._refresh_streamer_live_summary(guild_id, user_id)
+                            db.commit()
+
+                        await runtime.connection.run_serialized_async(runtime._db, _save_live_off)
                         is_live, auto_live = 0, 0
                         # H20: تأكيد الأوفلاين الحقيقي من المنصة = تصفير علم stale
                         _STALE_LIVE.pop(due_key, None)
@@ -945,15 +955,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             continue
                         ok = await runtime._post_video(guild, user_id, platform, probe)
                         if ok:
-                            runtime._db.execute(
-                                "INSERT INTO streamer_platform_state "
-                                "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
-                                "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
-                                "last_video_id=excluded.last_video_id",
-                                (guild_id, user_id, platform, probe.get("video_id")),
-                            )
-                            runtime._refresh_streamer_live_summary(guild_id, user_id)
-                            runtime._db.commit()
+                            def _save_video_id(db):
+                                db.execute(
+                                    "INSERT INTO streamer_platform_state "
+                                    "(guild_id,user_id,platform,last_video_id) VALUES(?,?,?,?) "
+                                    "ON CONFLICT(guild_id,user_id,platform) DO UPDATE SET "
+                                    "last_video_id=excluded.last_video_id",
+                                    (guild_id, user_id, platform, probe.get("video_id")),
+                                )
+                                runtime._refresh_streamer_live_summary(guild_id, user_id)
+                                db.commit()
+
+                            await runtime.connection.run_serialized_async(runtime._db, _save_video_id)
                             last_video_id = probe.get("video_id")
             except Exception as ex:  # noqa: BLE001 - preserve existing behavior
                 log.exception("stream-watch: فشل تنفيذ إجراء لـ %s/%s/%s: %s",

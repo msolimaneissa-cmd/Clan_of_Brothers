@@ -288,8 +288,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.warning("Verification metric unavailable; the successful verification continues")
             # منح رتبة البداية 🎮 Gamer تلقائيًا (أو أعلى رتبة مستحقة في السلّم لو كان عضوًا عائدًا!)
             try:
-                xrow = runtime._db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
-                                   (guild.id, member.id)).fetchone()
+                def _xp_row(db):
+                    return db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                                      (guild.id, member.id)).fetchone()
+
+                xrow = await runtime.connection.run_serialized_async(runtime._db, _xp_row)
                 cur_lvl = runtime.level_of(int(xrow[0])) if xrow else 0
                 await runtime.grant_level_roles(member, cur_lvl)
             except Exception:

@@ -172,11 +172,16 @@ def _make_components(runtime, _SafeView):
                 bucket.append(uid)
                 if uid in other:
                     other.remove(uid)
-            runtime._db.execute("UPDATE suggestions SET up_votes=?, down_votes=? "
-                        "WHERE guild_id=? AND message_id=?",
-                        (runtime.json.dumps(ups), runtime.json.dumps(downs),
-                         interaction.guild_id, interaction.message.id))
-            runtime._db.commit()
+
+            def _save_votes(db):
+                db.execute("UPDATE suggestions SET up_votes=?, down_votes=? "
+                           "WHERE guild_id=? AND message_id=?",
+                           (runtime.json.dumps(ups), runtime.json.dumps(downs),
+                            interaction.guild_id, interaction.message.id))
+                db.commit()
+
+            # تحديث الأصوات خارج حلقة الأحداث — كتابة SQLite متزامنة لا تلمس الـ event loop
+            await runtime.connection.run_serialized_async(runtime._db, _save_votes)
             e = interaction.message.embeds[0] if interaction.message.embeds else None
             if e:
                 for f in e.fields:
@@ -230,9 +235,13 @@ def _make_components(runtime, _SafeView):
             if row[0] == "done":
                 return await interaction.followup.send(
                     "✅ الاقتراح ده اتحسم بالفعل — مفيش قرار تاني.", ephemeral=True)
-            runtime._db.execute("UPDATE suggestions SET status=? WHERE guild_id=? AND message_id=?",
-                        ("done", interaction.guild_id, interaction.message.id))
-            runtime._db.commit()
+
+            def _close_suggestion(db):
+                db.execute("UPDATE suggestions SET status=? WHERE guild_id=? AND message_id=?",
+                           ("done", interaction.guild_id, interaction.message.id))
+                db.commit()
+
+            await runtime.connection.run_serialized_async(runtime._db, _close_suggestion)
             e = interaction.message.embeds[0] if interaction.message.embeds else None
             if e:
                 e.color = discord.Colour(color)
@@ -945,21 +954,28 @@ def _make_components(runtime, _SafeView):
             log.exception("Community operation failed")
         # L12: upsert محافظ على الأصوات — INSERT OR REPLACE كان بيمسح أصوات الاقتراح لو اتسجل تاني،
         # فبنستخدم ON CONFLICT DO UPDATE ما بيلمسش أعمدة status/up_votes/down_votes/thread_id.
-        runtime._db.execute(
-            "INSERT INTO suggestions (guild_id, message_id, author_id) VALUES (?,?,?) "
-            "ON CONFLICT(guild_id, message_id) DO UPDATE SET author_id=excluded.author_id",
-            (message.guild.id, sent.id, message.author.id))
-        runtime._db.commit()
+
+        def _save_suggestion(db):
+            db.execute(
+                "INSERT INTO suggestions (guild_id, message_id, author_id) VALUES (?,?,?) "
+                "ON CONFLICT(guild_id, message_id) DO UPDATE SET author_id=excluded.author_id",
+                (message.guild.id, sent.id, message.author.id))
+            db.commit()
+
+        await runtime.connection.run_serialized_async(runtime._db, _save_suggestion)
         # فتح ثريد نقاش أوتوماتيك (L12: الاسم من نص عضو — تهريب + طي الأسطر + قص ≤90 حرف)
         try:
             th_name = f"نقاش: {_safe_external_text(message.content, limit=SUGGESTION_THREAD_MAX, collapse=True)}"
             th = await sent.create_thread(name=th_name, auto_archive_duration=1440)
             # I9: حفظ معرّف الثريد في صف الاقتراح بعد نجاح الإنشاء
             try:
-                runtime._db.execute(
-                    "UPDATE suggestions SET thread_id=? WHERE guild_id=? AND message_id=?",
-                    (th.id, message.guild.id, sent.id))
-                runtime._db.commit()
+                def _save_thread_id(db):
+                    db.execute(
+                        "UPDATE suggestions SET thread_id=? WHERE guild_id=? AND message_id=?",
+                        (th.id, message.guild.id, sent.id))
+                    db.commit()
+
+                await runtime.connection.run_serialized_async(runtime._db, _save_thread_id)
             except sqlite3.Error:
                 log.exception("Community operation failed")
             # L12: النشر في الثريد بدون أي منشن مفتوح (users/roles/everyone كلها مغلقة)
@@ -1084,10 +1100,13 @@ def _make_components(runtime, _SafeView):
             is_permanent = (getattr(cur_inv, "max_age", 0) == 0 and getattr(cur_inv, "max_uses", 0) == 0)
             if is_permanent:
                 if existing["tier"] != tier:
-                    runtime._db.execute(
-                        "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
-                        (tier, now, guild.id, member.id))
-                    runtime._db.commit()
+                    def _upgrade_tier(db):
+                        db.execute(
+                            "UPDATE personal_invites SET tier=?, updated_at=? WHERE guild_id=? AND user_id=?",
+                            (tier, now, guild.id, member.id))
+                        db.commit()
+
+                    await runtime.connection.run_serialized_async(runtime._db, _upgrade_tier)
                     existing["tier"] = tier
                     existing["updated_at"] = now
                 return existing, None
@@ -1122,23 +1141,28 @@ def _make_components(runtime, _SafeView):
                 old_total = old_real = int(prev[0])
 
         # Keep the replacement and cache pointer in one rollback-safe transaction.
-        with runtime._db:
-            saved = runtime._db.execute(
-                "INSERT INTO personal_invites "
-                "(guild_id, user_id, code, message_id, channel_id, tier, "
-                "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
-                "ON CONFLICT(guild_id,user_id) DO UPDATE SET "
-                "code=excluded.code,tier=excluded.tier,updated_at=excluded.updated_at "
-                "WHERE personal_invites.code=?",
-                (guild.id, member.id, inv.code, old_msg, old_ch, tier,
-                 old_total, old_real, old_left, old_fake, old_ms, old_cr, now,
-                 existing["code"] if existing else None))
-            if saved.rowcount != 1:
-                raise sqlite3.IntegrityError("Personal invite changed while creating replacement")
-            runtime._db.execute(
-                "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                (guild.id, inv.code, inv.uses or 0, member.id))
+        # الكتابة كلها في ثريد عامل واحد — الصف والكاش يُحفظان أو يُتراجعان معًا
+        # بدون أي حظر لحلقة الأحداث.
+        def _replace_personal_invite(db):
+            with db:
+                saved = db.execute(
+                    "INSERT INTO personal_invites "
+                    "(guild_id, user_id, code, message_id, channel_id, tier, "
+                    "total_joins, real_joins, left_joins, fake_joins, milestone_awarded, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(guild_id,user_id) DO UPDATE SET "
+                    "code=excluded.code,tier=excluded.tier,updated_at=excluded.updated_at "
+                    "WHERE personal_invites.code=?",
+                    (guild.id, member.id, inv.code, old_msg, old_ch, tier,
+                     old_total, old_real, old_left, old_fake, old_ms, old_cr, now,
+                     existing["code"] if existing else None))
+                if saved.rowcount != 1:
+                    raise sqlite3.IntegrityError("Personal invite changed while creating replacement")
+                db.execute(
+                    "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                    (guild.id, inv.code, inv.uses or 0, member.id))
+
+        await runtime.connection.run_serialized_async(runtime._db, _replace_personal_invite)
         # Revoke the old link only after the replacement is committed.
         if stale_invite is not None:
             try:
@@ -1169,10 +1193,13 @@ def _make_components(runtime, _SafeView):
         except Exception:
             log.exception("Unable to create timed invite")
             return None, "❌ تعذر إنشاء رابط الدعوة المؤقت؛ راجع الإدارة."
-        runtime._db.execute(
-            "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-            (guild.id, inv.code, inv.uses or 0, member.id))
-        runtime._db.commit()
+        def _cache_timed_invite(db):
+            db.execute(
+                "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                (guild.id, inv.code, inv.uses or 0, member.id))
+            db.commit()
+
+        await runtime.connection.run_serialized_async(runtime._db, _cache_timed_invite)
         return inv.code, None
 
 
@@ -1815,25 +1842,31 @@ def _make_components(runtime, _SafeView):
             invites = await guild.invites()
         except Exception:  # noqa: BLE001 - preserve existing fallback
             return
-        personal_map = dict(runtime._db.execute(
-            "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
-        cached_owners = dict(runtime._db.execute(
-            "SELECT code, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)))
-        active_set = {inv.code for inv in invites}
-        bot_uid = runtime.bot.user.id if runtime.bot.user else 0
-        for inv in invites:
-            prev_owner = cached_owners.get(inv.code, 0)
-            if prev_owner == bot_uid:
-                prev_owner = 0
-            owner_uid = personal_map.get(inv.code) or prev_owner or (inv.inviter.id if inv.inviter else 0)
-            runtime._db.execute("INSERT OR REPLACE INTO invite_cache "
-                        "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                        (guild.id, inv.code, inv.uses, owner_uid))
-        # تنظيف الأكواد التي انتهت صلاحيتها أو تم حذفها من السيرفر
-        for stale_c in list(cached_owners):
-            if stale_c not in active_set:
-                runtime._db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
-        runtime._db.commit()
+
+        # قراءة الحالة + التحديث + التنظيف في تشغيل واحد خارج حلقة الأحداث —
+        # الدفعة كلها (قراءات وكتابات وحذف) في ثريد عامل تحت القفل المشترك.
+        def _sync_invite_cache(db):
+            personal_map = dict(db.execute(
+                "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+            cached_owners = dict(db.execute(
+                "SELECT code, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)))
+            active_set = {inv.code for inv in invites}
+            bot_uid = runtime.bot.user.id if runtime.bot.user else 0
+            for inv in invites:
+                prev_owner = cached_owners.get(inv.code, 0)
+                if prev_owner == bot_uid:
+                    prev_owner = 0
+                owner_uid = personal_map.get(inv.code) or prev_owner or (inv.inviter.id if inv.inviter else 0)
+                db.execute("INSERT OR REPLACE INTO invite_cache "
+                           "(guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                           (guild.id, inv.code, inv.uses, owner_uid))
+            # تنظيف الأكواد التي انتهت صلاحيتها أو تم حذفها من السيرفر
+            for stale_c in list(cached_owners):
+                if stale_c not in active_set:
+                    db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?", (guild.id, stale_c))
+            db.commit()
+
+        await runtime.connection.run_serialized_async(runtime._db, _sync_invite_cache)
 
 
     async def on_invite_create(invite: discord.Invite):
@@ -1848,10 +1881,14 @@ def _make_components(runtime, _SafeView):
             if existing and existing[0]:
                 return
             owner_uid = invite.inviter.id if invite.inviter else 0
-            runtime._db.execute(
-                "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
-                (invite.guild.id, invite.code, invite.uses or 0, owner_uid))
-            runtime._db.commit()
+
+            def _cache_new_invite(db):
+                db.execute(
+                    "INSERT OR REPLACE INTO invite_cache (guild_id, code, uses, inviter_id) VALUES (?,?,?,?)",
+                    (invite.guild.id, invite.code, invite.uses or 0, owner_uid))
+                db.commit()
+
+            await runtime.connection.run_serialized_async(runtime._db, _cache_new_invite)
         except Exception:
             log.exception("Community operation failed")
 
@@ -1861,9 +1898,12 @@ def _make_components(runtime, _SafeView):
         if invite.guild is None:
             return
         try:
-            runtime._db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?",
-                        (invite.guild.id, invite.code))
-            runtime._db.commit()
+            def _drop_invite(db):
+                db.execute("DELETE FROM invite_cache WHERE guild_id=? AND code=?",
+                           (invite.guild.id, invite.code))
+                db.commit()
+
+            await runtime.connection.run_serialized_async(runtime._db, _drop_invite)
         except Exception:
             log.exception("Community operation failed")
 

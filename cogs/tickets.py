@@ -263,10 +263,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 label = kind_labels.get(kind, "🎫 تذكرة")
                 lines.append(f"{label} — {ch.mention}")
         try:
-            deal_rows = runtime._db.execute(
-                "SELECT channel_id, status FROM shop_deals WHERE guild_id=? AND buyer_id=? "
-                "AND status IN ('open', 'disputed') ORDER BY id DESC LIMIT 10",
-                (guild.id, interaction.user.id)).fetchall()
+            def _deal_rows(db):
+                return db.execute(
+                    "SELECT channel_id, status FROM shop_deals WHERE guild_id=? AND buyer_id=? "
+                    "AND status IN ('open', 'disputed') ORDER BY id DESC LIMIT 10",
+                    (guild.id, interaction.user.id)).fetchall()
+
+            deal_rows = await runtime.connection.run_serialized_async(runtime._db, _deal_rows)
         except Exception:
             deal_rows = []
         for chan_id, status in deal_rows:
