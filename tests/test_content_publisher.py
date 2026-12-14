@@ -267,9 +267,15 @@ def test_two_selected_games_publish_independently(migrated_db):
         guild.get_channel = lambda cid: channel if cid == 2 else None
         for game in ('apex-legends', 'cs2'):
             setup_destination(migrated_db, guild, game)
-        async def fetch(game):
-            return news(game, 730 if game == 'cs2' else 1172470)
-        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', side_effect=fetch):
+        # M17: الدورة الثانية تعيد جلب نفس حِمل الأخبار (تاريخ الخبر ثابت) —
+        # news() تعتمد على int(time.time()) ولو استُدعيت من جديد بين الدورتين
+        # لتغيّر <t:date:R> في الإيمبد وعبر حدّ الثانية تُنتج تعديلًا زائفًا.
+        # نفس دلالات fetch الأصلية لأي معرّف لعبة + تخزين مؤقت للحمولات المعروفة.
+        payloads = {game: news(game, 730 if game == 'cs2' else 1172470)
+                    for game in ('apex-legends', 'cs2')}
+        def cached_fetch(game):
+            return payloads.get(game) or news(game, 730 if game == 'cs2' else 1172470)
+        with patch.object(discord, 'TextChannel', FakeChannel), patch.object(source, 'fetch_steam_news', side_effect=cached_fetch):
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
             await publisher.publish_guild(migrated_db, guild, 7, enabled=lambda: True)
         assert channel.send.await_count == 2
