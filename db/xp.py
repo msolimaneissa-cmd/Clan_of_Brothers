@@ -63,12 +63,12 @@ def adjust_locked(conn, guild_id, user_id, delta, month, week):
                  'ON CONFLICT(guild_id,user_id) DO UPDATE SET xp=excluded.xp', (guild_id, user_id, new))
     for table, column, period in (('xp_month', 'month', month), ('xp_week', 'week', week)):
         if delta > 0:
-            conn.execute(f'INSERT INTO {table} (guild_id,user_id,{column},xp) VALUES (?,?,?,?) '
+            conn.execute(f'INSERT INTO {table} (guild_id,user_id,{column},xp) VALUES (?,?,?,?) '  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                          f'ON CONFLICT(guild_id,user_id,{column}) DO UPDATE SET xp={table}.xp+excluded.xp',
                          (guild_id, user_id, period, delta))
         else:
             # الطرح متماثل: MAX(...,0) يمنع رصيد فترة سالب حتى لو حُمحت صفوف الفترة القديمة
-            conn.execute(f'UPDATE {table} SET xp=MAX(xp+?,0) '
+            conn.execute(f'UPDATE {table} SET xp=MAX(xp+?,0) '  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                          f'WHERE guild_id=? AND user_id=? AND {column}=? AND xp>0',
                          (delta, guild_id, user_id, period))
     return old, new

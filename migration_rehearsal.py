@@ -78,7 +78,7 @@ def rehearse(path):
             # هناك ترحيل معلّق يعيد بناءه صراحةً (DROP TABLE <name>) — إعادة البناء
             # ستستبدله بالاقتراح النهائي، والفحص النهائي بعد التنفيذ يظل حكمًا مطلقًا.
             existing_rows = stage.execute(
-                'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
+                'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
                 tuple(migration_readiness._OBJECTS)).fetchall()
             directory = Path(migration_readiness.__file__).resolve().parent / 'migrations'
@@ -109,7 +109,7 @@ def rehearse(path):
                 if stage.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                     raise RehearsalError('Staged integrity check failed')
                 rows = stage.execute(
-                    'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +
+                    'SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (' +  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                     ','.join('?' for _ in migration_readiness._OBJECTS) + ')',
                     tuple(migration_readiness._OBJECTS)).fetchall()
                 actual = {name: (kind, sql) for name, kind, sql in rows}

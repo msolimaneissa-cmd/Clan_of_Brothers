@@ -272,8 +272,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket",
                            style=discord.ButtonStyle.success, custom_id="svc_deal")
         async def deal_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = runtime._db.execute("SELECT id, seller_id, title, price FROM services WHERE message_id=?",
-                              (interaction.message.id,)).fetchone()
+            def _db_read_row_275(db):
+                return db.execute("SELECT id, seller_id, title, price FROM services WHERE message_id=?",
+                                  (interaction.message.id,)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_275)
             if not row:
                 return await interaction.response.send_message("❌ الخدمة مش موجودة.",
                                                                ephemeral=True)
@@ -299,8 +301,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="📩 تواصل مع البائع | Contact",
                            style=discord.ButtonStyle.primary, custom_id="svc_contact")
         async def contact(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = runtime._db.execute("SELECT seller_id, title FROM services WHERE message_id=?",
-                              (interaction.message.id,)).fetchone()
+            def _db_read_row_302(db):
+                return db.execute("SELECT seller_id, title FROM services WHERE message_id=?",
+                                  (interaction.message.id,)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_302)
             if not row:
                 return await interaction.response.send_message("❌ الخدمة مش موجودة.",
                                                                ephemeral=True)
@@ -331,8 +335,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
                            custom_id="svc_vouch")
         async def vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = runtime._db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
-                              (interaction.message.id,)).fetchone()
+            def _db_read_row_334(db):
+                return db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
+                                  (interaction.message.id,)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_334)
             if not row:
                 return await interaction.response.send_message("❌ الخدمة مش موجودة.",
                                                                ephemeral=True)
@@ -347,8 +353,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
                            custom_id="svc_delete")
         async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = runtime._db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
-                              (interaction.message.id,)).fetchone()
+            def _db_read_row_350(db):
+                return db.execute("SELECT id, seller_id FROM services WHERE message_id=?",
+                                  (interaction.message.id,)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_350)
             if not row:
                 return await interaction.response.send_message("❌ غير موجودة.", ephemeral=True)
             service_id, seller_id = row
@@ -461,10 +469,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         """قائمة خدمات العضو المنشورة — ephemeral وتختفي تلقائيًا."""
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        rows = runtime._db.execute(
-            "SELECT id, title, price FROM services WHERE guild_id=? AND seller_id=? "
-            "ORDER BY id DESC LIMIT 10",
-            (interaction.guild.id, interaction.user.id)).fetchall()
+        def _db_read_rows_464(db):
+            return db.execute(
+                "SELECT id, title, price FROM services WHERE guild_id=? AND seller_id=? "
+                "ORDER BY id DESC LIMIT 10",
+                (interaction.guild.id, interaction.user.id)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_464)
         if not rows:
             return await interaction.response.send_message(
                 "📭 معندكش خدمات منشورة — اعرض خدمتك من الزر الأول (مستوى "
@@ -532,11 +542,13 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             # [H13] التقييم موثّق فقط بعد صفقة فعلية مكتملة على الخدمة دي (من shop_deals)؛
             # زر التقييم مفتوح للجميع لكن الحفظ محجوز لأطراف صفقة حقيقية مكتملة.
-            completed_deal = runtime._db.execute(
-                "SELECT 1 FROM shop_deals WHERE guild_id=? AND service_id=? AND buyer_id=? "
-                "AND status='completed' LIMIT 1",
-                (interaction.guild_id, self.service_id, interaction.user.id),
-            ).fetchone()
+            def _db_read_completed_deal_535(db):
+                return db.execute(
+                    "SELECT 1 FROM shop_deals WHERE guild_id=? AND service_id=? AND buyer_id=? "
+                    "AND status='completed' LIMIT 1",
+                    (interaction.guild_id, self.service_id, interaction.user.id),
+                ).fetchone()
+            completed_deal = await runtime.connection.run_serialized_async(runtime._db, _db_read_completed_deal_535)
             if completed_deal is None:
                 return await interaction.response.send_message(
                     "🔒 التقييم متاح فقط للي خلّص صفقة فعلية على الخدمة دي من تذكرة صفقة موثقة.",
@@ -569,13 +581,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def _update_vouch_footer(guild: discord.Guild, service_id: int):
         """يحدّث كارت الخدمة بمتوسط التقييم — بدون فشل صامت في الظهور."""
-        r = runtime._db.execute("SELECT channel_id, message_id FROM services WHERE id=?",
-                        (service_id,)).fetchone()
+        def _db_read_r_572(db):
+            return db.execute("SELECT channel_id, message_id FROM services WHERE id=?",
+                            (service_id,)).fetchone()
+        r = await runtime.connection.run_serialized_async(runtime._db, _db_read_r_572)
         if not r:
             return
-        avg_row = runtime._db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
-                              "WHERE guild_id=? AND service_id=?",
-                              (guild.id, service_id)).fetchone()
+        def _db_read_avg_row_576(db):
+            return db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                                  "WHERE guild_id=? AND service_id=?",
+                                  (guild.id, service_id)).fetchone()
+        avg_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_avg_row_576)
         avg = avg_row[0] if avg_row and avg_row[0] else 0.0
         n = avg_row[1] if avg_row else 0
         ch = guild.get_channel(r[0])
@@ -808,9 +824,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             seller_trust = ""
             if seller_id:
                 s_lvl, _ = runtime.member_level(guild.id, seller_id)
-                v_row = runtime._db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
-                                    "WHERE guild_id=? AND seller_id=?",
-                                    (guild.id, seller_id)).fetchone()
+                def _db_read_v_row_811(db):
+                    return db.execute("SELECT AVG(stars), COUNT(*) FROM vouches "
+                                        "WHERE guild_id=? AND seller_id=?",
+                                        (guild.id, seller_id)).fetchone()
+                v_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_v_row_811)
                 avg = v_row[0] if v_row and v_row[0] else 0.0
                 cnt = v_row[1] if v_row else 0
                 rating_txt = f"⭐ {avg:.1f}/5 ({cnt} تقييم)" if cnt else "لسه بدون تقييمات"
@@ -888,8 +906,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self):
             super().__init__(timeout=None)
 
-        def _deal(self, channel_id: int):
-            return runtime._db.execute(
+        def _deal(self, db, channel_id):
+            return db.execute(
                 "SELECT id, service_id, buyer_id, seller_id, status, buyer_ok, seller_ok "
                 "FROM shop_deals WHERE channel_id=? ORDER BY id DESC LIMIT 1",
                 (channel_id,)).fetchone()
@@ -897,7 +915,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="✅ تأكيد الإتمام | Confirm Deal",
                            style=discord.ButtonStyle.success, custom_id="deal_confirm")
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = self._deal(interaction.channel_id)
+            row = await runtime.connection.run_serialized_async(
+                runtime._db, self._deal, interaction.channel_id)
             if not row:
                 return await interaction.response.send_message(
                     "❌ الصفقة غير مسجلة.", ephemeral=True)
@@ -982,7 +1001,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة | Dispute",
                            style=discord.ButtonStyle.danger, custom_id="deal_dispute")
         async def dispute(self, interaction: discord.Interaction, button: discord.ui.Button):
-            row = self._deal(interaction.channel_id)
+            row = await runtime.connection.run_serialized_async(
+                runtime._db, self._deal, interaction.channel_id)
             if not row:
                 return await interaction.response.send_message(
                     "❌ الصفقة غير مسجلة.", ephemeral=True)
@@ -1013,7 +1033,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
             ch = interaction.channel
             member = interaction.user
-            row = self._deal(interaction.channel_id)
+            row = await runtime.connection.run_serialized_async(
+                runtime._db, self._deal, interaction.channel_id)
             did = row[0] if row else 0
             service_id = row[1] if row else 0
             buyer_id = row[2] if row else 0

@@ -88,7 +88,7 @@ def reserve(path: str, guild_id: int, owner_id: int, game: str, *,
             # or deleted; the shared owner cap applies across all room types.
             for table in ("game_rooms", "smart_rooms", "temp_voices"):
                 if conn.execute(
-                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",
+                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                         key).fetchone():
                     raise RoomInstanceConflict("Owner has a room in a legacy room system")
 
@@ -341,7 +341,7 @@ def transfer_owner(path: str, guild_id: int, channel_id: int,
                 raise RoomInstanceConflict("New owner already owns a game room")
             for table in ("smart_rooms", "temp_voices"):
                 if conn.execute(
-                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",
+                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                         (guild_id, new_owner_id),
                 ).fetchone():
                     raise RoomInstanceConflict("New owner has a room in a legacy room system")
@@ -487,7 +487,7 @@ def transfer_legacy_owner(path: str, guild_id: int, room_system: str,
         try:
             _required_schema(conn)
             source = conn.execute(
-                f"SELECT owner_id FROM {room_system} WHERE guild_id=? AND {resource_column}=?",
+                f"SELECT owner_id FROM {room_system} WHERE guild_id=? AND {resource_column}=?",  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 (guild_id, resource_id),
             ).fetchone()
             if source != (old_owner_id,):
@@ -528,7 +528,7 @@ def transfer_legacy_owner(path: str, guild_id: int, room_system: str,
                 raise RoomInstanceConflict("New owner already has an active or unresolved room")
             for table in ("game_rooms", "smart_rooms", "temp_voices"):
                 if conn.execute(
-                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",
+                        f"SELECT 1 FROM {table} WHERE guild_id=? AND owner_id=? LIMIT 1",  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                         (guild_id, new_owner_id),
                 ).fetchone():
                     raise RoomInstanceConflict("New owner already owns a room in another system")
@@ -563,7 +563,7 @@ def transfer_legacy_owner(path: str, guild_id: int, room_system: str,
                 raise RoomInstanceConflict("New owner has an unresolved legacy reservation")
 
             changed = conn.execute(
-                f"UPDATE {room_system} SET owner_id=? WHERE guild_id=? "
+                f"UPDATE {room_system} SET owner_id=? WHERE guild_id=? "  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 f"AND {resource_column}=? AND owner_id=?",
                 (new_owner_id, guild_id, resource_id, old_owner_id),
             ).rowcount
@@ -636,7 +636,7 @@ def identity_change_status(path: str, guild_id: int, owner_id: int, channel_id: 
             ("game_room_cleanup_attempts", "guild_id=? AND channel_id=?", (guild_id, channel_id)),
         )
         for table, condition, args in checks:
-            if table in tables and conn.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1", args).fetchone():
+            if table in tables and conn.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1", args).fetchone():  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 return False
         return True
 
@@ -915,7 +915,7 @@ def pending_intents(path: str, guild_id: int, *,
     with closing(_connect(path)) as conn:
         _required_schema(conn)
         rows = conn.execute(
-            f"SELECT owner_id,attempt_nonce,game,state,channel_id,created_at,updated_at "
+            f"SELECT owner_id,attempt_nonce,game,state,channel_id,created_at,updated_at "  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
             f"FROM room_instance_intents WHERE guild_id=? AND state IN ({placeholders}) "
             f"ORDER BY updated_at LIMIT ?",
             (guild_id, *states, limit),

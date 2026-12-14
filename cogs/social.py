@@ -2300,7 +2300,7 @@ def _build_components(social, _SafeView, _SafeModal):
 
 
     # ══════════════════════ تسجيل كل الأوامر والـ Views على البوت ══════════════════════
-    def register_features(bot, db, hooks: dict):
+    def register_features(bot, db):
         """يربط كل الأوامر السلاش والـ Context Menu والـ Persistent Views بـ bot.py."""
         social.init_feature_tables(db)
 
@@ -2521,7 +2521,7 @@ class Social(commands.Cog):
         self._SUGGEST_CD = {}
         self._LAST_MARKS_CLEANUP = 0.0
         _build_components(self, safe_view, safe_modal)
-        self.register_features(bot, db, self.services)
+        self.register_features(bot, db)
         self._commands = tuple(
             (kind, bot.tree.get_command(name, type=kind)) for name, kind in (
                 *((name, discord.AppCommandType.chat_input) for name in

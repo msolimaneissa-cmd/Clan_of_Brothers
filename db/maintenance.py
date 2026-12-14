@@ -97,7 +97,7 @@ def purge_expired(path, cutoff_day):
             for table, where in _PURGE_EXPIRED_TABLES:
                 if not _table_exists(conn, table):
                     continue
-                conn.execute(f'DELETE FROM {table} WHERE {where}', params)
+                conn.execute(f'DELETE FROM {table} WHERE {where}', params)  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
             conn.execute('PRAGMA optimize')
             conn.commit()
         except BaseException:

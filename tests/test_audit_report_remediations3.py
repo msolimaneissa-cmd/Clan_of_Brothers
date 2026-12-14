@@ -19,7 +19,7 @@ import os
 import tempfile
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 _tmp = tempfile.TemporaryDirectory(prefix="cb-remediations3-")
 os.environ.setdefault("DB_FILE", os.path.join(_tmp.name, "bot.sqlite"))
@@ -128,7 +128,8 @@ def test_antinuke_reports_failed_timeout_honestly():
         with (patch.object(bot, "NUKE_AUDIT", {}),
               patch.object(bot.C, "OWNER_IDS", set()),
               patch.object(bot.time, "time", return_value=1000.0),
-              patch.object(moderation_module.operations, "record_anti_nuke", new=AsyncMock()),
+              # record_anti_nuke هو دالة متزامنة تُستدعى داخل to_thread — mock متزامن لا AsyncMock
+              patch.object(moderation_module.operations, "record_anti_nuke", new=MagicMock()),
               patch.object(bot, "log_action", new=AsyncMock()) as log_action,
               patch.object(bot, "log_channel", new=AsyncMock(return_value=None)),
               patch.object(bot.C, "ANTINUKE_MOD_OPS", 1),

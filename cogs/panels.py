@@ -281,9 +281,11 @@ def _make_components(runtime, _SafeView):
                 # M-fix: خيار قديم من لوحة معدّلة — بدل ValueError في كل ضغطة
                 return await interaction.response.send_message(
                     "❌ قسم الستريمر ده مش موجود — جرّب تحدّث اللوحة.", ephemeral=True)
-            row = runtime._db.execute("SELECT followers_role_id FROM streamers "
-                              "WHERE guild_id=? AND user_id=?",
-                              (guild.id, uid)).fetchone()
+            def _db_read_row_284(db):
+                return db.execute("SELECT followers_role_id FROM streamers "
+                                  "WHERE guild_id=? AND user_id=?",
+                                  (guild.id, uid)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_284)
             if not row or not row[0]:
                 return await interaction.response.send_message(
                     "❌ قسم الستريمر ده مش موجود.", ephemeral=True)
@@ -346,8 +348,10 @@ def _make_components(runtime, _SafeView):
             if guild is None or member is None:
                 return await interaction.response.send_message("للسيرفرات فقط | Servers only.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
-            xrow = runtime._db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
-                               (guild.id, member.id)).fetchone()
+            def _db_read_xrow_349(db):
+                return db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
+                                   (guild.id, member.id)).fetchone()
+            xrow = await runtime.connection.run_serialized_async(runtime._db, _db_read_xrow_349)
             cur_lvl = runtime.level_of(int(xrow[0])) if xrow else 0
             granted = await runtime.grant_level_roles(member, cur_lvl)
             tier_name, days_in, streak_n = runtime._compute_progression_rank(member, cur_lvl)
@@ -627,7 +631,7 @@ def _make_components(runtime, _SafeView):
         for view in views:
             runtime._format_outgoing_view(view)
         roles_path = runtime.asset_path("roles")
-        img_sha = await asyncio.to_thread(runtime._asset_file_sha1, roles_path)
+        img_sha = await asyncio.to_thread(runtime._asset_file_sha256, roles_path)
         if roles_path:
             ems[0].set_image(url="attachment://roles.gif")
         new_hashes = [

@@ -741,9 +741,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             # لا نثبت baseline على رد لا يحتوي أي رابط متجر رسمي؛ يمكن إعادة فحصه لاحقًا.
             return result
 
-        initialized = runtime._db.execute(
-            "SELECT 1 FROM free_game_sync_state WHERE guild_id=?", (guild.id,)
-        ).fetchone()
+        def _db_read_initialized_744(db):
+            return db.execute(
+                "SELECT 1 FROM free_game_sync_state WHERE guild_id=?", (guild.id,)
+            ).fetchone()
+        initialized = await runtime.connection.run_serialized_async(runtime._db, _db_read_initialized_744)
         max_posts = max(1, int(C.FREE_GAMES_MAX_POSTS_PER_PASS))
         if initialized is None:
             # أظهر حتى 3 من أحدث العروض الحالية عند أول تشغيل؛ سجّل الباقي بصمت حتى لا يُغرق الروم.
@@ -767,10 +769,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             await runtime.connection.run_serialized_async(runtime._db, _seed_baseline)
             result["baseline"] = max(0, len(offers) - len(initial_live))
         for offer in offers:
-            row = runtime._db.execute(
-                "SELECT state FROM free_game_posts WHERE guild_id=? AND offer_id=?",
-                (guild.id, offer["id"]),
-            ).fetchone()
+            def _db_read_row_770(db):
+                return db.execute(
+                    "SELECT state FROM free_game_posts WHERE guild_id=? AND offer_id=?",
+                    (guild.id, offer["id"]),
+                ).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_770)
             if row is None:
                 now = runtime.time.time()
 

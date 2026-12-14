@@ -237,6 +237,17 @@ _BOOT_RECONCILED: set[int] = set()
 _STAFF_AUTH_RECONCILED: set[int] = set()
 
 
+# ══════════════════════ قراءة/كتابة إعدادات السيرفر (نمط موثّق) ══════════════════════
+# سياسة الأداء الموثّقة (تدقيق lag 2026-12):
+#   • كل المسارات الثقيلة (مسح جداول كاملة + كل الكتابات في المسارات التفاعلية)
+#     تعمل خارج حلقة الأحداث عبر connection.run_serialized_async / to_thread.
+#   • get_cfg/cfg_update يبقيان متزامنين عمدًا: استعلام PK واحد على SQLite/WAL
+#     (~عشرات الميكروثانية) لا يُحسّ كأي تقطيع، والتصميم المتزامن يغني عن
+#     كاش إعدادات مع مشكلات تزامن إبطاله. الكتابة الفعلية للإعدادات تمر عبر
+#     to_thread(cfg_update, ...) في كل مسار إنتاجي.
+# Performance policy (lag audit 2026-12): heavy scans and interactive writes are
+# off-loop via run_serialized_async/to_thread; get_cfg stays sync BY DESIGN —
+# a single WAL PK lookup (~tens of microseconds) with no cache-coherence risk.
 def get_cfg(guild_id: int) -> dict:
     return config_store.get(_db, guild_id)
 
@@ -3051,8 +3062,8 @@ def _panel_component_signature(component) -> dict:
     return signature
 
 
-def _asset_file_sha1(path: str | None) -> str:
-    """يحسب SHA-1 لملف صورة/GIF مع كاش حسب mtime لتفادي قراءة القرص كل مرة."""
+def _asset_file_sha256(path: str | None) -> str:
+    """يحسب SHA-256 لملف صورة/GIF مع كاش حسب mtime لتفادي قراءة القرص كل مرة."""
     if not path or not os.path.isfile(path):
         return ""
     try:
@@ -3061,7 +3072,7 @@ def _asset_file_sha1(path: str | None) -> str:
         if hit and hit[0] == mt:
             return hit[1]
         with open(path, "rb") as fh:
-            digest = hashlib.sha1(fh.read()).hexdigest()
+            digest = hashlib.sha256(fh.read()).hexdigest()
         runtime_cache.bounded_store(_ASSET_SHA_CACHE, path, (mt, digest), max_entries=128)
         return digest
     except Exception:
@@ -3070,7 +3081,7 @@ def _asset_file_sha1(path: str | None) -> str:
 
 def _panel_fingerprint(content: str | None, embed: discord.Embed | None,
                        view: discord.ui.View | None, img_sha: str = "") -> str:
-    """يحسب بصمة SHA-1 ثابتة لمحتوى اللوحة (النص + الإيمبد بدون timestamp + الأزرار + بصمة الـ GIF)
+    """يحسب بصمة SHA-256 ثابتة لمحتوى اللوحة (النص + الإيمبد بدون timestamp + الأزرار + بصمة الـ GIF)
     لتجنّب تعديل أي رسالة ثابتة لم يتغيّر محتواها الفعلي."""
     ed = embed.to_dict() if embed is not None else {}
     ed.pop("timestamp", None)
@@ -3082,7 +3093,7 @@ def _panel_fingerprint(content: str | None, embed: discord.Embed | None,
         {"c": content or "", "e": ed, "v": view_sig, "i": img_sha or ""},
         sort_keys=True, ensure_ascii=False, default=str,
     )
-    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _message_matches_panel(msg: discord.Message, content: str | None,
@@ -3311,7 +3322,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, *, 
         content = C.bidi_fix(content)
     _format_outgoing_view(view)
     img_path = asset_path(image_name) if image_name else None
-    img_sha = await asyncio.to_thread(_asset_file_sha1, img_path)
+    img_sha = await asyncio.to_thread(_asset_file_sha256, img_path)
     if img_path and embed is not None:
         embed.set_image(url=f"attachment://{image_name}.gif")
 
@@ -3607,7 +3618,7 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
     if all(tracked):
         return 0
 
-    img_sha = await asyncio.to_thread(_asset_file_sha1, roles_path)
+    img_sha = await asyncio.to_thread(_asset_file_sha256, roles_path)
     published = 0
     for idx, (em, vw) in enumerate(zip(ems, views, strict=False)):
         if tracked[idx] or idx in unresolved:
@@ -7553,8 +7564,8 @@ async def _verify_active_panel_thread(guild, channel):
     return fresh
 
 
-async def run_panels_diff_update(guild: discord.Guild, *, only_tracked: bool = True) -> tuple[dict, list[str]]:
-    """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-1)، ويتخطى كل الثابت بصفر تعديلات."""
+async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]:
+    """يفحص اللوحات الثابتة ويعدّل فقط اللوحات التي تغيّر محتواها الفعلي (حسب SHA-256)، ويتخطى كل الثابت بصفر تعديلات."""
     st = {"changed": 0, "unchanged": 0, "duplicates_cleaned": 0, "untracked_skipped": 0}
     errors: list[str] = []
     all_specs = [
@@ -7774,7 +7785,7 @@ async def _sync_guild_icon(guild: discord.Guild, errors: list[str]) -> bool:
                 return None, ""
             with open(logo_path, "rb") as fh:
                 raw = fh.read()
-            return raw, hashlib.sha1(raw).hexdigest()
+            return raw, hashlib.sha256(raw).hexdigest()
 
         logo_bytes, logo_sha = await asyncio.to_thread(_read_logo)
         if logo_bytes and get_cfg(guild.id).get("logo_icon_sha") != logo_sha:
@@ -9465,9 +9476,11 @@ async def mvp_spotlight_task():
     in_weekly_window = (now.weekday() == 4 and now.hour >= 21) or (now.weekday() == 5)
     in_monthly_window = (now.day == 1 and now.hour >= 21) or (now.day == 2)
     for guild in bot.guilds:
+        unfinished_rows = await connection.run_serialized_async(
+            _db, mvp_runs.unfinished, guild.id)
         periods = {
             (kind, key): _mvp_period_label(kind, key)
-            for kind, key in mvp_runs.unfinished(_db, guild.id)
+            for kind, key in unfinished_rows
         }
         if in_weekly_window:
             wkey = now.strftime("%G-W%V")
@@ -10321,7 +10334,7 @@ async def on_ready():
             except Exception:  # noqa: BLE001 — يكمل باقي السيرفرات بأمان
                 log.exception("[Startup game rooms reconcile] guild %s failed safely", g.id)
             try:
-                panel_stats, panel_errors = await run_panels_diff_update(g, only_tracked=True)
+                panel_stats, panel_errors = await run_panels_diff_update(g)
                 log.info("[Startup panel sync] guild %s: changed=%s unchanged=%s skipped_untracked=%s",
                          g.id, panel_stats.get("changed", 0), panel_stats.get("unchanged", 0),
                          panel_stats.get("untracked_skipped", 0))

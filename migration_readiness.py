@@ -182,7 +182,7 @@ def inspect(path):
         conn.execute('BEGIN')
         try:
             rows = conn.execute(
-                "SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (" +
+                "SELECT name,type,sql FROM sqlite_master WHERE name COLLATE NOCASE IN (" +  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 ','.join('?' for _ in _OBJECTS) + ')', tuple(_OBJECTS)).fetchall()
             conn.commit()
         except BaseException:

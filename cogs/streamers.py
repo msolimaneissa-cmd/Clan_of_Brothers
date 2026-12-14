@@ -179,10 +179,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         p_em, p_nm = C.PLATFORM_META.get(plat, ("🔴", "YouTube"))
         theme_key = "platform"
         if member is not None:
-            theme_row = runtime._db.execute(
-                "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-                (guild.id, member.id),
-            ).fetchone()
+            def _db_read_theme_row_182(db):
+                return db.execute(
+                    "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+                    (guild.id, member.id),
+                ).fetchone()
+            theme_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_theme_row_182)
             if theme_row and theme_row[0] in C.STREAMER_THEMES:
                 theme_key = theme_row[0]
         theme = C.STREAMER_THEMES.get(theme_key, C.STREAMER_THEMES["platform"])
@@ -298,10 +300,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "🔒 اختيار منصة الإعلان متاح لصانع المحتوى صاحب الحساب فقط.", ephemeral=True
                 )
-            row = runtime._db.execute(
-                "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                (interaction.guild_id, self.owner_id),
-            ).fetchone()
+            def _db_read_row_301(db):
+                return db.execute(
+                    "SELECT platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                    (interaction.guild_id, self.owner_id),
+                ).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_301)
             current = runtime.json.loads(row[0] or "{}") if row and row[0] else {}
             platform = self.values[0]
             if platform not in C.PLATFORM_META or not current.get(platform):
@@ -343,10 +347,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return await interaction.response.send_message(
                     "🔒 إعلان البث متاح لصاحب حساب صانع المحتوى فقط.", ephemeral=True,
                 )
-            row = runtime._db.execute(
-                "SELECT followers_role_id, platforms FROM streamers WHERE guild_id=? AND user_id=?",
-                (guild.id, member.id),
-            ).fetchone()
+            def _db_read_row_346(db):
+                return db.execute(
+                    "SELECT followers_role_id, platforms FROM streamers WHERE guild_id=? AND user_id=?",
+                    (guild.id, member.id),
+                ).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_346)
             if not row:
                 return await interaction.response.send_message(
                     "❌ لا توجد بيانات صانع محتوى لهذا العضو.", ephemeral=True)
@@ -704,10 +710,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return False
         member = guild.get_member(uid)
         emoji, name = C.PLATFORM_META.get(plat, ("🔴", "Discord"))
-        theme_row = runtime._db.execute(
-            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-            (guild.id, uid),
-        ).fetchone()
+        def _db_read_theme_row_707(db):
+            return db.execute(
+                "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+                (guild.id, uid),
+            ).fetchone()
+        theme_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_theme_row_707)
         theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
         theme = C.STREAMER_THEMES[theme_key]
         color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0x95A5A6)
@@ -746,10 +754,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return False
         member = guild.get_member(uid)
         emoji, name = C.PLATFORM_META.get(plat, ("🎬", "YouTube"))
-        theme_row = runtime._db.execute(
-            "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
-            (guild.id, uid),
-        ).fetchone()
+        def _db_read_theme_row_749(db):
+            return db.execute(
+                "SELECT theme_key FROM streamers WHERE guild_id=? AND user_id=?",
+                (guild.id, uid),
+            ).fetchone()
+        theme_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_theme_row_749)
         theme_key = theme_row[0] if theme_row and theme_row[0] in C.STREAMER_THEMES else "platform"
         theme = C.STREAMER_THEMES[theme_key]
         color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
@@ -790,10 +800,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         M14: الفحوصات المستحقة تُجمع أولًا وتنفّذ متزامنة بسقف ثابت عشان مهلة 12 ثانية
         لكل فحص ما تعديش دورة الـ 60 ثانية وتكسر جدولة الفحص."""
         try:
-            rows = runtime._db.execute(
-                "SELECT guild_id,user_id,platforms,followers_role_id "
-                "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
-            ).fetchall()
+            def _db_read_rows_793(db):
+                return db.execute(
+                    "SELECT guild_id,user_id,platforms,followers_role_id "
+                    "FROM streamers WHERE platforms IS NOT NULL AND platforms != '{}'"
+                ).fetchall()
+            rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_793)
         except Exception as ex:  # noqa: BLE001 - preserve existing behavior
             log.error("stream-watch: تعذر قراءة جدول الصنّاع: %s", ex)
             return

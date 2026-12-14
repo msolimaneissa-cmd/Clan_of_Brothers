@@ -54,14 +54,14 @@ def _category_snapshot_locked(conn, guild_id, category_id, channel_ids=()):
         )
         params.extend(channel_ids * 3)
     creators = tuple(conn.execute(
-        "SELECT * FROM streamers WHERE guild_id=? AND (" + " OR ".join(clauses) + ") ORDER BY user_id",
+        "SELECT * FROM streamers WHERE guild_id=? AND (" + " OR ".join(clauses) + ") ORDER BY user_id",  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
         params,
     ).fetchall())
     mappings = ()
     if channel_ids:
         placeholders = ",".join("?" for _ in channel_ids)
         mappings = tuple(conn.execute(
-            "SELECT * FROM streamer_channels WHERE guild_id=? AND channel_id IN (" + placeholders + ") "
+            "SELECT * FROM streamer_channels WHERE guild_id=? AND channel_id IN (" + placeholders + ") "  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
             "ORDER BY user_id,platform,kind",
             (guild_id, *channel_ids),
         ).fetchall())

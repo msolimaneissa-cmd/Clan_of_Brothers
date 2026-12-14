@@ -340,7 +340,8 @@ def test_vouch_insert_update_and_footer(db):
                 view = bot.VouchStarsView(7, 3)
                 select = SimpleNamespace(values=[stars])
                 await type(view).pick(view, i, select)
-            assert serialized.call_count == 2
+            # لكل تقييم 4 عمليات متسلسلة: قراءة صفقة مكتملة + كتابة التقييم + قراءة صف الخدمة + قراءة متوسط التقييمات
+            assert serialized.call_count == 8
             assert db.execute('SELECT buyer_id,stars FROM vouches').fetchall() == [(2, 3)]
             assert '3.0/5' in embed.footer.text
             assert message.edit.await_count == 2
@@ -475,7 +476,8 @@ def test_listing_publication_and_authorized_delete(db):
             seller = interaction(guild, Member(2), message=listing)
             await button(bot.ServiceActionsView(), 'svc_delete').callback(seller)
             listing.delete.assert_awaited_once()
-            assert serialized.call_count == 3
+            # 2 للنشر + قراءة الخدمة عند كل ضغطة حذف (2) + كتابة الحذف (1)
+            assert serialized.call_count == 5
             assert db.execute('SELECT count(*) FROM services').fetchone() == (0,)
     asyncio.run(run())
 

@@ -141,7 +141,7 @@ class SharedConnection(sqlite3.Connection):
     def rollback(self):
         return self._run_serialized(super().rollback)
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self, exc_type, _exc_value, traceback):
         if exc_type is None:
             self.commit()
         else:

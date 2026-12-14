@@ -217,7 +217,7 @@ async def test_roles_sync_edit_without_new_file_preserves_old_attachment():
           patch.object(bot, 'StreamerPanelView', return_value=dummy_view),
           patch.object(bot, '_format_outgoing_view'), patch.object(bot.C, 'bidi_fix_embed'),
           patch.object(bot, '_apply_panel_marker'), patch.object(bot, 'asset_path', return_value=None),
-          patch.object(bot, '_asset_file_sha1', return_value=''),
+          patch.object(bot, '_asset_file_sha256', return_value=''),
           patch.object(bot, '_panel_fingerprint', return_value='new'),
           patch.object(bot, '_message_matches_panel', return_value=False)):
         changed, cleaned, errors = await bot._sync_roles_panels(guild, tracked_only=True)

@@ -196,7 +196,7 @@ class PanelBootSyncTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "_schedule_presence_update") as schedule_presence):
             await bot.on_ready()
 
-        panels.assert_awaited_once_with(guild, only_tracked=True)
+        panels.assert_awaited_once_with(guild)
         sticky.assert_awaited_once_with(guild)
         delta.assert_not_awaited()
         schedule_presence.assert_called_once_with()

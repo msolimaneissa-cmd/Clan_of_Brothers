@@ -27,7 +27,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot, "_get_guide_panel_specs", return_value=[]),
               patch.object(bot, "_panel_sender", new=sender),
               patch.object(bot, "_sync_roles_panels", new=roles)):
-            stats, errors = await bot.run_panels_diff_update(guild, only_tracked=True)
+            stats, errors = await bot.run_panels_diff_update(guild)
 
         sender.assert_not_awaited()
         roles.assert_awaited_once_with(guild, tracked_only=True)
@@ -61,7 +61,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot.C, "bidi_fix_embed"),
               patch.object(bot, "_apply_panel_marker"),
               patch.object(bot, "asset_path", return_value=None),
-              patch.object(bot, "_asset_file_sha1", return_value=""),
+              patch.object(bot, "_asset_file_sha256", return_value=""),
               patch.object(bot, "_find_panel_history_matches", new=AsyncMock(return_value=([], []))),
               patch.object(bot, "_panel_fingerprint", return_value="fingerprint")):
             with self.assertLogs(level="INFO") as captured:
@@ -117,7 +117,7 @@ class PanelUpdateModeTests(unittest.IsolatedAsyncioTestCase):
               patch.object(bot.C, "bidi_fix_embed"),
               patch.object(bot, "_apply_panel_marker"),
               patch.object(bot, "asset_path", return_value=None),
-              patch.object(bot, "_asset_file_sha1", return_value=""),
+              patch.object(bot, "_asset_file_sha256", return_value=""),
               patch.object(bot, "_panel_fingerprint", return_value="fingerprint"),
               patch.object(bot, "_panel_audit_signatures", return_value=signatures),
               patch.object(bot, "_message_matches_panel",

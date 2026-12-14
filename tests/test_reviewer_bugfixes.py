@@ -356,7 +356,7 @@ def test_roles_publish_keeps_newer_reference_when_slot_changed_concurrently():
           patch.object(bot, "_panel_sender", new=fake_panel_sender),
           patch.object(bot, "_find_panel_history_matches",
                        new=AsyncMock(return_value=([], []))),
-          patch.object(bot, "_asset_file_sha1", return_value="")):
+          patch.object(bot, "_asset_file_sha256", return_value="")):
         published = asyncio.run(bot._publish_roles_panels_if_missing(
             SimpleNamespace(id=1), channel, errors))
 

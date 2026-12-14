@@ -191,7 +191,7 @@ def load_migrations(directory=None) -> tuple[Migration, ...]:
 def _object_rows(db):
     names = tuple(migration_readiness._OBJECTS)
     rows = db.execute(
-        "SELECT name, type, sql FROM sqlite_master WHERE name COLLATE NOCASE IN (" +
+        "SELECT name, type, sql FROM sqlite_master WHERE name COLLATE NOCASE IN (" +  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
         ",".join("?" for _ in names) + ")", names,
     ).fetchall()
     return {name: (kind, sql) for name, kind, sql in rows}

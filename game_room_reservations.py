@@ -683,6 +683,6 @@ def legacy_creation_permitted(path):
                 "SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
             if exists is None:
                 continue  # قاعدة قديمة قبل المخطط الكامل — لا حالة بروتوكول أصلًا
-            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:  # nosec B608 — معرفات SQL ثابتة داخلية (مدققة يدويًا: لا مدخلات مستخدم)
                 return False
     return True

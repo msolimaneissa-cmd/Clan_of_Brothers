@@ -648,7 +648,7 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         for view in views:
             bot._format_outgoing_view(view)
         roles_path = bot.asset_path("roles")
-        image_sha = bot._asset_file_sha1(roles_path)
+        image_sha = bot._asset_file_sha256(roles_path)
         if roles_path:
             embeds[0].set_image(url="attachment://roles.gif")
         fingerprints = [
@@ -1080,7 +1080,7 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
         for view in views:
             bot._format_outgoing_view(view)
         roles_path = bot.asset_path("roles")
-        image_sha = bot._asset_file_sha1(roles_path)
+        image_sha = bot._asset_file_sha256(roles_path)
         if roles_path:
             embeds[0].set_image(url="attachment://roles.gif")
         new_hashes = [

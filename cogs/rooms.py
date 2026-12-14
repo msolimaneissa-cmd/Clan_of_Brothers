@@ -142,14 +142,19 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if _now - _TEMP_VOICE_ROWS_CHECKED_AT > 60.0:
             _TEMP_VOICE_ROWS_CHECKED_AT = _now
             try:
-                _TEMP_VOICE_HAS_ROWS = runtime._db.execute(
-                    "SELECT 1 FROM temp_voices LIMIT 1").fetchone() is not None
+                def _db_read_has_rows_145(db):
+                    return db.execute(
+                        "SELECT 1 FROM temp_voices LIMIT 1").fetchone() is not None
+                _TEMP_VOICE_HAS_ROWS = await runtime.connection.run_serialized_async(
+                    runtime._db, _db_read_has_rows_145)
             except sqlite3.Error:
                 _TEMP_VOICE_HAS_ROWS = True  # فشل مغلق: نكمل بالسلوك القديم
         if not _TEMP_VOICE_HAS_ROWS:
             return
-        row = runtime._db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
-                          (ch.id,)).fetchone()
+        def _db_read_row_151(db):
+            return db.execute("SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                              (ch.id,)).fetchone()
+        row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_151)
         if not row:
             return
         owner_id = row[0]
@@ -295,9 +300,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if ch is None:
                 return await interaction.response.send_message("❌ مش موجود.", ephemeral=True)
             # إصلاح L8: إعادة فحص الملكية وقت التنفيذ — أزرار العدد لصاحب الروم أو الإدارة
-            row = runtime._db.execute(
-                "SELECT owner_id FROM temp_voices WHERE channel_id=?",
-                (self.channel_id,)).fetchone()
+            def _db_read_row_298(db):
+                return db.execute(
+                    "SELECT owner_id FROM temp_voices WHERE channel_id=?",
+                    (self.channel_id,)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_298)
             owner_id = row[0] if row else 0
             if interaction.user.id != owner_id and runtime.staff_level(interaction.user) < 3:
                 return await interaction.response.send_message(
@@ -1463,9 +1470,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def smart_owner_left_guild(member: discord.Member):
         """صاحب روم ساب السيرفر — تحديث الكارت + فتح باب الاستلام."""
-        rows = runtime._db.execute(
-            "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=?",
-            (member.guild.id, member.id)).fetchall()
+        def _db_read_rows_1466(db):
+            return db.execute(
+                "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=?",
+                (member.guild.id, member.id)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_1466)
         for (cat_id,) in rows:
             room = runtime._sr_row(cat_id)
             if room is None:
@@ -1545,8 +1554,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def smart_reconcile(guild: discord.Guild):
         """Reconcile only fully verified rooms; inconsistent records stay for review."""
-        rows = runtime._db.execute("SELECT category_id FROM smart_rooms WHERE guild_id=?",
-                           (guild.id,)).fetchall()
+        def _db_read_rows_1548(db):
+            return db.execute("SELECT category_id FROM smart_rooms WHERE guild_id=?",
+                               (guild.id,)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_1548)
         for (cat_id,) in rows:
             room = runtime._sr_row(cat_id)
             if room is None:
@@ -2198,9 +2209,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 and type(reservation[2]) is int and reservation[2] > 0
                 and await _channel_exists_live(guild, reservation[2]) is False):
             # مالك المرجع من صف الغرفة المسجل؛ صف غائب = مرجع stale_recorded يتيم
-            owner_row = runtime._db.execute(
-                "SELECT owner_id FROM game_rooms WHERE guild_id=? AND channel_id=?",
-                (guild.id, reservation[2])).fetchone()
+            def _db_read_owner_row_2201(db):
+                return db.execute(
+                    "SELECT owner_id FROM game_rooms WHERE guild_id=? AND channel_id=?",
+                    (guild.id, reservation[2])).fetchone()
+            owner_row = await runtime.connection.run_serialized_async(runtime._db, _db_read_owner_row_2201)
             candidates.append({"kind": "recorded",
                                "owner_id": owner_row[0] if owner_row else None,
                                "nonce": reservation[1],
@@ -2918,7 +2931,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await runtime._gr_apply_status(vc, status_text)
             except Exception:
                 log.exception("Could not apply initial team-room status")
-            runtime._gr_save_preset(guild.id, owner.id, game, emoji, mode, status_text)
+            def _save_preset(_db):
+                runtime._gr_save_preset(guild.id, owner.id, game, emoji, mode, status_text)
+            await runtime.connection.run_serialized_async(runtime._db, _save_preset)
             runtime_cache.bounded_store(
                 runtime._GR_COOLDOWN, (guild.id, owner.id), now, max_entries=2048)
 
@@ -3009,9 +3024,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     or getattr(getattr(vc, "guild", None), "id", None) != guild.id):
                 return False
 
-            has_instance_table = bool(runtime._db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' "
-                "AND name='room_instance_intents'").fetchone())
+            def _db_read_has_instance_3022(db):
+                return bool(db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='room_instance_intents'").fetchone())
+            has_instance_table = await runtime.connection.run_serialized_async(runtime._db, _db_read_has_instance_3022)
             instance_intent = None
             if has_instance_table:
                 try:
@@ -3044,10 +3061,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if has_instance_table:
                     # An owner intent for a different/no channel is unresolved; do not
                     # delete a legacy record that could conceal a newer attempt.
-                    owner_intent = runtime._db.execute(
-                        "SELECT state,channel_id FROM room_instance_intents "
-                        "WHERE guild_id=? AND owner_id=?", (guild.id, owner_id),
-                    ).fetchone()
+                    def _db_read_owner_intent_3047(db):
+                        return db.execute(
+                            "SELECT state,channel_id FROM room_instance_intents "
+                            "WHERE guild_id=? AND owner_id=?", (guild.id, owner_id),
+                        ).fetchone()
+                    owner_intent = await runtime.connection.run_serialized_async(runtime._db, _db_read_owner_intent_3047)
                     if owner_intent is not None:
                         log.warning("Room owner has a different or unresolved room intent")
                         return False
@@ -3212,9 +3231,14 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def _gr_transfer_owner(room: dict, new_owner: discord.Member) -> None:
         """Move the game-room identity while preserving whichever ledger owns it."""
-        legacy_guarded = runtime._GAME_ROOM_RESERVATIONS_ENABLED and bool(runtime._db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='game_room_cleanup_attempts'").fetchone())
+        legacy_guarded = runtime._GAME_ROOM_RESERVATIONS_ENABLED
+        if legacy_guarded:
+            def _db_read_legacy_3227(db):
+                return bool(db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='game_room_cleanup_attempts'").fetchone())
+            legacy_guarded = await runtime.connection.run_serialized_async(
+                runtime._db, _db_read_legacy_3227)
         await asyncio.to_thread(
             room_instances.transfer_owner, C.DB_FILE, room["guild_id"],
             room["channel_id"], room["owner_id"], new_owner.id,
@@ -3392,9 +3416,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def game_owner_left_guild(member: discord.Member):
         """لو صاحب روم لعبة خرج من السيرفر — ننقل الملكية لأقدم لاعب أو نبدأ عدّاد الحذف."""
-        rows = runtime._db.execute(
-            "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=?",
-            (member.guild.id, member.id)).fetchall()
+        def _db_read_rows_3395(db):
+            return db.execute(
+                "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=?",
+                (member.guild.id, member.id)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_3395)
         for (cid,) in rows:
             room = runtime._gr_row(cid)
             if room is None:
@@ -3437,9 +3463,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def game_rooms_reconcile(guild: discord.Guild):
         """استعادة حالة روومات الألعاب بعد إعادة تشغيل البوت (نقل الملكية + تنظيف الفاضية)."""
         now = runtime.time.time()
-        rows = runtime._db.execute(
-            "SELECT channel_id FROM game_rooms WHERE guild_id=?",
-            (guild.id,)).fetchall()
+        def _db_read_rows_3440(db):
+            return db.execute(
+                "SELECT channel_id FROM game_rooms WHERE guild_id=?",
+                (guild.id,)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_3440)
         for (cid,) in rows:
             try:
                 room = runtime._gr_row(cid)
@@ -3567,10 +3595,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
         guild = interaction.guild
         lines: list[str] = []
-        smart_rows = runtime._db.execute(
-            "SELECT category_id, chat_id, kind, game, limit_n, locked, peak, created_at "
-            "FROM smart_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
-            (guild.id, interaction.user.id)).fetchall()
+        def _db_read_smart_rows_3570(db):
+            return db.execute(
+                "SELECT category_id, chat_id, kind, game, limit_n, locked, peak, created_at "
+                "FROM smart_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
+                (guild.id, interaction.user.id)).fetchall()
+        smart_rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_smart_rows_3570)
         for cat_id, chat_id, kind, game, limit_n, locked, peak, created_at in smart_rows:
             chat = guild.get_channel(chat_id)
             label = f"{game}" if game else ("سينما" if kind == "cinema" else "تجمّع")
@@ -3578,9 +3608,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
             lines.append(
                 f"🛋️ **{label}** — {chat.mention if chat else f'`{chat_id}`'} • {state} • "
                 f"ذروة {peak or 0} • حد {limit_n or 'بلا حدود'}")
-        game_rows = runtime._db.execute(
-            "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
-            (guild.id, interaction.user.id)).fetchall()
+        def _db_read_game_rows_3581(db):
+            return db.execute(
+                "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 10",
+                (guild.id, interaction.user.id)).fetchall()
+        game_rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_game_rows_3581)
         for (chan_id,) in game_rows:
             vc = guild.get_channel(chan_id)
             gr = runtime._gr_row(chan_id)
@@ -3611,10 +3643,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
         guild = interaction.guild
         lines: list[str] = []
         empty_count = 0
-        rows = runtime._db.execute(
-            "SELECT category_id, chat_id, owner_id, kind, game, limit_n, locked, peak "
-            "FROM smart_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
-            (guild.id,)).fetchall()
+        def _db_read_rows_3614(db):
+            return db.execute(
+                "SELECT category_id, chat_id, owner_id, kind, game, limit_n, locked, peak "
+                "FROM smart_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
+                (guild.id,)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_3614)
         for cat_id, chat_id, owner_id, kind, game, limit_n, locked, peak in rows:
             chat = guild.get_channel(chat_id)
             owner = guild.get_member(owner_id)
@@ -3628,9 +3662,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 f"🛋️ **{label}** — {chat.mention if chat else f'`{chat_id}`'} • "
                 f"👑 {owner.mention if owner else f'`{owner_id}`'} • "
                 f"{'🔒' if locked else '🔓'} • ذروة {peak or 0}")
-        game_rows = runtime._db.execute(
-            "SELECT channel_id, owner_id FROM game_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
-            (guild.id,)).fetchall()
+        def _db_read_game_rows_3631(db):
+            return db.execute(
+                "SELECT channel_id, owner_id FROM game_rooms WHERE guild_id=? ORDER BY created_at DESC LIMIT 20",
+                (guild.id,)).fetchall()
+        game_rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_game_rows_3631)
         for chan_id, owner_id in game_rows:
             vc = guild.get_channel(chan_id)
             owner = guild.get_member(owner_id)
@@ -3679,9 +3715,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         async def knock_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-            rows = runtime._db.execute(
-                "SELECT channel_id FROM game_rooms WHERE guild_id=?",
-                (interaction.guild.id,)).fetchall()
+            def _db_read_rows_3682(db):
+                return db.execute(
+                    "SELECT channel_id FROM game_rooms WHERE guild_id=?",
+                    (interaction.guild.id,)).fetchall()
+            rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_3682)
             opts = []
             truncated_knock_list = False
             # إصلاح L11: نوقف الفحص عند حد العرض (25) — استعلام كل روم يبقى للروومات المعروضة فقط
@@ -3763,19 +3801,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             guild = interaction.guild
-            row = runtime._db.execute(
-                "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (guild.id, interaction.user.id)).fetchone()
+            def _db_read_row_3766(db):
+                return db.execute(
+                    "SELECT category_id FROM smart_rooms WHERE guild_id=? AND owner_id=? "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (guild.id, interaction.user.id)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_3766)
             if row is not None:
                 room = runtime._sr_row(row[0])
                 if room is not None:
                     return await interaction.response.send_message(
                         embed=runtime._sr_panel_embed(room),
                         view=runtime.SmartOwnerPanelView(room["category_id"]), ephemeral=True)
-            grow = runtime._db.execute(
-                "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? LIMIT 1",
-                (guild.id, interaction.user.id)).fetchone()
+            def _db_read_grow_3776(db):
+                return db.execute(
+                    "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=? LIMIT 1",
+                    (guild.id, interaction.user.id)).fetchone()
+            grow = await runtime.connection.run_serialized_async(runtime._db, _db_read_grow_3776)
             if grow is not None:
                 gr = runtime._gr_row(grow[0])
                 vc = guild.get_channel(grow[0])
@@ -4899,9 +4941,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def gameroom_cmd(interaction: discord.Interaction):
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-        row = runtime._db.execute(
-            "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=?",
-            (interaction.guild_id, interaction.user.id)).fetchone()
+        def _db_read_row_4902(db):
+            return db.execute(
+                "SELECT channel_id FROM game_rooms WHERE guild_id=? AND owner_id=?",
+                (interaction.guild_id, interaction.user.id)).fetchone()
+        row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_4902)
         if row is None and interaction.user.voice and interaction.user.voice.channel:
             r2 = runtime._gr_row(interaction.user.voice.channel.id)
             if r2 and r2["owner_id"] == interaction.user.id:
@@ -5471,8 +5515,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             now = runtime.time.time()
             if type(now) not in (int, float) or not math.isfinite(now):
                 return
-            rows = runtime._db.execute(
-                "SELECT guild_id, channel_id, owner_id, created_at FROM temp_voices").fetchall()
+            def _db_read_rows_5474(db):
+                return db.execute(
+                    "SELECT guild_id, channel_id, owner_id, created_at FROM temp_voices").fetchall()
+            rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_5474)
             for gid, cid, owner_id, created in rows:
                 try:
                     if (type(gid) is not int or gid <= 0 or type(cid) is not int or cid <= 0
@@ -5566,7 +5612,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return
         try:
             now = runtime.time.time()
-            rows = runtime._db.execute("SELECT category_id FROM smart_rooms").fetchall()
+            def _db_read_rows_5569(db):
+                return db.execute("SELECT category_id FROM smart_rooms").fetchall()
+            rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_5569)
             for (cat_id,) in rows:
                 try:
                     room = runtime._sr_row(cat_id)
@@ -5681,7 +5729,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return
         try:
             now = runtime.time.time()
-            rows = runtime._db.execute("SELECT channel_id FROM game_rooms").fetchall()
+            def _db_read_rows_5684(db):
+                return db.execute("SELECT channel_id FROM game_rooms").fetchall()
+            rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_5684)
             for (cid,) in rows:
                 try:
                     room = runtime._gr_row(cid)

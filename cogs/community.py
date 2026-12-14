@@ -228,8 +228,10 @@ def _make_components(runtime, _SafeView):
             await self._decide(interaction, "❌ اترفض | Rejected", 0xE74C3C)
 
         async def _decide(self, interaction, label, color):
-            row = runtime._db.execute("SELECT status FROM suggestions WHERE guild_id=? AND message_id=?",
-                              (interaction.guild_id, interaction.message.id)).fetchone()
+            def _db_read_row_231(db):
+                return db.execute("SELECT status FROM suggestions WHERE guild_id=? AND message_id=?",
+                                  (interaction.guild_id, interaction.message.id)).fetchone()
+            row = await runtime.connection.run_serialized_async(runtime._db, _db_read_row_231)
             if row is None:
                 return await interaction.followup.send("❌ غير موجود.", ephemeral=True)
             if row[0] == "done":
@@ -1134,9 +1136,11 @@ def _make_components(runtime, _SafeView):
 
         # استيراد أي دعوات سابقة مسجلة في invite_stats لأول مرة
         if existing is None:
-            prev = runtime._db.execute(
-                "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
-                (guild.id, member.id)).fetchone()
+            def _db_read_prev_1137(db):
+                return db.execute(
+                    "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                    (guild.id, member.id)).fetchone()
+            prev = await runtime.connection.run_serialized_async(runtime._db, _db_read_prev_1137)
             if prev and prev[0] > 0:
                 old_total = old_real = int(prev[0])
 
@@ -1611,7 +1615,9 @@ def _make_components(runtime, _SafeView):
         sent_id = int(getattr(sent, "id", 0) or 0)
         if sent_id:
             ptr_gid, ptr_cid = _interaction_pointer_ids(interaction)
-            _record_invite_card_pointer(ptr_gid, member.id, sent_id, ptr_cid)
+            def _record_pointer(_db):
+                _record_invite_card_pointer(ptr_gid, member.id, sent_id, ptr_cid)
+            await runtime.connection.run_serialized_async(runtime._db, _record_pointer)
 
 
     def _interaction_pointer_ids(interaction) -> tuple[int, int]:
@@ -1679,34 +1685,42 @@ def _make_components(runtime, _SafeView):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             gid, uid = interaction.guild.id, interaction.user.id
-            own = runtime._db.execute(
-                "SELECT real_joins, total_joins, left_joins, fake_joins, tier "
-                "FROM personal_invites WHERE guild_id=? AND user_id=?",
-                (gid, uid),
-            ).fetchone()
-            if own is not None:
-                real_n, total_n, left_n, fake_n, tier_key = own
-                rank_n = runtime._db.execute(
-                    "SELECT COUNT(*) FROM personal_invites WHERE guild_id=? "
-                    "AND (real_joins > 0 OR total_joins > 0) AND ("
-                    "real_joins > ? OR (real_joins=? AND total_joins>?) OR "
-                    "(real_joins=? AND total_joins=? AND user_id<?))",
-                    (gid, real_n, real_n, total_n, real_n, total_n, uid),
-                ).fetchone()[0] + 1
-            else:
-                old = runtime._db.execute(
-                    "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+            def _db_read_own_1682(db):
+                return db.execute(
+                    "SELECT real_joins, total_joins, left_joins, fake_joins, tier "
+                    "FROM personal_invites WHERE guild_id=? AND user_id=?",
                     (gid, uid),
                 ).fetchone()
+            own = await runtime.connection.run_serialized_async(runtime._db, _db_read_own_1682)
+            if own is not None:
+                real_n, total_n, left_n, fake_n, tier_key = own
+                def _db_read_rank_1695(db):
+                    return db.execute(
+                        "SELECT COUNT(*) FROM personal_invites WHERE guild_id=? "
+                        "AND (real_joins > 0 OR total_joins > 0) AND ("
+                        "real_joins > ? OR (real_joins=? AND total_joins>?) OR "
+                        "(real_joins=? AND total_joins=? AND user_id<?))",
+                        (gid, real_n, real_n, total_n, real_n, total_n, uid),
+                    ).fetchone()[0] + 1
+                rank_n = await runtime.connection.run_serialized_async(runtime._db, _db_read_rank_1695)
+            else:
+                def _db_read_old_1697(db):
+                    return db.execute(
+                        "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                        (gid, uid),
+                    ).fetchone()
+                old = await runtime.connection.run_serialized_async(runtime._db, _db_read_old_1697)
                 real_n = total_n = int(old[0]) if old else 0
                 left_n = fake_n = 0
                 tier_key = runtime._invite_tier_for_member(interaction.guild, interaction.user)
                 if real_n:
-                    rank_n = runtime._db.execute(
-                        "SELECT COUNT(*) FROM invite_stats WHERE guild_id=? AND "
-                        "(uses>? OR (uses=? AND user_id<?))",
-                        (gid, real_n, real_n, uid),
-                    ).fetchone()[0] + 1
+                    def _db_read_rank_1713(db):
+                        return db.execute(
+                            "SELECT COUNT(*) FROM invite_stats WHERE guild_id=? AND "
+                            "(uses>? OR (uses=? AND user_id<?))",
+                            (gid, real_n, real_n, uid),
+                        ).fetchone()[0] + 1
+                    rank_n = await runtime.connection.run_serialized_async(runtime._db, _db_read_rank_1713)
                 else:
                     rank_n = 0
             if not real_n and not total_n:
@@ -1748,9 +1762,11 @@ def _make_components(runtime, _SafeView):
         meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
 
         if row is None:
-            old = runtime._db.execute(
-                "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
-                (interaction.guild.id, target.id)).fetchone()
+            def _db_read_old_1751(db):
+                return db.execute(
+                    "SELECT uses FROM invite_stats WHERE guild_id=? AND user_id=?",
+                    (interaction.guild.id, target.id)).fetchone()
+            old = await runtime.connection.run_serialized_async(runtime._db, _db_read_old_1751)
             cnt = int(old[0]) if old else 0
             e = C.bidi_fix_embed(discord.Embed(
                 title=f"🎟️ إحصائيات دعوات {target.display_name}",
@@ -1767,14 +1783,18 @@ def _make_components(runtime, _SafeView):
             )
 
         await interaction.response.defer(ephemeral=True, thinking=True)
-        invited_by = runtime._db.execute(
-            "SELECT inviter_id FROM invite_members WHERE guild_id=? AND member_id=?",
-            (interaction.guild.id, target.id)).fetchone()
+        def _db_read_invited_by_1770(db):
+            return db.execute(
+                "SELECT inviter_id FROM invite_members WHERE guild_id=? AND member_id=?",
+                (interaction.guild.id, target.id)).fetchone()
+        invited_by = await runtime.connection.run_serialized_async(runtime._db, _db_read_invited_by_1770)
         by_line = f"\n🤝 **دخل السيرفر بدعوة من:** <@{invited_by[0]}>" if invited_by else ""
-        recent = runtime._db.execute(
-            "SELECT member_id, is_left, is_fake FROM invite_members "
-            "WHERE guild_id=? AND inviter_id=? ORDER BY joined_at DESC LIMIT 8",
-            (interaction.guild.id, target.id)).fetchall()
+        def _db_read_recent_1774(db):
+            return db.execute(
+                "SELECT member_id, is_left, is_fake FROM invite_members "
+                "WHERE guild_id=? AND inviter_id=? ORDER BY joined_at DESC LIMIT 8",
+                (interaction.guild.id, target.id)).fetchall()
+        recent = await runtime.connection.run_serialized_async(runtime._db, _db_read_recent_1774)
         rec_txt = ""
         if recent:
             parts = []
@@ -1833,7 +1853,9 @@ def _make_components(runtime, _SafeView):
         sent_id = int(getattr(sent, "id", 0) or 0)
         if sent_id:
             ptr_gid, ptr_cid = _interaction_pointer_ids(interaction)
-            _record_invite_card_pointer(ptr_gid, target.id, sent_id, ptr_cid)
+            def _record_pointer(_db):
+                _record_invite_card_pointer(ptr_gid, target.id, sent_id, ptr_cid)
+            await runtime.connection.run_serialized_async(runtime._db, _record_pointer)
 
 
     async def _refresh_invites(guild: discord.Guild):
@@ -1875,9 +1897,11 @@ def _make_components(runtime, _SafeView):
             return
         try:
             # لا تستبدل صاحب الرابط لو كان محفوظًا بالفعل كرابط شخصي/مؤقت عبر البوت
-            existing = runtime._db.execute(
-                "SELECT inviter_id FROM invite_cache WHERE guild_id=? AND code=?",
-                (invite.guild.id, invite.code)).fetchone()
+            def _db_read_existing_1878(db):
+                return db.execute(
+                    "SELECT inviter_id FROM invite_cache WHERE guild_id=? AND code=?",
+                    (invite.guild.id, invite.code)).fetchone()
+            existing = await runtime.connection.run_serialized_async(runtime._db, _db_read_existing_1878)
             if existing and existing[0]:
                 return
             owner_uid = invite.inviter.id if invite.inviter else 0
@@ -1916,12 +1940,16 @@ def _make_components(runtime, _SafeView):
             fresh = await guild.invites()
         except Exception:  # noqa: BLE001 - preserve existing fallback
             return None, None
-        cached_rows = runtime._db.execute(
-            "SELECT code, uses, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)).fetchall()
+        def _db_read_cached_rows_1919(db):
+            return db.execute(
+                "SELECT code, uses, inviter_id FROM invite_cache WHERE guild_id=?", (guild.id,)).fetchall()
+        cached_rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_cached_rows_1919)
         cached = {c: u for c, u, _ in cached_rows}
         cached_owners = {c: o for c, _, o in cached_rows}
-        personal_map = dict(runtime._db.execute(
-            "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+        def _db_read_personal_map_1941(db):
+            return dict(db.execute(
+                "SELECT code, user_id FROM personal_invites WHERE guild_id=?", (guild.id,)))
+        personal_map = await runtime.connection.run_serialized_async(runtime._db, _db_read_personal_map_1941)
         bot_uid = runtime.bot.user.id if runtime.bot.user else 0
 
         # إصلاح L13: نجمع كل المرشحين بدل أخذ أول دعوة زاد استخدامها —

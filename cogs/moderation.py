@@ -1563,10 +1563,12 @@ def _make_components(runtime, _SafeView):
                             fixed += 1
                 except Exception as e:  # noqa: BLE001 - preserve existing behavior
                     errors.append(f"{ch.name}: {e}")
-        for user_id, category_id in runtime._db.execute(
-            "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
-            (guild.id,),
-        ).fetchall():
+        def _db_read_streamer_rows_1566(db):
+            return db.execute(
+                "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
+                (guild.id,),
+            ).fetchall()
+        for user_id, category_id in await runtime.connection.run_serialized_async(runtime._db, _db_read_streamer_rows_1566):
             category = guild.get_channel(category_id) if category_id else None
             if not isinstance(category, discord.CategoryChannel):
                 errors.append(f"قسم الصانع {user_id} غير موجود؛ شغّل /update لإعادة إنشائه")
@@ -1700,9 +1702,11 @@ def _make_components(runtime, _SafeView):
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
     async def warnings_cmd(interaction: discord.Interaction, member: discord.Member):
-        rows = runtime._db.execute("SELECT id, reason, by_id FROM warnings WHERE guild_id=? "
-                           "AND user_id=? ORDER BY id DESC LIMIT 15",
-                           (interaction.guild_id, member.id)).fetchall()
+        def _db_read_rows_1703(db):
+            return db.execute("SELECT id, reason, by_id FROM warnings WHERE guild_id=? "
+                               "AND user_id=? ORDER BY id DESC LIMIT 15",
+                               (interaction.guild_id, member.id)).fetchall()
+        rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_1703)
         if not rows:
             return await interaction.response.send_message(
                 "🕊️ لا توجد إنذارات مسجّلة لهذا العضو. | No warnings recorded for this member.",

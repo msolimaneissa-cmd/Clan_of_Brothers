@@ -3627,7 +3627,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "لم يُحفظ أي ملف.", ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, tmp_dir, ignore_errors=True)
 
 
     @app_commands.command(name="wipe", description="مسح كل شيء مع إبقاء روم واحد لكتابة /setup (خطر شديد) | Wipe all except one /setup channel")
