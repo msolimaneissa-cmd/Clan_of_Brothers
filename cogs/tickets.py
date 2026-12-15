@@ -204,8 +204,8 @@ def _permission_ticket_owner(guild, channel):
 
 def ticket_panel_embed():
     e = discord.Embed(
-        title="🎫 واجهة التذاكر ｜ Tickets Interface",
-        description=C.bilingual_text(
+        title="🎫 واجهة التذاكر",
+        description=(
             f"{C.panel_rule()}\n"
             "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
             "الخط المباشر بينك وبين الإدارة: كل تذكرة تفتح روم خاص يكتشفه فريق الإدارة فورًا.\n\n"
@@ -217,12 +217,10 @@ def ticket_panel_embed():
                 "**تذكرة صفقة** — وثّق البيع أو الشراء بإشراف الإدارة.",
                 "**استئناف عقوبة** — اطلب مراجعة عقوبة عليك.",
                 "**تذاكري** — حالة تذكرتك المفتوحة لك وحدك.",
-            ]),
-            "One room per ticket, visible to staff only: Support • Streamer app • Princess app • Deal ticket • Appeal • My tickets.",
+            ])
         ),
         color=C.PANEL_COLORS["danger"])
-    e.set_footer(text=C.panel_footer(
-        "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
+    e.set_footer(text=C.panel_footer("اضغط الأزرار تحت لاستخدام الواجهة"))
     return C.bidi_fix_embed(e)
 
 
@@ -281,15 +279,15 @@ def _make_components(runtime, _SafeView, _SafeModal):
             return await interaction.response.send_message(
                 "📭 معندكش تذاكر مفتوحة — افتح واحدة من الأزرار فوق.", ephemeral=True)
         e = discord.Embed(
-            title="🧾 تذاكري المفتوحة | My open tickets",
+            title="🧾 تذاكري المفتوحة",
             description="\n".join(lines[:12]),
             color=0xE74C3C, timestamp=discord.utils.utcnow())
-        e.set_footer(text="ظاهر لك وحدك ويختفي تلقائيًا • Private to you, auto-vanishes")
+        e.set_footer(text="ظاهر لك وحدك ويختفي تلقائيًا")
         await interaction.response.send_message(embed=e, ephemeral=True,
                                                 allowed_mentions=discord.AllowedMentions.none())
 
-    class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات | Girls App"):
-        about = discord.ui.Label(text="عرّفي بنفسك | About you", component=discord.ui.TextInput(
+    class TicketPrincessModal(_SafeModal, title="🌸 تقديم رتبة بنات"):
+        about = discord.ui.Label(text="عرّفي بنفسك", component=discord.ui.TextInput(
                                      style=discord.TextStyle.paragraph,
                                      max_length=500))
 
@@ -412,10 +410,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
         return None
 
 
-    class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر | Streamer App"):
-        channel_url = discord.ui.Label(text="رابط قناتك | Channel URL", component=discord.ui.TextInput(
+    class TicketStreamerModal(_SafeModal, title="📺 تقديم ستريمر"):
+        channel_url = discord.ui.Label(text="رابط قناتك", component=discord.ui.TextInput(
                                            placeholder="https://youtube.com/@..."))
-        followers = discord.ui.Label(text="عدد المتابعين | Followers", component=discord.ui.TextInput(
+        followers = discord.ui.Label(text="عدد المتابعين", component=discord.ui.TextInput(
                                          placeholder="1000"))
         platforms_url = discord.ui.Label(text="روابط منصاتك (سطر لكل منصة)", component=discord.ui.TextInput(
             placeholder="twitch.tv/اسمك  •  kick.com/اسمك  •  tiktok.com/@اسمك",
@@ -452,7 +450,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             )
 
 
-    class TicketAppealModal(_SafeModal, title="⚖️ استئناف عقوبة | Appeal"):
+    class TicketAppealModal(_SafeModal, title="⚖️ استئناف عقوبة"):
         punishment = discord.ui.Label(text="عقوبتك الحالية (كتم/طرد/حظر؟)", component=discord.ui.TextInput(
              max_length=200))
         story = discord.ui.Label(text="ليه تستاهل تفك العقوبة؟ احكِ حالك بصدق", component=discord.ui.TextInput(
@@ -470,32 +468,32 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🛠️ دعم فني | Support", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="🛠️ دعم فني", style=discord.ButtonStyle.secondary,
                            custom_id="ticket_support")
         async def support(self, interaction: discord.Interaction, button: discord.ui.Button):
             await runtime._create_ticket(interaction, "support", "🛠️ دعم فني")
 
-        @discord.ui.button(label="📺 تقديم ستريمر | Streamer", style=discord.ButtonStyle.primary,
+        @discord.ui.button(label="📺 تقديم ستريمر", style=discord.ButtonStyle.primary,
                            custom_id="ticket_streamer")
         async def streamer(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction.response.send_modal(TicketStreamerModal())
 
-        @discord.ui.button(label="🌸 تقديم أميرات | Princess", style=discord.ButtonStyle.success,
+        @discord.ui.button(label="🌸 تقديم أميرات", style=discord.ButtonStyle.success,
                            custom_id="ticket_princess")
         async def princess(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction.response.send_modal(TicketPrincessModal())
 
-        @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket", style=discord.ButtonStyle.primary,
+        @discord.ui.button(label="🤝 تذكرة صفقة", style=discord.ButtonStyle.primary,
                            custom_id="ticket_deal")
         async def deal(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction.response.send_modal(runtime.TicketDealModal())
 
-        @discord.ui.button(label="⚖️ استئناف عقوبة | Appeal", style=discord.ButtonStyle.danger,
+        @discord.ui.button(label="⚖️ استئناف عقوبة", style=discord.ButtonStyle.danger,
                            custom_id="ticket_appeal")
         async def appeal(self, interaction: discord.Interaction, button: discord.ui.Button):
             await interaction.response.send_modal(TicketAppealModal())
 
-        @discord.ui.button(label="🧾 تذاكري | My tickets", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="🧾 تذاكري", style=discord.ButtonStyle.secondary,
                            custom_id="ticket_mine", row=1)
         async def my_tickets(self, interaction: discord.Interaction, button: discord.ui.Button):
             await send_my_tickets_ephemeral(interaction)
@@ -707,7 +705,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         """زر القبول داخل الرسالة؛ معرفه القديم تعالجه شاشة الاستعادة الموحدة بعد restart."""
 
         def __init__(self):
-            super().__init__(label="✅ قبول وإنشاء قسم الستريمر | Approve",
+            super().__init__(label="✅ قبول وإنشاء قسم الستريمر",
                              style=discord.ButtonStyle.success,
                              custom_id="ticket_st_accept")
 
@@ -717,7 +715,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class _RejectButton(discord.ui.Button):
         def __init__(self):
-            super().__init__(label="⛔ رفض الطلب | Reject",
+            super().__init__(label="⛔ رفض الطلب",
                              style=discord.ButtonStyle.danger,
                              custom_id="ticket_st_reject")
 
@@ -740,12 +738,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.warning("Ticket rating submission could not be recorded")
                 result = "unavailable"
         messages = {
-            "submitted": "⭐ شكرًا لك؛ حُفظ تقييمك الموثّق. | Thank you; your rating was recorded.",
-            "already": "✅ استلمنا تقييمك لهذه الدعوة بالفعل. | This request was already rated.",
-            "forbidden": "🔒 دعوة التقييم تخص عضوًا آخر. | This rating request belongs to someone else.",
-            "expired": "⌛ انتهت صلاحية دعوة التقييم. | This rating request has expired.",
-            "conflict": "⚠️ تعذّر مطابقة بيانات التقييم؛ لم يُحفظ تغيير. | Rating details need review.",
-            "unavailable": "⚠️ دعوة التقييم غير متاحة أو تحتاج مراجعة. | Rating unavailable.",
+            "submitted": "⭐ شكرًا لك؛ حُفظ تقييمك الموثّق.",
+            "already": "✅ استلمنا تقييمك لهذه الدعوة بالفعل.",
+            "forbidden": "🔒 دعوة التقييم تخص عضوًا آخر.",
+            "expired": "⌛ انتهت صلاحية دعوة التقييم.",
+            "conflict": "⚠️ تعذّر مطابقة بيانات التقييم؛ لم يُحفظ تغيير.",
+            "unavailable": "⚠️ دعوة التقييم غير متاحة أو تحتاج مراجعة.",
         }
         await interaction.response.send_message(
             messages.get(result, messages["unavailable"]),
@@ -779,7 +777,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if with_reject:
                 self.add_item(_RejectButton())
 
-        @discord.ui.button(label="ملخص العضو / Staff Summary",
+        @discord.ui.button(label="ملخص العضو",
                            style=discord.ButtonStyle.secondary, custom_id="ticket_staff_summary")
         async def staff_summary(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
@@ -787,20 +785,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
             # Level 1 is the ordinary-member baseline, not a staff role.
             if guild is None or not isinstance(actor, discord.Member) or runtime.staff_level(actor) < 2:
                 return await interaction.response.send_message(
-                    "❌ للطاقم فقط | Staff only.", ephemeral=True)
+                    "❌ للطاقم فقط.", ephemeral=True)
             channel = interaction.channel
             if getattr(channel, "guild", guild) not in (None, guild):
                 return await interaction.response.send_message(
-                    "⚠️ تعذّر تحديد صاحب التذكرة | Ticket owner unavailable.", ephemeral=True)
+                    "⚠️ تعذّر تحديد صاحب التذكرة.", ephemeral=True)
             try:
                 identity = await _ticket_identity(guild, channel)
             except (sqlite3.Error, OSError, ValueError, TypeError,
                     ticket_lifecycle.TicketLifecycleConflict):
                 return await interaction.response.send_message(
-                    "⚠️ تعذّر التحقق من بيانات التذكرة بأمان | Ticket state unavailable.", ephemeral=True)
+                    "⚠️ تعذّر التحقق من بيانات التذكرة بأمان.", ephemeral=True)
             if identity is None or identity[1] not in _TICKET_KINDS:
                 return await interaction.response.send_message(
-                    "⚠️ تعذّر تحديد صاحب التذكرة | Ticket owner unavailable.", ephemeral=True)
+                    "⚠️ تعذّر تحديد صاحب التذكرة.", ephemeral=True)
             opener_id = identity[0]
             await interaction.response.defer(ephemeral=True)
             try:
@@ -808,20 +806,20 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 member = guild.get_member(opener_id)
                 role = runtime.get_role(guild, C.VERIFIED_ROLE)
                 if member is None or role is None:
-                    verified = "غير معروف | Unknown"
+                    verified = "غير معروف"
                 else:
-                    verified = "نعم | Yes" if role in member.roles else "لا | No"
-                embed = discord.Embed(title="ملخص العضو | Staff Summary", color=0x5865F2)
-                embed.add_field(name="المستوى | XP level", value=str(runtime.level_of(xp)), inline=True)
-                embed.add_field(name="التفعيل | Verified", value=verified, inline=True)
-                embed.add_field(name="التحذيرات | Warnings", value=str(warnings), inline=True)
-                embed.add_field(name="ستريمر | Streamer", value="نعم | Yes" if streamer else "لا | No", inline=True)
+                    verified = "نعم" if role in member.roles else "لا"
+                embed = discord.Embed(title="ملخص العضو", color=0x5865F2)
+                embed.add_field(name="المستوى", value=str(runtime.level_of(xp)), inline=True)
+                embed.add_field(name="التفعيل", value=verified, inline=True)
+                embed.add_field(name="التحذيرات", value=str(warnings), inline=True)
+                embed.add_field(name="ستريمر", value="نعم" if streamer else "لا", inline=True)
                 await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except Exception:
                 log.exception("Unable to retrieve ticket member summary")
-                await interaction.followup.send("⚠️ الملخص غير متاح | Summary unavailable.", ephemeral=True)
+                await interaction.followup.send("⚠️ الملخص غير متاح.", ephemeral=True)
 
-        @discord.ui.button(label="🔒 إغلاق + حفظ Transcript | Close",
+        @discord.ui.button(label="🔒 إغلاق + حفظ السجل",
                            style=discord.ButtonStyle.danger, custom_id="ticket_close")
         async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
             guild = interaction.guild
@@ -883,11 +881,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             opener_id, ticket_kind)
                         if not tracking_started:
                             return await interaction.response.send_message(
-                                "⚠️ التذكرة مسجلة في حالة إغلاق أو مراجعة؛ لم نكرر الحذف. | Ticket state requires review.",
+                                "⚠️ التذكرة مسجلة في حالة إغلاق أو مراجعة؛ لم نكرر الحذف.",
                                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except ticket_lifecycle.TicketLifecycleConflict:
                     return await interaction.response.send_message(
-                        "⚠️ سجل التذكرة لا يطابق بياناتها؛ لم نغلقها. | Ticket record mismatch.",
+                        "⚠️ سجل التذكرة لا يطابق بياناتها؛ لم نغلقها.",
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (sqlite3.Error, OSError, ValueError, TypeError):
                     log.exception("Ticket lifecycle state unavailable; close aborted")
@@ -958,7 +956,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                 f = discord.File(buf, filename=f"transcript-{ch.id}{part_suffix}.zip")
                                 files.append(f)
                                 e = discord.Embed(
-                                    title=f"📄 Transcript — {ch.name}"
+                                    title=f"📄 سجل التذكرة — {ch.name}"
                                           + (f" (جزء {part_index}/{len(bufs)})" if multi else ""),
                                     description=(f"التذكرة اتقفلت من {member.mention}\n"
                                                  f"🕒 {C.discord_ts_full(time.time())}"),
@@ -1147,12 +1145,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     ticket_lifecycle.TicketLifecycleConflict):
                 log.warning("Ticket opened but its lifecycle event could not be recorded")
             intro_map = {
-                "support": "اكتب مشكلتك بالتفصيل — فريق الدعم معاك قريبًا.\nDescribe your issue — support will reply soon.",
-                "streamer": "الإدارة هتراجع طلبك من أزرار القبول أو الرفض.\nStaff: review the application, then approve or reject it.",
-                "princess": "ابعتي رسالة قصيرة عن نفسك — والفريق هيراجع طلبك.\nSay a bit about yourself — staff will review.",
-                "appeal": "فريق الإدارة هيراجع حالك بإنصاف — اكتب بصراحة والقرار هيوصلك هنا.\nStaff will review your case fairly — write honestly, the decision comes here.",
+                "support": "اكتب مشكلتك بالتفصيل — فريق الدعم معاك قريبًا.",
+                "streamer": "الإدارة هتراجع طلبك من أزرار القبول أو الرفض.",
+                "princess": "ابعتي رسالة قصيرة عن نفسك — والفريق هيراجع طلبك.",
+                "appeal": "فريق الإدارة هيراجع حالك بإنصاف — اكتب بصراحة والقرار هيوصلك هنا.",
             }
-            e = discord.Embed(title=f"{kind_label} | Ticket",
+            e = discord.Embed(title=f"تذكرة {kind_label}",
                               description=f"{member.mention}\n\n{intro_map.get(kind_key, '')}"
                                           + (f"\n\n📋 **طلبك:**\n{C.safe_external_text(intro, limit=900)}"
                                              if intro else ""),

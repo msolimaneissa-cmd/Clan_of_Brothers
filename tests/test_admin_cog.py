@@ -96,7 +96,7 @@ def test_operations_summary_posts_once_and_records_aggregate_receipt(tmp_path):
             assert await report(guild, date(2030, 1, 1)) == 'sent'
         channel.send.assert_awaited_once()
         content = channel.send.await_args.kwargs['content']
-        assert 'New verifications: **1**' in content
+        assert 'تفعيلات جديدة: **1**' in content
         assert 'member' not in content.lower()
         assert channel.send.await_args.kwargs['allowed_mentions'].users is False
         assert operations.read_daily_summary_receipt(path, 1, '2030-01-01') == 'sent'

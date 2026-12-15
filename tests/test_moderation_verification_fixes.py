@@ -574,7 +574,7 @@ def test_lockdown_partial_failures_are_reported_and_alert_is_not_retried():
         assert result == 'partial'
         assert store[9]['lockdown']['locked'] == [77]
         alert.send.assert_awaited_once()
-        assert 'partial' in alert.send.await_args.kwargs['embed'].description
+        assert 'جزئي' in alert.send.await_args.kwargs['embed'].description
     asyncio.run(run())
 
 

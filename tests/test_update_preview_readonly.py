@@ -30,8 +30,8 @@ class UpdatePreviewTests(unittest.TestCase):
             text = C._BIDI_CLEAN_RX.sub("", bot.build_update_status_text(SimpleNamespace(id=17)))
         read.assert_called_once_with(17)
         self.assertIn("pending", text)
-        self.assertIn("not a live diff", text)
-        self.assertIn("may change or delete resources", text)
+        self.assertIn("لا تفحص الفروق الفعلية", text)
+        self.assertIn("ويحذف موارد محددة", text)
 
     def test_empty_pending_does_not_claim_server_verified(self):
         with (patch.object(bot, "_get_applied_updates", return_value={}),
@@ -59,7 +59,7 @@ class DefaultUpdatePreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_duplicate_cleanup_never_marks_migration_success(self):
         with (patch.object(bot, "run_panels_diff_update", new=AsyncMock()) as panels,
-              self.assertRaisesRegex(RuntimeError, "disabled")):
+              self.assertRaisesRegex(RuntimeError, "معطّل")):
             await bot._mig_2026_r47_polish_and_deduplicate_panels(SimpleNamespace(id=22))
         panels.assert_not_awaited()
 
@@ -123,7 +123,7 @@ class DefaultUpdatePreviewTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(C, "OWNER_IDS", []):
                 await confirm.confirm.callback(interaction)
             perms.assert_not_awaited()
-            self.assertIn("Owner only", interaction.response.send_message.await_args.args[0])
+            self.assertIn("للمالك فقط", interaction.response.send_message.await_args.args[0])
 
     async def test_update_confirmation_rechecks_preview_before_mutating(self):
         import discord
@@ -219,7 +219,7 @@ class SetupConfirmationTests(unittest.IsolatedAsyncioTestCase):
             confirmation = interaction.followup.send.await_args.kwargs["view"]
             await confirmation.confirm.callback(interaction)
             setup.assert_not_awaited()
-            self.assertIn("Owner/requester only", interaction.response.send_message.await_args.args[0])
+            self.assertIn("للمالك الأصلي فقط", interaction.response.send_message.await_args.args[0])
 
 
 class StructurePreviewTests(unittest.IsolatedAsyncioTestCase):

@@ -61,8 +61,7 @@ def _run_worker():
     if lock_fd is None:
         try:
             import fcntl  # noqa: F401 — الحماية مدعومة والقفل مشغول فعلاً
-            print("⛔ في نسخة تانية من البوت شغّالة في نفس المجلد — مش هشغّل نسخة موازية. "
-                  "| Another bot instance already holds the single-instance lock.", flush=True)
+            print("⛔ في نسخة تانية من البوت شغّالة في نفس المجلد — مش هشغّل نسخة موازية.", flush=True)
             return 1
         except ImportError:
             pass               # منصة بلا fcntl: لا حماية متاحة — نكمل كما كان

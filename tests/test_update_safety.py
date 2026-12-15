@@ -135,9 +135,9 @@ class BidiFormattingTests(unittest.TestCase):
 
         room_name = bot._gr_channel_name("🎮", "General", "general")
         self.assertLessEqual(len(room_name), 100)
-        self.assertEqual(room_name, "🎮・روم General عام｜general-general")
-        # الاسم ثنائي اللغة (عربي | إنجليزي) — والـ slug الإنجليزي الثابت موجود دايمًا
-        self.assertIn("general-general", room_name)
+        self.assertEqual(room_name, "🎮・روم General عام")
+        # الاسم عربي فقط للرومات العامة — الـ slug اللاتيني يبقى لرومات المالك
+        self.assertNotIn("general-general", room_name)
         self.assertIn("عام", room_name)
         self.assertEqual(C._BIDI_CLEAN_RX.sub("", room_name), room_name)
 
@@ -195,8 +195,9 @@ class BidiFormattingTests(unittest.TestCase):
             bot._levelup_guide_embed(), bot.invite_hub_panel_embed(),
         ]
         for embed in embeds:
-            self.assertIn("🇪🇬 العربية", embed.description)
-            self.assertIn("🇬🇧 ENGLISH", embed.description)
+            self.assertIn("\n", embed.description)
+            self.assertNotIn("🇪🇬 العربية", embed.description)
+            self.assertNotIn("🇬🇧 ENGLISH", embed.description)
             self.assertLessEqual(len(embed.description), 4096)
 
     def test_invite_hub_and_personal_cards_use_short_separated_sections(self):
@@ -207,7 +208,7 @@ class BidiFormattingTests(unittest.TestCase):
         self.assertIn("5 دعوات", reward_text)
         self.assertIn("15 دعوة", reward_text)
         self.assertIn("30 دعوة", reward_text)
-        self.assertIn("re-joins", hub.fields[1].value)
+        self.assertIn("إعادة الانضمام", hub.fields[1].value)
         self.assertTrue(all(not field.inline for field in hub.fields))
 
         member = SimpleNamespace(display_name="Brother", mention="<@12345>")
@@ -218,8 +219,8 @@ class BidiFormattingTests(unittest.TestCase):
             "left_joins": 1,
             "fake_joins": 0,
         }, "member")
-        self.assertIn("🇪🇬 العربية", card.description)
-        self.assertIn("🇬🇧 ENGLISH", card.description)
+        self.assertNotIn("🇪🇬 العربية", card.description)
+        self.assertNotIn("🇬🇧 ENGLISH", card.description)
         self.assertEqual(len(card.fields), 3)
         self.assertTrue(all(not field.inline for field in card.fields))
         self.assertIn("discord.gg/abc123", card.fields[0].value)
@@ -2542,7 +2543,7 @@ class TrustedStaffRoleTests(unittest.TestCase):
 
         channel = Channel()
         rule = SimpleNamespace(
-            name="🛡️・منشن فيضاني | Mention flood",
+            name="🛡️・منشن فيضاني",
             exempt_roles=[fake_role],
             edit=AsyncMock(),
         )

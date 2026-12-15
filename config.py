@@ -157,17 +157,17 @@ def ansi_box(title: str, lines: list[str], color: str = "cyan") -> str:
 
 # ── ألقاب الشرف (التزكية الموثّقة /salute) وإطارات البروفايل (/cosmetics) ──
 HONOR_TITLES = [
-    (25, "👑 الضهر · The Pillar"),
-    (10, "🦅 الصقر · The Falcon"),
-    (3,  "🛡️ السند · The Shield"),
+    (25, "👑 الضهر"),
+    (10, "🦅 الصقر"),
+    (3,  "🛡️ السند"),
 ]
 
 PROFILE_FRAMES = {
-    "gold":   ("👑 ذهبي ملكي | Royal Gold",   0,   (241, 196, 15)),
-    "rgb":    ("🌈 نيون RGB | Cyber RGB",     500, (0, 245, 212)),
-    "fire":   ("🔥 ناري متوهّج | Inferno",    450, (255, 85, 45)),
-    "cyan":   ("💎 سماوي نيون | Neon Cyan",   400, (0, 212, 255)),
-    "purple": ("🌌 بنفسجي ملكي | Galaxy",     450, (175, 95, 255)),
+    "gold":   ("👑 ذهبي ملكي",   0,   (241, 196, 15)),
+    "rgb":    ("🌈 نيون RGB",     500, (0, 245, 212)),
+    "fire":   ("🔥 ناري متوهّج",    450, (255, 85, 45)),
+    "cyan":   ("💎 سماوي نيون",   400, (0, 212, 255)),
+    "purple": ("🌌 بنفسجي ملكي",     450, (175, 95, 255)),
 }
 
 STREAK_SHIELD_PRICE = 300
@@ -247,37 +247,59 @@ def discord_ts_full(dt_or_ts) -> str:
 # ══════════════════════ الرتب — هوية Clan of Brothers الفخمة ══════════════════════
 # ── تصميم أنيق موحّد: إيموجي ┇ عربي · English Bold ──
 # كل رتبة بإيموجي مختلف تمامًا — لا تكرار إيموجي بين أي رتبتين في السيرفر
-FOUNDER_ROLE = "👑 ┇ المؤسس · 𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
-CO_FOUNDER_ROLE = "⚜️ ┇ نائب المؤسس · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿"
-HEAD_ADMIN_ROLE = "🛡️ ┇ رئيس الإدارة · 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻"
-MODERATOR_ROLE = "⚔️ ┇ مشرف · 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿"
-SUPPORT_ROLE = "🎧 ┇ الدعم الفني · 𝗦𝘂𝗽𝗽𝗼𝗿𝘁"
+FOUNDER_ROLE = "👑 ┇ المؤسس"
+CO_FOUNDER_ROLE = "⚜️ ┇ نائب المؤسس"
+HEAD_ADMIN_ROLE = "🛡️ ┇ رئيس الإدارة"
+MODERATOR_ROLE = "⚔️ ┇ مشرف"
+SUPPORT_ROLE = "🎧 ┇ الدعم الفني"
 
-CLAN_ROLE = "🔥 ┇ أخوة الكلان · 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿"
-VIP_ROLE = "💎 ┇ نخبة السيرفر · 𝗩𝗜𝗣"
-STREAMER_ROLE = "🎥 ┇ صانع محتوى · 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿"
-PRINCESS_ROLE = "🌸 ┇ أميرات الكلان · 𝗟𝗮𝗱𝗶𝗲𝘀"
-LEGEND_ROLE = "🌟 ┇ أسطورة الكلان · 𝗟𝗲𝗴𝗲𝗻𝗱"      # Level 30+ (أو L25 + 60 يوم استمرارية) — القمة
-BROTHER_ROLE = "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱"    # Level 18+ (أو L15 + 30 يوم استمرارية) — قلب الكلان
-VETERAN_ROLE = "🎯 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻"            # Level 10+ (أو L8 + 14 يوم استمرارية) — لاعب متمرّس
-ACTIVE_ROLE = "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲"              # Level 5+  (أو L3 + 7 أيام استمرارية) — أول ترقية
-GAMER_ROLE = "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿"                  # Level 0+  — رتبة البداية التلقائية فور التفعيل
-VERIFIED_ROLE = "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱"
-PRO_BOT_ROLE = "⚙️ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁"   # رتبة البوت الرسمي — تحت المؤسس مباشرة ومخفية (hoist=False)
-BOTS_ROLE = "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀"                 # مخفية أيضًا (hoist=False) — البوتات المتصلة تظهر كأعضاء عاديين
-INTERNATIONAL_ROLE = "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹"
+CLAN_ROLE = "🔥 ┇ أخوة الكلان"
+VIP_ROLE = "💎 ┇ نخبة السيرفر"
+STREAMER_ROLE = "🎥 ┇ صانع محتوى"
+PRINCESS_ROLE = "🌸 ┇ أميرات الكلان"
+LEGEND_ROLE = "🌟 ┇ أسطورة الكلان"      # Level 30+ (أو L25 + 60 يوم استمرارية) — القمة
+BROTHER_ROLE = "🦁 ┇ من الإخوة"    # Level 18+ (أو L15 + 30 يوم استمرارية) — قلب الكلان
+VETERAN_ROLE = "🎯 ┇ محترف"            # Level 10+ (أو L8 + 14 يوم استمرارية) — لاعب متمرّس
+ACTIVE_ROLE = "⚡ ┇ متفاعل"              # Level 5+  (أو L3 + 7 أيام استمرارية) — أول ترقية
+GAMER_ROLE = "🎮 ┇ لاعب"                  # Level 0+  — رتبة البداية التلقائية فور التفعيل
+VERIFIED_ROLE = "✅ ┇ عضو موثّق"
+PRO_BOT_ROLE = "⚙️ ┇ نظام الكلان"   # رتبة البوت الرسمي — تحت المؤسس مباشرة ومخفية (hoist=False)
+BOTS_ROLE = "🤖 ┇ البوتات"                 # مخفية أيضًا (hoist=False) — البوتات المتصلة تظهر كأعضاء عاديين
+INTERNATIONAL_ROLE = "🌍 ┇ عالمي"
 # ENGLISH_ROLE (🌐 إنجليزي) أُلغيت نهائيًا — تُحذف تلقائيًا من السيرفرات الحية في /update
 
-NEWS_ROLE = "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀"
-PING_ROLE = "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀"
+NEWS_ROLE = "📢 ┇ إشعارات الأخبار"
+PING_ROLE = "🔔 ┇ تنبيهات عامة"
 # رتبة النقل الذكية: صلاحياتها صفر على مستوى السيرفر — النقل يتم حصريًا عبر أوامر البوت
 # /move و/move_all المُسجّلة والمراقَبة، فتقدر تعمل «ناقل أعضاء» بدون administrator ولا
 # أي صلاحية خطيرة (Zero-Betrayal: كل العملية تتسجل في punishment-log باسم المنفّذ).
-MOVER_ROLE = "🚚 ┇ ناقل الأعضاء · 𝗠𝗼𝘃𝗲𝗿𝘀"
+MOVER_ROLE = "🚚 ┇ ناقل الأعضاء"
 
 # خريطة الترقية التلقائية لأسماء الرتب القديمة عند إعادة تشغيل /setup أو /update (بدون تكرار)
 LEGACY_ROLE_RENAMES = {
-    # الجيل الحالي (فواصل ·) بعد تغيير الأسماء/الإيموجي المعتمدة — بدون تكرار ولا فقدان أعضاء
+    # الجيل العربي فقط (بعد عربنة الأسماء) — الجيل الثنائي السابق يُرقّى لنفس الاسم
+    "👑 ┇ المؤسس · 𝗙𝗼𝘂𝗻𝗱𝗲𝗿": FOUNDER_ROLE,
+    "⚜️ ┇ نائب المؤسس · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
+    "🛡️ ┇ رئيس الإدارة · 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻": HEAD_ADMIN_ROLE,
+    "⚔️ ┇ مشرف · 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿": MODERATOR_ROLE,
+    "🎧 ┇ الدعم الفني · 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": SUPPORT_ROLE,
+    "🔥 ┇ أخوة الكلان · 𝗖𝗹𝗮𝗻 𝗕𝗿𝗼𝘁𝗵𝗲𝗿": CLAN_ROLE,
+    "💎 ┇ نخبة السيرفر · 𝗩𝗜𝗣": VIP_ROLE,
+    "🎥 ┇ صانع محتوى · 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿": STREAMER_ROLE,
+    "🌸 ┇ أميرات الكلان · 𝗟𝗮𝗱𝗶𝗲𝘀": PRINCESS_ROLE,
+    "🌟 ┇ أسطورة الكلان · 𝗟𝗲𝗴𝗲𝗻𝗱": LEGEND_ROLE,
+    "🦁 ┇ من الإخوة · 𝗕𝗿𝗼𝘁𝗵𝗲𝗿𝗵𝗼𝗼𝗱": BROTHER_ROLE,
+    "🎯 ┇ محترف · 𝗩𝗲𝘁𝗲𝗿𝗮𝗻": VETERAN_ROLE,
+    "⚡ ┇ متفاعل · 𝗔𝗰𝘁𝗶𝘃𝗲": ACTIVE_ROLE,
+    "🎮 ┇ لاعب · 𝗚𝗮𝗺𝗲𝗿": GAMER_ROLE,
+    "✅ ┇ عضو موثّق · 𝗩𝗲𝗿𝗶𝗳𝗶𝗲𝗱": VERIFIED_ROLE,
+    "⚙️ ┇ نظام الكلان · 𝗖𝗕 𝗣𝗿𝗼 𝗕𝗼𝘁": PRO_BOT_ROLE,
+    "🤖 ┇ البوتات · 𝗕𝗼𝘁𝘀": BOTS_ROLE,
+    "🌍 ┇ عالمي · 𝗜𝗻𝘁𝗲𝗿𝗻𝗮𝘁𝗶𝗼𝗻𝗮𝗹": INTERNATIONAL_ROLE,
+    "📢 ┇ إشعارات الأخبار · 𝗡𝗲𝘄𝘀": NEWS_ROLE,
+    "🔔 ┇ تنبيهات عامة · 𝗔𝗹𝗲𝗿𝘁𝘀": PING_ROLE,
+    "🚚 ┇ ناقل الأعضاء · 𝗠𝗼𝘃𝗲𝗿𝘀": MOVER_ROLE,
+    # الجيل الثنائي الأقدم (فواصل ·) — بدون تكرار ولا فقدان أعضاء
     "⚜️ ┇ النائب · 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿": CO_FOUNDER_ROLE,
     "💎 ┇ النخبة · 𝗩𝗜𝗣": VIP_ROLE,
     "👑 ┇ أسطورة · 𝗟𝗲𝗴𝗲𝗻𝗱": LEGEND_ROLE,
@@ -461,16 +483,6 @@ ARAB_NATIONS = [
 ]
 
 FOREIGN_NATIONS = [
-    ("🇺🇸", "USA · أمريكا"), ("🇬🇧", "UK · بريطانيا"), ("🇫🇷", "France · فرنسا"), ("🇩🇪", "Germany · ألمانيا"),
-    ("🇪🇸", "Spain · إسبانيا"), ("🇮🇹", "Italy · إيطاليا"), ("🇳🇱", "Netherlands · هولندا"), ("🇸🇪", "Sweden · السويد"),
-    ("🇰🇷", "South Korea · كوريا"), ("🇨🇳", "China · الصين"), ("🇹🇷", "Turkey · تركيا"), ("🇮🇷", "Iran · إيران"),
-    ("🇵🇰", "Pakistan · باكستان"), ("🇮🇳", "India · الهند"), ("🇧🇩", "Bangladesh · بنغلاديش"), ("🇮🇩", "Indonesia · إندونيسيا"),
-    ("🇲🇾", "Malaysia · ماليزيا"), ("🇷🇺", "Russia · روسيا"), ("🇺🇦", "Ukraine · أوكرانيا"), ("🇧🇷", "Brazil · البرازيل"),
-    ("🇨🇦", "Canada · كندا"), ("🇦🇺", "Australia · أستراليا"), ("🇯🇵", "Japan · اليابان"), ("🇲🇽", "Mexico · المكسيك"),
-]
-
-# ترقية تلقائية لأسماء رتب الدول الأجنبية القديمة (العربية فقط) للأسماء الثنائية الإنجليزية+العربية بدون تكرار
-_LEGACY_FOREIGN_OLD = [
     ("🇺🇸", "أمريكا"), ("🇬🇧", "بريطانيا"), ("🇫🇷", "فرنسا"), ("🇩🇪", "ألمانيا"),
     ("🇪🇸", "إسبانيا"), ("🇮🇹", "إيطاليا"), ("🇳🇱", "هولندا"), ("🇸🇪", "السويد"),
     ("🇰🇷", "كوريا الجنوبية"), ("🇨🇳", "الصين"), ("🇹🇷", "تركيا"), ("🇮🇷", "إيران"),
@@ -478,8 +490,20 @@ _LEGACY_FOREIGN_OLD = [
     ("🇲🇾", "ماليزيا"), ("🇷🇺", "روسيا"), ("🇺🇦", "أوكرانيا"), ("🇧🇷", "البرازيل"),
     ("🇨🇦", "كندا"), ("🇦🇺", "أستراليا"), ("🇯🇵", "اليابان"), ("🇲🇽", "المكسيك"),
 ]
-for (_oe, _on), (_ne, _nn) in zip(_LEGACY_FOREIGN_OLD, FOREIGN_NATIONS):
-    LEGACY_ROLE_RENAMES[f"{_oe} {_on}"] = f"{_ne} {_nn}"
+
+# ترقية تلقائية لأسماء رتب الدول الأجنبية القديمة (الثنائية الإنجليزية+العربية) للاسم العربي بدون تكرار
+_LEGACY_FOREIGN_OLD = [
+    ("🇺🇸", "USA · أمريكا"), ("🇬🇧", "UK · بريطانيا"), ("🇫🇷", "France · فرنسا"),
+    ("🇩🇪", "Germany · ألمانيا"), ("🇪🇸", "Spain · إسبانيا"), ("🇮🇹", "Italy · إيطاليا"),
+    ("🇳🇱", "Netherlands · هولندا"), ("🇸🇪", "Sweden · السويد"), ("🇰🇷", "South Korea · كوريا"),
+    ("🇨🇳", "China · الصين"), ("🇹🇷", "Turkey · تركيا"), ("🇮🇷", "Iran · إيران"),
+    ("🇵🇰", "Pakistan · باكستان"), ("🇮🇳", "India · الهند"), ("🇧🇩", "Bangladesh · بنغلاديش"),
+    ("🇮🇩", "Indonesia · إندونيسيا"), ("🇲🇾", "Malaysia · ماليزيا"), ("🇷🇺", "Russia · روسيا"),
+    ("🇺🇦", "Ukraine · أوكرانيا"), ("🇧🇷", "Brazil · البرازيل"), ("🇨🇦", "Canada · كندا"),
+    ("🇦🇺", "Australia · أستراليا"), ("🇯🇵", "Japan · اليابان"), ("🇲🇽", "Mexico · المكسيك"),
+]
+for (_oe, _obilingual), (_ne, _narabic) in zip(_LEGACY_FOREIGN_OLD, FOREIGN_NATIONS):
+    LEGACY_ROLE_RENAMES[f"{_oe} {_obilingual}"] = f"{_ne} {_narabic}"
 
 def nation_role_name(emoji, country):
     return f"{emoji} {country}"
@@ -505,36 +529,44 @@ def game_role_name(emoji, name):
 
 GAME_ROLE_NAMES = [game_role_name(e, n) for e, n in GAMES]
 
-# ══════════════════════ الأقسام الرئيسية (إنجليزي فقط) والرومات الداخلية (إنجليزي + عربي) ══════════════════════
-CAT_GATEWAY = "🚪 ┇ Gateway"
-CAT_NEWS = "📣 ┇ News & Achievements"
-CAT_STREAMS = "📺 ┇ Creators"
-CAT_GENERAL = "💬 ┇ General"
-CAT_COMMUNITY = "🌐 ┇ Community"
-CAT_GAMING = "🎮 ┇ Gaming"
-CAT_SHOP = "🛒 ┇ Market & Support"
-CAT_OPS = "🔐 ┇ Staff Ops"
-CAT_AFK = "🔇 ┇ AFK"   # آخر قسم في السيرفر — روم AFK الصوتية وحدها داخله
+# ══════════════════════ الأقسام الرئيسية والقنوات الثابتة — عربي فقط (العلامات اللاتينية فقط تبقى) ══════════════════════
+CAT_GATEWAY = "🚪 ┇ البوابة"
+CAT_NEWS = "📣 ┇ الأخبار والإنجازات"
+CAT_STREAMS = "📺 ┇ صنّاع المحتوى"
+CAT_GENERAL = "💬 ┇ العام"
+CAT_COMMUNITY = "🌐 ┇ المجتمع"
+CAT_GAMING = "🎮 ┇ الألعاب"
+CAT_SHOP = "🛒 ┇ السوق والدعم"
+CAT_OPS = "🔐 ┇ إدارة الطاقم"
+CAT_AFK = "🔇 ┇ الغياب"   # آخر قسم في السيرفر — روم AFK الصوتية وحدها داخله
 
 LEGACY_CATEGORY_RENAMES = {
+    "🚪 ┇ Gateway": CAT_GATEWAY,
     "🚪 ┇ البوابة ｜ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
     "🚪 ┇ 𝗚𝗮𝘁𝗲𝘄𝗮𝘆": CAT_GATEWAY,
+    "📣 ┇ News & Achievements": CAT_NEWS,
     "📣 ┇ الأخبار والإنجازات ｜ 𝗡𝗲𝘄𝘀": CAT_NEWS,
     "📣 ┇ 𝗡𝗲𝘄𝘀 & 𝗔𝗰𝗵𝗶𝗲𝘃𝗲𝗺𝗲𝗻𝘁𝘀": CAT_NEWS,
+    "📺 ┇ Creators": CAT_STREAMS,
     "📺 ┇ البثوث المباشرة ｜ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
     "📺 ┇ 𝗟𝗶𝘃𝗲 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿𝘀": CAT_STREAMS,
     "📺 ┇ 𝗖𝗿𝗲𝗮𝘁𝗼𝗿𝘀": CAT_STREAMS,
     "⚔️ ┇ الكلان والبثوث ｜ 𝗖𝗹𝗮𝗻 & 𝗦𝘁𝗿𝗲𝗮𝗺𝘀": CAT_STREAMS,
+    "💬 ┇ General": CAT_GENERAL,
     "💬 ┇ الساحة العامة ｜ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "💬 ┇ 𝗚𝗲𝗻𝗲𝗿𝗮𝗹": CAT_GENERAL,
     "🌐 ┇ Community": CAT_COMMUNITY,
+    "🎮 ┇ Gaming": CAT_GAMING,
     "🎮 ┇ ساحة الألعاب ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 𝗛𝘂𝗯": CAT_GAMING,
     "🎮 ┇ الألعاب والصوت ｜ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
     "🎮 ┇ 𝗚𝗮𝗺𝗶𝗻𝗴 & 𝗩𝗼𝗶𝗰𝗲": CAT_GAMING,
+    "🛒 ┇ Market & Support": CAT_SHOP,
     "🛒 ┇ السوق والدعم ｜ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
     "🛒 ┇ 𝗠𝗮𝗿𝗸𝗲𝘁 & 𝗦𝘂𝗽𝗽𝗼𝗿𝘁": CAT_SHOP,
+    "🔐 ┇ Staff Ops": CAT_OPS,
     "🔐 ┇ غرفة العمليات ｜ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
     "🔐 ┇ 𝗦𝘁𝗮𝗳𝗳 𝗢𝗽𝘀": CAT_OPS,
+    "🔇 ┇ AFK": CAT_AFK,
 }
 LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲"
 
@@ -543,8 +575,8 @@ LEGACY_VOICE_RENAMES = {
     "🔇・𝗔𝗙𝗞-غائب-مؤقتا": "🔇・afk",
     "➕・𝗧𝗲𝗺𝗽-𝗩𝗼𝗶𝗰𝗲-اصنع-صوتك": "🎧・community-voice",
     "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب": "🎧・gaming-lobby",
-    "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀": "👥・member-count",
-    "👥・الأعضاء": "👥・member-count",
+    "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀": "👥・الأعضاء",
+    "👥・member-count": "👥・الأعضاء",
 }
 
 # CAT_STREAMS موضع ترتيب لأقسام الصنّاع المنفصلة؛ لا يُنشأ كتصنيف أب عام.
@@ -557,21 +589,21 @@ MAIN_CATEGORIES = [
     CAT_GAMING, CAT_SHOP, CAT_OPS, CAT_AFK,
 ]
 
-# Channel/category names use clear English slugs; bilingual guidance stays in topics/messages.
-CH_RULES = "📜・rules"
-CH_VERIFY = "✅・verify"
-CH_WELCOME = "🎉・welcome"
-CH_ROLES = "🎭・roles"
-CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway
-CH_ANNOUNCE = "📢・announcements"
-CH_LEVELUP = "⭐・level-ups"
-CH_CHAT = "💬・general-chat"
-CH_COMMANDS = "⌨️・commands"
-CH_INVITES = "🎟️・invites"
-CH_INTRO = "👋・introductions"
-CH_MEDIA = "🖼️・media-hub"          # القناة المدمجة: صور + فيديوهات + لقطات الألعاب
-CH_SMART_ROOM = "🏠・hangout-rooms"   # لوحة الروومات الترفيهية (Hangout/Cinema) في قسم Community
-CH_SUGGESTIONS = "💡・suggestions"
+# Channel/category names are Arabic-only display names; bilingual guidance stays in ephemeral replies.
+CH_RULES = "📜・القوانين"
+CH_VERIFY = "✅・التحقق"
+CH_WELCOME = "🎉・الترحيب"
+CH_ROLES = "🎭・الرتب"
+CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway — الاسم اللاتيني مقصود لتمييز قناة المصيدة
+CH_ANNOUNCE = "📢・الإعلانات"
+CH_LEVELUP = "⭐・المستويات"
+CH_CHAT = "💬・الدردشة-العامة"
+CH_COMMANDS = "⌨️・الأوامر"
+CH_INVITES = "🎟️・الدعوات"
+CH_INTRO = "👋・التعارف"
+CH_MEDIA = "🖼️・الوسائط"          # القناة المدمجة: صور + فيديوهات + لقطات الألعاب
+CH_SMART_ROOM = "🏠・غرف-التجمع"   # لوحة الروومات الترفيهية (Hangout/Cinema) في قسم Community
+CH_SUGGESTIONS = "💡・الاقتراحات"
 # ⚔️ clan-chat أُلغيت ودمجت في general-chat (LEGACY_CHANNEL_RENAMES) — الثابت بقي للتعرف على القديمة فقط
 CH_CLAN_CHAT = "⚔️・clan-chat"
 # Legacy platform channels are recognized for safe migration only; not recreated.
@@ -593,9 +625,29 @@ LEGACY_STREAM_ARCHIVE_CHANNEL_NAMES = {
 }
 STREAM_PLATFORM_CHANNELS = []
 
+CH_AFK = "🔇・الغياب"
+CH_SHOP = "🛒・المتجر"
+CH_TICKETS = "🎫・تذاكر-الدعم"
+CH_ADMIN = "🔐・شات-الطاقم"
+CH_ADMIN_ROOMS = "🛠️・إدارة-الرومات"
+CH_PUNISH_LOG = "🔨・سجل-العقوبات"
+CH_SERVER_LOG = "👁️・سجل-السيرفر"
+SETUP_CHANNEL = "🔧・الإعداد"
+CH_STATS = "👥・الأعضاء"
+# The sole room-creation entry is a text channel; gaming-lobby is ordinary voice.
+CH_GAME_PLAY = "🎮・غرف-الألعاب"
+GAM_CHAT = "💬・شات-الألعاب"
+GAM_NEWS = "📰・أخبار-الألعاب"
+GAM_FREE_GAMES = "🎁・الألعاب-المجانية"
+# 🎬 gaming-clips دُمجت في media-hub — الثابت بقى اسمًا مستعارًا لتوافق المراجع القديمة
+GAM_CLIPS = CH_MEDIA
+GAM_LFG = GAM_CHAT
+
 # Old names are aliases only. Setup renames the existing resource instead of
 # creating a duplicate, preserving its channel ID and message history.
-LEGACY_CHANNEL_RENAMES = {
+# المفاتيح القديمة تبقى كما هي حرفيًا (لأنها أسماء قنوات قديمة على ديسكورد)،
+# والقيم الحالية تُبنى من الثوابت بعد تعريف كل القنوات.
+_CHANNEL_RENAMES_BASE = {
     "🔴・𝗬𝗼𝘂𝗧𝘂𝗯𝗲-بثوث-يوتيوب": CH_STREAM_YOUTUBE,
     "🟣・𝗧𝘄𝗶𝘁𝗰𝗵-بثوث-تويتش": CH_STREAM_TWITCH,
     "🟢・𝗞𝗶𝗰𝗸-بثوث-كيك": CH_STREAM_KICK,
@@ -611,6 +663,30 @@ LEGACY_CHANNEL_RENAMES = {
     "🟢・كيك": CH_STREAM_KICK,
     "⚫・تيك-توك": CH_STREAM_TIKTOK,
     "🔵・فيسبوك": CH_STREAM_FACEBOOK,
+    # الجيل اللاتيني السابق (يُرقّى للاسم العربي)
+    "📜・rules": CH_RULES,
+    "✅・verify": CH_VERIFY,
+    "🎉・welcome": CH_WELCOME,
+    "🎭・roles": CH_ROLES,
+    "🚨・do-not-type": CH_TRAP,
+    "📢・announcements": CH_ANNOUNCE,
+    "⭐・level-ups": CH_LEVELUP,
+    "💬・general-chat": CH_CHAT,
+    "⌨️・commands": CH_COMMANDS,
+    "🎟️・invites": CH_INVITES,
+    "👋・introductions": CH_INTRO,
+    "🖼️・media-hub": CH_MEDIA,
+    "🏠・hangout-rooms": CH_SMART_ROOM,
+    "💡・suggestions": CH_SUGGESTIONS,
+    "🛒・shop": CH_SHOP,
+    "🎫・support-tickets": CH_TICKETS,
+    "🔐・staff-chat": CH_ADMIN,
+    "🛠️・manage-rooms": CH_ADMIN_ROOMS,
+    "🔨・punishment-log": CH_PUNISH_LOG,
+    "👁️・server-log": CH_SERVER_LOG,
+    "🔇・afk": CH_AFK,
+    "👥・member-count": CH_STATS,
+    "🔧・setup": SETUP_CHANNEL,
     "📜・𝗥𝘂𝗹𝗲𝘀-القوانين": CH_RULES,
     "✅・𝗩𝗲𝗿𝗶𝗳𝘆-تفعيل-الحساب": CH_VERIFY,
     "🎉・𝗪𝗲𝗹𝗰𝗼𝗺𝗲-الترحيب": CH_WELCOME,
@@ -629,18 +705,18 @@ LEGACY_CHANNEL_RENAMES = {
     # (حفظ سجل الرسايل) — وإلا تبقى كما هي وتُسجل كملاحظة
     "⚔️・𝗖𝗹𝗮𝗻-𝗖𝗵𝗮𝘁-شات-الكلان": CH_CHAT,
     "⚔️・clan-chat": CH_CHAT,
-    "🛒・𝗦𝗵𝗼𝗽-السوق": "🛒・shop",
-    "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر": "🎫・support-tickets",
-    "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة": "🔐・staff-chat",
-    "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات": "🛠️・manage-rooms",
-    "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات": "🔨・punishment-log",
-    "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر": "👁️・server-log",
+    "🛒・𝗦𝗵𝗼𝗽-السوق": CH_SHOP,
+    "🎫・𝗦𝘂𝗽𝗽𝗼𝗿𝘁-الدعم-والتذاكر": CH_TICKETS,
+    "🔐・𝗦𝘁𝗮𝗳𝗳-𝗖𝗵𝗮𝘁-شات-الإدارة": CH_ADMIN,
+    "🛠️・𝗠𝗮𝗻𝗮𝗴𝗲-𝗥𝗼𝗼𝗺𝘀-إدارة-الرومات": CH_ADMIN_ROOMS,
+    "🔨・𝗣𝘂𝗻𝗶𝘀𝗵-𝗟𝗼𝗴-سجل-العقوبات": CH_PUNISH_LOG,
+    "👁️・𝗦𝗲𝗿𝘃𝗲𝗿-𝗟𝗼𝗴-سجل-السيرفر": CH_SERVER_LOG,
     "🏠・𝗦𝗺𝗮𝗿𝘁-𝗥𝗼𝗼𝗺𝘀-روومات-ذكية": CH_SMART_ROOM,
     "🏠・room-panel-legacy": CH_SMART_ROOM,
-    "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب": "🎮・game-rooms",
-    "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب": "💬・gaming-chat",
-    "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب": "📰・gaming-news",
-    "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية": "🎁・free-games",
+    "🎮・𝗣𝗹𝗮𝘆-ابدأ-اللعب": CH_GAME_PLAY,
+    "💬・𝗚𝗮𝗺𝗶𝗻𝗴-𝗖𝗵𝗮𝘁-شات-الألعاب": GAM_CHAT,
+    "📰・𝗚𝗮𝗺𝗶𝗻𝗴-𝗡𝗲𝘄𝘀-أخبار-الألعاب": GAM_NEWS,
+    "🎁・𝗙𝗿𝗲𝗲-𝗚𝗮𝗺𝗲𝘀-ألعاب-مجانية": GAM_FREE_GAMES,
     # دمج gaming-clips في media-hub: إعادة تسمية فقط لو media-hub مش موجودة
     "🎬・𝗖𝗹𝗶𝗽𝘀-لقطات-الألعاب": CH_MEDIA,
     "🎬・gaming-clips": CH_MEDIA,
@@ -653,15 +729,6 @@ CH_VOICE_MAIN = "🔊・general-voice"
 CH_TEMP_VOICE = "🎧・community-voice"
 CH_GAME_JOIN = "🎧・gaming-lobby"
 CH_ADMIN_VOICE = "🔊・staff-voice"
-CH_AFK = "🔇・afk"
-CH_SHOP = "🛒・shop"
-CH_TICKETS = "🎫・support-tickets"
-CH_ADMIN = "🔐・staff-chat"
-CH_ADMIN_ROOMS = "🛠️・manage-rooms"
-CH_PUNISH_LOG = "🔨・punishment-log"
-CH_SERVER_LOG = "👁️・server-log"
-SETUP_CHANNEL = "🔧・setup"
-CH_STATS = "👥・member-count"
 STATS_INTERVAL = 900           # إصلاح M11: كل 15 دقيقة بدل 6 — المسح الكامل للأعضاء أثقل من اللازم،
                                    # ولا يزال تحت حد ديسكورد (تعديلان/10د) وبعيدًا عنه
 
@@ -674,8 +741,8 @@ DAILY_MAX_XP = 150             # سقف المكافأة اليومية
 
 # رانكات /team (البحث عن فريق) — (أيقونة، الاسم)
 LFG_RANKS = [
-    ("🔥", "محترف | Pro"), ("🎯", "متوسط | Mid"),
-    ("🌱", "مبتدئ | Casual"), ("🎲", "أي مستوى | Any rank"),
+    ("🔥", "محترف"), ("🎯", "متوسط"),
+    ("🌱", "مبتدئ"), ("🎲", "أي مستوى"),
 ]
 
 # ── الروومات الذكية (Smart Rooms) — رومات مؤقتة كاملة تتولد بالضغطة ──
@@ -694,22 +761,14 @@ SMART_GAME_SQUADS = {      # حد السكواد التلقائي لكل لعب�
     "EA SPORTS FC": 2, "FORTNITE": 4, "FREE FIRE": 4, "MINECRAFT": 8,
     "ROCKET LEAGUE": 3, "LEAGUE OF LEGENDS": 5,
 }
-SMART_HANGOUT = ("💬", "دردشة", "Hangout")   # (أيقونة، عربي، إنجليزي)
-SMART_CINEMA = ("🎬", "سينما", "Cinema")
+SMART_HANGOUT = ("💬", "دردشة")   # (أيقونة، الاسم العربي — الاسم الظاهر عربي فقط)
+SMART_CINEMA = ("🎬", "سينما")
 
 # فلاتر لطيفة (مسح فقط بدون كتم)
 CAPS_MAX_RATIO = 0.72          # أكتر من72% حروف لاتينية كبيرة
 CAPS_MIN_LEN = 14
 EMOJI_MAX = 12                 # أكتر من12 إيموجي في رسالة
 
-# The sole room-creation entry is a text channel; gaming-lobby is ordinary voice.
-CH_GAME_PLAY = "🎮・game-rooms"
-GAM_CHAT = "💬・gaming-chat"
-GAM_NEWS = "📰・gaming-news"
-GAM_FREE_GAMES = "🎁・free-games"
-# 🎬 gaming-clips دُمجت في media-hub — الثابت بقى اسمًا مستعارًا لتوافق المراجع القديمة
-GAM_CLIPS = CH_MEDIA
-GAM_LFG = GAM_CHAT
 
 # ══════════════ الخطة المعتمدة: توزيع القنوات الثابتة (26) على الأقسام ══════════════
 # مصدر واحد للحقيقة (single source of truth) يستخدمه /setup و /update والتدقيق النهائي والاختبارات.
@@ -749,25 +808,25 @@ DISCORD_GUILD_CHANNEL_LIMIT = 500
 GAME_ROOM_CHANNEL_RESERVE = 25  # اترك مساحة للقنوات الإدارية/الخدمية
 # (icon, mode, description, limit [None=game team size; 1+=fixed team size], locked by default)
 GAME_ROOM_MODES = {
-    "general": ("🌐", "General", "عام ومفتوح للانضمام ضمن حد فريق اللعبة", None, False),
-    "squad":   ("⚔️", "Squad",   "سكواد — بعدد اللعبة", None, False),
-    "trio":    ("🔺", "Trio",    "تريو — 3 لاعبين", 3, False),
-    "duo":     ("✌️", "Duo",     "ديو — لاعبين فقط", 2, False),
-    "solo":    ("🧍", "Solo",    "سولو — لاعب واحد", 1, True),
+    "general": ("🌐", "عام", "عام ومفتوح للانضمام ضمن حد فريق اللعبة", None, False),
+    "squad":   ("⚔️", "سكواد",   "سكواد — بعدد اللعبة", None, False),
+    "trio":    ("🔺", "تريو",    "تريو — 3 لاعبين", 3, False),
+    "duo":     ("✌️", "ديو",     "ديو — لاعبين فقط", 2, False),
+    "solo":    ("🧍", "سولو",    "سولو — لاعب واحد", 1, True),
 }
 GAME_ROOM_STATUS_PRESETS = [
-    ("🎯", "رانك Ranked • محتاجين لاعبين"),
-    ("🔥", "لعب ودي Casual • الكل مرحّب"),
-    ("🔇", "سولو Solo • تركيز"),
-    ("🎙️", "مايك إجباري • Mic Required"),
-    ("🏆", "تدريب ومنافسة • Scrims"),
+    ("🎯", "رانك • محتاجين لاعبين"),
+    ("🔥", "لعب ودي • الكل مرحّب"),
+    ("🔇", "سولو • تركيز"),
+    ("🎙️", "مايك إجباري"),
+    ("🏆", "تدريب ومنافسة"),
 ]
 # أنشطة ديسكورد الجماعية داخل الفويس (آمنة تمامًا بدون أي ألعاب قمار)
 VOICE_ACTIVITIES = [
-    ("youtube", "📺", "YouTube Watch Together", 880218394199220334),
+    ("youtube", "📺", "مشاهدة YouTube معًا", 880218394199220334),
     ("gartic",  "🎨", "Gartic Phone",           1007373802981822582),
-    ("chess",   "♟️", "Chess in the Park",      832012774040141894),
-    ("sketch",  "✏️", "Sketch Heads",           902271654783242291),
+    ("chess",   "♟️", "شطرنج في الحديقة",      832012774040141894),
+    ("sketch",  "✏️", "رسم متبادل",           902271654783242291),
     ("putt",    "⛳", "Putt Party",             945737671223967745),
     ("letter",  "🔤", "Letter League",          879863686565621790),
 ]
@@ -800,65 +859,76 @@ GAME_ACTIVITY_ALIASES = {
     "roblox": ("🧱", "Roblox"),
 }
 # Channels in optional per-game categories.
-GCH_CHAT = "💬・game-chat"
+GCH_CHAT = "💬・شات-اللعبة"
 GCH_LFG = GCH_CHAT
-GCH_CLIPS = "🎬・game-clips"
+GCH_CLIPS = "🎬・لقطات-اللعبة"
 GAME_SECTIONS_SEPARATE = False
 
 # Creator-section channels.
-SCH_LIVE = "🔴・live"
-SCH_YT = "🎬・videos"
-SCH_FANS = "💬・fans-chat"
-SCH_IDEAS = "📋・content-ideas"
+SCH_LIVE = "🔴・البث"
+SCH_YT = "🎬・الفيديوهات"
+SCH_FANS = "💬・شات-المعجبين"
+SCH_IDEAS = "📋・أفكار-المحتوى"
 
-# ══════════════════════ المواصفات (Topic + Slowmode) — بكتابة إنجليزية سليمة ومجمّلة ══════════════════════
+# خريطة الترقية للقنوات القديمة إلى الأسماء الحالية (تُطبَّق في /setup فقط عند غياب الهدف)
+LEGACY_CHANNEL_RENAMES = {
+    **_CHANNEL_RENAMES_BASE,
+    "🎮・game-rooms": CH_GAME_PLAY,
+    "💬・gaming-chat": GAM_CHAT,
+    "📰・gaming-news": GAM_NEWS,
+    "🎁・free-games": GAM_FREE_GAMES,
+    "💬・game-chat": GCH_CHAT,
+    "🎬・game-clips": GCH_CLIPS,
+    "🔴・live": SCH_LIVE,
+    "🎬・videos": SCH_YT,
+    "💬・fans-chat": SCH_FANS,
+    "📋・content-ideas": SCH_IDEAS,
+}
+
+# ══════════════════════ المواصفات (Topic + Slowmode) — نص عربي واحد بلا تكرار إنجليزي ══════════════════════
 CHANNEL_SPECS = {
-    CH_TRAP:     ("🚨 قناة تنبيه أمني: لا تكتب هنا. الرسالة تُحذف ويُطبّق كتم تلقائي لمدة 7 أيام. إذا دخلت بالخطأ، غادر القناة. ｜ Security alert channel: do not post. Messages are deleted and trigger an automatic 7-day timeout. Leave if you entered by mistake.", 0),
-    CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ｜ Read The Rules First", 0),
-    CH_VERIFY:   ("✅ اضغط التفعيل واكتب كود الـ CAPTCHA ｜ Press Verify & Solve The CAPTCHA", 0),
-    CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد ｜ Welcome Newcomers", 0),
-    CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط ｜ Official News (Read-Only)", 0),
-    CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو ستريمرك المفضل من القوائم أدناه ｜ Pick Roles & Alerts", 0),
-    CH_CHAT:     ("💬 شات العرض العام — القراءة للجميع والكتابة للإدارة والبوت؛ الدردشة داخل الغرف المؤقتة ｜ Read-Only Showcase — Chat Lives In Temp Rooms", 3),
-    CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /invites /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا ｜ Slash Commands Only", 3),
-    CH_INVITES:  ("🎟️ بوابة الدعوات الشخصية — استخرج رابطك الدائم وبطاقة دعوتك المصممة حسب رتبتك وتابع عدد من دعوتهم تلقائيًا ｜ Personal Invite Links & Rank Cards", 0),
-    CH_MEDIA:    ("🖼️ معرض الميديا — العرض للجميع والرفع للإدارة؛ شارك لقطاتك داخل الغرف المؤقتة ｜ Media Showcase — Upload From Temp Rooms", 5),
-    CH_SUGGESTIONS: ("💡 اضغط زر «قدّم اقتراحًا» أسفل الروم — يتحول تلقائيًا لكارت تصويت ｜ Press the Suggest Button", 10),
-    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف لفتح النموذج والبوت ينشر بطاقتك ｜ Press the Intro Button", 10),
-    CH_LEVELUP:    ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30 ｜ Level-Ups (Read-Only)", 0),
-    CH_SMART_ROOM: ("🏠 رومات ترفيهية عند الطلب: دردشة وسينما وأجواء هادئة — الروم بتتولد بالضغطة وبتتقفل تلقائيًا ｜ Hangout & Cinema Rooms On-Demand", 0),
-    CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر ｜ Level 5+ & Deal Tickets Only", 0),
-    CH_TICKETS: ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر ｜ Open Support, Application, Or Deal Ticket", 0),
-    CH_ADMIN:    ("🔐 غرفة العمليات وشات الإدارة — دليل الأوامر الإدارية ومصفوفة الحماية مثبّتان هنا ｜ Staff Operations Room", 0),
-    CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا ｜ Staff Room Manager", 0),
-    CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا ｜ Every Punishment Logged Here", 0),
-    CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل ｜ Joins, Leaves, Edits & Deletes", 0),
-    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون ｜ Auto-AFK After 15 Min", 0),
-    CH_GAME_PLAY: ("🎮 اختر لعبتك وحجم الفريق والاسم (اللعبة أو المالك). كل فريق له قناة صوت منفصلة بحد أعضاء واضح ｜ Create one team room; choose game, team size, and room name", 0),
-    GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد ｜ All Games, One Chat", 3),
-    GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط ｜ Gaming News (Read-Only)", 0),
-    GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط ｜ New Free-Game Giveaways, Images & Claim Links (Read-Only)", 0),
-    GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا ｜ Keep It Friendly", 3),
-    GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف ｜ Media Only", 5),
-    SCH_LIVE:    ("🔴 إشعارات البث المباشر — للستريمر فقط ｜ Live Stream Alerts Only", 0),
-    SCH_YT:      ("🎬 فيديوهات يوتيوب الجديدة — للستريمر فقط ｜ New YouTube Videos", 0),
-    SCH_FANS:    ("💬 شات المتابعين — احترام الجميع مطلوب ｜ Fans Chat", 5),
-    SCH_IDEAS:   ("📋 اقتراحات وأفكار المتابعين للمحتوى القادم ｜ Content Ideas", 10),
+    CH_TRAP:     ("🚨 قناة تنبيه أمني: لا تكتب هنا. الرسالة تُحذف ويُطبّق كتم تلقائي لمدة 7 أيام. إذا دخلت بالخطأ، غادر القناة.", 0),
+    CH_RULES:    ("📜 قوانين السيرفر بالعربي والإنجليزي — اقرؤها قبل أي شيء ثم اضغط زر الإقرار.", 0),
+    CH_VERIFY:   ("✅ اضغط زر التفعيل واكتب كود التحقق الظاهر في الصورة.", 0),
+    CH_WELCOME:  ("🎉 أهلاً بالأعضاء الجدد — بطاقة الترحيب تظهر هنا لكل عضو جديد.", 0),
+    CH_ANNOUNCE: ("📢 أخبار وإعلانات السيرفر الرسمية — للقراءة فقط.", 0),
+    CH_ROLES:    ("🎭 اختر جنسيتك، ألعابك، إشعاراتك، أو صانع المحتوى المفضل من القوائم أدناه.", 0),
+    CH_CHAT:     ("💬 ساحة العرض العامة — القراءة للجميع والكتابة للإدارة والبوت؛ الدردشة داخل الغرف المؤقتة.", 3),
+    CH_COMMANDS: ("⌨️ روم أوامر البوت للأعضاء فقط (/profile /invites /daily /quests /leaderboard /cosmetics /when /help) — الرسائل النصية العادية تُحذف تلقائيًا.", 3),
+    CH_INVITES:  ("🎟️ بوابة الدعوات الشخصية — استخرج رابطك الدائم وبطاقة دعوتك المصممة حسب رتبتك وتابع عدد من دعوتهم تلقائيًا.", 0),
+    CH_MEDIA:    ("🖼️ معرض الميديا — العرض للجميع والرفع للإدارة؛ شارك لقطاتك داخل الغرف المؤقتة.", 5),
+    CH_SUGGESTIONS: ("💡 اضغط زر «قدّم اقتراحًا» أسفل الروم — يتحول تلقائيًا لكارت تصويت.", 10),
+    CH_INTRO:    ("👋 عرّف نفسك (+50 XP لأول تعريف!) — اضغط زر التعريف لفتح النموذج والبوت ينشر بطاقتك.", 10),
+    CH_LEVELUP:  ("⭐ روم الترقيات والإنجازات — للقراءة فقط • الرتب التلقائية عند المستويات 5 و10 و18 و30.", 0),
+    CH_SMART_ROOM: ("🏠 رومات ترفيهية عند الطلب: دردشة وسينما وأجواء هادئة — الروم بتتولد بالضغطة وبتتقفل تلقائيًا.", 0),
+    CH_SHOP:     ("🛒 حماية المتجر المزدوجة: العرض للفل 5+ فقط والصفقات داخل تذكرة صفقة — النصب = حظر.", 0),
+    CH_TICKETS:  ("🎫 افتح تذكرة دعم أو تقديم ستريمر/بنات أو تذكرة صفقة متجر.", 0),
+    CH_ADMIN:    ("🔐 غرفة العمليات وشات الإدارة — دليل الأوامر الإدارية ومصفوفة الحماية مثبّتان هنا.", 0),
+    CH_ADMIN_ROOMS: ("🛠️ لوحة الإدارة: إنشاء أو تعديل أو حذف أي روم وتنسيق محتواها تلقائيًا.", 0),
+    CH_PUNISH_LOG: ("🔨 كل عقوبة تتسجل هنا.", 0),
+    CH_SERVER_LOG: ("👁️ دخول وخروج وتعديل وحذف الرسايل.", 0),
+    CH_AFK:      ("🔇 غرفة الغائبين مؤقتًا (AFK) — يتحول هنا تلقائيًا بعد 15 دقيقة سكون.", 0),
+    CH_GAME_PLAY: ("🎮 اختر لعبتك وحجم الفريق والاسم (اللعبة أو المالك). كل فريق له قناة صوت منفصلة بحد أعضاء واضح.", 0),
+    GAM_CHAT:    ("💬 شات الألعاب العام — كل الألعاب في مكان واحد.", 3),
+    GAM_NEWS:    ("📰 قناة ثابتة لأخبار الألعاب والتحديثات — للقراءة فقط.", 0),
+    GAM_FREE_GAMES: ("🎁 عروض ألعاب مجانية جديدة مع صور وروابط المطالبة — للقراءة فقط.", 0),
+    GCH_CHAT:    ("💬 شات اللعبة — الاحترام أولًا.", 3),
+    GCH_CLIPS:   ("🎬 لقطات وفيديوهات فقط — النص الفاضي يُحذف.", 5),
+    SCH_LIVE:    ("🔴 إشعارات البث المباشر — للستريمر فقط.", 0),
+    SCH_YT:      ("🎬 فيديوهات يوتيوب الجديدة — للستريمر فقط.", 0),
+    SCH_FANS:    ("💬 شات المتابعين — احترام الجميع مطلوب.", 5),
+    SCH_IDEAS:   ("📋 اقتراحات وأفكار المتابعين للمحتوى القادم.", 10),
 }
 
 
 def format_channel_topic(topic: str | None) -> str | None:
-    """يفصل وصف القناة العربي عن الإنجليزي ثم يضبط اتجاه كل سطر."""
+    """يضبط اتجاه وصف القناة العربي فقط (بلا تقسيم لغوي)."""
     if not topic:
         return topic
-    parts = re.split(r"\s*[｜|]\s*", topic, maxsplit=1)
-    if len(parts) == 2:
-        ar_text, en_text = (part.strip() for part in parts)
-        topic = f"العربية:\n{ar_text}\n\nEnglish:\n{en_text}"
     return bidi_fix(topic)
 
 
-# كل إعدادات القنوات تستخدم وصفًا ثنائي اللغة واضحًا باتجاه مضبوط، في /setup وأي إصلاح لاحق.
+# كل إعدادات القنوات تستخدم وصفًا عربيًا واحديًا باتجاه مضبوط، في /setup وأي إصلاح لاحق.
 CHANNEL_SPECS = {
     name: (format_channel_topic(topic), slowmode)
     for name, (topic, slowmode) in CHANNEL_SPECS.items()
@@ -1149,12 +1219,12 @@ PLATFORM_CHANNELS = {                # توافق قديم فقط؛ لم تعد 
 }
 # ألوان سريعة جاهزة لاستخدامها في لوحة إدارة الرومات وتنسيق المحتوى
 PRESET_COLORS = {
-    "red":    ("🔴 أحمر | Red",      0xFF0000),
-    "green":  ("🟢 أخضر | Green",    0x53FC18),
-    "black":  ("⚫ أسود | Black",    0x111111),
-    "blue":   ("🔵 أزرق | Blue",     0x1877F2),
-    "purple": ("🟣 بنفسجي | Purple", 0x9146FF),
-    "gold":   ("🟡 ذهبي | Gold",     0xF1C40F),
+    "red":    ("🔴 أحمر",      0xFF0000),
+    "green":  ("🟢 أخضر",    0x53FC18),
+    "black":  ("⚫ أسود",    0x111111),
+    "blue":   ("🔵 أزرق",     0x1877F2),
+    "purple": ("🟣 بنفسجي", 0x9146FF),
+    "gold":   ("🟡 ذهبي",     0xF1C40F),
 }
 STREAM_FAIL_LIMIT = 5                # محاولات فاشلة → تهدى10 دقايق
 STREAM_FAIL_COOLDOWN = 600
@@ -1297,7 +1367,7 @@ PERSISTENT_CARD_WHITELIST = (
     "social_game_cards",    # 14) تحدي السكواد wildcard + جولة التجسس + بطاقة GG/التزكية
 )
 
-# ══════════════════════ نصوص ثنائية اللغة (AR | EN) ══════════════════════
+# ══════════════════════ نصوص اللوحات الثابتة — عربي فقط (الردود الخاصة تظل ثنائية حيث تلزم) ══════════════════════
 DM_TRAP_TEXT = (
     "🚨 **تنبيه أمني**\n\n"
     "كتبتَ في قناة المصيدة الأمنية. قد يعني ذلك أن حسابك تعرّض للاختراق.\n"
@@ -1306,27 +1376,24 @@ DM_TRAP_TEXT = (
     "2. فعّل المصادقة الثنائية من إعدادات الحساب.\n"
     "3. لا تمسح رموز QR ولا تفتح روابط مجهولة.\n"
     "4. إذا كنت دخلت القناة بالخطأ، غادرها واستخدم قناة الشات العام.\n\n"
-    "### English\n"
-    "You posted in the security trap. Your account may be compromised. Change your Discord password, log out of all sessions, enable two-factor authentication, and avoid unknown QR codes or links.\n"
-    "A 7-day timeout was applied automatically. If you opened the channel by mistake, leave it and use General Chat."
+    "طُبّق كتم تلقائي لمدة 7 أيام."
 )
 
-VERIFY_SUCCESS = bilingual_text(
+VERIFY_SUCCESS = (
     "✅ تم التحقق بنجاح\n"
     "أهلًا بك في بيت الإخوة!\n"
     "• أُضيفت رتبة البداية تلقائيًا.\n"
     "• اختر دولتك وتنبيهاتك من قناة الرتب.\n"
-    "• ابدأ التعارف في الشات العام.",
-    "Verification is complete. Your starter role was added automatically. Choose your country and alerts in Roles, then say hello in General Chat.",
+    "• ابدأ التعارف في الشات العام."
 )
 
 
 def trap_warning_embed():
-    """تحذير المصيدة الأمنية بنص موجز ومنفصل الاتجاه لكل لغة."""
+    """تحذير المصيدة الأمنية بنص عربي موجز مضبوط الاتجاه."""
     import discord
     e = discord.Embed(
         title="🚨 تنبيه أمني: ممنوع الكتابة في هذه القناة",
-        description=bilingual_text(
+        description=(
             f"{panel_rule()}\n"
             f"{panel_badge('off', 'قناة أمنية — الكتابة فيها تُكشف تلقائيًا')}\n\n"
             f"{panel_section('ليه القناة دي موجودة؟')}\n"
@@ -1335,23 +1402,21 @@ def trap_warning_embed():
             + panel_bullets([
                 f"رسائل غير الإداريين تُحذف فورًا، ويُطبّق كتم لمدة {TRAP_TIMEOUT_DAYS} أيام.",
                 "فتحتها بالخطأ؟ غادرها واستخدم قناة الشات العام.",
-            ]),
-            "This is a security tripwire that detects compromised accounts.\n"
-            f"• Non-staff messages are deleted and trigger a {TRAP_TIMEOUT_DAYS}-day timeout.\n"
-            "• Opened it by mistake? Leave and use General Chat.",
+            ])
         ),
         color=PANEL_COLORS["danger"])
     e.set_footer(text=panel_footer("هذه القناة مخصّصة للتنبيه الأمني."))
     return e
 
 NATION_TIP_AR = "💬 تقدر تلاقي الجميع في قناة الشات العام."
-NATION_TIP_EN = "💬 Everyone meets in General Chat."
+NATION_TIP_EN = NATION_TIP_AR  # توافق مع النداء القديم — النص أصبح عربيًا واحدًا
+
 
 def gate_embed():
     import discord
     e = discord.Embed(
-        title="🚪 تفعيل العضوية ｜ Membership Gate",
-        description=bilingual_text(
+        title="🚪 تفعيل العضوية",
+        description=(
             f"{panel_rule()}\n"
             "بوابة الدخول الوحيدة لقنوات البيت — تحقّق مرة واحدة ومباشرة تبدأ رحلتك.\n\n"
             f"{panel_section('خطوات التفعيل')}\n"
@@ -1359,8 +1424,7 @@ def gate_embed():
                 "اضغط زر **تفعيل عضويتي** بالأسفل.",
                 "أدخل الكود المكوّن من 5 حروف وأرقام الظاهر في الصورة.",
                 "قنوات السيرفر تُفتح لك بعد نجاح التحقق.",
-            ]),
-            "Three steps: press Verify, type the 5-character code from the image, and the server unlocks.",
+            ])
         ),
         color=PANEL_COLORS["success"])
     e.set_footer(text=panel_footer(
@@ -1369,12 +1433,12 @@ def gate_embed():
 
 
 def rules_embed():
-    """لوحة القوانين: فقرات قصيرة، لغة منفصلة، ومن دون أسهم ملتبسة في RTL."""
+    """لوحة القوانين: فقرات قصيرة عربية فقط، ومن دون أسهم ملتبسة في RTL."""
     import discord
     e = discord.Embed(
-        title="📜 قوانين السيرفر ｜ Server Rules",
+        title="📜 قوانين السيرفر",
         color=PANEL_COLORS["warning"])
-    e.description = bilingual_text(
+    e.description = (
         f"{panel_rule()}\n"
         "**أهلًا بك في بيت الإخوة**\n"
         "اقرأ القوانين قبل المشاركة — سطر واحد من الاحترام يغني عن مئة تنبيه.\n\n"
@@ -1383,24 +1447,21 @@ def rules_embed():
             "التنبيه أولًا، ثم الكتم المتصاعد، وقد يصل إلى الحظر عند التكرار.",
             "الإداري يوثّق كل مخالفة في سجل الإدارة؛ القرار مبنى على دليل.",
             "لا تعترض على عقوبة في الشات العام — استخدم تذكرة استئناف من القانون 7.",
-        ]),
-        "Read these rules before participating. Penalties escalate from a warning to a mute or ban, every case is logged, and appeals go through a support ticket.",
+        ])
     )
     e.add_field(
         name="1️⃣ الاحترام المتبادل",
         value=(
             "• يُمنع السبّ أو التنمّر أو الإساءة بسبب الدين أو الجنسية أو الشكل أو الصوت أو اللون.\n"
             "• الاختلاف مسموح؛ الإهانة غير مقبولة.\n"
-            "• تتدرج العقوبة حسب الحالة من تنبيه إلى كتم، وقد تصل إلى الحظر.\n\n"
-            "**🇬🇧 English**\n> No hate, bullying, or personal attacks. Disagree respectfully. Penalties may escalate from a warning to a mute or ban."
+            "• تتدرج العقوبة حسب الحالة من تنبيه إلى كتم، وقد تصل إلى الحظر."
         ),
         inline=False)
     e.add_field(
         name="2️⃣ الألفاظ واحترام الآخرين",
         value=(
             "• يحذف الفلتر الألفاظ المسيئة تلقائيًا. وقد يتبع ذلك تحذير أو إخراج من القناة الصوتية وكتم متصاعد.\n"
-            f"• عند تكرار المخالفة، قد تُسحب رتبة التفعيل ابتداءً من المخالفة رقم {PROFANITY_STRIP_VERIFIED_STRIKE}.\n\n"
-            "**🇬🇧 English**\n> Offensive language is removed automatically. Repeated violations may lead to a warning, voice-channel removal, escalating timeouts, or loss of the Verified role."
+            f"• عند تكرار المخالفة، قد تُسحب رتبة التفعيل ابتداءً من المخالفة رقم {PROFANITY_STRIP_VERIFIED_STRIKE}."
         ),
         inline=False)
     e.add_field(
@@ -1408,8 +1469,7 @@ def rules_embed():
         value=(
             "• يُمنع تكرار الرسائل أو نشر الإعلانات والدعوات دون إذن الإدارة.\n"
             "• تُحذف الروابط الاحتيالية ودعوات السيرفرات الأخرى، وقد تؤدي إلى الحظر.\n"
-            "• قنوات الصور واللقطات مخصّصة للصور والفيديو فقط.\n\n"
-            "**🇬🇧 English**\n> No spam, unauthorized ads, or server invites. Scam links may result in a ban. Media channels are for images and videos only."
+            "• قنوات الصور واللقطات مخصّصة للصور والفيديو فقط."
         ),
         inline=False)
     e.add_field(
@@ -1417,8 +1477,7 @@ def rules_embed():
         value=(
             f"• نشر الخدمات متاح للأعضاء من المستوى {SHOP_MIN_LEVEL} فأعلى، وبحد أقصى {MAX_SERVICES_PER_SELLER} خدمات لكل بائع.\n"
             "• استخدم تذكرة الصفقة لإتمام البيع أو الشراء بإشراف الإدارة.\n"
-            "• الاحتيال يؤدي إلى حظر دائم. إساءة استخدام التذاكر قد تؤدي إلى كتم مؤقت.\n\n"
-            f"**🇬🇧 English**\n> Members at level {SHOP_MIN_LEVEL}+ may list up to {MAX_SERVICES_PER_SELLER} services. Use a Deal Ticket for every trade. Scams result in a permanent ban."
+            "• الاحتيال يؤدي إلى حظر دائم. إساءة استخدام التذاكر قد تؤدي إلى كتم مؤقت."
         ),
         inline=False)
     e.add_field(
@@ -1426,8 +1485,7 @@ def rules_embed():
         value=(
             "• استخدم قنوات الألعاب لإنشاء روم صوتي أو للانضمام إلى روم مناسب.\n"
             "• يُمنع إزعاج الأعضاء أو تعطيل الرومات الصوتية.\n"
-            "• قدّم أفكارك في قناة الاقتراحات؛ ستظهر للأعضاء للتصويت عليها.\n\n"
-            "**🇬🇧 English**\n> Use the gaming channels to create or join a voice room. Do not disrupt voice chats. Suggestions are posted for community voting."
+            "• قدّم أفكارك في قناة الاقتراحات؛ ستظهر للأعضاء للتصويت عليها."
         ),
         inline=False)
     e.add_field(
@@ -1436,26 +1494,23 @@ def rules_embed():
             "• تحصل على رتبة البداية بعد إتمام التحقق.\n"
             "• الترقيات التلقائية: متفاعل عند المستوى 5، محترف عند 10، أخ عند 18، وأسطورة عند 30.\n"
             "• التقديم على رتب صانع المحتوى والرتب الخاصة يكون عبر التذاكر، بعد مراجعة الإدارة.\n"
-            "• رتب الإدارة يمنحها المؤسس حسب المسؤولية، ولا تُمنح بطلب مباشر.\n\n"
-            "**🇬🇧 English**\n> Activity unlocks ranks at levels 5, 10, 18, and 30. Special roles require a reviewed application. Staff roles are assigned by the founder."
+            "• رتب الإدارة يمنحها المؤسس حسب المسؤولية، ولا تُمنح بطلب مباشر."
         ),
         inline=False)
     e.add_field(
         name="7️⃣ الاستئناف والتواصل مع الإدارة",
         value=(
             "• إذا كنت تعترض على عقوبة، افتح تذكرة استئناف من قناة الدعم والتذاكر.\n"
-            "• تُراجع الإدارة الاعتراض، ثم يكون قرارها نهائيًا. التزم بالاحترام أثناء الحوار.\n\n"
-            "**🇬🇧 English**\n> Appeal a punishment through a support ticket. Staff review the appeal and make the final decision."
+            "• تُراجع الإدارة الاعتراض، ثم يكون قرارها نهائيًا. التزم بالاحترام أثناء الحوار."
         ),
         inline=False)
     e.set_footer(text=panel_footer("شكرًا لمساعدتنا في الحفاظ على مجتمع آمن."))
     return e
 
 def welcome_text(member_mention):
-    return bilingual_text(
+    return (
         f"🎉 أهلًا {member_mention} في بيت الإخوة!\n"
-        "ابدأ من قناة التفعيل، ثم اختر دولتك من قناة الرتب.",
-        "🎉 Welcome to Clan of Brothers! Start in Verification, then choose your country in Roles.",
+        "ابدأ من قناة التفعيل، ثم اختر دولتك من قناة الرتب."
     )
 
 def verify_success_embed():
@@ -1470,7 +1525,7 @@ def lockdown_alert(title, desc, color=0xE74C3C):
     import discord
     e = discord.Embed(title=title, description=desc, color=color,
                       timestamp=discord.utils.utcnow())
-    e.set_footer(text="وضع الطوارئ يتفك تلقائيًا بعد 15 دقيقة هدوء تام | Auto-release after 15 min quiet")
+    e.set_footer(text="وضع الطوارئ يتفك تلقائيًا بعد 15 دقيقة هدوء تام")
     return e
 
 # ══════════════════════ تنسيق ديسكورد الاحترافي (Bold + Proper Title Case + Headers + Subtext) ══════════════════════
@@ -1574,7 +1629,7 @@ def format_discord_showcase(title: str, body: str, color: int = 0x5865F2,
 # ══════════════════════ مساعدات نصوص الأوامر الذكية حسب الرتبة ══════════════════════
 # المفتاح: 1 = عضو موثّق/للجميع | "streamer" = صانع محتوى | 2 = دعم فني | 3 = مشرف | 4 = رئيس إدارة/نائب | 5 = مؤسس
 HELP_SECTIONS = [
-    (1, "✅ أوامر العضو ｜ 𝗠𝗲𝗺𝗯𝗲𝗿", [
+    (1, "✅ أوامر العضو", [
         ("/profile", "📈 بطاقتك ومستواك ومقتنياتك — بياناتك تظهر لك أنت فقط"),
         ("/leaderboard • /invites", "🏆 ترتيبك الخاص + رابط وإحصاءات دعوتك الخاصة"),
         ("/daily • /quests", "🎁 مكافأتك اليومية ومهامك — تظهر لك برد خاص"),
@@ -1588,29 +1643,29 @@ HELP_SECTIONS = [
         ("/help", "🧭 دليل الأوامر المتاحة لرتبتك الحالية"),
         ("كليك يمين على أي رسالة", "🔖 احفظ الرسالة في الخاص • 🚨 أرسل بلاغًا سريًا للإدارة"),
     ]),
-    ("streamer", "🎥 أدوات صانع المحتوى ｜ 𝗦𝘁𝗿𝗲𝗮𝗺𝗲𝗿", [
+    ("streamer", "🎥 أدوات صانع المحتوى", [
         ("/creator", "🎛️ لوحة خاصة لربط حساباتك، معاينة التنبيهات، اختيار القالب وإعلان البث"),
         ("/creators", "📺 عرض قنوات البث والفيديو لكل صانع ومنصة مرتبطة"),
         ("YouTube • Twitch • Kick • TikTok • Facebook", "📡 تُنشأ القنوات عند ربط الحساب فقط؛ فيديوهات YouTube لها قناة مستقلة"),
     ]),
-    (2, "🎧 أوامر الدعم الفني ｜ 𝗦𝘂𝗽𝗽𝗼𝗿𝘁", [
+    (2, "🎧 أوامر الدعم الفني", [
         ("/warn • /warnings", "⚠️ إدارة الإنذارات وسجل المخالفات — الردود خاصة"),
         ("/mute • /unmute", "🔇 كتم مؤقت (Timeout) وفك الكتم عن الأعضاء الأقل رتبة"),
         ("/lock • /unlock • /slowmode", "🔒 قفل وفتح القنوات وتحديد الوضع البطيء"),
     ]),
-    (3, "⚔️ أوامر المشرف ｜ 𝗠𝗼𝗱𝗲𝗿𝗮𝘁𝗼𝗿", [
+    (3, "⚔️ أوامر المشرف", [
         ("/clear • /clearwarn • /kick", "🧹 مسح الرسائل وإدارة الإنذارات أو طرد عضو — النتائج خاصة"),
         ("/giverank • /takerank", "🎭 منح أو سحب الرتب المصرّح بها"),
         ("/managerooms", "🛠️ إدارة القنوات والأقسام دون إنشاء نسخ مكررة"),
         ("/streamer-admin add|remove", "📺 إدارة أقسام صنّاع المحتوى المعتمدين"),
     ]),
-    (4, "🛡️ أوامر رئيس الإدارة والنائب ｜ 𝗛𝗲𝗮𝗱 𝗔𝗱𝗺𝗶𝗻 & 𝗖𝗼-𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
+    (4, "🛡️ أوامر رئيس الإدارة والنائب", [
         ("/announce • /mvp", "📢 نشر إعلان رسمي + معاينة أو نشر بطاقة نجم الأسبوع والشهر بهدوء"),
         ("/testwelcome • /health", "🎉 معاينة بطاقة الترحيب بكل ثيماتها + لوحة صحة البوت والاستضافة (RAM/مهام)"),
         ("/ban • /raidmode", "🔨 حظر نهائي + تفعيل/فك وضع الطوارئ الشامل يدويًا"),
         ("/update • /fixperms", "🔎 ابدأ بمعاينة التحديث؛ الإصلاح قد يغيّر الموارد والصلاحيات"),
     ]),
-    (5, "👑 أوامر المؤسس ｜ 𝗙𝗼𝘂𝗻𝗱𝗲𝗿", [
+    (5, "👑 أوامر المؤسس", [
         ("/setup", "🏗️ بناء وتهيئة السيرفر بالكامل من الصفر"),
         ("/selfupdate", "🔄 حالة التحديث الذاتي — قد يكون معطّلًا للحماية"),
         ("/wipe", "🧨 مسح شامل لإعادة التأسيس (خطر — للمالك فقط)"),

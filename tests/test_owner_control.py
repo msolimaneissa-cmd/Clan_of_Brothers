@@ -74,12 +74,12 @@ async def test_command_and_button_recheck_authorization(database):
         assert isinstance(view, view_cls)
         i.user.roles = []
         assert not await view.interaction_check(i)
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
         button = view.children[0]
         i.response.send_message.reset_mock()
         await button.callback(i)
         i.response.defer.assert_not_awaited()
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 def test_role_lookup_is_guild_scoped(database):
@@ -101,7 +101,7 @@ async def test_owner_can_update_game_and_recheck_after_revocation(database):
         i.user.roles = []
         await view.apply(i, False)
         assert read(database, 1, 'cs2') is True
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -128,7 +128,7 @@ async def test_source_toggle_rechecks_channel_and_fails_closed(database):
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
         channel.permissions_for.return_value.embed_links = False
         await cls(102, 1, 'steamnews-cs2').apply(i, True)
-        assert 'Destination unavailable' in i.followup.send.await_args.args[0]
+        assert 'الوجهة غير متاحة' in i.followup.send.await_args.args[0]
         i.user.roles = []
         await cls(102, 1, 'steamnews-cs2').apply(i, False)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 1)
@@ -228,7 +228,7 @@ async def test_source_publish_confirmation_rechecks_fresh_state_and_authorizatio
         i.user.roles = []
         await confirmation.confirm.callback(i)
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_control_ledger_buttons_are_private_read_only_and_recheck(database
         await view.outbox_status.callback(i)
         await view.mvp_status.callback(i)
         assert audit.call_count == 1 and mvp.call_count == 1
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -310,7 +310,7 @@ async def test_fixperms_uncertain_result_is_not_retried_and_guild_is_bound(datab
         repair.assert_not_awaited()
         view = cls(102, 1)
         await view.confirm.callback(i)
-        assert 'Outcome uncertain' in i.followup.send.await_args.args[0]
+        assert 'تعذّر تأكيد النتيجة' in i.followup.send.await_args.args[0]
         await view.confirm.callback(i)
         repair.assert_awaited_once()
 
@@ -334,7 +334,7 @@ async def test_channels_tab_navigation_and_room_audit_rechecks_authorization(dat
         i.user.roles = []
         await view.rooms.callback(i)
         audit.assert_called_once()
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -496,7 +496,7 @@ async def test_audit_tabs_confirm_recheck_and_cancel(database):
         audit.callback.assert_awaited_once()
         wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
         await tab.panels.callback(wrong)
-        assert 'Owner only' in wrong.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in wrong.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -627,7 +627,7 @@ async def test_room_settings_modal_requires_confirmation(database):
         assert room_control.read_controls(database, 1, 500)[3:5] == (0, 0)
         i.user.roles = []
         await modal.on_submit(i)
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -735,11 +735,11 @@ async def test_reconciliation_rejects_invalid_attestation_and_wrong_guild(databa
         field.component._value = value
     with (patch.object(bot.C, 'DB_FILE', database), patch.object(bot.C, 'OWNER_IDS', [])):
         await modal.on_submit(i)
-        assert 'Invalid' in i.response.send_message.await_args.args[0]
+        assert 'غير صالحة' in i.response.send_message.await_args.args[0]
         wrong = interaction(member(102, [42]), SimpleNamespace(id=2))
         modal.attestation.component._value = 'STOPPED'
         await modal.on_submit(wrong)
-        assert 'Owner only' in wrong.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in wrong.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -761,7 +761,7 @@ async def test_reconciliation_history_is_guild_scoped_and_revocation_blocks(data
         i.user.roles = []
         await view.history.callback(i)
         i.followup.send.assert_not_awaited()
-        assert 'Owner only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in i.response.send_message.await_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -787,7 +787,7 @@ async def test_stuck_ticket_settle_via_control_panel(database):
         await modal.on_submit(i)
         confirmation = i.followup.send.await_args.kwargs['view']
         await confirmation.confirm.callback(i)
-        assert 'Ticket settled atomically' in i.followup.send.await_args.args[0]
+        assert 'قُرر حل التذكرة ذريًا' in i.followup.send.await_args.args[0]
         with sqlite3.connect(database) as db:
             assert db.execute("SELECT state FROM ticket_lifecycle WHERE channel_id=555").fetchone() == ('closed',)
             # جدول التدقيق الموسّع لا يقبل ticket_lifecycle — لا يُكتب سجل مزوّر.
@@ -814,7 +814,7 @@ async def test_stuck_ticket_settle_rejects_recent_attempt(database):
         await modal.on_submit(i)
         confirmation = i.followup.send.await_args.kwargs['view']
         await confirmation.confirm.callback(i)
-        assert 'not eligible' in i.followup.send.await_args.args[0]
+        assert 'تسوية التذكرة مرفوضة' in i.followup.send.await_args.args[0]
         with sqlite3.connect(database) as db:
             row = db.execute("SELECT state, closed_at FROM ticket_lifecycle WHERE channel_id=777").fetchone()
             assert row == ('closing', None)

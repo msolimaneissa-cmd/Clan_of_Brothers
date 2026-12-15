@@ -115,7 +115,7 @@ def test_welcome_rollback_does_not_record_greeting(db_path):
                             followup=SimpleNamespace(send=AsyncMock()))
         with patch.object(bot.C, 'DB_FILE', db_path):
             await bot.WelcomeGreetView().greet_member.callback(i)
-        assert 'Outcome unknown' in i.followup.send.await_args.args[0]
+        assert 'تعذّر تأكيد المكافأة' in i.followup.send.await_args.args[0]
         msg.edit.assert_not_awaited()
         with sqlite3.connect(db_path) as conn:
             assert conn.execute('SELECT COUNT(*) FROM welcome_greets').fetchone() == (0,)

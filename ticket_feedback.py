@@ -36,12 +36,10 @@ async def send_rating_request(guild, *, path, channel_id, user_id, service_id, s
     label = "تذكرة الدعم" if kind == "ticket" else "صفقة المتجر"
     storage_note = ("سيُحفظ التقييم كمؤشر مجمّع لجودة الدعم." if kind == "ticket"
                     else "سيُحفظ التقييم في سجل تزكية الخدمة.")
-    english_note = ("Your support rating is stored as an aggregate service metric."
-                    if kind == "ticket" else "Your rating is stored in the service vouch ledger.")
     try:
         message = await member.send(
-            f"⭐ أُغلقت {label} في {guild.name}. اختر تقييمًا من 1 إلى 5 نجوم؛ {storage_note}\n"
-            f"{english_note} Tap one star rating; no written comment is collected.",
+            f"⭐ أُغلقت {label} في {guild.name}. اختر تقييمًا من 1 إلى 5 نجوم؛ "
+            f"{storage_note} لا يتم جمع أي تعليق مكتوب.",
             view=view,
             allowed_mentions=discord.AllowedMentions.none(),
             delete_after=1800,  # [إصلاح F-18] طلب التقييم مؤقت — نافذة 30 دقيقة للتصويت

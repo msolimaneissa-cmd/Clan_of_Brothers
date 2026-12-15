@@ -366,7 +366,7 @@ def test_panel_embeds_follow_tempvoice_style():
     emb = bot._commands_guide_embed()
     assert "واجهة الأعضاء" in emb.title
     assert "اضغط الأزرار تحت" in emb.description
-    assert emb.footer.text is not None and "Press the buttons below" in emb.footer.text
+    assert emb.footer.text is not None and "اضغط الأزرار تحت" in emb.footer.text
     lvl = bot._levelup_guide_embed()
     assert "واجهة المستويات" in lvl.title and lvl.footer.text
     staff = bot._staff_ops_guide_embed()

@@ -36,7 +36,7 @@ class ModalLabelTests(unittest.IsolatedAsyncioTestCase):
             warnings.simplefilter("always", DeprecationWarning)
             modal = bot.TicketPrincessModal()
             self.assertIsInstance(modal.about, discord.ui.Label)
-            self.assertEqual(modal.about.text, "عرّفي بنفسك | About you")
+            self.assertEqual(modal.about.text, "عرّفي بنفسك")
             self.assertIsInstance(modal.about.component, discord.ui.TextInput)
             payload = modal.to_components()
             self.assertEqual(payload[0]["type"], 18)
@@ -53,7 +53,7 @@ class ModalLabelTests(unittest.IsolatedAsyncioTestCase):
             warnings.simplefilter("always", DeprecationWarning)
             modal = features.QuickWhenModal()
             self.assertEqual([item.text for item in modal.children],
-                             ["اسم اللعبة | Game Name", "الساعة بتوقيت مصر | Time (Cairo)"])
+                             ["اسم اللعبة", "الساعة بتوقيت مصر"])
             self.assertTrue(all(item["type"] == 18 for item in modal.to_components()))
             submit_values(modal, ["Game", "22:30"])
             interaction = SimpleNamespace()

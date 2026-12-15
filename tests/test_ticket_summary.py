@@ -66,7 +66,7 @@ def test_staff_summary_is_ephemeral_and_rechecks_authorization(summary_db):
             assert interaction.response.defer.await_args.kwargs['ephemeral'] is True
             sent = interaction.followup.send.await_args.kwargs
             assert sent['ephemeral'] is True
-            assert [field.value for field in sent['embed'].fields] == [str(bot.level_of(450)), 'نعم | Yes', '2', 'نعم | Yes']
+            assert [field.value for field in sent['embed'].fields] == [str(bot.level_of(450)), 'نعم', '2', 'نعم']
             assert sent['allowed_mentions'].to_dict()['parse'] == []
 
             channel.topic = 'not-a-ticket|2|support'
@@ -92,7 +92,7 @@ def test_summary_unavailable_and_unknown_verification_are_private(summary_db, tm
         with (patch.object(bot.discord, 'Member', Member), patch.object(bot, 'staff_level', return_value=2),
               patch.object(bot, 'get_role', return_value=None), patch.object(bot.C, 'DB_FILE', summary_db)):
             await button.callback(i)
-            assert i.followup.send.await_args.kwargs['embed'].fields[1].value == 'غير معروف | Unknown'
+            assert i.followup.send.await_args.kwargs['embed'].fields[1].value == 'غير معروف'
             assert i.followup.send.await_args.kwargs['ephemeral'] is True
         i.response.send_message.reset_mock()
         with (patch.object(bot.discord, 'Member', Member), patch.object(bot, 'staff_level', return_value=2),

@@ -209,10 +209,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             safe_url = runtime._safe_live_url(plat, str(safe_url))
         if safe_url:
             desc_lines.append(f"> ▶️ [**اضغط هنا لمشاهدة البث على {p_nm}**]({safe_url})")
-        desc_lines.append(f"-# ✦ {p_nm} Live • {'Auto-Detected Free Alert' if auto_detected else 'Come Hang Out!'}")
+        desc_lines.append(f"-# ✦ بث مباشر على {p_nm} • {'رصد تلقائي' if auto_detected else 'تعال اتفرج معانا'}")
 
         e = discord.Embed(
-            title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)} ｜ 𝗟𝗶𝘃𝗲 𝗡𝗼𝘄",
+            title=f"{p_em} مباشر الآن — {C.beautify_en(p_nm)}",
             description="\n".join(desc_lines),
             color=p_col, timestamp=discord.utils.utcnow())
         if member is not None:
@@ -227,7 +227,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
         btns = discord.ui.View(timeout=None)
         if safe_url:
-            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm} ｜ Watch Now", url=safe_url))
+            btns.add_item(discord.ui.Button(label=f"▶️ شاهد على {p_nm}", url=safe_url))
 
         live_png = None
         lbuf = None
@@ -446,9 +446,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         except (sqlite3.Error, OSError, TypeError, ValueError, AttributeError):
             log.exception("Streamer audit failed")
             return await interaction.followup.send(
-                "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا | Audit unavailable.",
+                "❌ تعذّر فحص سجلات الصنّاع؛ لم نغيّر شيئًا.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        text = ("📺 **معاينة السجلات والكاش فقط | Read-only streamer audit**\n"
+        text = ("📺 **معاينة السجلات والكاش فقط**\n"
                 f"صنّاع: {summary['creators']}، قنوات نشطة مسجلة: {summary['active_channels']}.\n"
                 f"أقسام غير ظاهرة: {summary['category_unavailable']}، قنوات غير ظاهرة: {summary['channel_unavailable']}.\n"
                 f"بيانات منصات غير صالحة: {summary['invalid_platforms']}، سجلات قنوات غير صالحة: {summary['invalid_channels']}، "
@@ -720,7 +720,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         theme = C.STREAMER_THEMES[theme_key]
         color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0x95A5A6)
         embed = discord.Embed(
-            title=f"{emoji} انتهى البث | Stream ended — {name}",
+            title=f"{emoji} انتهى البث — {name}",
             color=color,
             timestamp=discord.utils.utcnow(),
         )
@@ -735,7 +735,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         if member:
             embed.set_author(name=_safe_external_text(member.display_name, limit=32),
                              icon_url=member.display_avatar.url)
-        embed.set_footer(text=f"كشف تلقائي • {theme['label']} • Auto-detected")
+        embed.set_footer(text=f"كشف تلقائي • {theme['label']}")
         try:
             await channel.send(
                 embed=embed,
@@ -765,7 +765,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         color = theme["color"] or C.PLATFORM_COLORS.get(plat, 0xFF0000)
         video_id = probe.get("video_id")
         embed = discord.Embed(
-            title=f"{emoji} فيديو جديد | New Video — {name}",
+            title=f"{emoji} فيديو جديد — {name}",
             color=color,
             timestamp=discord.utils.utcnow(),
         )
@@ -782,7 +782,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                              icon_url=member.display_avatar.url)
         if video_id and _yt_video_id_ok(video_id):
             embed.set_thumbnail(url=f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
-        embed.set_footer(text=f"فيديوهات {name} • {theme['label']} • Auto-Posted")
+        embed.set_footer(text=f"فيديوهات {name} • {theme['label']}")
         try:
             await channel.send(
                 embed=embed,

@@ -165,11 +165,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
         status, challenge_id = _captcha_issue(interaction.user.id, interaction.guild.id, now)
         if status != "ok":
             if status == "cooldown":
-                text = "⏳ استنى 5 ثواني | Wait 5 seconds."
+                text = "⏳ استنى 5 ثواني."
             elif status == "capacity":
-                text = "⚠️ بوابة التحقق مشغولة؛ حاول بعد لحظات | Verification is busy; try shortly."
+                text = "⚠️ بوابة التحقق مشغولة؛ حاول بعد لحظات."
             else:
-                text = "🔒 حاول بعد 10 دقايق | Try again after 10 minutes."
+                text = "🔒 حاول بعد 10 دقايق."
             return await interaction.response.send_message(text, ephemeral=True)
         code = _CAPTCHA_STATES[(interaction.guild.id, interaction.user.id)]["code"]
         asyncio.get_running_loop().call_later(
@@ -181,9 +181,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
         except (OSError, ValueError):
             log.exception("Unable to render CAPTCHA image")
             return await interaction.followup.send(
-                "⚠️ الصورة مش جاهزة، حاول تاني | Image unavailable, try again.", ephemeral=True)
-        e = discord.Embed(title="🔑 كود التحقق | Verification code",
-                          description="اكتب اللي في الصورة | Enter the code in the image.",
+                "⚠️ الصورة مش جاهزة، حاول تاني.", ephemeral=True)
+        e = discord.Embed(title="🔑 كود التحقق",
+                          description="اكتب اللي في الصورة.",
                           color=0x3498DB)
         e.set_image(url="attachment://captcha.png")
         file = None
@@ -200,7 +200,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     async def _captcha_timeout(interaction):
         member = interaction.user
-        result = "تم تطبيق العقوبة | Timeout applied"
+        result = "تم تطبيق العقوبة"
         timeout_failed = False
         try:
             until = discord.utils.utcnow() + timedelta(minutes=10)
@@ -208,30 +208,30 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await member.timeout(until, reason="Three incorrect verification attempts")
         except (discord.Forbidden, discord.HTTPException):
             log.warning("Could not apply CAPTCHA timeout for member %s", member.id)
-            result = "تعذر تطبيق العقوبة | Timeout failed"
+            result = "تعذر تطبيق العقوبة"
             timeout_failed = True
         try:
             channel = await runtime.log_channel(interaction.guild, C.CH_SERVER_LOG)
             if channel is None:
                 log.warning("CAPTCHA server log channel unavailable")
             else:
-                embed = discord.Embed(title="🔒 محاولات تحقق | Verification attempts",
+                embed = discord.Embed(title="🔒 محاولات تحقق",
                                       description=f"<@{member.id}>\n{result}", color=0xE74C3C)
                 await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         except (discord.Forbidden, discord.HTTPException):
             log.warning("Could not send CAPTCHA server log")
         await interaction.followup.send(
-            "🔒 محاولات كتير. كلم الإدارة | Too many attempts; contact staff."
+            "🔒 محاولات كتير. كلم الإدارة."
             if timeout_failed else
-            "🔒 حاول بعد 10 دقايق | Try again after 10 minutes.", ephemeral=True)
+            "🔒 حاول بعد 10 دقايق.", ephemeral=True)
 
 
     class CaptchaModal(_SafeModal):
         def __init__(self, user_id: int, challenge_id: str):
-            super().__init__(title="🔒 التحقق ضد البوتات | Captcha")
+            super().__init__(title="🔒 التحقق ضد البوتات")
             self.user_id = user_id
             self.challenge_id = challenge_id
-            self.code_input = discord.ui.Label(text="اكتب الكود اللي في الصورة | Enter the code", component=discord.ui.TextInput(
+            self.code_input = discord.ui.Label(text="اكتب الكود اللي في الصورة", component=discord.ui.TextInput(
                 placeholder="ABCDE", min_length=5, max_length=5))
             self.add_item(self.code_input)
 
@@ -239,7 +239,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (interaction.guild is None or not isinstance(interaction.user, discord.Member)
                     or interaction.user.id != self.user_id):
                 return await interaction.response.send_message(
-                    "⚠️ الكود مش ليك | This code isn't yours.", ephemeral=True)
+                    "⚠️ الكود مش ليك.", ephemeral=True)
             result = _captcha_check(self.user_id, interaction.guild.id, self.challenge_id,
                                     str(self.code_input.component.value).strip(), time.monotonic())
             if result == "timeout":
@@ -259,9 +259,9 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     log.warning("Could not persist CAPTCHA lockout", exc_info=True)
                 return await _captcha_timeout(interaction)
             if result != "ok":
-                text = {"wrong": "❌ كود غلط | Wrong code.",
-                        "expired": "⌛ الكود انتهى، اطلب واحد جديد | Code expired; get a new one.",
-                        "locked": "🔒 حاول بعد 10 دقايق | Try again after 10 minutes."}[result]
+                text = {"wrong": "❌ كود غلط.",
+                        "expired": "⌛ الكود انتهى، اطلب واحد جديد.",
+                        "locked": "🔒 حاول بعد 10 دقايق."}[result]
                 return await interaction.response.send_message(text, ephemeral=True)
             guild = interaction.guild
             member = interaction.user if isinstance(interaction.user, discord.Member) else None
@@ -307,28 +307,23 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:
                     log.exception("Unable to clear legacy verification overwrite")
             await runtime.reply_with_asset(interaction, C.verify_success_embed(), "verify")
-            # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية (عربي + إنجليزي كامل للأجانب)
+            # رسالة تفاعلية بعد التفعيل: ترتيب العضو + خطوات البداية
             try:
                 n = guild.member_count or len(guild.members)
                 steps = discord.Embed(
-                    title=f"🎉 أهلاً بيك في البيت — العضو #{n} | Welcome Member #{n}!",
+                    title=f"🎉 أهلاً بيك في البيت — العضو #{n}",
                     description=(
-                        "### 🇸🇦 خطواتك السريعة\n"
+                        "### خطواتك السريعة\n"
                         f"1️⃣ {C.CH_ROLES} — اختار دولتك وإشعاراتك (رتبة البداية **{C.GAMER_ROLE}** اتضافت لك تلقائيًا!).\n"
                         f"2️⃣ {C.CH_INTRO} — عرّف نفسك وخد **+{C.INTRO_XP_BONUS} XP** هدية.\n"
                         f"3️⃣ {C.CH_CHAT} — انزل سلام على الإخوة — وتفاعلك واستمراريتك هيرقّوك تلقائيًا حتى **{C.LEGEND_ROLE}**!\n"
-                        f"4️⃣ {C.CH_GAME_PLAY} — اعمل روم لعبة صوتية بشاتها بضغطة!\n\n"
-                        "### 🇬🇧 Quick Start (English)\n"
-                        f"1️⃣ {C.CH_ROLES} — Pick your country from the **Non-Arab / International** menu (you already got **{C.GAMER_ROLE}**!).\n"
-                        f"2️⃣ {C.CH_INTRO} — Introduce yourself for **+{C.INTRO_XP_BONUS} XP**.\n"
-                        f"3️⃣ {C.CH_CHAT} — Say hi! Stay active to rank up automatically from **Gamer** up to **Legend**.\n"
-                        f"4️⃣ {C.CH_GAME_PLAY} — Create your own smart voice & game room in one click!"),
+                        f"4️⃣ {C.CH_GAME_PLAY} — اعمل روم لعبة صوتية بشاتها بضغطة!"),
                     color=0x2ECC71)
                 post_view = discord.ui.View(timeout=180)
                 for lbl, ch_nm in (
-                    ("🎭 الرتب والدول | Roles", C.CH_ROLES),
-                    ("✨ عرّف بنفسك | Intro (+XP)", C.CH_INTRO),
-                    ("🎮 رومات اللعب | Gaming", C.CH_GAME_PLAY),
+                    ("🎭 الرتب والدول", C.CH_ROLES),
+                    ("✨ عرّف بنفسك", C.CH_INTRO),
+                    ("🎮 رومات اللعب", C.CH_GAME_PLAY),
                 ):
                     tch = runtime.find_text_channel(guild, ch_nm)
                     if tch is not None:
@@ -352,11 +347,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 return False
             if interaction.user.id != self.user_id or interaction.guild is None:
                 await interaction.response.send_message(
-                    "⚠️ الكود مش ليك | This code isn't yours.", ephemeral=True)
+                    "⚠️ الكود مش ليك.", ephemeral=True)
                 return False
             return True
 
-        @discord.ui.button(label="🚀 أنا جاهز — افتح الكابتشا | Continue",
+        @discord.ui.button(label="🚀 أنا جاهز — افتح الكابتشا",
                            style=discord.ButtonStyle.success)
         async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
             state = _captcha_state(self.user_id, interaction.guild.id, time.monotonic())
@@ -364,10 +359,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     or state["challenge_id"] != self.challenge_id
                     or time.monotonic() >= state["expires_at"]):
                 return await interaction.response.send_message(
-                    "⌛ الكود انتهى، اطلب واحد جديد | Code expired; get a new one.", ephemeral=True)
+                    "⌛ الكود انتهى، اطلب واحد جديد.", ephemeral=True)
             await interaction.response.send_modal(CaptchaModal(self.user_id, self.challenge_id))
 
-        @discord.ui.button(label="🔄 كود جديد | New code", style=discord.ButtonStyle.secondary)
+        @discord.ui.button(label="🔄 كود جديد", style=discord.ButtonStyle.secondary)
         async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
             await _captcha_send(interaction)
 
@@ -376,18 +371,18 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="✅ تفعيل عضويتي | Verify",
+        @discord.ui.button(label="✅ تفعيل عضويتي",
                            style=discord.ButtonStyle.success, custom_id="gate_verify")
         async def enter(self, interaction: discord.Interaction, button: discord.ui.Button):
             if not interaction.guild or not isinstance(interaction.user, discord.Member):
-                return await interaction.response.send_message("للسيرفرات فقط | Server only.", ephemeral=True)
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             role = runtime.get_role(interaction.guild, C.VERIFIED_ROLE)
             if role is None:
                 return await interaction.response.send_message(
-                    "⚠️ السيرفر متجهزش — شغّل `/setup` | Run `/setup` first.", ephemeral=True)
+                    "⚠️ السيرفر متجهزش — شغّل `/setup`.", ephemeral=True)
             if role in interaction.user.roles:
                 return await interaction.response.send_message(
-                    "✅ عضويتك مفعّلة بالفعل | Already verified.", ephemeral=True)
+                    "✅ عضويتك مفعّلة بالفعل.", ephemeral=True)
             await _captcha_send(interaction)
 
 
@@ -414,9 +409,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 if not interaction.response.is_done():
                     await interaction.response.send_message(
                         "⚠️ **رتبة التفعيل غير موجودة في السيرفر — شغّل `/setup` لإصلاح الهيكل.**\n"
-                        "> الأوامر معطّلة مؤقتًا حتى تهيئة السيرفر؛ بلّغ الإدارة.\n"
-                        "───────────────\n"
-                        "> ⚠️ **The verification role is missing — ask staff to run `/setup`.**",
+                        "> الأوامر معطّلة مؤقتًا حتى تهيئة السيرفر؛ بلّغ الإدارة.",
                         ephemeral=True)
             except Exception:
                 log.exception("Unable to send missing-verification-role guard response")
@@ -429,10 +422,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not interaction.response.is_done():
                 await interaction.response.send_message(
                     f"🔒 **لازم تفعّل حسابك الأول عشان تستخدم أوامر السيرفر!**\n"
-                    f"> توجّه إلى {vref} واضغط زر تفعيل عضويتي.\n"
-                    f"───────────────\n"
-                    f"🔒 **Please verify your account first to use server commands!**\n"
-                    f"> Head to {vref} and click **Verify**.",
+                    f"> توجّه إلى {vref} واضغط زر تفعيل عضويتي.",
                     ephemeral=True)
         except Exception:
             log.exception("Unable to send verification guard response")

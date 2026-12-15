@@ -76,7 +76,7 @@ def test_stale_prepared_recovery_checks_live_and_audits(db_path):
     setup_intent(db_path)
     i = make_interaction()
     confirm = run_command(db_path, i)
-    assert confirm is not None and 'released and audited' in confirm.followup.send.await_args.args[0]
+    assert confirm is not None and 'تم تحرير الحجز' in confirm.followup.send.await_args.args[0]
     i.guild.fetch_channels.assert_awaited()
     confirm.guild.fetch_channels.assert_awaited_once()
     with sqlite3.connect(db_path) as c:
@@ -90,7 +90,7 @@ def test_recent_lock_refused(db_path):
     setup_intent(db_path, stale=False)
     i = make_interaction()
     assert run_command(db_path, i) is None
-    assert 'Review required' in i.followup.send.await_args.args[0]
+    assert 'لا توجد حالة قابلة للاستعادة' in i.followup.send.await_args.args[0]
     with sqlite3.connect(db_path) as c:
         assert c.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)
         assert c.execute('SELECT count(*) FROM game_room_recovery_audit').fetchone() == (0,)
@@ -101,7 +101,7 @@ def test_existing_matching_live_channel_refused(db_path):
     i = make_interaction()
     i.guild.fetch_channels.return_value = [FakeVoice(i.guild, '🎯・𝗩𝗮𝗹𝗼𝗿𝗮𝗻𝘁 ｜ عام')]
     assert run_command(db_path, i) is None
-    assert 'Matching channel exists' in i.followup.send.await_args.args[0]
+    assert 'روم مطابقة موجودة' in i.followup.send.await_args.args[0]
     with sqlite3.connect(db_path) as c:
         assert c.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)
         assert c.execute('SELECT count(*) FROM game_room_recovery_audit').fetchone() == (0,)
@@ -150,7 +150,7 @@ def test_confirmation_rechecks_live_channel_and_permission(db_path):
             confirm = make_interaction()
             confirm.guild.fetch_channels.return_value = [FakeVoice(confirm.guild, 'Valorant')]
             await view.confirm.callback(confirm)
-            assert 'Matching channel exists' in confirm.followup.send.await_args.args[0]
+            assert 'روم مطابقة موجودة' in confirm.followup.send.await_args.args[0]
         with sqlite3.connect(db_path) as c:
             assert c.execute('SELECT count(*) FROM game_room_recovery_audit').fetchone() == (0,)
             assert c.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)
@@ -178,14 +178,14 @@ def test_guard_disabled_and_unauthorized_never_inspect_or_release(db_path):
         with patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', False):
             await bot.game_room_recover_cmd.callback(i, 'valorant', 'reviewed')
         i.guild.fetch_channels.assert_not_awaited()
-        assert 'disabled' in i.response.send_message.await_args.args[0]
+        assert 'وضع الحجز الآمن معطّل' in i.response.send_message.await_args.args[0]
         i = make_interaction()
         i.user = FakeMember(11, admin=False)
         with (patch.object(bot, '_GAME_ROOM_RESERVATIONS_ENABLED', True), patch.object(bot.discord, 'Member', FakeMember),
               patch.object(bot, 'staff_level', return_value=1)):
             await bot.game_room_recover_cmd.callback(i, 'valorant', 'reviewed')
         i.guild.fetch_channels.assert_not_awaited()
-        assert 'Admin only' in i.response.send_message.await_args.args[0]
+        assert 'للمالك أو الأدمن المعتمد فقط' in i.response.send_message.await_args.args[0]
     asyncio.run(run())
 
 
@@ -198,7 +198,7 @@ def test_recorded_channel_is_reported_even_if_renamed(db_path):
     channel.id = 42
     i.guild.fetch_channels.return_value = [channel]
     assert run_command(db_path, i) is None
-    assert 'Matching channel exists' in i.followup.send.await_args.args[0]
+    assert 'روم مطابقة موجودة' in i.followup.send.await_args.args[0]
 
 
 def test_confirm_rejects_revoked_authorization_after_live_scan(db_path):
@@ -217,7 +217,7 @@ def test_confirm_rejects_revoked_authorization_after_live_scan(db_path):
                 return []
             confirm.guild.fetch_channels = AsyncMock(side_effect=revoked)
             await view.confirm.callback(confirm)
-            assert 'Authorization changed' in confirm.followup.send.await_args.args[0]
+            assert 'صلاحيتك أو التأكيد تغيّر' in confirm.followup.send.await_args.args[0]
         with sqlite3.connect(db_path) as c:
             assert c.execute('SELECT count(*) FROM game_room_recovery_audit').fetchone() == (0,)
             assert c.execute('SELECT count(*) FROM game_room_reservations').fetchone() == (1,)

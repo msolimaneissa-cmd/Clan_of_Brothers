@@ -169,12 +169,12 @@ def test_gate_requires_role_and_skips_already_verified():
         role = object()
         with patch.object(bot, 'get_role', return_value=None):
             i = interaction()
-            await button(bot.GateView(), 'Verify').callback(i)
+            await button(bot.GateView(), 'تفعيل عضويتي').callback(i)
             assert 'setup' in i.response.send_message.await_args.args[0]
         with patch.object(bot, 'get_role', return_value=role):
             i = interaction(member(roles=[role]))
-            await button(bot.GateView(), 'Verify').callback(i)
-            assert 'Already verified' in i.response.send_message.await_args.args[0]
+            await button(bot.GateView(), 'تفعيل عضويتي').callback(i)
+            assert 'مفعّلة بالفعل' in i.response.send_message.await_args.args[0]
         assert not bot._CAPTCHA_STATES
     asyncio.run(run())
 
@@ -186,7 +186,7 @@ def test_refresh_invalidates_old_challenge_and_timeout_callback_cannot_expire_ne
         view = bot.AskCodeView(2, old)
         with (patch.object(bot.time, 'monotonic', return_value=105),
               patch.object(bot.asyncio, 'to_thread', new=AsyncMock(return_value=io.BytesIO(b'image')))):
-            await button(view, 'New code').callback(i)
+            await button(view, 'كود جديد').callback(i)
         state = bot._CAPTCHA_STATES[(1, 2)]
         new = state['challenge_id']
         assert new != old
@@ -194,12 +194,12 @@ def test_refresh_invalidates_old_challenge_and_timeout_callback_cannot_expire_ne
         assert 'code' in state
         old_view_click = interaction()
         with patch.object(bot.time, 'monotonic', return_value=106):
-            await button(view, 'Continue').callback(old_view_click)
-        assert 'expired' in old_view_click.response.send_message.await_args.args[0]
+            await button(view, 'أنا جاهز').callback(old_view_click)
+        assert 'انتهى' in old_view_click.response.send_message.await_args.args[0]
         old_view_click.response.send_modal.assert_not_awaited()
         new_view_click = interaction()
         with patch.object(bot.time, 'monotonic', return_value=106):
-            await button(bot.AskCodeView(2, new), 'Continue').callback(new_view_click)
+            await button(bot.AskCodeView(2, new), 'أنا جاهز').callback(new_view_click)
         assert isinstance(new_view_click.response.send_modal.await_args.args[0], bot.CaptchaModal)
         bot._captcha_expire(2, 1, new)
         assert 'code' not in state
@@ -214,8 +214,8 @@ def test_captcha_expiry_at_boundary_and_refresh_cooldown():
         assert bot._captcha_check(2, 1, challenge, code, 220) == 'expired'
         expired = interaction()
         with patch.object(bot.time, 'monotonic', return_value=220):
-            await button(bot.AskCodeView(2, challenge), 'Continue').callback(expired)
-        assert 'expired' in expired.response.send_message.await_args.args[0]
+            await button(bot.AskCodeView(2, challenge), 'أنا جاهز').callback(expired)
+        assert 'انتهى' in expired.response.send_message.await_args.args[0]
     asyncio.run(run())
 
 
@@ -226,7 +226,7 @@ def test_refresh_rejects_other_user_through_view_check():
         view = bot.AskCodeView(2, challenge)
         with patch.object(bot, '_stale_click', return_value=False):
             assert not await view.interaction_check(i)
-        assert "isn't yours" in i.response.send_message.await_args.args[0]
+        assert "مش ليك" in i.response.send_message.await_args.args[0]
         assert bot._CAPTCHA_STATES[(1, 2)]['challenge_id'] == challenge
     asyncio.run(run())
 
@@ -283,14 +283,14 @@ def test_gate_issues_private_challenge_and_respects_cooldown():
         with (patch.object(bot, 'get_role', return_value=object()),
               patch.object(bot.time, 'monotonic', return_value=100),
               patch.object(bot.asyncio, 'to_thread', new=AsyncMock(return_value=io.BytesIO(b'image')))):
-            await button(bot.GateView(), 'Verify').callback(i)
+            await button(bot.GateView(), 'تفعيل عضويتي').callback(i)
             i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             payload = i.followup.send.await_args.kwargs
             assert payload['ephemeral'] and isinstance(payload['view'], bot.AskCodeView)
             assert not payload['allowed_mentions'].users
             again = interaction()
-            await button(bot.GateView(), 'Verify').callback(again)
-            assert 'Wait 5 seconds' in again.response.send_message.await_args.args[0]
+            await button(bot.GateView(), 'تفعيل عضويتي').callback(again)
+            assert 'استنى 5 ثواني' in again.response.send_message.await_args.args[0]
     asyncio.run(run())
 
 
@@ -303,9 +303,9 @@ def test_missing_guild_or_nonmember_gate_is_rejected():
             else:
                 i.user = SimpleNamespace(id=2)
             with patch.object(bot, 'get_role') as get_role:
-                await button(bot.GateView(), 'Verify').callback(i)
+                await button(bot.GateView(), 'تفعيل عضويتي').callback(i)
                 get_role.assert_not_called()
-                assert 'Server only' in i.response.send_message.await_args.args[0]
+                assert 'للسيرفرات فقط' in i.response.send_message.await_args.args[0]
         assert not bot._CAPTCHA_STATES
     asyncio.run(run())
 
@@ -316,7 +316,7 @@ def test_captcha_image_failure_is_private_and_challenge_expires():
         with (patch.object(bot.time, 'monotonic', return_value=100),
               patch.object(bot.asyncio, 'to_thread', new=AsyncMock(side_effect=OSError('synthetic')))):
             await bot._captcha_send(i)
-        assert 'Image unavailable' in i.followup.send.await_args.args[0]
+        assert 'الصورة مش جاهزة' in i.followup.send.await_args.args[0]
         assert i.followup.send.await_args.kwargs['ephemeral']
         state = bot._CAPTCHA_STATES[(1, 2)]
         assert bot._captcha_check(2, 1, state['challenge_id'], state['code'], 220) == 'expired'

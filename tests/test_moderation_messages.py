@@ -170,7 +170,7 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot, '_db', db):
             await bot.warnings_cmd.callback(interaction, member)
         args, kwargs = interaction.response.send_message.await_args
-        self.assertIn('No warnings recorded', args[0])
+        self.assertIn('لا توجد إنذارات مسجّلة', args[0])
         self.assertFalse(kwargs['allowed_mentions'].users)
         db.close()
 
@@ -226,7 +226,7 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(target.edit.await_args.kwargs['reason']), 512)
         self.assertLessEqual(len(target.send.await_args.args[0]), 2000)
         self.assertFalse(target.send.await_args.kwargs['allowed_mentions'].everyone)
-        self.assertIn('Timeout applied', interaction.followup.send.await_args.args[0])
+        self.assertIn('تم كتم العضو', interaction.followup.send.await_args.args[0])
         log_action.assert_awaited_once()
 
     async def test_mute_and_unmute_unknown_outcomes_do_not_retry_or_claim_success(self):
@@ -260,7 +260,7 @@ class WarningMessageTests(unittest.IsolatedAsyncioTestCase):
                 with (patch.object(bot, 'staff_level', side_effect=lambda member: 3 if member is actor else 1),
                       patch.object(bot, 'log_action', new=AsyncMock()) as log_action):
                     await command.callback(interaction, target, *arguments)
-                self.assertIn('صلاحية' if err else 'Timeout removed', interaction.followup.send.await_args.args[0])
+                self.assertIn('صلاحية' if err else 'تم فك الكتم', interaction.followup.send.await_args.args[0])
                 if err:
                     log_action.assert_not_awaited()
                     target.send.assert_not_awaited()

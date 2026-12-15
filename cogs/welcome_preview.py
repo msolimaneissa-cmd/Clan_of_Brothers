@@ -23,10 +23,10 @@ class WelcomePreview(commands.Cog):
         style='اختار ثيم البطاقة للمعاينة (عادي / دعوة المؤسس / دعوة ستريمر / عضو عائد)',
     )
     @app_commands.choices(style=[
-        app_commands.Choice(name='🔥 عادي | Normal', value='normal'),
-        app_commands.Choice(name='👑 دعوة المؤسس VIP | Founder Invite', value='founder'),
-        app_commands.Choice(name='🎬 دعوة ستريمر VIP | Streamer Invite', value='streamer'),
-        app_commands.Choice(name='🔄 عضو عائد | Welcome Back', value='returning'),
+        app_commands.Choice(name='🔥 عادي', value='normal'),
+        app_commands.Choice(name='👑 دعوة المؤسس VIP', value='founder'),
+        app_commands.Choice(name='🎬 دعوة ستريمر VIP', value='streamer'),
+        app_commands.Choice(name='🔄 عضو عائد', value='returning'),
     ])
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
@@ -56,7 +56,7 @@ class WelcomePreview(commands.Cog):
             return await interaction.followup.send('❌ قالب `welcome_card_bg.png` غير موجود في `assets/`.',
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         embed = discord.Embed(
-            title='🎉 معاينة بطاقة الترحيب | Welcome Card Preview',
+            title='🎉 معاينة بطاقة الترحيب',
             description=f'كده بالظبط هيظهر الترحيب للعضو {target.mention} (ثيم: **{st_val}**) '
                         f'في **{self._server_name}**!',
             color=0xFFD700 if theme == 'founder' else (0xA855F7 if theme == 'streamer' else 0xFF8C2A),

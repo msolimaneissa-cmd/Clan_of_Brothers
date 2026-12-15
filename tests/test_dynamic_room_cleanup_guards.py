@@ -58,7 +58,8 @@ class AutomaticRoomCleanupTests(unittest.IsolatedAsyncioTestCase):
         wizard = bot._sr_wizard_embed().description
         factory = bot.sr_panel_embed().description
         game = bot.game_hub_panel_embed().description
-        self.assertIn('disabled', wizard)
-        self.assertIn('disabled', factory)
-        self.assertIn('disabled', game)
+        self.assertIn('متوقف', wizard)
+        self.assertIn('متوقف', factory)
+        self.assertIn('متوقف', game)
         self.assertNotIn('auto-delete', wizard)
+        self.assertNotIn('حذف تلقائي', wizard)

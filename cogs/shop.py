@@ -87,8 +87,8 @@ async def _complete_transcript_messages(channel):
 
 def shop_panel_embed():
     e = discord.Embed(
-        title="🛒 واجهة السوق ｜ Shop Interface",
-        description=C.bilingual_text(
+        title="🛒 واجهة السوق",
+        description=(
             f"{C.panel_rule()}\n"
             "اضغط الأزرار تحت — كل نتيجة تظهر لك وحدك وتختفي تلقائيًا.\n"
             "سوق الإخوة الآمن: بيع وشراء بإشراف الإدارة وسجل محفوظ.\n\n"
@@ -100,12 +100,10 @@ def shop_panel_embed():
                 "**خدماتي** — قائمة خدماتك المنشورة مع الأسعار.",
                 "**تذكرة صفقة** — لكل عملية بيع/شراء بإشراف الإدارة وسجل محفوظ.",
             ])
-            + f"\n{C.panel_badge('off', 'الاحتيال يؤدي إلى حظر دائم — التذاكر مساحة أمان وليست للعب')}",
-            "Private results that auto-vanish: Add service (L" + str(C.SHOP_MIN_LEVEL) + "+), Service lookup, My services, Deal ticket. Scams mean a permanent ban.",
+            + f"\n{C.panel_badge('off', 'الاحتيال يؤدي إلى حظر دائم — التذاكر مساحة أمان وليست للعب')}"
         ),
         color=C.PANEL_COLORS["success"])
-    e.set_footer(text=C.panel_footer(
-        "اضغط الأزرار تحت لاستخدام الواجهة • Press the buttons below to use the interface"))
+    e.set_footer(text=C.panel_footer("اضغط الأزرار تحت لاستخدام الواجهة"))
     return C.bidi_fix_embed(e)
 
 
@@ -135,28 +133,25 @@ def _make_components(runtime, _SafeView, _SafeModal):
         need_xp = runtime.next_level_xp(C.SHOP_MIN_LEVEL - 1)
         remain = max(need_xp - xp, 0)
         return discord.Embed(
-            title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+ | Level {C.SHOP_MIN_LEVEL}+ Required",
+            title=f"🔒 حماية المتجر — مطلوب المستوى {C.SHOP_MIN_LEVEL}+",
             description=(
                 f"🛡️ **حماية المتجر المزدوجة:** عرض الخدمات متاح لأعضاء **لفل {C.SHOP_MIN_LEVEL}** فأعلى فقط "
                 "عشان نحمي الأعضاء من الحسابات الوهمية والنصب.\n\n"
                 f"📊 **مستواك الحالي:** `{lvl}` (`{xp:,}` XP)\n"
                 f"🎯 **المطلوب للفل {C.SHOP_MIN_LEVEL}:** `{need_xp:,}` XP (فاضل `{remain:,}` XP)\n\n"
                 "💡 ازاي ترفع لفلك بسرعة؟\n"
-                "• استخدم `/daily` يوميًا • عرّف نفسك في روم التعارف • شارك في الشات والفويس.\n"
-                "───────────────\n"
-                f"Dual Shop Protection: you need **Level {C.SHOP_MIN_LEVEL}** (`{need_xp:,}` XP) "
-                f"to list services. You are Level **{lvl}** (`{remain:,}` XP left)."),
+                "• استخدم `/daily` يوميًا • عرّف نفسك في روم التعارف • شارك في الشات والفويس."),
             color=0xE67E22)
 
 
 
 
-    class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك | Add Service"):
-        title_f = discord.ui.Label(text="اسم الخدمة | Title", component=discord.ui.TextInput(max_length=80))
-        desc_f = discord.ui.Label(text="الوصف | Description", component=discord.ui.TextInput(
+    class ShopCreateModal(_SafeModal, title="➕ اعرض خدمتك"):
+        title_f = discord.ui.Label(text="اسم الخدمة", component=discord.ui.TextInput(max_length=80))
+        desc_f = discord.ui.Label(text="الوصف", component=discord.ui.TextInput(
                                       style=discord.TextStyle.paragraph, max_length=500))
-        price_f = discord.ui.Label(text="السعر | Price", component=discord.ui.TextInput(max_length=40))
-        contact_f = discord.ui.Label(text="طريقة التواصل | Contact", component=discord.ui.TextInput(max_length=80))
+        price_f = discord.ui.Label(text="السعر", component=discord.ui.TextInput(max_length=40))
+        contact_f = discord.ui.Label(text="طريقة التواصل", component=discord.ui.TextInput(max_length=80))
 
         async def on_submit(self, interaction: discord.Interaction):
             guild = interaction.guild
@@ -269,7 +264,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🤝 تذكرة صفقة | Deal Ticket",
+        @discord.ui.button(label="🤝 تذكرة صفقة",
                            style=discord.ButtonStyle.success, custom_id="svc_deal")
         async def deal_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
             def _db_read_row_275(db):
@@ -288,17 +283,17 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
                 snapshot = None
             if snapshot is None or snapshot[7] != 1 or snapshot[:2] != (seller_id, title) or snapshot[3] != price:
-                return await interaction.response.send_message("⚠️ الخدمة غير متاحة | Service unavailable.", ephemeral=True)
+                return await interaction.response.send_message("⚠️ الخدمة غير متاحة.", ephemeral=True)
             safe_title = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[1])))[:100]
             safe_price = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[3])))[:100]
             safe_description = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[2])))[:700]
             await interaction.response.send_message(
                 f"🛒 **{safe_title}**\n{safe_description}\n💰 السعر الحالي: {safe_price}\n"
-                "راجع البيانات الحالية؛ قد لا تطابق البطاقة القديمة | Review current details.",
+                "راجع البيانات الحالية؛ قد لا تطابق البطاقة القديمة.",
                 view=ServiceLookupView(interaction.guild.id, interaction.user.id, service_id, snapshot),
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-        @discord.ui.button(label="📩 تواصل مع البائع | Contact",
+        @discord.ui.button(label="📩 تواصل مع البائع",
                            style=discord.ButtonStyle.primary, custom_id="svc_contact")
         async def contact(self, interaction: discord.Interaction, button: discord.ui.Button):
             def _db_read_row_302(db):
@@ -312,8 +307,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             try:
                 await interaction.user.send(
                     f"🤝 **{title}** — البائع: <@{seller_id}>\n"
-                    "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!\n"
-                    "For your safety, open a **Deal Ticket** from the listing before paying.",
+                    "🛡️ لحمايتك: افتح **🤝 تذكرة صفقة** من كارت الخدمة قبل أي تحويل فلوس!",
                     delete_after=300)  # [إصلاح F-18] بيانات البائع في الخاص مؤقتة
                 await interaction.response.send_message("📩 بعتتلك بيانات البائع في الخاص!",
                                                         ephemeral=True)
@@ -332,7 +326,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 except Exception:  # noqa: BLE001 — الرسالة الأصلية اتبعتت أصلًا
                     pass
 
-        @discord.ui.button(label="⭐ قيّم البائع | Vouch", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="⭐ قيّم البائع", style=discord.ButtonStyle.secondary,
                            custom_id="svc_vouch")
         async def vouch(self, interaction: discord.Interaction, button: discord.ui.Button):
             def _db_read_row_334(db):
@@ -350,7 +344,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "⭐ تقييمك بيتحفظ باسم تقييم بس — اختار عدد النجوم:",
                 ephemeral=True, view=VouchStarsView(service_id, seller_id))
 
-        @discord.ui.button(label="🗑️ حذف | Delete", style=discord.ButtonStyle.danger,
+        @discord.ui.button(label="🗑️ حذف", style=discord.ButtonStyle.danger,
                            custom_id="svc_delete")
         async def delete(self, interaction: discord.Interaction, button: discord.ui.Button):
             def _db_read_row_350(db):
@@ -427,40 +421,40 @@ def _make_components(runtime, _SafeView, _SafeModal):
             super().__init__(timeout=120)
             self.guild_id, self.buyer_id, self.service_id, self.snapshot = guild_id, buyer_id, service_id, snapshot
 
-        @discord.ui.button(label="🤝 طلب صفقة | Request deal", style=discord.ButtonStyle.primary)
+        @discord.ui.button(label="🤝 طلب صفقة", style=discord.ButtonStyle.primary)
         async def request(self, interaction, button):
             if (getattr(interaction.guild, 'id', None) != self.guild_id
                     or getattr(interaction.user, 'id', None) != self.buyer_id or self.is_finished()):
-                return await interaction.response.send_message("⚠️ الطلب غير متاح | Request unavailable.", ephemeral=True)
+                return await interaction.response.send_message("⚠️ الطلب غير متاح.", ephemeral=True)
             self.stop()
             await interaction.response.send_modal(ServiceDealModal(self.service_id, self.snapshot[0],
                                                                     self.snapshot[1], self.snapshot[3],
                                                                     snapshot=self.snapshot))
 
 
-    class ServiceLookupModal(_SafeModal, title="🔎 خدمة بالمعرّف | Service by ID"):
-        service = discord.ui.Label(text="معرف الخدمة | Service ID", component=discord.ui.TextInput(min_length=1, max_length=19))
+    class ServiceLookupModal(_SafeModal, title="🔎 خدمة بالمعرّف"):
+        service = discord.ui.Label(text="معرف الخدمة", component=discord.ui.TextInput(min_length=1, max_length=19))
 
         async def on_submit(self, interaction):
             guild = interaction.guild
             raw = str(self.service.component.value)
             if (guild is None or not isinstance(interaction.user, discord.Member) or not raw.isascii()
                     or not raw.isdigit() or not 1 <= int(raw) <= 2**63 - 1):
-                return await interaction.response.send_message("❌ معرف غير صالح | Invalid ID.", ephemeral=True)
+                return await interaction.response.send_message("❌ معرف غير صالح.", ephemeral=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
                 snapshot = await asyncio.to_thread(shop_control.read, C.DB_FILE, guild.id, int(raw))
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 snapshot = None
             if snapshot is None or snapshot[7] != 1 or snapshot[0] == interaction.user.id:
-                return await interaction.followup.send("⚠️ الخدمة غير متاحة | Service unavailable.", ephemeral=True,
+                return await interaction.followup.send("⚠️ الخدمة غير متاحة.", ephemeral=True,
                                                        allowed_mentions=discord.AllowedMentions.none())
             title = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[1])))[:100]
             price = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[3])))[:100]
             description = discord.utils.escape_markdown(discord.utils.escape_mentions(str(snapshot[2])))[:700]
             await interaction.followup.send(
                 f"🛒 **{title}**\n{description}\n💰 السعر: {price}\nالبائع: `{snapshot[0]}`. "
-                "قد تتغير البيانات قبل إرسال الطلب | Details may change.",
+                "قد تتغير البيانات قبل إرسال الطلب.",
                 view=ServiceLookupView(guild.id, interaction.user.id, int(raw), snapshot), ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none())
 
@@ -482,7 +476,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         lines = [f"• **#{sid}** — {title} — 💰 {price}"
                  for sid, title, price in rows]
         e = discord.Embed(
-            title="🛒 خدماتي | My services",
+            title="🛒 خدماتي",
             description="\n".join(lines),
             color=0x2ECC71, timestamp=discord.utils.utcnow())
         e.set_footer(text=f"{len(rows)} خدمة منشورة • ظاهر لك وحدك ويختفي تلقائيًا")
@@ -494,7 +488,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="➕ اعرض خدمتك (لفل 5+) | Add service",
+        @discord.ui.button(label="➕ اعرض خدمتك (لفل 5+)",
                            style=discord.ButtonStyle.success, custom_id="shop_create")
         async def add(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
@@ -505,21 +499,21 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     embed=runtime._shop_level_denied_embed(lvl, xp), ephemeral=True)
             await interaction.response.send_modal(ShopCreateModal())
 
-        @discord.ui.button(label="🔎 خدمة بالمعرّف | Service ID", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="🔎 خدمة بالمعرّف", style=discord.ButtonStyle.secondary,
                            custom_id="shop_service_lookup")
         async def lookup(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.send_modal(ServiceLookupModal())
 
-        @discord.ui.button(label="🤝 فتح تذكرة صفقة | Deal Ticket",
+        @discord.ui.button(label="🤝 فتح تذكرة صفقة",
                            style=discord.ButtonStyle.primary, custom_id="shop_deal")
         async def open_deal(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None or not isinstance(interaction.user, discord.Member):
                 return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.send_modal(TicketDealModal())
 
-        @discord.ui.button(label="🛒 خدماتي | My services",
+        @discord.ui.button(label="🛒 خدماتي",
                            style=discord.ButtonStyle.secondary, custom_id="shop_mine", row=1)
         async def my_services(self, interaction: discord.Interaction, button: discord.ui.Button):
             await send_my_services_ephemeral(interaction)
@@ -608,12 +602,12 @@ def _make_components(runtime, _SafeView, _SafeModal):
             log.exception("Unable to update service rating footer")
 
 
-    class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر | Deal Ticket"):
-        seller_ref = discord.ui.Label(text="اسم أو ID البائع | Seller username / ID", component=discord.ui.TextInput(
+    class TicketDealModal(_SafeModal, title="🤝 تذكرة صفقة متجر"):
+        seller_ref = discord.ui.Label(text="اسم أو ID البائع", component=discord.ui.TextInput(
             placeholder="مثال: username أو 123456789", max_length=80))
-        details = discord.ui.Label(text="تفاصيل الخدمة والاتفاق | Deal details", component=discord.ui.TextInput(
+        details = discord.ui.Label(text="تفاصيل الخدمة والاتفاق", component=discord.ui.TextInput(
             style=discord.TextStyle.paragraph, max_length=500))
-        price_pay = discord.ui.Label(text="السعر وطريقة الدفع | Price & payment method", component=discord.ui.TextInput(
+        price_pay = discord.ui.Label(text="السعر وطريقة الدفع", component=discord.ui.TextInput(
             placeholder="مثال: 200 جنيه — فودافون كاش / انستاباي", max_length=120))
 
         async def on_submit(self, interaction: discord.Interaction):
@@ -642,7 +636,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 seller=seller,
                 seller_label=seller.mention,
                 service_id=0,
-                service_title="صفقة مخصصة | Custom Deal",
+                service_title="صفقة مخصصة",
                 details=str(self.details.component.value),
                 price=str(self.price_pay.component.value),
             )
@@ -683,11 +677,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     attempt, current = await asyncio.to_thread(shop_control.reserve, C.DB_FILE, guild.id, service_id)
                 except (sqlite3.Error, OSError, ValueError, TypeError):
                     return await interaction.followup.send(
-                        "⚠️ الخدمة معطلة أو غير متاحة؛ لم تُنشأ صفقة | Service unavailable.", ephemeral=True,
+                        "⚠️ الخدمة معطلة أو غير متاحة؛ لم تُنشأ صفقة.", ephemeral=True,
                         allowed_mentions=discord.AllowedMentions.none())
                 if expected_service != current:
                     return await interaction.followup.send(
-                        "⚠️ تغيّرت الخدمة؛ افتح نموذجًا جديدًا | Listing changed; reopen.", ephemeral=True,
+                        "⚠️ تغيّرت الخدمة؛ افتح نموذجًا جديدًا.", ephemeral=True,
                         allowed_mentions=discord.AllowedMentions.none())
             # منع تكرار تذكرة لنفس الخدمة أو فتح تذاكر صفقات أكتر من الحد.
             # [H6] دقة الكاش ليست دليلًا: القراءة تمرّ بمرحلتين — قراءة الحالة،
@@ -837,10 +831,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             e = discord.Embed(
                 title=f"🤝 تذكرة صفقة #{deal_id} — {service_title}",
                 description=(
-                    "🛡️ **صفقة محمية بإشراف الإدارة | Staff-Monitored Deal Ticket**\n"
+                    "🛡️ **صفقة محمية بإشراف الإدارة**\n"
                     "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-                    f"👤 **المشتري | Buyer:** {buyer.mention}\n"
-                    f"🏪 **البائع | Seller:** {seller_label}{seller_trust}\n"
+                    f"👤 **المشتري:** {buyer.mention}\n"
+                    f"🏪 **البائع:** {seller_label}{seller_trust}\n"
                     f"💰 **السعر / الدفع:** {price}\n"
                     f"📋 **التفاصيل:**\n{details}\n"
                     f"🕒 **وقت فتح الصفقة:** {C.discord_ts_full(now)}\n\n"
@@ -868,10 +862,10 @@ def _make_components(runtime, _SafeView, _SafeModal):
             runtime._USER_CREATE_INFLIGHT.discard(inflight_key)
 
 
-    class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة | Open Deal Ticket"):
-        details_f = discord.ui.Label(text="تفاصيل طلبك للخدمة | Order details", component=discord.ui.TextInput(
+    class ServiceDealModal(_SafeModal, title="🤝 فتح تذكرة صفقة"):
+        details_f = discord.ui.Label(text="تفاصيل طلبك للخدمة", component=discord.ui.TextInput(
             style=discord.TextStyle.paragraph, max_length=400))
-        pay_f = discord.ui.Label(text="طريقة الدفع المفضلة | Payment method", component=discord.ui.TextInput(
+        pay_f = discord.ui.Label(text="طريقة الدفع المفضلة", component=discord.ui.TextInput(
             placeholder="مثال: فودافون كاش / انستاباي / PayPal", max_length=100))
 
         def __init__(self, service_id: int, seller_id: int, title: str, price: str, *, snapshot=None):
@@ -888,7 +882,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if (guild is None or seller is None or getattr(seller, 'bot', True)
                     or getattr(interaction.user, 'id', None) == self.seller_id):
                 return await interaction.response.send_message(
-                    "⚠️ البائع غير متاح أو يطابق المشتري | Seller unavailable.", ephemeral=True)
+                    "⚠️ البائع غير متاح أو يطابق المشتري.", ephemeral=True)
             await runtime._create_deal_ticket(
                 interaction,
                 seller=seller,
@@ -912,7 +906,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 "FROM shop_deals WHERE channel_id=? ORDER BY id DESC LIMIT 1",
                 (channel_id,)).fetchone()
 
-        @discord.ui.button(label="✅ تأكيد الإتمام | Confirm Deal",
+        @discord.ui.button(label="✅ تأكيد الإتمام",
                            style=discord.ButtonStyle.success, custom_id="deal_confirm")
         async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
             row = await runtime.connection.run_serialized_async(
@@ -998,7 +992,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 await interaction.response.send_message(
                     f"✅ أكد **{who}** الإتمام — في انتظار تأكيد {waiting}.", delete_after=120)
 
-        @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة | Dispute",
+        @discord.ui.button(label="🚨 نزاع / استدعاء الإدارة",
                            style=discord.ButtonStyle.danger, custom_id="deal_dispute")
         async def dispute(self, interaction: discord.Interaction, button: discord.ui.Button):
             row = await runtime.connection.run_serialized_async(
@@ -1028,7 +1022,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 f"رفع النزاع: {interaction.user.mention}\n🕒 {C.discord_ts_full(time.time())}",
                 0xE74C3C, C.CH_PUNISH_LOG)
 
-        @discord.ui.button(label="🔒 إغلاق + حفظ السجل | Close",
+        @discord.ui.button(label="🔒 إغلاق + حفظ السجل",
                            style=discord.ButtonStyle.secondary, custom_id="deal_close")
         async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
             ch = interaction.channel
@@ -1065,11 +1059,11 @@ def _make_components(runtime, _SafeView, _SafeModal):
                             buyer_id, "deal", source_id=did)
                         if not tracking_started:
                             return await interaction.response.send_message(
-                                "⚠️ سجل الصفقة قيد الإغلاق أو المراجعة؛ لم نكرر الحذف. | Deal state requires review.",
+                                "⚠️ سجل الصفقة قيد الإغلاق أو المراجعة؛ لم نكرر الحذف.",
                                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except ticket_lifecycle.TicketLifecycleConflict:
                     return await interaction.response.send_message(
-                        "⚠️ سجل الصفقة لا يطابق بياناتها؛ لم نغلقها. | Deal record mismatch.",
+                        "⚠️ سجل الصفقة لا يطابق بياناتها؛ لم نغلقها.",
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (sqlite3.Error, OSError, ValueError, TypeError):
                     log.exception("Deal lifecycle state unavailable; close aborted")

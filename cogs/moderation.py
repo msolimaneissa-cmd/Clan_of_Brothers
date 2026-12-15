@@ -340,7 +340,7 @@ def _make_components(runtime, _SafeView):
                     title="🚨 مصيدة dont-type — مخالفة",
                     description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
                                  f"{outcome}\n"
-                                 f"**{member.name}** | id:{member.id}"),
+                                 f"**{member.name}** • id:{member.id}"),
                     color=0xE74C3C, timestamp=discord.utils.utcnow())
                 # إصلاح M5 (2): target_id متخزّن في الـ view عند الإنشاء —
                 # التحليل الاحتياطي بعد الريستارت بياخد آخر رقم id في الوصف
@@ -382,7 +382,7 @@ def _make_components(runtime, _SafeView):
                 log.exception("Moderation operation failed")
             return 0
 
-        @discord.ui.button(label="🔓 فك التايم آوت | Unmute",
+        @discord.ui.button(label="🔓 فك التايم آوت",
                            style=discord.ButtonStyle.success, custom_id="trap_unmute")
         async def unmute(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 2:
@@ -402,7 +402,7 @@ def _make_components(runtime, _SafeView):
             await interaction.response.send_message(
                 f"🔓 اتفك التايم آوت عن {member.mention}.", ephemeral=True)
 
-        @discord.ui.button(label="🔨 حظر نهائي | Ban",
+        @discord.ui.button(label="🔨 حظر نهائي",
                            style=discord.ButtonStyle.danger, custom_id="trap_ban")
         async def ban(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 3:
@@ -644,11 +644,10 @@ def _make_components(runtime, _SafeView):
                 if timeout_ok:
                     await message.channel.send(
                         f"🔇 {member.mention} اتكتم **{strike_label}** بسبب السبام — مخالفة #{spam_strikes} "
-                        f"(ينتهي {C.discord_ts(until, 'R')}) | muted for spamming.", delete_after=15)
+                        f"(ينتهي {C.discord_ts(until, 'R')}).", delete_after=15)
                 else:
                     await message.channel.send(
-                        f"⚠️ {member.mention} سبام — تعذّر الكتم تلقائيًا، مراجعة الإدارة. "
-                        "Spam detected; the mute failed and needs manual review.", delete_after=15)
+                        f"⚠️ {member.mention} سبام — تعذّر الكتم تلقائيًا، مراجعة الإدارة.", delete_after=15)
             except Exception:
                 log.exception("Moderation operation failed")
             # [R2] سجل الإدارة يوثّق النتيجة الفعلية للكتم.
@@ -693,7 +692,7 @@ def _make_components(runtime, _SafeView):
                     log.exception("Moderation operation failed")
             win.clear()
             await runtime.start_lockdown(guild, "attack",
-                                 f"🚨 **هجوم سبام جماعي** | Coordinated spam raid\n"
+                                 f"🚨 **هجوم سبام جماعي**\n"
                                  f"{C.MASS_SPAM_ATTACKERS} مهاجمين في {int(C.MASS_SPAM_WINDOW)} ثانية — "
                                  "اتحظروا والرومات اتقفلت.")
         return True
@@ -767,7 +766,7 @@ def _make_components(runtime, _SafeView):
                     except Exception:
                         log.exception("Moderation operation failed")
             await runtime.start_lockdown(guild, "joinraid",
-                                 f"🚪 **موجة دخول وهمية** | Join raid\n"
+                                 f"🚪 **موجة دخول وهمية**\n"
                                  f"{C.JOIN_RAID_COUNT} حسابات في {int(C.JOIN_RAID_WINDOW)} ثانية — "
                                  f"اتكتم {timed} حساب للمراجعة والبوابة اتقفلت.")
             return member.id in wave_ids and age < C.MIN_ACCOUNT_AGE_DAYS * 86400
@@ -835,15 +834,24 @@ def _make_components(runtime, _SafeView):
                 return True
             if stage == 2:
                 until = discord.utils.utcnow() + runtime.timedelta(hours=C.SCAM_TIMEOUT_HOURS)
+                # إصلاح H3: النتيجة تتتبَّع فعليًا — فشل التايم آوت لا يُسجَّل كنجاح أبدًا.
+                muted_ok = False
                 try:
                     await member.edit(timed_out_until=until,
                                       reason="تكرار رابط احتيالي خلال أسبوع")
+                    muted_ok = True
                 except Exception:
                     log.exception("Moderation operation failed")
-                await runtime.log_action(guild, "🚨 صائد الاحتيال — كتم",
-                                 f"{member.mention} مخالفة 2/3 — كتم {C.SCAM_TIMEOUT_HOURS} ساعة\n"
-                                 f"⏳ ينتهي: {C.discord_ts_full(until)}",
-                                 0xE67E22)
+                if muted_ok:
+                    await runtime.log_action(guild, "🚨 صائد الاحتيال — كتم",
+                                     f"{member.mention} مخالفة 2/3 — كتم {C.SCAM_TIMEOUT_HOURS} ساعة\n"
+                                     f"⏳ ينتهي: {C.discord_ts_full(until)}",
+                                     0xE67E22)
+                else:
+                    await runtime.log_action(guild, "⚠️ صائد الاحتيال — فشل الكتم",
+                                     f"{member.mention} فشل تطبيق التايم آوت تلقائيًا "
+                                     f"({C.SCAM_TIMEOUT_HOURS} ساعة) — تدخل يدوي فوري مطلوب.",
+                                     0xE67E22)
                 return True
             try:
                 await member.send(
@@ -859,7 +867,7 @@ def _make_components(runtime, _SafeView):
             except Exception as ex:
                 log.exception("Moderation operation failed")
                 await runtime.log_action(guild, "⚠️ صائد الاحتيال — فشل الحظر",
-                                 f"{member.mention} فشل الحظر ({ex}) — يحتاج تدخل يدوي فوري.",
+                                 f"{member.mention} فشل الحظر ({type(ex).__name__}) — يحتاج تدخل يدوي فوري.",
                                  0xE74C3C)
             if ban_ok:
                 await runtime.log_action(guild, "🚨 صائد الاحتيال — حظر",
@@ -1193,11 +1201,10 @@ def _make_components(runtime, _SafeView):
             if alert_ch:
                 break
         if alert_ch:
-            warning = ("⚠️ التطبيق جزئي أو غير مؤكد؛ راجع القنوات. | "
-                       "Lockdown is partial or uncertain; review channels.\n" if outcome == "partial" else "")
+            warning = ("⚠️ التطبيق جزئي أو غير مؤكد؛ راجع القنوات.\n" if outcome == "partial" else "")
             full_desc = (f"{desc}\n\n{warning}🕒 بدأ: {C.discord_ts_full(now)}\n"
                          f"🔓 فك تلقائي عند الهدوء: {C.discord_ts(now + C.LOCKDOWN_RELEASE_SECONDS, 'R')}")
-            e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل | EMERGENCY LOCKDOWN", full_desc, 0xFF0000)
+            e = C.lockdown_alert("🚨 وضع الطوارئ مفعّل", full_desc, 0xFF0000)
             ha = runtime._trusted_staff_role(guild, C.HEAD_ADMIN_ROLE)
             try:
                 await alert_ch.send(
@@ -1367,7 +1374,7 @@ def _make_components(runtime, _SafeView):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🔓 إنهاء وضع الطوارئ | End lockdown",
+        @discord.ui.button(label="🔓 إنهاء وضع الطوارئ",
                            style=discord.ButtonStyle.success, custom_id="lockdown_end")
         async def end(self, interaction: discord.Interaction, button: discord.ui.Button):
             if runtime.staff_level(interaction.user) < 3:
@@ -1380,7 +1387,7 @@ def _make_components(runtime, _SafeView):
                 text = "🔓 انتهى وضع الطوارئ."
             elif status == "partial":
                 text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
-                        "راجع القنوات والسجل قبل إعادة المحاولة. | Review channels before retrying.")
+                        "راجع القنوات والسجل قبل إعادة المحاولة.")
             else:
                 text = "مفيش طوارئ شغّال دلوقتي."
             await interaction.followup.send(text, ephemeral=True)
@@ -1436,7 +1443,8 @@ def _make_components(runtime, _SafeView):
                 await cat.edit(overwrites=ows, reason="/fixperms")
                 fixed += 1
             except Exception as e:  # noqa: BLE001 - preserve existing behavior
-                errors.append(f"{name}: {e}")
+                log.exception("fixperms category edit failed for %s", name)
+                errors.append(f"{name}: {type(e).__name__}")
             # الرومات المتخصصة جوّه (نصية + صوتية)
             for ch in cat.channels:
                 try:
@@ -1562,7 +1570,8 @@ def _make_components(runtime, _SafeView):
                             await ch.edit(**edits, reason="/fixperms specs")
                             fixed += 1
                 except Exception as e:  # noqa: BLE001 - preserve existing behavior
-                    errors.append(f"{ch.name}: {e}")
+                    log.exception("fixperms channel edit failed for %s", ch.name)
+                    errors.append(f"{ch.name}: {type(e).__name__}")
         def _db_read_streamer_rows_1566(db):
             return db.execute(
                 "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
@@ -1583,7 +1592,9 @@ def _make_components(runtime, _SafeView):
                     await category.edit(**edits, reason="/fixperms — مزامنة قسم صانع المحتوى")
                     fixed += 1
                 except Exception as ex:  # noqa: BLE001 - preserve existing behavior
-                    errors.append(f"{category.name}: {ex}")
+                    log.exception("fixperms streamer-category edit failed for %s",
+                                  category.name)
+                    errors.append(f"{category.name}: {type(ex).__name__}")
         # التقوية الأمنية نفسها بتاعة /setup (رتب + @everyone + إعدادات السيرفر)
         await runtime.harden_guild(guild, errors)
         return fixed, errors
@@ -1592,7 +1603,7 @@ def _make_components(runtime, _SafeView):
     @app_commands.command(
         name="fixperms",
         # [إصلاح البند 2 + البند 22] الوصف الصادق: صلاحيات ومواصفات فقط، بدون أي إعادة تسمية.
-        description="إصلاح صلاحيات ومواصفات الرومات (بدون إعادة تسمية أي شيء) | Fix channel permissions/topics only")
+        description="إصلاح صلاحيات ومواصفات الرومات (بدون إعادة تسمية أي شيء)")
     @app_commands.default_permissions(ban_members=True)
     # إصلاح C7: الأمر ينفّذ run_fixperms + harden_guild (تصفير كل الرتب غير المعروفة) —
     # عملية مدمّرة مكافئة لـ/update الكامل، فبقت للمؤسس فقط بدل مستوى 4 بلا تأكيد.
@@ -1608,11 +1619,11 @@ def _make_components(runtime, _SafeView):
         await interaction.followup.send(msg, ephemeral=True)
 
 
-    @app_commands.command(name="raidmode", description="تفعيل أو إنهاء الطوارئ | Start or release lockdown")
+    @app_commands.command(name="raidmode", description="تفعيل أو إنهاء الطوارئ")
     @app_commands.describe(mode="اختار الحالة")
     @app_commands.choices(mode=[
-        app_commands.Choice(name="🚨 تفعيل الطوارئ | Lockdown", value="on"),
-        app_commands.Choice(name="🔓 إنهاء الطوارئ | Release", value="off"),
+        app_commands.Choice(name="🚨 تفعيل الطوارئ", value="on"),
+        app_commands.Choice(name="🔓 إنهاء الطوارئ", value="off"),
     ])
     @app_commands.default_permissions(ban_members=True)
     @runtime.need_level(4)
@@ -1621,15 +1632,14 @@ def _make_components(runtime, _SafeView):
         await interaction.response.defer(ephemeral=True)
         if mode.value == "on":
             status = await runtime.start_lockdown(interaction.guild, "manual",
-                                 f"🚨 **طوارئ يدوي** | Manual lockdown بواسطة "
+                                 f"🚨 **طوارئ يدوي** — تفعيل بواسطة "
                                  f"{interaction.user.mention}")
             if status == "ok":
-                text = "🚨 تم تطبيق وضع الطوارئ على القنوات المحددة. | Lockdown applied."
+                text = "🚨 تم تطبيق وضع الطوارئ على القنوات المحددة.."
             elif status == "already":
-                text = "ℹ️ وضع الطوارئ مسجل بالفعل؛ راجع حالة القنوات. | Lockdown already active; review channels."
+                text = "ℹ️ وضع الطوارئ مسجل بالفعل؛ راجع حالة القنوات.."
             else:
-                text = ("⚠️ تطبيق الطوارئ جزئي أو غير مؤكد؛ راجع القنوات والسجل. "
-                        "| Lockdown partial or uncertain; review channels.")
+                text = "⚠️ تطبيق الطوارئ جزئي أو غير مؤكد؛ راجع القنوات والسجل."
             await interaction.followup.send(text, ephemeral=True)
         else:
             # إصلاح M1: 'partial' يعني استرجاعات فشلت والحالة لسا شغّالة — مش "اتفتح"
@@ -1638,13 +1648,13 @@ def _make_components(runtime, _SafeView):
                 text = "🔓 تم فك الطوارئ."
             elif status == "partial":
                 text = ("⚠️ في رومات فشل استرجاع صلاحياتها — الطوارئ لسه مفعّلة؛ "
-                        "راجع القنوات والسجل قبل إعادة المحاولة. | Review channels before retrying.")
+                        "راجع القنوات والسجل قبل إعادة المحاولة.")
             else:
                 text = "مفيش طوارئ شغّال."
             await interaction.followup.send(text, ephemeral=True)
 
 
-    @app_commands.command(name="warn", description="إنذار لعضو | Warn a member")
+    @app_commands.command(name="warn", description="إنذار لعضو")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
@@ -1670,24 +1680,23 @@ def _make_components(runtime, _SafeView):
         # التسجيل والعدّ في تشغيل واحد خارج حلقة الأحداث
         warning_id, n = await runtime.connection.run_serialized_async(runtime._db, _record_warning)
         dm_header = (f"⚠️ إنذار في **{interaction.guild.name}**\n"
-                     f"Warning in **{interaction.guild.name}**\nالسبب / Reason: ")
+                     f"السبب: ")
         reason_limit = max(0, 2000 - len(dm_header))
         dm_reason = reason if len(reason) <= reason_limit else reason[:max(0, reason_limit - 1)] + "…"
         try:
             await member.send(runtime._format_outgoing_text(dm_header + dm_reason),
                               allowed_mentions=discord.AllowedMentions.none(),
                               delete_after=300)  # [إصلاح F-18] إشعار الإنذار مؤقت
-            delivery = "✅ أرسلنا إشعار الخاص | DM sent."
+            delivery = "✅ أرسلنا إشعار الخاص."
         except discord.Forbidden:
             log.info("Warning recorded but DM was forbidden for member %s", member.id)
-            delivery = "⚠️ تعذّر إرسال الخاص؛ تحقق من إعدادات الرسائل | DM forbidden."
+            delivery = "⚠️ تعذّر إرسال الخاص؛ تحقق من إعدادات الرسائل."
         except Exception:
             # A lost response does not prove the message was not delivered.
             log.exception("Warning recorded but DM outcome uncertain for member %s", member.id)
-            delivery = "⚠️ لم نتأكد من إرسال الخاص | DM delivery uncertain."
+            delivery = "⚠️ لم نتأكد من إرسال الخاص."
         await interaction.followup.send(
-            f"✅ تم تسجيل الإنذار **#{warning_id}**. إجمالي إنذارات العضو: **{n}**. "
-            f"| Warning ID **#{warning_id}**; total: **{n}**. {delivery}",
+            f"✅ تم تسجيل الإنذار **#{warning_id}**. إجمالي إنذارات العضو: **{n}**. {delivery}",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1697,7 +1706,7 @@ def _make_components(runtime, _SafeView):
                          0xE67E22)
 
 
-    @app_commands.command(name="warnings", description="عرض إنذارات عضو | View member warnings")
+    @app_commands.command(name="warnings", description="عرض إنذارات عضو")
     @app_commands.describe(member="العضو")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
@@ -1709,7 +1718,7 @@ def _make_components(runtime, _SafeView):
         rows = await runtime.connection.run_serialized_async(runtime._db, _db_read_rows_1703)
         if not rows:
             return await interaction.response.send_message(
-                "🕊️ لا توجد إنذارات مسجّلة لهذا العضو. | No warnings recorded for this member.",
+                "🕊️ لا توجد إنذارات مسجّلة لهذا العضو..",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         lines = []
         shortened = 0
@@ -1727,15 +1736,15 @@ def _make_components(runtime, _SafeView):
             embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-    @app_commands.command(name="clearwarn", description="حذف إنذار أو الكل | Clear one or all warnings")
-    @app_commands.describe(member="العضو | Member", warn_id="رقم الإنذار؛ 0 يحذف الكل ويصفر مخالفات الألفاظ | ID; 0 clears all and profanity strikes")
+    @app_commands.command(name="clearwarn", description="حذف إنذار أو الكل")
+    @app_commands.describe(member="العضو", warn_id="رقم الإنذار؛ 0 يحذف الكل ويصفر مخالفات الألفاظ")
     @app_commands.default_permissions(kick_members=True)
     @runtime.need_level(3)
     async def clearwarn_cmd(interaction: discord.Interaction, member: discord.Member,
                             warn_id: app_commands.Range[int, 0] = 0):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message(
-                "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى. | Cannot modify a peer or higher-ranked member.",
+                "❌ لا يمكنك تعديل سجل عضو بنفس رتبتك أو أعلى..",
                 ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         # [إصلاح البند 15] معاملة الحذف كاملة في thread منفصل — انتظار قفل
@@ -1770,22 +1779,19 @@ def _make_components(runtime, _SafeView):
         except Exception:
             log.exception("Warning deletion failed or commit outcome uncertain")
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد نتيجة الحذف؛ راجع السجل قبل إعادة المحاولة. "
-                "| Deletion outcome uncertain; check records before retrying.", ephemeral=True)
+                "⚠️ تعذّر تأكيد نتيجة الحذف؛ راجع السجل قبل إعادة المحاولة.", ephemeral=True)
         extra = (" تم أيضًا تصفير سجل مخالفات الألفاظ." if strikes_cleared else
                  " لم يكن هناك سجل مخالفات ألفاظ لتصفيره.") if not warn_id else ""
-        english = (" Profanity strike record cleared." if strikes_cleared else
-                   " No profanity strike record to clear.") if not warn_id else ""
         await interaction.followup.send(
-            f"🧹 تم حذف {count} إنذار/إنذارات.{extra} | Deleted {count} warning(s).{english}",
+            f"🧹 تم حذف {count} إنذار/إنذارات.{extra}",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        await runtime.log_action(interaction.guild, "🧹 مسح إنذارات | Warnings cleared",
+        await runtime.log_action(interaction.guild, "🧹 مسح إنذارات",
                          f"{member.mention} من {interaction.user.mention} — {count} • "
                          f"all={not bool(warn_id)} • profanity_record_cleared={strikes_cleared}",
                          0x2ECC71)
 
 
-    @app_commands.command(name="mute", description="كتم عضو مؤقت | Timeout a member")
+    @app_commands.command(name="mute", description="كتم عضو مؤقت")
     @app_commands.describe(member="العضو", minutes="بالدقايق (1-40320)", reason="السبب")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
@@ -1793,7 +1799,7 @@ def _make_components(runtime, _SafeView):
                        minutes: app_commands.Range[int, 1, 40320] = 10,
                        reason: str = "بدون سبب"):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
-            return await interaction.response.send_message("❌ ممنوع. | Not permitted.", ephemeral=True)
+            return await interaction.response.send_message("❌ ممنوع..", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         until = discord.utils.utcnow() + runtime.timedelta(minutes=minutes)
         try:
@@ -1801,14 +1807,13 @@ def _make_components(runtime, _SafeView):
                               reason=f"كتم من {interaction.user}: {reason}"[:512])
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ لا يملك البوت صلاحية كتم العضو. | Missing permission to timeout.", ephemeral=True)
+                "❌ لا يملك البوت صلاحية كتم العضو..", ephemeral=True)
         except Exception:
             log.exception("Timeout outcome uncertain for member %s", member.id)
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
-                "| Timeout outcome uncertain; check the member and audit log before retrying.", ephemeral=True)
-        notice = (f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة. "
-                  f"| You were timed out for {minutes} minutes.\nالسبب / Reason: {reason}")
+                "⚠️ تعذّر تأكيد الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة.", ephemeral=True)
+        notice = (f"🔇 تم كتمك مؤقتًا في **{interaction.guild.name}** لمدة {minutes} دقيقة.\n"
+                  f"السبب: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
                                    allowed_mentions=discord.AllowedMentions.none(),
@@ -1817,8 +1822,7 @@ def _make_components(runtime, _SafeView):
             # Timeout was confirmed, but a lost DM response is not retried.
             log.warning("Timeout notice unavailable or uncertain for member %s", member.id)
         await interaction.followup.send(
-            f"🔇 تم كتم العضو لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}). "
-            "| Timeout applied; notice was attempted.",
+            f"🔇 تم كتم العضو لمدة {minutes} دقيقة (ينتهي {C.discord_ts_full(until)}).",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1828,28 +1832,27 @@ def _make_components(runtime, _SafeView):
                          0xE67E22)
 
 
-    @app_commands.command(name="unmute", description="فك الكتم | Remove timeout")
+    @app_commands.command(name="unmute", description="فك الكتم")
     @app_commands.describe(member="العضو")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
     async def unmute_cmd(interaction: discord.Interaction, member: discord.Member):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message(
-                "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى. | Not permitted.", ephemeral=True)
+                "❌ لا يمكنك فك كتم عضو بنفس رتبتك أو أعلى..", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             await member.edit(timed_out_until=None, reason=f"فك من {interaction.user}"[:512])
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ لا يملك البوت صلاحية فك الكتم. | Missing permission to remove timeout.", ephemeral=True)
+                "❌ لا يملك البوت صلاحية فك الكتم..", ephemeral=True)
         except Exception:
             log.exception("Remove-timeout outcome uncertain for member %s", member.id)
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد فك الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
-                "| Remove-timeout outcome uncertain; check the member and audit log before retrying.",
+                "⚠️ تعذّر تأكيد فك الكتم؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة.",
                 ephemeral=True)
         await interaction.followup.send(
-            "🔊 تم فك الكتم عن العضو المحدد. | Timeout removed.",
+            "🔊 تم فك الكتم عن العضو المحدد..",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1857,7 +1860,7 @@ def _make_components(runtime, _SafeView):
                          f"{member.mention} من {interaction.user.mention}", 0x2ECC71)
 
 
-    @app_commands.command(name="kick", description="طرد عضو | Kick a member")
+    @app_commands.command(name="kick", description="طرد عضو")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(kick_members=True)
     @runtime.need_level(3)
@@ -1866,8 +1869,8 @@ def _make_components(runtime, _SafeView):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        notice = (f"👢 قد تُطرد من **{interaction.guild.name}** بعد مراجعة الإدارة. "
-                  f"| A moderator is considering a kick.\nالسبب / Reason: {reason}")
+        notice = (f"👢 قد تُطرد من **{interaction.guild.name}** بعد مراجعة الإدارة.\n"
+                  f"السبب: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
                                    allowed_mentions=discord.AllowedMentions.none(),
@@ -1879,14 +1882,13 @@ def _make_components(runtime, _SafeView):
             await member.kick(reason=f"{interaction.user}: {reason}"[:512])
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ لا يملك البوت صلاحية طرد العضو. | Missing permission to kick.", ephemeral=True)
+                "❌ لا يملك البوت صلاحية طرد العضو..", ephemeral=True)
         except Exception:
             log.exception("Kick outcome uncertain for member %s", member.id)
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد الطرد؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
-                "| Kick outcome uncertain; check audit logs before retrying.", ephemeral=True)
+                "⚠️ تعذّر تأكيد الطرد؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة.", ephemeral=True)
         await interaction.followup.send(
-            "👢 تم تنفيذ الطرد؛ حاولنا إرسال إشعار مسبق. | Kick completed; notice was attempted.",
+            "👢 تم تنفيذ الطرد؛ حاولنا إرسال إشعار مسبق..",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1895,7 +1897,7 @@ def _make_components(runtime, _SafeView):
                          0xE74C3C)
 
 
-    @app_commands.command(name="ban", description="حظر عضو | Ban a member")
+    @app_commands.command(name="ban", description="حظر عضو")
     @app_commands.describe(member="العضو", reason="السبب")
     @app_commands.default_permissions(ban_members=True)
     @runtime.need_level(4)
@@ -1904,8 +1906,8 @@ def _make_components(runtime, _SafeView):
         if member.bot or runtime.staff_level(member) >= runtime.staff_level(interaction.user):
             return await interaction.response.send_message("❌ ممنوع.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
-        notice = (f"🔨 قد تُحظر من **{interaction.guild.name}** بعد مراجعة الإدارة. "
-                  f"| A moderator is considering a ban.\nالسبب / Reason: {reason}")
+        notice = (f"🔨 قد تُحظر من **{interaction.guild.name}** بعد مراجعة الإدارة.\n"
+                  f"السبب: {reason}")
         try:
             await asyncio.wait_for(member.send(notice[:2000],
                                    allowed_mentions=discord.AllowedMentions.none(),
@@ -1917,14 +1919,14 @@ def _make_components(runtime, _SafeView):
             await member.ban(reason=f"{interaction.user}: {reason}"[:512])
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ لا يملك البوت صلاحية حظر العضو. | Missing permission to ban.", ephemeral=True)
+                "❌ لا يملك البوت صلاحية حظر العضو..", ephemeral=True)
         except Exception:
             log.exception("Ban outcome uncertain for member %s", member.id)
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد الحظر؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة. "
-                "| Ban outcome uncertain; check audit logs before retrying.", ephemeral=True)
+                "⚠️ تعذّر تأكيد الحظر؛ راجع حالة العضو وسجل التدقيق قبل إعادة المحاولة.",
+                ephemeral=True)
         await interaction.followup.send(
-            "🔨 تم تنفيذ الحظر؛ حاولنا إرسال إشعار مسبق. | Ban completed; notice was attempted.",
+            "🔨 تم تنفيذ الحظر؛ حاولنا إرسال إشعار مسبق..",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -1933,8 +1935,8 @@ def _make_components(runtime, _SafeView):
                          0xE74C3C)
 
 
-    @app_commands.command(name="clear", description="حذف رسائل | Delete messages")
-    @app_commands.describe(count="العدد (1-100) | Number of messages")
+    @app_commands.command(name="clear", description="حذف رسائل")
+    @app_commands.describe(count="العدد (1-100)")
     @app_commands.default_permissions(manage_messages=True)
     @runtime.need_level(3)
     async def clear_cmd(interaction: discord.Interaction,
@@ -1942,7 +1944,7 @@ def _make_components(runtime, _SafeView):
         await interaction.response.defer(ephemeral=True)
         if not isinstance(interaction.channel, discord.TextChannel):
             return await interaction.followup.send(
-                "❌ هذا الأمر للقنوات النصية فقط. | Text channels only.", ephemeral=True)
+                "❌ هذا الأمر للقنوات النصية فقط..", ephemeral=True)
         try:
             deleted = await interaction.channel.purge(
                 limit=count, reason=f"/clear by user {interaction.user.id}")
@@ -1952,13 +1954,12 @@ def _make_components(runtime, _SafeView):
             log.exception("Message purge outcome uncertain")
             return await interaction.followup.send(
                 "⚠️ تعذّر تأكيد نتيجة الحذف؛ ربما حُذفت بعض الرسائل. "
-                "راجع القناة وسجل التدقيق قبل إعادة المحاولة. "
-                "| Deletion may be partial; check the channel and audit log before retrying.",
+                "راجع القناة وسجل التدقيق قبل إعادة المحاولة.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.followup.send(
-            f"🧹 تم حذف **{len(deleted)}** رسالة. | Deleted **{len(deleted)}** messages.",
+            f"🧹 تم حذف **{len(deleted)}** رسالة.",
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        await runtime.log_action(interaction.guild, "🧹 حذف رسائل | Messages deleted",
+        await runtime.log_action(interaction.guild, "🧹 حذف رسائل",
                                  f"{interaction.channel.mention} • {interaction.user.mention} • {len(deleted)}",
                                  0xE67E22)
 
@@ -2025,15 +2026,15 @@ def _make_components(runtime, _SafeView):
             await asyncio.to_thread(runtime.cfg_update, guild.id, _mark_locked)
         except _ChannelLockConflict:
             return await interaction.followup.send(
-                "⚠️ يوجد قفل أو عملية غير محسومة، أو سجل الأقفال ممتلئ؛ لم نكرر القفل، راجع الحالة. "
-                "| Lock exists, needs review, or capacity reached.", ephemeral=True)
+                "⚠️ يوجد قفل أو عملية غير محسومة، أو سجل الأقفال ممتلئ؛ لم نكرر القفل، راجع الحالة.",
+                ephemeral=True)
         except discord.Forbidden:
             return await interaction.followup.send(
-                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة. | Review the lock state.", ephemeral=True)
+                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة..", ephemeral=True)
         except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
-                "⚠️ لم نتأكد من نتيجة القفل؛ راجع الإدارة قبل إعادة المحاولة. | Lock outcome requires review.", ephemeral=True)
+                "⚠️ لم نتأكد من نتيجة القفل؛ راجع الإدارة قبل إعادة المحاولة..", ephemeral=True)
         await interaction.followup.send(
             f"🔒 اتقفل {ch.mention}.\n"
             # [إصلاح البند 5] رسالة صادقة عن حدود التغطية — لا ادعاء منع شامل.
@@ -2151,15 +2152,14 @@ def _make_components(runtime, _SafeView):
                                                  reason=f"unlock by {interaction.user}")
         except _ChannelLockConflict:
             return await interaction.followup.send(
-                "⚠️ القفل قيد التنفيذ أو يحتاج مراجعة؛ لم نكرر فتح القناة. "
-                "| Lock transition requires review.", ephemeral=True)
+                "⚠️ القفل قيد التنفيذ أو يحتاج مراجعة؛ لم نكرر فتح القناة.", ephemeral=True)
         except discord.Forbidden:
             return await interaction.followup.send(
-                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة. | Review the lock state.", ephemeral=True)
+                "⚠️ تعذّر تعديل الروم؛ حالة القفل المحفوظة تحتاج مراجعة..", ephemeral=True)
         except Exception:  # noqa: BLE001 - فشل غير متوقع من ديسكورد/التخزين
             log.exception("Moderation operation failed")
             return await interaction.followup.send(
-                "⚠️ لم نتأكد من نتيجة فتح الروم؛ راجع الإدارة قبل إعادة المحاولة. | Unlock outcome requires review.", ephemeral=True)
+                "⚠️ لم نتأكد من نتيجة فتح الروم؛ راجع الإدارة قبل إعادة المحاولة..", ephemeral=True)
         await interaction.followup.send(
             f"🔓 اتفتح {ch.mention}."
             + ("\n🛠️ ده كان قفل/فتح انقطع سابقًا واتسترجع من الحالة المحفوظة (استرجاع تلقائي)."
@@ -2178,9 +2178,9 @@ def _make_components(runtime, _SafeView):
             0x2ECC71)
 
 
-    @app_commands.command(name="slowmode", description="تحديد السلو مود | Set slowmode")
+    @app_commands.command(name="slowmode", description="تحديد السلو مود")
     @app_commands.guild_only()
-    @app_commands.describe(seconds="الثواني (0-21600) | Seconds")
+    @app_commands.describe(seconds="الثواني (0-21600)")
     @app_commands.default_permissions(moderate_members=True)
     @runtime.need_level(2)
     async def slowmode_cmd(interaction: discord.Interaction,
@@ -2188,25 +2188,24 @@ def _make_components(runtime, _SafeView):
         ch = interaction.channel
         if not isinstance(ch, discord.TextChannel):
             return await interaction.response.send_message(
-                "❌ هذا الأمر للقنوات النصية فقط. | Text channels only.", ephemeral=True)
+                "❌ هذا الأمر للقنوات النصية فقط..", ephemeral=True)
         await interaction.response.defer()
         try:
             await ch.edit(slowmode_delay=seconds, reason=f"slowmode by user {interaction.user.id}")
         except discord.Forbidden:
             return await interaction.followup.send(
-                "❌ لا يملك البوت صلاحية تعديل السلو مود. | Missing permission to set slowmode.",
+                "❌ لا يملك البوت صلاحية تعديل السلو مود..",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             log.exception("Slowmode change outcome uncertain")
             return await interaction.followup.send(
-                "⚠️ تعذّر تأكيد التغيير؛ راجع إعداد القناة قبل إعادة المحاولة. "
-                "| Slowmode outcome uncertain; check the channel before retrying.",
+                "⚠️ تعذّر تأكيد التغيير؛ راجع إعداد القناة قبل إعادة المحاولة.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.followup.send(
-            f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية. | Slowmode: **{seconds}** seconds.",
+            f"🐢 السلو مود في {ch.mention}: **{seconds}** ثانية.",
             # [إصلاح F-17] إشعار مؤقت مرئي للأعضاء (ليه ما يقدروش يكتبوا) مع تنظيف تلقائي.
             delete_after=120, allowed_mentions=discord.AllowedMentions.none())
-        await runtime.log_action(interaction.guild, "🐢 السلو مود | Slowmode",
+        await runtime.log_action(interaction.guild, "🐢 السلو مود",
                                  f"{ch.mention} • {interaction.user.mention} • {seconds}s", 0xE67E22)
 
     return SimpleNamespace(

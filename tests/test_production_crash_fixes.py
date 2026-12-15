@@ -132,15 +132,16 @@ class WipeWebhookCrashTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count, 0)
 
 
-class RoomNameBilingualTests(unittest.TestCase):
-    """Room names are Arabic | English while keeping the stable English slug."""
+class RoomNameArabicTests(unittest.TestCase):
+    """Room names are Arabic-only display names; owner rooms keep a stable Latin slug."""
 
-    def test_game_style_contains_arabic_and_stable_slug(self):
+    def test_game_style_contains_arabic_room_name(self):
         name = bot._gr_channel_name("🎮", "EA Sports FC", "squad")
         self.assertLessEqual(len(name), 100)
         self.assertIn("روم", name)
+        self.assertIn("EA Sports FC", name)
         self.assertIn("سكواد", name)
-        self.assertIn("ea-sports-fc-squad", name)
+        self.assertNotIn("ea-sports-fc-squad", name)
         self.assertEqual(C._BIDI_CLEAN_RX.sub("", name), name)
 
     def test_owner_style_keeps_room_slug(self):
@@ -159,8 +160,8 @@ class RoomNameBilingualTests(unittest.TestCase):
         self.assertIn("روم", name)
         self.assertLessEqual(len(name), 100)
 
-    def test_stats_channel_name_is_bilingual_with_stable_prefix(self):
-        name = "👥・الأعضاء: 424 ┇ متصلين: 7｜Members: 424 ┇ Online: 7"
+    def test_stats_channel_name_has_stable_prefix(self):
+        name = "👥・الأعضاء: 424 ┇ متصلين: 7"
         # بادئة المطابقة الاحتياطية في setup/stats_task يجب أن تظل ثابتة
         self.assertTrue(name.startswith("👥・الأعضاء"))
         self.assertLessEqual(len(name), 100)

@@ -174,9 +174,9 @@ def test_button_guides_keep_the_public_cta_and_honest_disabled_copy():
     ]
     for e in guides:
         assert "اضغط الأزرار تحت" in e.description
-        assert "🇪🇬 العربية" in e.description and "🇬🇧 ENGLISH" in e.description
+        assert "🇪🇬 العربية" not in e.description and "🇬🇧 ENGLISH" not in e.description
     for e in (bot.game_hub_panel_embed(), bot.sr_panel_embed()):
-        assert "disabled" in e.description  # نسخة التنظيف التلقائي الصادقة
+        assert "متوقف" in e.description  # نسخة التنظيف التلقائي الصادقة
         assert "auto-delete" not in e.description
 
 

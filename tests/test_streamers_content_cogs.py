@@ -154,7 +154,7 @@ def test_preview_rejects_redirect_without_fallback():
             await bot._content_subsystem.components.content_preview_cmd.callback(i)
         session.get.assert_called_once_with(source._EPIC_ENDPOINT, allow_redirects=False)
         legacy.assert_not_awaited()
-        assert 'Sources unavailable' in i.followup.send.await_args.args[0]
+        assert 'تعذّر فحص المصادر بأمان' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -162,7 +162,7 @@ def test_legacy_publisher_stays_disabled_without_io():
     async def run():
         channel = SimpleNamespace(send=AsyncMock())
         with (patch.object(bot, '_fetch_free_game_offers', new=AsyncMock()) as fetch,
-              pytest.raises(RuntimeError, match='disabled')):
+              pytest.raises(RuntimeError, match='للمراجعة')):
             await bot._content_subsystem.components._process_free_game_offers(object(), channel, [])
         fetch.assert_not_awaited()
         channel.send.assert_not_awaited()
