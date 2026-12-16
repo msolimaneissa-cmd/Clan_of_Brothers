@@ -267,7 +267,7 @@ def _make_components(runtime, _SafeView):
                                   inviter_name: str | None = None,
                                   returning: bool = False,
                                   theme: str = "normal",
-                                  fallback_name: str = "New Brother"):
+                                  fallback_name: str = "أخ جديد"):
         """يرسم بطاقة الترحيب السينمائية بـ لوجو CB الرسمي وصورة العضو الجديد + ثيمات VIP والعائدين."""
         from PIL import ImageDraw
         base = runtime._get_cached_image("welcome_bg")
@@ -278,15 +278,15 @@ def _make_components(runtime, _SafeView):
 
         theme_styles = {
             "normal":   ((255, 200, 105, 255), None, None),
-            "member":   ((255, 165, 65, 255),  (255, 138, 43, 110),  "✦ PERSONAL INVITE"),
-            "founder":  ((255, 215, 0, 255),   (255, 215, 0, 135),   "♛ ROYAL FOUNDER INVITE"),
-            "staff":    ((239, 68, 68, 255),   (239, 68, 68, 130),   "✦ OFFICIAL STAFF INVITE"),
-            "streamer": ((192, 110, 255, 255), (168, 85, 247, 130),  "✦ STREAMER VIP INVITE"),
-            "vip":      ((0, 229, 255, 255),   (0, 229, 255, 130),   "✦ EXCLUSIVE VIP INVITE"),
-            "ladies":   ((255, 105, 180, 255), (255, 105, 180, 135), "✦ ROYAL ROSE INVITE"),
-            "clan":     ((255, 77, 46, 255),   (255, 77, 46, 125),   "✦ CLAN WARRIOR INVITE"),
-            "legend":   ((245, 158, 11, 255),  (245, 158, 11, 130),  "✦ SERVER LEGEND INVITE"),
-            "brother":  ((56, 189, 248, 255),  (56, 189, 248, 120),  "✦ BROTHERHOOD INVITE"),
+            "member":   ((255, 165, 65, 255),  (255, 138, 43, 110),  "✦ دعوة شخصية"),
+            "founder":  ((255, 215, 0, 255),   (255, 215, 0, 135),   "♛ دعوة المؤسس الملكي"),
+            "staff":    ((239, 68, 68, 255),   (239, 68, 68, 130),   "✦ دعوة رسمية من الإدارة"),
+            "streamer": ((192, 110, 255, 255), (168, 85, 247, 130),  "✦ دعوة ستريمر VIP"),
+            "vip":      ((0, 229, 255, 255),   (0, 229, 255, 130),   "✦ دعوة VIP حصرية"),
+            "ladies":   ((255, 105, 180, 255), (255, 105, 180, 135), "✦ دعوة الوردة الملكية"),
+            "clan":     ((255, 77, 46, 255),   (255, 77, 46, 125),   "✦ دعوة محارب الكلان"),
+            "legend":   ((245, 158, 11, 255),  (245, 158, 11, 130),  "✦ دعوة أسطورة السيرفر"),
+            "brother":  ((56, 189, 248, 255),  (56, 189, 248, 120),  "✦ دعوة الأخوية"),
         }
         ring_col, glow_col, vip_badge = theme_styles.get(theme, theme_styles["normal"])
 
@@ -308,7 +308,7 @@ def _make_components(runtime, _SafeView):
         d.ellipse((acx - r_in, acy - r_in, acx + r_in, acy + r_in), outline=ring_col, width=5)
 
         tx_c = 492
-        top_badge = vip_badge or ("✦ WELCOME BACK ✦" if returning else None)
+        top_badge = vip_badge or ("✦ أهلاً بعودتك ✦" if returning else None)
         if top_badge:
             pill_col = (145, 70, 220, 215) if theme == "streamer" else (185, 130, 15, 220)
             d.rounded_rectangle((tx_c - 125, 146, tx_c + 125, 170), radius=12,
@@ -319,19 +319,19 @@ def _make_components(runtime, _SafeView):
         else:
             name_y, sub_y, inv_y = 184, 222, 248
 
-        nm = (display_name or fallback_name or "New Brother").strip()[:30]
+        nm = (display_name or fallback_name or "أخ جديد").strip()[:30]
         runtime._draw_smart_text(d, nm, tx_c, name_y, max_w=410, base_size=34, min_size=18,
                          fill=(255, 255, 255, 255), anchor="mm", shadow=True, bold=True,
                          fallback_text=fallback_name)
 
         f_sub = runtime._rank_font(18 if top_badge else 20, True)
-        sub_txt = f"MEMBER #{member_num}  •  {'WELCOME BACK' if (returning and vip_badge) else 'EST. 2027'}"
+        sub_txt = f"العضو #{member_num}  •  {'أهلاً بعودتك' if (returning and vip_badge) else 'تأسّس 2027'}"
         for ox, oy in ((2, 2), (-1, -1)):
             d.text((tx_c + ox, sub_y + oy), sub_txt, font=f_sub, fill=(4, 2, 4, 230), anchor="mm")
         d.text((tx_c, sub_y), sub_txt, font=f_sub, fill=ring_col, anchor="mm")
 
         if inviter_name:
-            runtime._draw_smart_text(d, f"Invited by {inviter_name[:22]}", tx_c, inv_y,
+            runtime._draw_smart_text(d, f"بدعوة من {inviter_name[:22]}", tx_c, inv_y,
                              max_w=390, base_size=15, min_size=12,
                              fill=(225, 230, 245, 235), anchor="mm", shadow=True, bold=False)
 
@@ -355,7 +355,7 @@ def _make_components(runtime, _SafeView):
     def _render_invite_card_sync(display_name: str, av_bytes: bytes | None,
                                  tier_key: str, code: str,
                                  real_joins: int = 0, total_joins: int = 0,
-                                 fallback_name: str = "Clan Member",
+                                 fallback_name: str = "عضو الكلان",
                                  duration_key: str = "permanent"):
         """يرسم بطاقة دعوة شخصية فخمة (920×320 PNG) مصممة خصيصًا حسب رتبة العضو الداعي."""
         from PIL import Image, ImageDraw
@@ -393,16 +393,16 @@ def _make_components(runtime, _SafeView):
         d.rounded_rectangle([136, 46, 624, 88], radius=21,
                             fill=(24, 20, 36, 238), outline=(*accent, 240), width=2)
         d.ellipse([152, 60, 166, 74], fill=(*accent, 255))
-        runtime._draw_smart_text(d, meta["badge_en"], 390, 67, max_w=430, base_size=18, min_size=12,
+        runtime._draw_smart_text(d, meta.get("badge_ar", meta["badge_en"]), 390, 67, max_w=430, base_size=18, min_size=12,
                          fill=(*accent2, 255), anchor="mm", shadow=False, bold=True)
 
         # سطر "SPECIAL INVITATION FROM"
-        runtime._draw_smart_text(d, "SPECIAL PERSONAL INVITATION FROM", 338, 114, max_w=580,
+        runtime._draw_smart_text(d, "دعوة شخصية خاصة من", 338, 114, max_w=580,
                          base_size=14, min_size=11, fill=(210, 218, 236, 225),
                          anchor="mm", shadow=False, bold=True)
 
         # اسم العضو الداعي بخط عريض وواضح
-        clean_name = (display_name or fallback_name or "Clan Member").strip()[:26]
+        clean_name = (display_name or fallback_name or "عضو الكلان").strip()[:26]
         runtime._draw_smart_text(d, clean_name, 338, 162, max_w=570,
                          base_size=42, min_size=22, fill=(255, 255, 255, 255),
                          anchor="mm", shadow=True, bold=True)
@@ -419,13 +419,13 @@ def _make_components(runtime, _SafeView):
 
         d.rounded_rectangle([424, 210, 624, 260], radius=14,
                             fill=(24, 18, 38, 238), outline=(*accent, 240), width=2)
-        runtime._draw_smart_text(d, f"INVITES: {real_joins}", 524, 235, max_w=180,
+        runtime._draw_smart_text(d, f"الدعوات: {real_joins}", 524, 235, max_w=180,
                          base_size=19, min_size=13, fill=(255, 255, 255, 255),
                          anchor="mm", shadow=True, bold=True)
 
         # صلاحية الرابط المحددة تظهر على الصورة نفسها؛ الافتراضي دائم بلا انتهاء.
         duration_badge = C.INVITE_DURATION_OPTIONS.get(
-            duration_key, C.INVITE_DURATION_OPTIONS["permanent"])[4]
+            duration_key, C.INVITE_DURATION_OPTIONS["permanent"])[5]
         runtime._draw_smart_text(d, duration_badge, 335, 277, max_w=570,
                          base_size=12, min_size=9, fill=(205, 218, 235, 210),
                          anchor="mm", shadow=False, bold=True)
@@ -454,7 +454,7 @@ def _make_components(runtime, _SafeView):
         # بادج الرتبة الإنجليزي أسفل الأفاتار
         d.rounded_rectangle([684, 254, 880, 290], radius=16,
                             fill=(14, 12, 24, 240), outline=(*accent, 230), width=2)
-        runtime._draw_smart_text(d, meta["label_en"], 782, 272, max_w=178,
+        runtime._draw_smart_text(d, meta.get("label_ar", meta["label_en"]), 782, 272, max_w=178,
                          base_size=14, min_size=10, fill=(*accent2, 255),
                          anchor="mm", shadow=False, bold=True)
 
@@ -1172,7 +1172,7 @@ def _make_components(runtime, _SafeView):
         if duration_key == "permanent" or duration_key not in C.INVITE_DURATION_OPTIONS:
             row, err = await runtime._ensure_personal_invite(guild, member)
             return (row["code"], None) if (row and not err) else (None, err)
-        max_age, max_uses, _, _, _ = C.INVITE_DURATION_OPTIONS[duration_key]
+        max_age, max_uses = C.INVITE_DURATION_OPTIONS[duration_key][:2]
         target = runtime._invite_target_channel(guild)
         if target is None:
             return None, "❌ لا توجد قناة متاحة لصلاحية إنشاء رابط الدعوة."
@@ -1204,7 +1204,7 @@ def _make_components(runtime, _SafeView):
         مع ذكر صلاحية الرابط بوضوح صريح (دائم لا ينتهي ♾️ افتراضيًا أو المدة المختارة)."""
         meta = C.INVITE_TIERS.get(tier_key, C.INVITE_TIERS["member"])
         dur = C.INVITE_DURATION_OPTIONS.get(duration_key, C.INVITE_DURATION_OPTIONS["permanent"])
-        _, _, dur_ar, dur_en, _ = dur
+        _, _, dur_ar, dur_en = dur[:4]
         # I13: اسم العضو نص خارجي — تهريب الماركداون وقصه لـ 32 حرف قبل حقنه في رسالة الدعوة العامة
         name = _safe_external_text(member.display_name, limit=INVITE_NAME_MAX)
         msg_ar = meta["msg_ar"].format(name=name)
@@ -1287,8 +1287,7 @@ def _make_components(runtime, _SafeView):
             value=(
                 f"[افتح الرابط]({url})\n"
                 f"نسخ مباشر: `{url}`\n"
-                f"⏳ الصلاحية: {duration[2]}\n"
-                f"⏳ Validity: {duration[3]}"
+                f"⏳ الصلاحية: {duration[2]}"
             ),
             inline=False,
         )
@@ -1305,7 +1304,7 @@ def _make_components(runtime, _SafeView):
             name="🎁 مكافأة فئتك",
             value=(
                 f"{meta['perks_ar']}\n"
-                f"*{meta['label_en']} • +{meta['xp']} XP per eligible invite.*"
+                f"*{meta['label_ar']} • +{meta['xp']} XP لكل دعوة مؤهلة.*"
             ),
             inline=False,
         )
@@ -1360,11 +1359,11 @@ def _make_components(runtime, _SafeView):
         """قائمة اختيار مدة رابط الدعوة — الافتراضي والمرجّح دائمًا ♾️ دائم لا ينتهي."""
         def __init__(self, current_key: str = "permanent"):
             opts = []
-            for k, (_age, _uses, lbl_ar, lbl_en, _) in C.INVITE_DURATION_OPTIONS.items():
+            for k, (_age, _uses, lbl_ar, _lbl_en, _short_en, short_ar) in C.INVITE_DURATION_OPTIONS.items():
                 opts.append(discord.SelectOption(
                     label=lbl_ar[:100],
                     value=k,
-                    description=lbl_en[:100],
+                    description=short_ar[:100],
                     default=(k == current_key),
                 ))
             super().__init__(
@@ -1658,7 +1657,7 @@ def _make_components(runtime, _SafeView):
             meta = C.INVITE_TIERS.get(tier, C.INVITE_TIERS["member"])
             header = (
                 f"🔄 **بيانات بطاقتك الخاصة محدّثة.** الثيم: {meta['emoji']} {meta['label_ar']} "
-                f"(`{meta['label_en']}`). الإحصاءات أدناه لك وحدك."
+                "الإحصاءات أدناه لك وحدك."
             )
             await runtime._send_private_invite_card(interaction, row, header_note=header)
 
@@ -1754,7 +1753,7 @@ def _make_components(runtime, _SafeView):
             e = C.bidi_fix_embed(discord.Embed(
                 title=f"🎟️ إحصائيات دعوات {target.display_name}",
                 description=(
-                    f"🎨 **فئة البطاقة:** {meta['emoji']} {meta['label_ar']} (`{meta['label_en']}`)\n"
+                    f"🎨 **فئة البطاقة:** {meta['emoji']} {meta['label_ar']}\n"
                     f"📊 **إجمالي الدعوات المسجّلة:** **`{cnt}`**\n"
                     f"💡 لم يتم إصدار بطاقة دعوة شخصية بعد — اذهب إلى روم **`{C.CH_INVITES}`** واضغط **«🎟️ بطاقة ورابط دعوتي»**!"
                 ),

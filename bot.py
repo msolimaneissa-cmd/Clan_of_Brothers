@@ -6264,7 +6264,7 @@ def _rank_font(size: int, bold: bool = False):
 
 
 def _build_font_runs(raw_text: str, primary_cmap: set[int], fancy_cmap: set[int],
-                     fallback_text: str = "New Brother") -> list[tuple[int, str]]:
+                     fallback_text: str = "أخ جديد") -> list[tuple[int, str]]:
     """يُحوّل أي اسم Discord (عربي / إنجليزي / مزخرف Unicode / رموز) لمقاطع قابلة للرسم بصفر مربعات."""
     import unicodedata
     txt = _visual_bidi_arabic((raw_text or "").strip())
@@ -6298,12 +6298,12 @@ def _build_font_runs(raw_text: str, primary_cmap: set[int], fancy_cmap: set[int]
                     _push(1, nc)
     cleaned = "".join(seg for _, seg in runs).strip()
     has_readable = any(ch.isalnum() for ch in cleaned)
-    if not cleaned or (not has_readable and fallback_text and fallback_text not in ("New Brother", "Brother")):
-        fb = (fallback_text or "New Brother").strip()
+    if not cleaned or (not has_readable and fallback_text and fallback_text not in ("أخ جديد", "أخ")):
+        fb = (fallback_text or "أخ جديد").strip()
         if fb and fb != (raw_text or "").strip():
-            return _build_font_runs(fb, primary_cmap, fancy_cmap, fallback_text="New Brother")
+            return _build_font_runs(fb, primary_cmap, fancy_cmap, fallback_text="أخ جديد")
         if not cleaned:
-            return [(0, "New Brother")]
+            return [(0, "أخ جديد")]
     return runs
 
 
@@ -6311,7 +6311,7 @@ def _draw_smart_text(draw, text: str, x: int, y: int, max_w: int,
                      base_size: int, min_size: int = 18,
                      fill=(255, 255, 255, 255), anchor: str = "mm",
                      shadow: bool = True, bold: bool = True,
-                     fallback_text: str = "New Brother"):
+                     fallback_text: str = "أخ جديد"):
     """يرسم أي اسم Discord بدعم كامل للعربي والخطوط المزخرفة مع تصغير تلقائي ليناسب المساحة."""
     from PIL import ImageFont
     primary_p, fancy_p = _font_paths_ordered(bold=bold)
@@ -6499,7 +6499,7 @@ def _make_fire_backdrop(W: int, H: int, tint: tuple[int, int, int] = (255, 110, 
 def _render_rank_card_sync(display_name: str, av_bytes: bytes | None,
                            xp: int, level: int, rank_num: int,
                            need: int, prev: int, extras: dict | None = None,
-                           fallback_name: str = "Brother"):
+                           fallback_name: str = "أخ"):
     """رسم كارت البروفايل بهوية CB النارية مع الحفاظ الكامل على إطارات وألوان الـ cosmetics والـ RGB."""
     import colorsys
     from PIL import ImageDraw
@@ -6659,27 +6659,27 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
     d.rounded_rectangle([136, 52, 314, 92], radius=20,
                         fill=(220, 26, 40, 250), outline=(255, 190, 190, 230), width=2)
     d.ellipse([152, 65, 166, 79], fill=(255, 255, 255, 255))
-    _draw_smart_text(d, "LIVE NOW", 238, 72, max_w=132, base_size=21, min_size=15,
+    _draw_smart_text(d, "مباشر الآن", 238, 72, max_w=140, base_size=21, min_size=14,
                      fill=(255, 255, 255, 255), anchor="mm", shadow=False, bold=True)
 
     # اسم المنصة بجانب شارة LIVE NOW
     d.rounded_rectangle([326, 52, 598, 92], radius=20,
                         fill=(24, 20, 34, 225), outline=(*accent, 230), width=2)
-    _draw_smart_text(d, f"{p_name.upper()} STREAM", 462, 72, max_w=250, base_size=18, min_size=13,
+    _draw_smart_text(d, f"بث {p_name}", 462, 72, max_w=250, base_size=18, min_size=13,
                      fill=(*accent, 255), anchor="mm", shadow=False, bold=True)
 
     # اسم الستريمر
-    _draw_smart_text(d, (streamer_name or "Clan Streamer")[:28], 325, 152, max_w=555,
+    _draw_smart_text(d, (streamer_name or "ستريمر الكلان")[:28], 325, 152, max_w=555,
                      base_size=40, min_size=20, fill=(255, 255, 255, 255),
                      anchor="mm", shadow=True, bold=True)
 
     # عنوان البث أو جملة دعوة أنيقة
-    sub = (stream_title or "").strip()[:48] or f"Streaming Live on {p_name} • Clan of Brothers"
+    sub = (stream_title or "").strip()[:48] or f"بث مباشر على {p_name} • Clan of Brothers"
     _draw_smart_text(d, sub, 325, 204, max_w=555, base_size=20, min_size=14,
                      fill=(220, 228, 245, 240), anchor="mm", shadow=True, bold=False)
 
     # سطر ختامي بالأسفل
-    _draw_smart_text(d, "CLAN OF BROTHERS  •  OFFICIAL STREAMER", 325, 246, max_w=540,
+    _draw_smart_text(d, "Clan of Brothers  •  صانع محتوى معتمد", 325, 246, max_w=540,
                      base_size=14, min_size=11, fill=(255, 195, 105, 220),
                      anchor="mm", shadow=False, bold=True)
 
@@ -6715,7 +6715,7 @@ def _render_live_card_sync(streamer_name: str, av_bytes: bytes | None,
 
 async def make_live_card(member: discord.Member | None, platform_key: str,
                          stream_title: str | None = None,
-                         fallback_name: str = "Clan Streamer",
+                         fallback_name: str = "ستريمر الكلان",
                          theme_color: int | None = None) -> io.BytesIO:
     """توليد بطاقة LIVE NOW بمهلة آمنة وألوان القالب المختار (3.5s max)."""
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
@@ -6730,7 +6730,7 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
     from PIL import Image, ImageDraw
     is_monthly = (period_kind == "monthly")
     accent = (255, 200, 45) if is_monthly else (255, 130, 40)
-    badge_txt = "♛  MONTHLY MVP  ♛" if is_monthly else "★  WEEKLY MVP  ★"
+    badge_txt = "♛  نجم الشهر  ♛" if is_monthly else "★  نجم الأسبوع  ★"
     W, H = 960, 320
     img = _make_fire_backdrop(W, H, tint=accent, darken=0.50, logo_watermark=False)
     d = ImageDraw.Draw(img)
@@ -6763,11 +6763,11 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
     _draw_smart_text(d, badge_txt, cx, 104, max_w=290, base_size=22, min_size=15,
                      fill=(20, 12, 6, 255), anchor="mm", shadow=False, bold=True)
     # اسم النجم
-    _draw_smart_text(d, (winner_name or "Clan Legend")[:28], cx, 174, max_w=430,
+    _draw_smart_text(d, (winner_name or "نجم الكلان")[:28], cx, 174, max_w=430,
                      base_size=38, min_size=20, fill=(255, 255, 255, 255),
                      anchor="mm", shadow=True, bold=True)
     # نقاط الفترة
-    _draw_smart_text(d, f"+{xp_amount:,} XP EARNED", cx, 224, max_w=410,
+    _draw_smart_text(d, f"+{xp_amount:,} XP مكتسبة", cx, 224, max_w=410,
                      base_size=22, min_size=15, fill=(*accent, 255),
                      anchor="mm", shadow=True, bold=True)
     _draw_smart_text(d, period_label, cx, 260, max_w=410,
@@ -6803,7 +6803,7 @@ def _render_mvp_card_sync(winner_name: str, av_bytes: bytes | None,
 
 async def make_mvp_card(member: discord.Member | None, period_kind: str,
                         period_label: str, xp_amount: int,
-                        fallback_name: str = "Clan Legend") -> io.BytesIO:
+                        fallback_name: str = "نجم الكلان") -> io.BytesIO:
     av_bytes = await _fetch_avatar_safe(member, max_sec=3.5)
     wname = member.display_name if member is not None else fallback_name
     return await _render_card_in_worker(
@@ -9568,7 +9568,7 @@ async def _build_mvp_payload(
         color=0xFFC82D if is_m else 0xFF8228,
         timestamp=discord.utils.utcnow())
     e.set_image(url="attachment://mvp_card.png")
-    footer = f"{C.SERVER_NAME} • MVP Spotlight"
+    footer = f"{C.SERVER_NAME} • {'♛ نجم الشهر' if is_m else '⭐ نجم الأسبوع'}"
     if issue_marker:
         footer += f" • {issue_marker}"
     e.set_footer(text=footer)

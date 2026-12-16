@@ -952,6 +952,7 @@ INVITE_TIERS = {
         "label_ar": "المؤسس الملكي",
         "label_en": "ROYAL FOUNDER",
         "badge_en": "ROYAL FOUNDER INVITATION",
+        "badge_ar": "دعوة المؤسس الملكي",
         "color": 0xFFD700,
         "rgb": (255, 215, 0),
         "accent2": (255, 140, 30),
@@ -966,6 +967,7 @@ INVITE_TIERS = {
         "label_ar": "طاقم الإدارة",
         "label_en": "OFFICIAL STAFF",
         "badge_en": "OFFICIAL STAFF INVITATION",
+        "badge_ar": "دعوة رسمية من الإدارة",
         "color": 0xE74C3C,
         "rgb": (239, 68, 68),
         "accent2": (255, 148, 130),
@@ -980,6 +982,7 @@ INVITE_TIERS = {
         "label_ar": "صانع محتوى · ستريمر",
         "label_en": "OFFICIAL STREAMER",
         "badge_en": "CREATOR & STREAMER VIP INVITE",
+        "badge_ar": "دعوة ستريمر VIP",
         "color": 0xA855F7,
         "rgb": (168, 85, 247),
         "accent2": (255, 46, 99),
@@ -994,6 +997,7 @@ INVITE_TIERS = {
         "label_ar": "نخبة VIP",
         "label_en": "EXCLUSIVE VIP",
         "badge_en": "EXCLUSIVE VIP INVITATION",
+        "badge_ar": "دعوة VIP حصرية",
         "color": 0x00E5FF,
         "rgb": (0, 229, 255),
         "accent2": (255, 209, 102),
@@ -1008,6 +1012,7 @@ INVITE_TIERS = {
         "label_ar": "أميرات الكلان",
         "label_en": "ROYAL LADIES",
         "badge_en": "SPECIAL ROYAL ROSE INVITE",
+        "badge_ar": "دعوة الوردة الملكية",
         "color": 0xFF69B4,
         "rgb": (255, 105, 180),
         "accent2": (255, 194, 226),
@@ -1022,6 +1027,7 @@ INVITE_TIERS = {
         "label_ar": "أخوة الكلان",
         "label_en": "CLAN BROTHER",
         "badge_en": "CLAN WARRIOR INVITATION",
+        "badge_ar": "دعوة محارب الكلان",
         "color": 0xFF4D2E,
         "rgb": (255, 77, 46),
         "accent2": (255, 179, 71),
@@ -1036,6 +1042,7 @@ INVITE_TIERS = {
         "label_ar": "أسطورة السيرفر",
         "label_en": "SERVER LEGEND",
         "badge_en": "LEGEND TIER INVITATION",
+        "badge_ar": "دعوة أسطورة السيرفر",
         "color": 0xF59E0B,
         "rgb": (245, 158, 11),
         "accent2": (254, 240, 138),
@@ -1050,6 +1057,7 @@ INVITE_TIERS = {
         "label_ar": "من الإخوة · متفاعل",
         "label_en": "BROTHERHOOD",
         "badge_en": "BROTHERHOOD INVITATION",
+        "badge_ar": "دعوة الأخوية",
         "color": 0x38BDF8,
         "rgb": (56, 189, 248),
         "accent2": (255, 138, 43),
@@ -1064,6 +1072,7 @@ INVITE_TIERS = {
         "label_ar": "عضو Clan of Brothers",
         "label_en": "OFFICIAL MEMBER",
         "badge_en": "OFFICIAL MEMBER INVITATION",
+        "badge_ar": "دعوة عضو رسمي",
         "color": 0xFF8A2B,
         "rgb": (255, 138, 43),
         "accent2": (255, 209, 102),
@@ -1084,37 +1093,42 @@ INVITE_MILESTONES = [
 INVITE_MIN_ACCOUNT_AGE_DAYS = 3   # حماية ضد الحسابات الوهمية الفورية
 
 # خيارات مدة رابط الدعوة (الافتراضي والمرجّح دائمًا: permanent — دائم لا ينتهي وبلا حد استخدامات)
-# key -> (max_age_sec, max_uses, label_ar, label_en, short_card_en)
+# key -> (max_age_sec, max_uses, label_ar, label_en, short_card_en, short_card_ar)
 INVITE_DURATION_OPTIONS = {
     "permanent": (
         0, 0,
         "♾️ دائم لا ينتهي • استخدامات بلا حدود (موصى به)",
         "♾️ Permanent (Never Expires • Unlimited Uses — Recommended)",
         "PERMANENT • NEVER EXPIRES • UNLIMITED",
+        "دائم • بلا انتهاء • استخدامات بلا حدود",
     ),
     "7d": (
         7 * 86400, 0,
         "⏳ مؤقت — صالح لمدة 7 أيام (استخدامات مفتوحة)",
         "⏳ Temporary — Valid for 7 Days (Unlimited Uses)",
         "VALID FOR 7 DAYS • UNLIMITED USES",
+        "صالح 7 أيام • استخدامات مفتوحة",
     ),
     "24h": (
         24 * 3600, 0,
         "⏳ مؤقت — صالح لمدة 24 ساعة (استخدامات مفتوحة)",
         "⏳ Temporary — Valid for 24 Hours (Unlimited Uses)",
         "VALID FOR 24 HOURS • UNLIMITED USES",
+        "صالح 24 ساعة • استخدامات مفتوحة",
     ),
     "1h": (
         3600, 0,
         "⏱️ مؤقت — صالح لمدة ساعة واحدة فقط",
         "⏱️ Temporary — Valid for 1 Hour Only",
         "VALID FOR 1 HOUR ONLY",
+        "صالح ساعة واحدة فقط",
     ),
     "1use": (
         24 * 3600, 1,
         "🎟️ مؤقت — استخدام واحد فقط (خلال 24 ساعة)",
         "🎟️ Single-Use Link — 1 Person Only (24h)",
         "SINGLE USE (1 PERSON) • 24H",
+        "استخدام واحد فقط • خلال 24 ساعة",
     ),
 }
 
