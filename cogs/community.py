@@ -856,7 +856,7 @@ def _make_components(runtime, _SafeView):
                     "**أوامري الإدارية** — دليل أوامر رتبتك بالضبط.",
                     "**الصلاحيات والحماية** — مصفوفة الحدود الأمنية والسلّم الإداري.",
                     "**دليل الرتب** — تفصيل أوامر كل مستوى (L2 ← L5).",
-                    "**فحص الصحة** — RAM / المهام / DB / التحديث (L4+).",
+                    "**فحص الصحة** — الذاكرة والمهام وقاعدة البيانات والتحديث (L4+).",
                     "**إعلان** — إعلان رسمي + إيفنت اختياري عبر مودال (L4+).",
                     "**MVP** — معاينة نجم الأسبوع/الشهر قبل النشر (L4+).",
                     "**وضع الطوارئ** — حالة القفل وتفعيل/إنهاء فوري (L4+).",
@@ -1102,7 +1102,7 @@ def _make_components(runtime, _SafeView):
 
         target = runtime._invite_target_channel(guild)
         if target is None:
-            return None, "❌ لا توجد قناة متاحة لصلاحية إنشاء رابط الدعوة — تأكد من صلاحية `Create Invite` للبوت."
+            return None, "❌ لا توجد قناة متاحة لصلاحية إنشاء رابط الدعوة — تأكد من صلاحية «إنشاء دعوة» للبوت."
         try:
             inv = await target.create_invite(
                 max_age=0, max_uses=0, temporary=False, unique=True,
@@ -1791,7 +1791,7 @@ def _make_components(runtime, _SafeView):
             description=(
                 f"🔗 **افتح رابط دعوتك:** [discord.gg/{row['code']}]({invite_url})\n"
                 f"📋 **الرابط الكامل للنسخ:** `{invite_url}`\n"
-                f"♾️ **صلاحية الرابط:** دائم لا ينتهي • استخدامات بلا حدود (`Never Expires • Unlimited`)\n"
+                f"♾️ **صلاحية الرابط:** دائم لا ينتهي • استخدامات بلا حدود\n"
                 f"📊 **الدعوات:** ✅ فعلي **`{row['real_joins']}`** • 📥 إجمالي **`{row['total_joins']}`** • "
                 f"🚪 غادر **`{row['left_joins']}`** • ⚠️ مشبوه **`{row['fake_joins']}`**\n"
                 f"🎁 **مميزات رتبتك:** {meta['perks_ar']}"

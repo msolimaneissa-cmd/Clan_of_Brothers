@@ -163,7 +163,7 @@ def _make_components(runtime, _SafeView):
             return False
         now = runtime.time.time()
         strikes = await runtime._record_profanity_strike(message.guild.id, member.id, now)
-        mins, strip_verified, ar_lbl, en_lbl = runtime.profanity_penalty(strikes)
+        mins, strip_verified, ar_lbl, _en_lbl = runtime.profanity_penalty(strikes)
 
         # 1) مسح الرسالة فورًا
         deleted_ok = False
@@ -198,7 +198,7 @@ def _make_components(runtime, _SafeView):
             if v_role and v_role in member.roles:
                 try:
                     await member.remove_roles(
-                        v_role, reason=f"سحب Verified — تكرار الشتائم (مخالفة #{strikes})")
+                        v_role, reason=f"سحب رتبة التوثيق — تكرار الشتائم (مخالفة #{strikes})")
                     verified_stripped = True
                 except Exception:
                     log.exception("Moderation operation failed")
@@ -207,7 +207,7 @@ def _make_components(runtime, _SafeView):
             if v_ch and member in v_ch.overwrites:
                 try:
                     await v_ch.set_permissions(member, overwrite=None,
-                                               reason="إتاحة إعادة التفعيل بعد سحب Verified")
+                                               reason="إتاحة إعادة التفعيل بعد سحب رتبة التوثيق")
                 except Exception:
                     log.exception("Moderation operation failed")
 
@@ -222,7 +222,7 @@ def _make_components(runtime, _SafeView):
         if kicked_voice:
             actions_ar.append("طرد من الفويس")
         if verified_stripped:
-            actions_ar.append("سحب رتبة Verified")
+            actions_ar.append("سحب رتبة التوثيق")
         if not actions_ar:
             actions_ar.append("فشلت كل الإجراءات التلقائية — مراجعة يدوية")
         def _log_warning(db):
@@ -254,7 +254,7 @@ def _make_components(runtime, _SafeView):
             _next_mins, next_strip, next_ar, _ = runtime.profanity_penalty(strikes + 1)
             # [إصلاح البند 23] غلق بولد المفتوح حتى لا يظهر التنسيق مكسورًا في الخاص.
             next_note = (f"المخالفة الجاية: كتم **{next_ar}**"
-                         + (" + سحب رتبة Verified" if next_strip else ""))
+                         + (" + سحب رتبة التوثيق" if next_strip else ""))
             dm_lines = [
                 f"⚠️ **تحذير #{strikes}** — ألفاظ بذيئة في `{message.channel.name}`",
             ]
@@ -270,12 +270,13 @@ def _make_components(runtime, _SafeView):
             dm_lines.append(f"📈 {next_note}")
             dm_lines.append("───────────────")
             dm_lines.append(
-                f"Strike **#{strikes}**: muted **{en_lbl}** (ends {until_ts})."
+                f"مخالفة **#{strikes}**: اتكتمت **{ar_lbl}** (ينتهي {until_ts})."
                 if muted_ok else
-                f"Strike **#{strikes}**: mute **{en_lbl}** could NOT be applied — manual review.")
-            dm_lines.append(
-                (" Disconnected from voice." if kicked_voice else "")
-                + (" Verified role removed due to repeat offenses." if verified_stripped else ""))
+                f"مخالفة **#{strikes}**: تعذّر تطبيق الكتم **{ar_lbl}** — مراجعة إدارية.")
+            extra_dm = (" تم فصلك من الفويس." if kicked_voice else "") + (
+                " تم سحب رتبة التوثيق لتكرار المخالفات." if verified_stripped else "")
+            if extra_dm:
+                dm_lines.append(extra_dm.strip())
             await member.send("\n".join(dm_lines), delete_after=300)  # [إصلاح F-18] إشعار المخالفة في الخاص مؤقت
         except Exception:
             log.exception("Moderation operation failed")
@@ -498,7 +499,7 @@ def _make_components(runtime, _SafeView):
                               f" (ينتهي {C.discord_ts(wall_until, 'R')})" if wall_mins else "")
                 await message.channel.send(
                     f"⚠️ {member.mention} ممنوع إغراق الشات برسائل طويلة جدًا أو سطور فارغة كثيرة.{wall_extra}\n"
-                    "-# Please avoid walls of text or excessive empty lines.",
+                    "-# من فضلك تجنّب الرسائل الطويلة جدًا والسطور الفارغة الكتير.",
                     delete_after=6,
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
             except Exception:
@@ -663,12 +664,12 @@ def _make_components(runtime, _SafeView):
             try:
                 if spam_strikes + 1 >= C.SPAM_BAN_STRIKE:
                     nxt_ar = "🚫 المخالفة الجاية = **حظر نهائي** من السيرفر."
-                    nxt_en = "Next strike = a permanent server ban."
+                    nxt_en = "المخالفة الجاية = حظر نهائي من السيرفر."
                 else:
                     mins_next = C.SPAM_LADDER_MIN[spam_strikes]
                     nxt_ar = ("📈 المخالفة الجاية: كتم **ساعة**." if mins_next == 60
                               else f"📈 المخالفة الجاية: كتم **{mins_next} دقيقة**.")
-                    nxt_en = "Next strike: a 1-hour mute."
+                    nxt_en = "المخالفة الجاية = كتم لمدة ساعة."
                 await member.send(
                     f"⚠️ مخالفة سبام #{spam_strikes} — اتكتمت **{strike_label}**.\n"
                     f"{nxt_ar}\n{nxt_en}\n"
@@ -919,7 +920,7 @@ def _make_components(runtime, _SafeView):
                 try:
                     await message.channel.send(
                         f"⚠️ {member.mention} ممنوع نشر روابط الدعوات — أول تحذير.\n"
-                        "No invite links — first warning.", delete_after=8)
+                        "دي أول مرة — لو تكررت هيتم تطبيق كتم.", delete_after=8)
                 except Exception:
                     log.exception("Moderation operation failed")
                 await runtime.log_action(guild, "🔗 تحذير دعوة",
@@ -1028,7 +1029,7 @@ def _make_components(runtime, _SafeView):
                        if timeout_ok else
                        "**تعذّر تطبيق التايم آوت تلقائيًا** — كتم يدوي فوري مطلوب")
         # تنبيه أحمر في السجل + خاص صاحب السيرفر
-        await runtime.log_action(guild, "🔴 ANTI-NUKE",
+        await runtime.log_action(guild, "🔴 مضاد التخريب",
                          f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية — "
                          f"{roles_txt} — {timeout_txt}!\n"
                          + (f"⏳ ينتهي: {C.discord_ts_full(until)}\n" if timeout_ok else "")
@@ -1037,7 +1038,7 @@ def _make_components(runtime, _SafeView):
         log_ch = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
         if log_ch:
             e = discord.Embed(
-                title="🔴 تنبيه أحمر — ANTI-NUKE",
+                title="🔴 تنبيه أحمر — مضاد التخريب",
                 description=(f"**{member}** ({member.id})\n"
                              f"الرتب المتبقية: @{member.top_role.name if member.top_role else '-'}\n"
                              f"{roles_txt} + {timeout_txt} "
@@ -1057,7 +1058,7 @@ def _make_components(runtime, _SafeView):
             if owner:
                 try:
                     await owner.send(
-                        f"🔴 **تنبيه ANTI-NUKE في {guild.name}**\n"
+                        f"🔴 **تنبيه مضاد التخريب في {guild.name}**\n"
                         f"{member.mention} نفذ **{max_ops}** عمليات ({kind_label}) خلال **{window_sec}** ثانية.\n"
                         f"{roles_txt} — {timeout_txt}.")
                 except Exception:

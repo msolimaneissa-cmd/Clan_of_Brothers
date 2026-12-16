@@ -512,7 +512,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 + C.panel_bullets([
                     "🎮 **روم لعب** — بتتعمل باسم اللعبة وأيقونتها: شات + فويسين "
                     "بحد السكواد الصح + إعلان تلقائي في روم البحث عن فريق يجمع اللاعبين",
-                    "💬 **دردشة وتجمّع (Hangout)** — روم دردشة وصوت لأي تجمع",
+                    "💬 **دردشة وتجمّع** — روم دردشة وصوت لأي تجمع",
                     "🎬 **سينما** — تتفرجوا على بث أو فيلم مع بعض",
                 ])
                 + f"\n{C.panel_section('حقوقك كمالك')}\n"
@@ -540,8 +540,8 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ])
                 + f"\n{C.panel_section('أنواع الروومات')}\n"
                 + C.panel_bullets([
-                    "💬 **تجمّع (Hangout):** روم دردشة + فويس لأي قعدة مع الأصحاب.",
-                    "🎬 **سينما (Cinema):** مشاهدة جماعية لبث أو فيلم — والكارت الحي بيتحدث بالأعضاء والذروة.",
+                    "💬 **تجمّع:** روم دردشة + فويس لأي قعدة مع الأصحاب.",
+                    "🎬 **سينما:** مشاهدة جماعية لبث أو فيلم — والكارت الحي بيتحدث بالأعضاء والذروة.",
                     f"🛠️ **الإدارة (L3+):** تنشئ أو تعدل أو تحذف أي روم من `{C.CH_ADMIN_ROOMS}`.",
                     "⏳ **الروم الفاضية:** بتتنبه لمراجعة الحذف يدويًا — التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة.",
                 ])
@@ -2613,7 +2613,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 ])
                 + f"\n{C.panel_section('فروع أخرى')}\n"
                 + C.panel_bullets([
-                    f"🏠 الروومات الترفيهية (Hangout/Cinema) → `{C.CH_SMART_ROOM}`",
+                    f"🏠 روومات التجمع والسينما → `{C.CH_SMART_ROOM}`",
                     f"🛠️ الإدارة تنشئ/تعدل/تحذف أي روم → `{C.CH_ADMIN_ROOMS}`",
                 ])
                 + f"\n{C.panel_badge('wait', 'التنظيف التلقائي متوقف افتراضيًا للمراجعة الآمنة')}"
@@ -2923,7 +2923,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             for _panel_attempt in range(2):
                 try:
                     panel = await vc.send(
-                        content=f"🎮 {owner.mention} — your team room is ready.",
+                        content=f"🎮 {owner.mention} — غرفة فريقك جاهزة!",
                         embed=runtime._gr_panel_embed(room, vc),
                         view=runtime.GameRoomPanelView(),
                         allowed_mentions=discord.AllowedMentions(users=[owner], everyone=False, roles=False),
@@ -4272,7 +4272,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             cap = room["limit_n"]
             if room["locked"] or room["mode"] == "solo":
                 return await interaction.response.send_message(
-                    "❌ الروم مقفولة أو Solo — افتحها الأول عشان تنادي لاعبين.", ephemeral=True)
+                    "❌ الروم مقفولة أو سولو — افتحها الأول عشان تنادي لاعبين.", ephemeral=True)
             if cap > 0 and len(humans) >= cap:
                 return await interaction.response.send_message(
                     f"✅ السكواد مكتمل بالفعل (`{len(humans)}/{cap}`)!", ephemeral=True)
@@ -4423,7 +4423,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     return await interaction.response.send_message(
                         C.bidi_fix(
                             "ℹ️ لم يتم رصد أي لعبة مفتوحة حاليًا لديك أو لدى اللاعبين في الروم.\n"
-                            "💡 تأكد من تفعيل `Display current activity` في إعدادات ديسكورد ثم افتح اللعبة واضغط تاني!"),
+                            "💡 تأكد إن «إظهار النشاط الحالي» مفعّل في إعدادات ديسكورد ثم افتح اللعبة واضغط تاني!"),
                         ephemeral=True)
                 await interaction.response.defer(ephemeral=True)
                 em, gn = det
@@ -4631,7 +4631,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
     class GameStatusModal(_SafeModal, title="💬 حالة الفويس الحيّة"):
         status_f = discord.ui.Label(text="الحالة (تظهر تحت اسم الروم)", component=discord.ui.TextInput(
              max_length=80,
-            placeholder="مثال: 🎯 Ranked • محتاجين +2 مايك"))
+            placeholder="مثال: 🎯 رانك • محتاجين +2 مايك"))
 
         def __init__(self, channel_id: int):
             super().__init__()
@@ -4910,7 +4910,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Voice activity invite failed in channel %s", getattr(vc, "id", "?"))
                 await interaction.followup.send(
-                    f"❌ مقدرتش أطلق النشاط (اتأكد من صلاحية Create Invite للبوت): {C.error_label(ex)}",
+                    f"❌ مقدرتش أطلق النشاط (اتأكد من صلاحية «إنشاء دعوة» للبوت): {C.error_label(ex)}",
                     ephemeral=True)
             self.stop()
 
@@ -4951,7 +4951,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 f"{C.panel_section('تحكّم كامل في رومات السيرفر بضغطة زر')}\n"
                 + C.panel_bullets([
                     "➕ **إنشاء روم جديدة:** اختر القسم والنوع واللون، واكتب اسم الروم وتفاصيلها ومحتواها — "
-                    "والبوت يجمّل الاسم تلقائيًا (أول حرف كبير مضلّع + تنسيقات ديسكورد `###` • `**Bold**` • `>` • `-#`) ويثبّت اللوحة جواها!",
+                    "والبوت يجمّل الاسم تلقائيًا (أول حرف كبير مضلّع + تنسيقات ديسكورد `###` • `**عريض**` • `>` • `-#`) ويثبّت اللوحة جواها!",
                     "✏️ **تعديل روم / محتوى:** غيّر الاسم أو الوصف، انشر/حدّث رسالة منسّقة ومثبتة، أو اقفل/افتح الكتابة ووضع الصور والفيديو.",
                     "🗑️ **حذف روم:** حذف آمن مع خطوة تأكيد وتسجيل فوري في سجل السيرفر.",
                 ])
@@ -4983,7 +4983,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class AdminCreateRoomModal(_SafeModal, title="➕ إنشاء روم جديدة وتنسيق محتواها"):
         room_name = discord.ui.Label(text="اسم الروم", component=discord.ui.TextInput(
-            placeholder="مثال: 🎮・valorant-فالورانت أو 📰・عروض-الألعاب",
+            placeholder="مثال: 🎮・فالورانت أو 📰・عروض-الألعاب",
             max_length=90))
         room_topic = discord.ui.Label(text="وصف الروم — يظهر أعلى القناة", component=discord.ui.TextInput(
             placeholder="مثال: كل أخبار وتحديثات لعبة فالورانت",
@@ -5115,7 +5115,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     discord.SelectOption(label="💬 شات مفتوح للأعضاء", value="text", emoji="💬"),
                     discord.SelectOption(label="📢 للقراءة فقط (أخبار/إعلانات/قواعد)", value="readonly", emoji="📢"),
                     discord.SelectOption(label="🖼️ صور وفيديوهات فقط (ميديا)", value="media", emoji="🖼️"),
-                    discord.SelectOption(label="🔊 روم صوتي (Voice)", value="voice", emoji="🔊"),
+                    discord.SelectOption(label="🔊 روم صوتي", value="voice", emoji="🔊"),
                 ],
                 custom_id="arm_kind", row=1)
             ksel.callback = self._pick_kind
@@ -5190,7 +5190,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
              required=False, max_length=180))
         body_in = discord.ui.Label(text="التفاصيل والمحتوى (سطر لكل نقطة)", component=discord.ui.TextInput(
             style=discord.TextStyle.paragraph, max_length=2500))
-        color_in = discord.ui.Label(text="اللون (أحمر/أخضر/أزرق/ذهبي/بنفسجي أو Hex)", component=discord.ui.TextInput(
+        color_in = discord.ui.Label(text="اللون (أحمر/أخضر/أزرق/ذهبي/بنفسجي أو كود HEX)", component=discord.ui.TextInput(
             default="أزرق", required=False, max_length=20))
 
         def __init__(self, channel_id: int):

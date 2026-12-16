@@ -354,9 +354,9 @@ def _make_components(runtime, _SafeView):
             tier_name, days_in, streak_n = runtime._compute_progression_rank(member, cur_lvl)
             msg = (
                 f"🎮 **رتبتك الحالية في السلّم:** {tier_name}\n"
-                f"> ⭐ مستواك: **`Level {cur_lvl}`** • 📅 استمراريتك: **`{days_in}` يوم** • 🔥 ستريك `/daily`: **`{streak_n}` يوم**\n"
+                f"> ⭐ مستواك: **المستوى {cur_lvl}** • 📅 استمراريتك: **`{days_in}` يوم** • 🔥 ستريك `/daily`: **`{streak_n}` يوم**\n"
                 f"> {'✅ تم تحديث رتبتك بنجاح!' if granted else '✅ رتبتك محدّثة بالفعل بأعلى درجة مستحقة!'}\n"
-                f"-# Your progression rank: {tier_name} (Level {cur_lvl} • {days_in}d tenure • {streak_n}d streak)"
+                f"-# رتبتك في السلّم: {tier_name} (المستوى {cur_lvl} • {days_in} يوم • ستريك {streak_n} يوم)"
             )
             await interaction.followup.send(msg, ephemeral=True)
 

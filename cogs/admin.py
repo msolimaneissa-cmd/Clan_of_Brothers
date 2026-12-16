@@ -1805,7 +1805,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             super().__init__(timeout=120)
             self.requester_id, self.guild_id = requester_id, guild_id
             options = [discord.SelectOption(label=f"{name[:70]} ({app_id})", value=str(app_id),
-                                            description="Enabled" if enabled else "Disabled")
+                                            description="مُفعّل" if enabled else "مُعطّل")
                        for app_id, name, _, enabled in rows]
             select = discord.ui.Select(placeholder="🎮 اختر لعبة", options=options)
 
@@ -1915,7 +1915,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             if not await control_authorized(interaction, self.requester_id):
                 return await interaction.followup.send("🔒 انتهت الصلاحية.", ephemeral=True)
             if expected is None or (expected[2] == 'solo' and (locked == '0' or int(limit) != 1)):
-                return await interaction.followup.send("⚠️ الروم غير متاحة أو وضع Solo لا يسمح بالفتح.",
+                return await interaction.followup.send("⚠️ الروم غير متاحة أو وضع السولو لا يسمح بالفتح.",
                                                        ephemeral=True)
             await interaction.followup.send(
                 f"⚠️ <#{self.channel_id}>: قفل {expected[3]} → {locked}، حد {expected[4]} → {limit}. "

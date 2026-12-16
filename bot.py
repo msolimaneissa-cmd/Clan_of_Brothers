@@ -1102,6 +1102,7 @@ _gr_channel_name = _rooms_subsystem.components._gr_channel_name
 _gr_default_status = _rooms_subsystem.components._gr_default_status
 _gr_can_rename = _rooms_subsystem.components._gr_can_rename
 _gr_record_rename = _rooms_subsystem.components._gr_record_rename
+_gr_schedule_deferred_rename = _rooms_subsystem.components._gr_schedule_deferred_rename
 _gr_match_game_name = _rooms_subsystem.components._gr_match_game_name
 _gr_canonical_game = _rooms_subsystem.components._gr_canonical_game
 _gr_find_active_game_room = _rooms_subsystem.components._gr_find_active_game_room
@@ -1517,7 +1518,7 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
         super().__init__()
         self.target_uid = target_uid
         ex = existing or {}
-        self.yt_in = discord.ui.Label(text="🔴 يوتيوب (رابط أو @handle)", component=discord.ui.TextInput(
+        self.yt_in = discord.ui.Label(text="🔴 يوتيوب (رابط القناة أو اسمها)", component=discord.ui.TextInput(
             placeholder="https://youtube.com/@handle",
             default=ex.get("youtube", ""), required=False, max_length=120))
         self.tw_in = discord.ui.Label(text="🟣 تويتش (رابط أو اسم القناة)", component=discord.ui.TextInput(
@@ -1526,7 +1527,7 @@ class StreamerConnectModal(_SafeModal, title="🔗 ربط وتعديل منصا�
         self.kk_in = discord.ui.Label(text="🟢 كيك Kick (رابط أو اسم القناة)", component=discord.ui.TextInput(
             placeholder="kick.com/username",
             default=ex.get("kick", ""), required=False, max_length=120))
-        self.tt_in = discord.ui.Label(text="⚫ تيك توك (رابط أو @handle)", component=discord.ui.TextInput(
+        self.tt_in = discord.ui.Label(text="⚫ تيك توك (رابط الحساب أو اسمه)", component=discord.ui.TextInput(
             placeholder="tiktok.com/@username",
             default=ex.get("tiktok", ""), required=False, max_length=120))
         self.fb_in = discord.ui.Label(text="🔵 فيسبوك (رابط أو اسم الصفحة)", component=discord.ui.TextInput(
@@ -1988,6 +1989,11 @@ class SamBot(commands.Bot):
             connection.checkpoint_and_close(_db)
         except Exception:
             pass
+        # إغلاق صور Pillow المخزّنة في الكاش عند الإيقاف المرتّب (كانت الدالة معرّفة بلا مستدعي).
+        try:
+            await asyncio.to_thread(_clear_image_asset_cache)
+        except Exception:
+            log.warning("Image asset cache cleanup skipped during shutdown")
         await super().close()
 
 
@@ -5905,7 +5911,7 @@ async def daily_cmd(interaction: discord.Interaction):
             f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
             f"{keep}{promo_line}\n"
             "───────────────\n"
-            f"Daily streak: day **{streak}** — come back tomorrow!"),
+            "🔥 كمّل تشيك كل يوم — مستنيينك بكره!"),
         color=0x2ECC71)
     e.set_thumbnail(url=interaction.user.display_avatar.url)
     await interaction.followup.send(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -10328,7 +10334,7 @@ async def _apply_smart_presence(prefer_kind: str | None = None):
         ("ℹ️ عن البوت • /about • /help", discord.Status.online),
         ("🏆 لوحة الشرف • /leaderboard • /profile", discord.Status.online),
         ("🎁 مكافأتك ومهامك اليومية • /daily", discord.Status.online),
-        ("🛡️ محمي بـ Auto-Shield 24/7 • CB Pro", discord.Status.online),
+        ("🛡️ محمي بالدرع التلقائي 24/7 • CB Pro", discord.Status.online),
     ])
 
     text, status = slides[_PRESENCE_TICK % len(slides)]
