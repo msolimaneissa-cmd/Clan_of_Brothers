@@ -38,3 +38,6 @@ jobs:
 
       - name: Tests (pytest)
         run: python -m pytest -q
+
+      - name: Security scan (bandit, medium+ severity)
+        run: python -m bandit -q -r . -x ./tests -ll

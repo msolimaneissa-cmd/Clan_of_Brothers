@@ -4985,7 +4985,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
         room_name = discord.ui.Label(text="اسم الروم", component=discord.ui.TextInput(
             placeholder="مثال: 🎮・valorant-فالورانت أو 📰・عروض-الألعاب",
             max_length=90))
-        room_topic = discord.ui.Label(text="وصف الروم (Topic) — يظهر أعلى القناة", component=discord.ui.TextInput(
+        room_topic = discord.ui.Label(text="وصف الروم — يظهر أعلى القناة", component=discord.ui.TextInput(
             placeholder="مثال: كل أخبار وتحديثات لعبة فالورانت",
             required=False, max_length=250))
         content_title = discord.ui.Label(text="عنوان اللوحة المثبتة جوه الروم (اختياري)", component=discord.ui.TextInput(
@@ -5152,7 +5152,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
 
     class AdminEditMetaModal(_SafeModal, title="📝 تعديل اسم ووصف الروم"):
         new_name = discord.ui.Label(text="الاسم الجديد", component=discord.ui.TextInput(max_length=95))
-        new_topic = discord.ui.Label(text="الوصف الجديد (Topic)", component=discord.ui.TextInput(
+        new_topic = discord.ui.Label(text="الوصف الجديد", component=discord.ui.TextInput(
              required=False, max_length=250))
 
         def __init__(self, channel: discord.abc.GuildChannel):

@@ -2627,9 +2627,9 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
     if ch.category_id != cat.id:
         errors.append(f"روم {name}: لم تنتقل إلى القسم {cat.name}")
     if getattr(ch, "topic", None) != final_topic:
-        errors.append(f"روم {name}: الوصف (Topic) لا يطابق الإعداد المطلوب")
+        errors.append(f"روم {name}: وصف القناة لا يطابق الإعداد المطلوب")
     if getattr(ch, "slowmode_delay", 0) != desired_slow:
-        errors.append(f"روم {name}: الـ Slowmode لا يطابق الإعداد المطلوب")
+        errors.append(f"روم {name}: الوضع البطيء لا يطابق الإعداد المطلوب")
     if dict(getattr(ch, "overwrites", {}) or {}) != expected_overwrites:
         errors.append(f"روم {name}: الصلاحيات لا تطابق إعداد /setup")
     return ch
@@ -4768,7 +4768,7 @@ async def _sync_streamer_platform_channels(
         log.exception("Streamer sync database finalization uncertain")
         return uncertain(f"تعذّر تأكيد حفظ مزامنة الصانع: {C.error_label(ex)}")
     if not saved:
-        return uncertain("تغيّر snapshot قاعدة بيانات الصانع أثناء طلبات Discord؛ راجع Discord والقاعدة")
+        return uncertain("تغيّرت لقطة قاعدة بيانات الصانع أثناء طلبات Discord؛ راجع Discord والقاعدة")
     return errors
 
 
@@ -4788,7 +4788,7 @@ async def create_streamer_hub(
     try:
         ready = await asyncio.to_thread(streamer_hub_sync.protocol_ready, C.DB_FILE)
         if not ready:
-            return "❌ مزامنة الصانع متوقفة بأمان؛ مخطط phase15 مفقود أو مختلف ويحتاج مراجعة. لم نغيّر Discord ويمكن إعادة الاعتماد بعد إصلاح المخطط."
+            return "❌ مزامنة الصانع متوقفة بأمان؛ مخطط قاعدة البيانات المطلوب مفقود أو مختلف ويحتاج مراجعة. لم نغيّر Discord ويمكن إعادة الاعتماد بعد إصلاح المخطط."
         if await asyncio.to_thread(streamer_hub_sync.creator_blocked, C.DB_FILE, guild.id, user_id):
             return "⚠️ توجد محاولة Discord محجوزة أو نتيجتها مجهولة؛ لا إعادة تلقائية، راجعها يدويًا."
     except Exception as ex:
@@ -4912,7 +4912,7 @@ async def create_streamer_hub(
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
         return f"⚠️ تعذّر تأكيد تسجيل رتبة الصانع؛ لا تعِد المحاولة قبل المراجعة: {C.error_label(ex)}"
     if not stored:
-        return "⚠️ تغيّر snapshot الصانع بعد تغيير Discord؛ لم نتابع، ومطلوب فحص يدوي."
+        return "⚠️ تغيّرت لقطة بيانات الصانع بعد تغيير Discord؛ لم نتابع، ومطلوب فحص يدوي."
 
     sync_errors = await _sync_streamer_platform_channels(guild, user_id, member)
     if sync_errors:
@@ -5252,7 +5252,7 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel):
             await leave_unknown(f"recorded channel {channel_id} unavailable in cache")
-            return ("⚠️ قناة مسجلة غير ظاهرة؛ لم نعتبر cache miss دليلًا على غيابها. "
+            return ("⚠️ قناة مسجلة غير ظاهرة في الذاكرة المؤقتة؛ لم نعتبرها دليلًا على غيابها. "
                     "الأثر محفوظ للمراجعة اليدوية قبل أي إعادة.")
         archive_errors: list[str] = []
         archived = await _archive_streamer_channel(
@@ -8208,7 +8208,7 @@ def _read_rss_mb() -> float:
     return 0.0
 
 
-@bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (RAM / المهام / DB / التحديث) — للإدارة العليا")
+@bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (الذاكرة / المهام / قاعدة البيانات / التحديث) — للإدارة العليا")
 @app_commands.guild_only()
 @app_commands.default_permissions(ban_members=True)
 @need_level(4)
@@ -8277,8 +8277,8 @@ async def health_cmd(interaction: discord.Interaction):
         color=color, timestamp=discord.utils.utcnow())
     e.add_field(
         name="💾 الذاكرة",
-        value=f"ذاكرة عملية البوت (RSS): **{rss_text}**\n"
-              f"مجموعة النظام (cgroup): **{group_text}**\n"
+        value=f"ذاكرة عملية البوت: **{rss_text}**\n"
+              f"مجموعة النظام: **{group_text}**\n"
               f"🖼️ كاش الأصول: `{len(_IMG_ASSET_CACHE)}`\n"
               "قراءات تقريبية وقد لا تشمل كل الاستضافة.",
         inline=True)
@@ -8287,8 +8287,8 @@ async def health_cmd(interaction: discord.Interaction):
         value=f"🕒 **`{uptime_txt}`**\n📡 البينغ: **`{ping_ms} ms`**",
         inline=True)
     e.add_field(
-        name="🗄️ قاعدة البيانات (SQLite)",
-        value=f"📦 **`{db_bytes / 1024:.1f} KB`** (WAL)\n📊 الجداول: **`{n_tables}`**",
+        name="🗄️ قاعدة البيانات",
+        value=f"📦 **`{db_bytes / 1024:.1f} KB`**\n📊 الجداول: **`{n_tables}`**",
         inline=True)
     e.add_field(
         name=f"⚙️ المهام المجدولة ({running_cnt}/{len(all_tasks)})",
@@ -10386,13 +10386,13 @@ async def on_guild_join(guild: discord.Guild):
 async def on_ready():
     print(f"✅ البوت شغال باسم {bot.user} — سيرفرات: {len(bot.guilds)}")
     n_tables = maintenance.table_names_count(_db)
-    print(f"🗄️ قاعدة البيانات: {C.DB_FILE} (WAL) — جداول: {n_tables}")
+    print(f"🗄️ قاعدة البيانات: {C.DB_FILE} — جداول: {n_tables}")
     print(f"🕒 التوقيت: {C.TIMEZONE} (توقيت مصر — مع توقيت ديسكورد الديناميكي لكل عضو)")
     print(f"🔒 قفل السيرفر: {'مفعّل ✅ (' + ', '.join(str(x) for x in sorted(C.ALLOWED_GUILD_IDS)) + ')' if C.STRICT_GUILD_LOCK else 'مفتوح'}")
-    print("🛡️ Auto-Shield: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + Anti-Nuke")
+    print("🛡️ الدرع التلقائي: مصيدة + فلتر شتائم متدرج + سبام + طوارئ + دخول + روابط + مضاد التخريب")
     print("🛒 المتجر: حماية مزدوجة (لفل 5+ وتذكرة صفقة)")
     print("🎁 أنظمة: الروومات الذكية + فويس مؤقت + تتبع دعوات + "
-          "أوائل الشهر + إشعارات حالة Pro + مراقبة الألعاب المجانية", flush=True)
+          "أوائل الشهر + إشعارات حالة المحتوى + مراقبة الألعاب المجانية", flush=True)
     if C.PURGE_EXPIRED_ENABLED:
         print("⚠️ صيانة purge_expired مفعّلة بشكل مستقل عبر PURGE_EXPIRED_ENABLED=1.", flush=True)
     else:

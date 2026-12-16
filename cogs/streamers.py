@@ -730,7 +730,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             vod_url = runtime._safe_live_url(
                 "youtube", f"https://www.youtube.com/watch?v={last_video_id}")
             if vod_url:
-                desc += f"\n📼 [مشاهدة الـ VOD]({vod_url})"
+                desc += f"\n📼 [مشاهدة آخر بث مسجّل]({vod_url})"
         embed.description = desc
         if member:
             embed.set_author(name=_safe_external_text(member.display_name, limit=32),

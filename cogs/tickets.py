@@ -1155,7 +1155,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                                           + (f"\n\n📋 **طلبك:**\n{C.safe_external_text(intro, limit=900)}"
                                              if intro else ""),
                               color=0x95A5A6, timestamp=discord.utils.utcnow())
-            e.set_footer(text=f"ticket:{kind_key} • اضغط 🔒 للإغلاق + حفظ transcript")
+            e.set_footer(text=f"{kind_key} • اضغط 🔒 للإغلاق + حفظ نسخة المحادثة")
             view = StreamerTicketCloseView() if kind_key == "streamer" else TicketCloseView()
             await ch.send(embed=e, view=view)
             await interaction.followup.send(f"✅ تذكرتك جاهزة: {ch.mention}",
