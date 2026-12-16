@@ -186,8 +186,6 @@ def test_active_plan_categories_and_roles_are_arabic_only():
     for name in C.ROLE_HIERARCHY:
         assert not _LATIN_RX.search(name), f"role still has Latin: {name}"
     for name in [n for chs in C.CATEGORY_CHANNEL_PLAN.values() for n in chs]:
-        if name == C.CH_TRAP:
-            continue  # قناة المصيدة لاتينية عمدًا لتمييزها
         assert not _LATIN_RX.search(name), f"plan channel still has Latin: {name}"
 
 

@@ -1180,7 +1180,7 @@ def _build_components(social, _SafeView, _SafeModal):
                     except Exception as ex:  # noqa: BLE001 — legacy behavior
                         log.exception("Sticky fetch failed for channel %s", channel.id)
                         errors.append(
-                            f"{channel.name}: تعذّر جلب الشريط المحفوظ: {type(ex).__name__}")
+                            f"{channel.name}: تعذّر جلب الشريط المحفوظ: {C.error_label(ex)}")
                         continue
 
                 bad_saved_message = message is not None and not social._is_bot_sticky_for_kind(message, kind)
@@ -1211,7 +1211,7 @@ def _build_components(social, _SafeView, _SafeModal):
                         changed += 1
                 except Exception as ex:  # noqa: BLE001 — legacy behavior
                     log.exception("Sticky refresh failed for channel %s", channel.id)
-                    errors.append(f"{channel.name}: {type(ex).__name__}")
+                    errors.append(f"{channel.name}: {C.error_label(ex)}")
                     continue
 
                 # لا نفعّل تنظيف النسخ المكتشفة قبل اختبار وموافقة صريحة.

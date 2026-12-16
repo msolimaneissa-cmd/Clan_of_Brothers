@@ -1793,7 +1793,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             fallback = f"member-{owner_id}" if owner_id else "team-room"
             slug = _gr_ascii_slug(owner_name, fallback)
             owner_ar = C.bidi_name(str(owner_name or "").strip(), 24) or "المالك"
-            return f"{(emoji or '🏠')[:16]}・روم {owner_ar}｜room-{slug}"[:100]
+            return f"{(emoji or '🏠')[:16]}・روم {owner_ar}｜غرفة-{slug}"[:100]
         game_display = C.proper_english_case(str(game or "").strip())[:20] or "Gaming"
         return f"{(emoji or '🎮')[:16]}・روم {game_display} {mode_ar}"[:100]
 
@@ -4619,7 +4619,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Game room rename failed for channel %s", self.channel_id)
                 return await interaction.followup.send(
-                    f"❌ تعذّر تغيير اسم الروم ({type(ex).__name__})؛ جرّب تاني بعد شوية.",
+                    f"❌ تعذّر تغيير اسم الروم ({C.error_label(ex)})؛ جرّب تاني بعد شوية.",
                     ephemeral=True)
             room["name_pinned"] = True  # التسمية اليدوية تثبّت الاسم تلقائيًا
             await runtime.connection.run_serialized_async(runtime._db, lambda db: runtime._gr_save(room))
@@ -4910,7 +4910,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Voice activity invite failed in channel %s", getattr(vc, "id", "?"))
                 await interaction.followup.send(
-                    f"❌ مقدرتش أطلق النشاط (اتأكد من صلاحية Create Invite للبوت): {type(ex).__name__}",
+                    f"❌ مقدرتش أطلق النشاط (اتأكد من صلاحية Create Invite للبوت): {C.error_label(ex)}",
                     ephemeral=True)
             self.stop()
 
@@ -5180,7 +5180,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Admin room edit failed for channel %s", self.channel_id)
                 await interaction.followup.send(
-                    f"❌ تعذّر تحديث الروم ({type(ex).__name__}).", ephemeral=True)
+                    f"❌ تعذّر تحديث الروم ({C.error_label(ex)}).", ephemeral=True)
 
 
     class AdminPostContentModal(_SafeModal, title="🎨 نشر وتنسيق محتوى احترافي للروم"):
@@ -5222,7 +5222,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Admin content post failed for channel %s", self.channel_id)
                 await interaction.followup.send(
-                    f"❌ تعذّر نشر المحتوى ({type(ex).__name__}).", ephemeral=True)
+                    f"❌ تعذّر نشر المحتوى ({C.error_label(ex)}).", ephemeral=True)
 
 
     def _arm_critical_channel_names() -> set[str]:
@@ -5316,7 +5316,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Admin room lock toggle failed for channel %s", self.channel_id)
                 await interaction.followup.send(
-                    f"❌ تعذّر تغيير حالة القفل ({type(ex).__name__}).", ephemeral=True)
+                    f"❌ تعذّر تغيير حالة القفل ({C.error_label(ex)}).", ephemeral=True)
 
         @discord.ui.button(label="🖼️ تبديل وضع صور وفيديو فقط", style=discord.ButtonStyle.secondary,
                            custom_id="arm_act_media", row=1)
@@ -5409,7 +5409,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
             except Exception as ex:  # noqa: BLE001 - preserve legacy Discord failure handling
                 log.exception("Admin room deletion failed for channel %s", self.channel_id)
                 await interaction.followup.send(
-                    f"❌ تعذّر حذف الروم ({type(ex).__name__}).", ephemeral=True)
+                    f"❌ تعذّر حذف الروم ({C.error_label(ex)}).", ephemeral=True)
             self.stop()
 
 

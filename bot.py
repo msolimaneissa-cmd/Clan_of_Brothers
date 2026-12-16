@@ -521,7 +521,7 @@ async def _reconcile_untrusted_staff_access(guild) -> list[str]:
                 )
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_untrusted_staff_access")
-                errors.append(f"صلاحيات {getattr(channel, 'name', channel.id)}: {type(ex).__name__}")
+                errors.append(f"صلاحيات {getattr(channel, 'name', channel.id)}: {C.error_label(ex)}")
 
     # إصلاح قواعد AutoMod الموجودة كذلك؛ إنشاء قاعدة جديدة فقط لا يزيل استثناء دور مزيّف قديم.
     try:
@@ -550,10 +550,10 @@ async def _reconcile_untrusted_staff_access(guild) -> list[str]:
                 )
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_untrusted_staff_access")
-                errors.append(f"AutoMod {rule.name}: {type(ex).__name__}")
+                errors.append(f"AutoMod {rule.name}: {C.error_label(ex)}")
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_untrusted_staff_access")
-        errors.append(f"AutoMod trusted-role reconciliation: {type(ex).__name__}")
+        errors.append(f"AutoMod trusted-role reconciliation: {C.error_label(ex)}")
     return errors
 
 
@@ -2035,7 +2035,7 @@ _CYR_SUB = [w.lower() for w in getattr(C, "PROFANITY_CYRILLIC", []) if w]
 
 
 
-# ── الطبقة 1: المصيدة الأمنية 🚨・dont-type ──
+# ── الطبقة 1: المصيدة الأمنية 🚨・لا-تكتب ──
 
 
 
@@ -2135,7 +2135,7 @@ async def edit_role_positions(guild: discord.Guild, errors: list) -> int:
         moved = len(result)
     except Exception as e:
         log.exception("Failure in %s (details withheld from user-facing text)", "edit_role_positions")
-        errors.append(f"ترتيب الرتب: {type(e).__name__}")
+        errors.append(f"ترتيب الرتب: {C.error_label(e)}")
     return moved
 
 
@@ -2155,7 +2155,7 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
         except Exception as e:
             log.exception("Failure in %s (details withheld from user-facing text)", "_ensure_role")
             if errors is not None:
-                errors.append(f"رتبة {name}: {type(e).__name__}")
+                errors.append(f"رتبة {name}: {C.error_label(e)}")
             return None
     else:
         # تحديث الاسم/اللون/الخاصيات في طلب API واحد (ترقية ذكية بدون تكرار)
@@ -2176,7 +2176,7 @@ async def _ensure_role(guild, name, color, hoist, perms=None, errors=None,
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_ensure_role")
             if errors is not None:
-                errors.append(f"رتبة {name}: تعذّر تطبيق المواصفات: {type(ex).__name__}")
+                errors.append(f"رتبة {name}: تعذّر تطبيق المواصفات: {C.error_label(ex)}")
     if r.name != name:
         if errors is not None:
             errors.append(f"رتبة {name}: الاسم الفعلي ما زال {r.name}")
@@ -2227,7 +2227,7 @@ async def _ensure_staff_role(guild, name, color, hoist, perms, errors):
                 )
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_ensure_staff_role")
-                errors.append(f"رتبة إدارة موثوقة {name}: تعذّر الإنشاء: {type(ex).__name__}")
+                errors.append(f"رتبة إدارة موثوقة {name}: تعذّر الإنشاء: {C.error_label(ex)}")
                 return None
             if named_roles:
                 log.warning(
@@ -2248,7 +2248,7 @@ async def _ensure_staff_role(guild, name, color, hoist, perms, errors):
         _register_trusted_staff_role(guild.id, name, role.id)
     except (connection.DatabaseError, ValueError) as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_ensure_staff_role")
-        errors.append(f"رتبة {name}: تعذّر تسجيل المعرّف الموثوق: {type(ex).__name__}")
+        errors.append(f"رتبة {name}: تعذّر تسجيل المعرّف الموثوق: {C.error_label(ex)}")
         return None
     return role
 
@@ -2559,7 +2559,7 @@ async def ensure_category(guild, name, overwrites, errors):
                 return None
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "ensure_category")
-            errors.append(f"تصنيف {name}: {type(ex).__name__}")
+            errors.append(f"تصنيف {name}: {C.error_label(ex)}")
             return None
     else:
         edits = {}
@@ -2572,7 +2572,7 @@ async def ensure_category(guild, name, overwrites, errors):
                 cat = await cat.edit(**edits, reason="/setup reconcile") or cat
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "ensure_category")
-                errors.append(f"تصنيف {name}: تعذّر تطبيق المواصفات: {type(ex).__name__}")
+                errors.append(f"تصنيف {name}: تعذّر تطبيق المواصفات: {C.error_label(ex)}")
     if cat.name != name:
         errors.append(f"تصنيف {name}: الاسم الفعلي ما زال {cat.name}")
     if dict(getattr(cat, "overwrites", {}) or {}) != expected:
@@ -2603,7 +2603,7 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
                 return None
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "ensure_text")
-            errors.append(f"روم {name}: {type(ex).__name__}")
+            errors.append(f"روم {name}: {C.error_label(ex)}")
             return None
     edits = {}
     if ch.category_id != cat.id:
@@ -2621,7 +2621,7 @@ async def ensure_text(guild, cat, name, errors, topic=None, slowmode=None,
             ch = await ch.edit(**edits, reason="/setup reconcile") or ch
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "ensure_text")
-            errors.append(f"روم {name}: تعذّر تطبيق المواصفات: {type(ex).__name__}")
+            errors.append(f"روم {name}: تعذّر تطبيق المواصفات: {C.error_label(ex)}")
     if ch.name != name:
         errors.append(f"روم {name}: الاسم الفعلي ما زال {ch.name}")
     if ch.category_id != cat.id:
@@ -2705,7 +2705,7 @@ async def ensure_voice(guild, cat, name, errors, overwrites=None):
                 return None
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "ensure_voice")
-            errors.append(f"فويس {name}: {type(ex).__name__}")
+            errors.append(f"فويس {name}: {C.error_label(ex)}")
             return None
     edits = {}
     if ch.category_id != cat.id:
@@ -2719,7 +2719,7 @@ async def ensure_voice(guild, cat, name, errors, overwrites=None):
             ch = await ch.edit(**edits, reason="/setup reconcile") or ch
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "ensure_voice")
-            errors.append(f"فويس {name}: تعذّر تطبيق المواصفات: {type(ex).__name__}")
+            errors.append(f"فويس {name}: تعذّر تطبيق المواصفات: {C.error_label(ex)}")
     if ch.name != name:
         errors.append(f"فويس {name}: الاسم الفعلي ما زال {ch.name}")
     if ch.category_id != cat.id:
@@ -2768,7 +2768,7 @@ async def _delete_legacy_stream_platform_channels(
         protected_ids = await asyncio.to_thread(_tracked_streamer_channel_ids, guild.id)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_delete_legacy_stream_platform_channels")
-        errors.append(f"تعذّرت قراءة مراجع القنوات؛ لم يُحذف شيء: {type(ex).__name__}")
+        errors.append(f"تعذّرت قراءة مراجع القنوات؛ لم يُحذف شيء: {C.error_label(ex)}")
         return 0
     creator_category_prefixes = {
         C.normalize_discord_name(prefix) + " —"
@@ -2806,11 +2806,11 @@ async def _delete_legacy_stream_platform_channels(
             )
         except streamer_hub_sync.Conflict as ex:
             log.warning("Handled conflict in %s: %s", "_delete_legacy_stream_platform_channels", ex)
-            errors.append(f"{channel.name}: تغيّرت المراجع؛ لم يُحذف • {type(ex).__name__}")
+            errors.append(f"{channel.name}: تغيّرت المراجع؛ لم يُحذف • {C.error_label(ex)}")
             continue
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_delete_legacy_stream_platform_channels")
-            errors.append(f"{channel.name}: تعذّر إنشاء حجز آمن؛ لم يُحذف شيء: {type(ex).__name__}")
+            errors.append(f"{channel.name}: تعذّر إنشاء حجز آمن؛ لم يُحذف شيء: {C.error_label(ex)}")
             continue
         try:
             await channel.delete(
@@ -2842,11 +2842,11 @@ async def _delete_legacy_stream_platform_channels(
             )
         except streamer_hub_sync.OutcomeUnknown as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_delete_legacy_stream_platform_channels")
-            errors.append(f"حُذفت {channel.name} لكن حفظ النتيجة غير مؤكد؛ راجعها قبل أي محاولة: {type(ex).__name__}")
+            errors.append(f"حُذفت {channel.name} لكن حفظ النتيجة غير مؤكد؛ راجعها قبل أي محاولة: {C.error_label(ex)}")
             continue
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_delete_legacy_stream_platform_channels")
-            errors.append(f"حُذفت {channel.name} لكن تعذّر تأكيد حالة SQLite؛ مراجعة يدوية مطلوبة: {type(ex).__name__}")
+            errors.append(f"حُذفت {channel.name} لكن تعذّر تأكيد حالة SQLite؛ مراجعة يدوية مطلوبة: {C.error_label(ex)}")
             continue
         if not finished:
             errors.append(f"حُذفت {channel.name} لكن تغيّر snapshot؛ راجع Discord وقاعدة البيانات قبل الإعادة")
@@ -2888,7 +2888,7 @@ async def _archive_streamer_channel(
             ) or channel
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_archive_streamer_channel")
-            errors.append(f"أرشفة {channel.name}: {type(ex).__name__}")
+            errors.append(f"أرشفة {channel.name}: {C.error_label(ex)}")
             return False
     if (channel.category_id != archive_category.id or channel.name != target_name
             or dict(getattr(channel, "overwrites", {}) or {}) != expected):
@@ -2991,7 +2991,7 @@ async def _purge_stale_bot_panels(
         except (discord.Forbidden, discord.HTTPException) as ex:
             log.debug("تعذر حذف لوحة مكررة %s في %s: %s", message_id or "?", channel.id, ex)
             if errors is not None:
-                errors.append(f"تعذر حذف رسالة البوت المكررة {message_id or '?'} في {channel.id}: {type(ex).__name__}")
+                errors.append(f"تعذر حذف رسالة البوت المكررة {message_id or '?'} في {channel.id}: {C.error_label(ex)}")
 
     try:
         async for message in channel.history(limit=max(1, min(int(limit), 100))):
@@ -2999,11 +2999,11 @@ async def _purge_stale_bot_panels(
     except (discord.Forbidden, discord.HTTPException) as ex:
         log.warning("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
         if errors is not None:
-            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {type(ex).__name__}")
+            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {C.error_label(ex)}")
     except Exception as ex:
         log.debug("تعذر فحص سجل اللوحات في %s: %s", getattr(channel, "id", "?"), ex)
         if errors is not None:
-            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {type(ex).__name__}")
+            errors.append(f"تعذر فحص سجل الرسائل في {getattr(channel, 'id', '?')}: {C.error_label(ex)}")
 
     # قد تبقى نسخة قديمة مثبتة خارج آخر 100 رسالة؛ افحص المثبّتات أيضًا.
     pins = getattr(channel, "pins", None)
@@ -3014,11 +3014,11 @@ async def _purge_stale_bot_panels(
         except (discord.Forbidden, discord.HTTPException) as ex:
             log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
             if errors is not None:
-                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {type(ex).__name__}")
+                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {C.error_label(ex)}")
         except Exception as ex:
             log.debug("تعذر فحص الرسائل المثبتة في %s: %s", channel.id, ex)
             if errors is not None:
-                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {type(ex).__name__}")
+                errors.append(f"تعذر فحص الرسائل المثبتة في {channel.id}: {C.error_label(ex)}")
     return removed
 
 
@@ -3369,7 +3369,7 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, *, 
                     file.close()
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "sender")
-            sender._upsert_errors.append(f"تعذّر تحديث اللوحة: {type(ex).__name__}")
+            sender._upsert_errors.append(f"تعذّر تحديث اللوحة: {C.error_label(ex)}")
             return None
 
     titles = []
@@ -3442,7 +3442,7 @@ async def _pin_panel(channel, key: str, errors: list[str] | None = None) -> bool
     except Exception as ex:
         log.warning("تعذّر تثبيت اللوحة %s في %s: %s", key, getattr(channel, "id", "?"), ex)
         if errors is not None:
-            errors.append(f"تعذّر تثبيت اللوحة {key}: {type(ex).__name__}")
+            errors.append(f"تعذّر تثبيت اللوحة {key}: {C.error_label(ex)}")
         return False
 
 
@@ -3460,7 +3460,7 @@ async def harden_guild(guild: discord.Guild, errors: list):
                                           reason="harden: @everyone safe perms")
     except Exception as e:
         log.exception("Failure in %s (details withheld from user-facing text)", "harden_guild")
-        errors.append(f"🔒 @everyone: {type(e).__name__}")
+        errors.append(f"🔒 @everyone: {C.error_label(e)}")
     # 2) رتب الإدارة + رتب الأعضاء
     staff_def_map = {nm: pkeys for nm, _, _, pkeys in C.STAFF_ROLE_DEFS}
     trusted_staff_names = {
@@ -3490,7 +3490,7 @@ async def harden_guild(guild: discord.Guild, errors: list):
                         await r.edit(**edits, reason="harden: zero-betrayal staff perms & anti-mass-ping")
                     except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
                         log.exception("Failure in %s (details withheld from user-facing text)", "harden_guild")
-                        errors.append(f"🔒 رتبة الإدارة {r.name}: {type(ex).__name__}")
+                        errors.append(f"🔒 رتبة الإدارة {r.name}: {C.error_label(ex)}")
             continue
         keys = C.LEVEL_ROLE_PERMS.get(r.name) or level_perms_norm.get(norm_r)
         if keys is None:
@@ -3512,7 +3512,7 @@ async def harden_guild(guild: discord.Guild, errors: list):
                 await r.edit(**edits, reason="harden: level ladder / anti-mass-ping")
         except Exception as ex:  # إصلاح M9: سجّل الفشل بدل إبلعه صمتًا
             log.exception("Failure in %s (details withheld from user-facing text)", "harden_guild")
-            errors.append(f"🔒 رتبة {r.name}: {type(ex).__name__}")
+            errors.append(f"🔒 رتبة {r.name}: {C.error_label(ex)}")
     # 3) إعدادات أمان السيرفر: تحقق أقوى + فلتر محتوى
     # ملاحظة: mfa_level (إلزام 2FA) يرفضه Discord API للبوتات دائمًا (403 Missing Access) — يُفعّل من مالك السيرفر يدويًا
     try:
@@ -3535,7 +3535,7 @@ async def harden_guild(guild: discord.Guild, errors: list):
             await guild.edit(**g_edits, reason="harden: server safety")
     except Exception as e:
         log.exception("Failure in %s (details withheld from user-facing text)", "harden_guild")
-        errors.append(f"🔒 server safety: {type(e).__name__}")
+        errors.append(f"🔒 server safety: {C.error_label(e)}")
 
 
 async def final_structure_audit(guild: discord.Guild, cats: dict, errors: list) -> dict:
@@ -3568,7 +3568,7 @@ async def final_structure_audit(guild: discord.Guild, cats: dict, errors: list) 
         audit_errors.extend(fp_errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "final_structure_audit")
-        audit_errors.append(f"تدقيق fixperms: {type(ex).__name__}")
+        audit_errors.append(f"تدقيق fixperms: {C.error_label(ex)}")
     # 3) ربط AFK
     afk_ch = find_voice_channel(guild, C.CH_AFK)
     if afk_ch is None:
@@ -3580,7 +3580,7 @@ async def final_structure_audit(guild: discord.Guild, cats: dict, errors: list) 
             audit["fixed"] += 1
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "final_structure_audit")
-            audit_errors.append(f"تدقيق ربط AFK: {type(ex).__name__}")
+            audit_errors.append(f"تدقيق ربط AFK: {C.error_label(ex)}")
     if audit["misplaced"]:
         audit_errors.append(
             "تدقيق: قنوات خارج مواضع الخطة — " + "، ".join(audit["misplaced"]))
@@ -3639,7 +3639,7 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
                 unresolved.add(idx)
                 errors.append(
                     f"لوحة الرتب #{idx + 1}: تعذّر التحقق من المرجع المسجّل "
-                    f"({type(ex).__name__})؛ تُركت دون نشر")
+                    f"({C.error_label(ex)})؛ تُركت دون نشر")
                 log.warning("Roles panel slot %s reference check failed: %s", idx, ex)
         tracked.append(ok)
     if all(tracked):
@@ -3695,7 +3695,7 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
                 sent_id = sent.id
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_publish_roles_panels_if_missing")
-            errors.append(f"لوحة الرتب #{idx + 1} ({key}): {type(ex).__name__}")
+            errors.append(f"لوحة الرتب #{idx + 1} ({key}): {C.error_label(ex)}")
             continue
         published += 1
 
@@ -3786,7 +3786,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 await _pin_panel(ch, key, errors=errors)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_setup_publish")
-            errors.append(f"لوحة {key}: {type(ex).__name__}")
+            errors.append(f"لوحة {key}: {C.error_label(ex)}")
 
     me = guild.me
     if not me.guild_permissions.administrator:
@@ -3801,7 +3801,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
         duplicates_found = 0
-        errors.append(f"فحص الازدواج المبكر: {type(ex).__name__}")
+        errors.append(f"فحص الازدواج المبكر: {C.error_label(ex)}")
 
     # ── 0.5) ترقية أسماء الرتب والتصنيفات القديمة تلقائيًا بدون تكرار ──
     for old_nm, new_nm in C.LEGACY_ROLE_RENAMES.items():
@@ -3813,7 +3813,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 except Exception as ex:
                     # [إصلاح I17] كانت تُبتلع بـ pass — فشل الترقية يبقى مجهولًا وتبقى الرتبة القديمة.
                     log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                    errors.append(f"ترقية رتبة قديمة {old_nm}: {type(ex).__name__}")
+                    errors.append(f"ترقية رتبة قديمة {old_nm}: {C.error_label(ex)}")
     for old_cat_nm, new_cat_nm in C.LEGACY_CATEGORY_RENAMES.items():
         if new_cat_nm == C.CAT_STREAMS:
             continue  # لا ننشئ تصنيفًا عامًا؛ الأقسام الجديدة تُنشأ لكل صانع.
@@ -3824,7 +3824,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     await old_c.edit(name=new_cat_nm, reason="/setup — ترقية اسم القسم")
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                    errors.append(f"قسم قديم {old_cat_nm}: {type(ex).__name__}")
+                    errors.append(f"قسم قديم {old_cat_nm}: {C.error_label(ex)}")
 
     # توحيد أسماء القنوات القديمة؛ أسماء المنصات الثابتة المتقاعدة تُحذف لاحقًا ولا تُعاد وجهةً للنشر.
     for old_ch_name, canonical_name in C.LEGACY_CHANNEL_RENAMES.items():
@@ -3838,7 +3838,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 await old_ch.edit(name=canonical_name, reason="/setup — ترقية اسم روم قديم")
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                errors.append(f"روم قديم {old_ch_name}: {type(ex).__name__}")
+                errors.append(f"روم قديم {old_ch_name}: {C.error_label(ex)}")
     for old_voice_name, canonical_name in C.LEGACY_VOICE_RENAMES.items():
         if find_voice_channel(guild, canonical_name) is not None:
             continue
@@ -3848,7 +3848,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 await old_voice.edit(name=canonical_name, reason="/setup — ترقية اسم فويس قديم")
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                errors.append(f"فويس قديم {old_voice_name}: {type(ex).__name__}")
+                errors.append(f"فويس قديم {old_voice_name}: {C.error_label(ex)}")
 
     # ── 1) الرتب (mentionable=False على الكل بما فيها الإدارة لمنع الإزعاج والـ Mass-Ping) ──
     await _stage("إنشاء رتب الهرم الإداري والدول…")
@@ -3864,7 +3864,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         # [إصلاح F-07] فشل DB هنا كان يجهض الإعداد كله قبل أي بناء — يُسجّل ويُكمل الباقي.
         log.exception("Staff access reconciliation failed during setup")
-        errors.append(f"صلاحيات رتب الإدارة: فشل غير متوقع ({type(ex).__name__}) — تُخطّى وتُكمل البقية")
+        errors.append(f"صلاحيات رتب الإدارة: فشل غير متوقع ({C.error_label(ex)}) — تُخطّى وتُكمل البقية")
     for name, color, hoist in C.SPECIAL_ROLE_DEFS:
         before = get_role(guild, name)
         r = await _ensure_role(guild, name, color, hoist, None, errors,
@@ -3887,7 +3887,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
         protected_saved = 0
-        errors.append(f"سجل الأدوار المحمية: {type(ex).__name__}")
+        errors.append(f"سجل الأدوار المحمية: {C.error_label(ex)}")
 
     # ── 2) ترتيب الهرم + التقوية الأمنية + توزيع رتبة المؤسس والبوتات تلقائيًا ──
     await _stage("ترتيب الهرم والتقوية الأمنية…")
@@ -3906,14 +3906,14 @@ async def run_setup(guild: discord.Guild, progress=None):
                 except Exception as ex:
                     # [إصلاح I17] فشل تعيين رتبة المؤسس صامتًا يترك المالك بدون صلاحيات الأمر.
                     log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                    errors.append(f"تعيين رتبة المؤسس للمالك {oid}: {type(ex).__name__}")
+                    errors.append(f"تعيين رتبة المؤسس للمالك {oid}: {C.error_label(ex)}")
     pro_bot_r = get_role(guild, C.PRO_BOT_ROLE)
     if pro_bot_r and pro_bot_r < me.top_role and pro_bot_r not in me.roles:
         try:
             await me.add_roles(pro_bot_r, reason="/setup — رتبة نظام الكلان البارزة على اليمين")
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-            errors.append(f"رتبة البوت الرسمي: {type(ex).__name__}")
+            errors.append(f"رتبة البوت الرسمي: {C.error_label(ex)}")
     bots_r = get_role(guild, C.BOTS_ROLE)
     if bots_r and bots_r < me.top_role:
         for bm in guild.members:
@@ -3922,7 +3922,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     await bm.add_roles(bots_r, reason="/setup — رتبة البوتات التلقائية")
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-                    errors.append(f"رتبة البوتات لـ {bm.name}: {type(ex).__name__}")
+                    errors.append(f"رتبة البوتات لـ {bm.name}: {C.error_label(ex)}")
 
     # ── 3) الأقسام الثابتة؛ أقسام الصنّاع تُنشأ منفصلة عند المزامنة ──
     # البوابة ← الأخبار ← أقسام الصنّاع ← الساحة العامة ← الألعاب والصوت ← السوق والدعم ← العمليات
@@ -3935,7 +3935,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         # [إصلاح F-07] فشل قراءة قوالب الصلاحيات كان يجهض الإعداد — fallback آمن للدمج {}.
         log.exception("Overwrite presets failed during setup; using minimal overwrites")
-        errors.append(f"قوالب صلاحيات الإدارة: فشل غير متوقع ({type(ex).__name__}) — الأقسام تُنشأ بصلاحيات أساسية وfixperms يصحح لاحقًا")
+        errors.append(f"قوالب صلاحيات الإدارة: فشل غير متوقع ({C.error_label(ex)}) — الأقسام تُنشأ بصلاحيات أساسية وfixperms يصحح لاحقًا")
         cat_defs, sows, psows = {}, {}, {}
     for name, ows in cat_defs.items():
         cats[name] = await ensure_category(guild, name, ows, errors)
@@ -4031,7 +4031,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     except Exception as ex:
         # [إصلاح I17] كان يُبتلع بـ pass — فشل عدّاد الأعضاء يبقى مجهولًا والتدقيق النهائي يبلغ عنه لاحقًا فقط.
         log.exception("Stats voice channel reconciliation failed during setup")
-        errors.append(f"قناة الإحصاءات: {type(ex).__name__}")
+        errors.append(f"قناة الإحصاءات: {C.error_label(ex)}")
     afk_v = await ensure_voice(guild, cats[C.CAT_AFK], C.CH_AFK, errors, afk_voice_ows(guild))
     try:
         if afk_v and guild.afk_channel != afk_v:
@@ -4039,7 +4039,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                              reason="/setup — ربط AFK (15 دقيقة)")
     except Exception as e:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"ربط AFK: {type(e).__name__}")
+        errors.append(f"ربط AFK: {C.error_label(e)}")
     await _order_channels([ch_chat, ch_cmds, ch_inv, ch_intro, ch_media, ch_sugg, stats_v])
     await _order_channels([game_play_ch, hangout_ch])
     if game_play_ch is not None:
@@ -4140,7 +4140,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                 reason="/setup — AutoMod scam & external invite backstop")
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"AutoMod: {type(ex).__name__}")
+        errors.append(f"AutoMod: {C.error_label(ex)}")
 
     # ── 11) Gaming: قنوات نصية ثابتة فقط (شات + أخبار + ألعاب مجانية) ──
     # مدخل إنشاء الروومات (game-rooms) في Community — الروومات الديناميكية تتولد هناك
@@ -4157,7 +4157,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             g_free_games = await _ensure_free_games_channel(guild)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-            errors.append(f"قناة الألعاب المجانية: {type(ex).__name__}")
+            errors.append(f"قناة الألعاب المجانية: {C.error_label(ex)}")
             g_free_games = None
         await _order_channels([g_chat, g_news, g_free_games])
         for e, gn in C.GAMES:
@@ -4180,7 +4180,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             g_free_games = await _ensure_free_games_channel(guild)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-            errors.append(f"قناة الألعاب المجانية: {type(ex).__name__}")
+            errors.append(f"قناة الألعاب المجانية: {C.error_label(ex)}")
             g_free_games = None
         # الروومات الديناميكية (فويس الفرق) تتولد في Community — نحافظ على ترتيب
         # أي فويس قديمة موجودة في Gaming فقط لو كانت موجود أصلًا.
@@ -4208,14 +4208,14 @@ async def run_setup(guild: discord.Guild, progress=None):
         errors.extend(f"لوحات الرتب: {item}" for item in roles_errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"لوحات الرتب: {type(ex).__name__}")
+        errors.append(f"لوحات الرتب: {C.error_label(ex)}")
     # الخانات الثلاث غير المتتبّعة تُنشر هنا تلقائيًا — السيرفر الجديد يخرج من
     # /setup بكل لوحات الرتب منشورة ومتتبّعة بلا /panel_publish يدوي.
     try:
         panels_published += await _publish_roles_panels_if_missing(guild, roles_ch, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"لوحات الرتب: {type(ex).__name__}")
+        errors.append(f"لوحات الرتب: {C.error_label(ex)}")
 
     # ── 13) بطاقة الترحيب — يحتفظ بالمطابقة ويستبدل النسخة المتغيرة دون تكرار ──
     await _setup_publish(welcome_ch, "welcome_card", _welcome_static_panel_embed,
@@ -4235,7 +4235,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             errors.extend(legacy_errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"تنظيف أدلة الأخبار القديمة: {type(ex).__name__}")
+        errors.append(f"تنظيف أدلة الأخبار القديمة: {C.error_label(ex)}")
 
     try:
         await F.deploy_all_sticky_guides(guild, force_replace=False)
@@ -4244,7 +4244,7 @@ async def run_setup(guild: discord.Guild, progress=None):
             errors.extend(f"الأشرطة الإرشادية: {item}" for item in sticky_errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"الأشرطة الإرشادية: {type(ex).__name__}")
+        errors.append(f"الأشرطة الإرشادية: {C.error_label(ex)}")
 
     try:
         streamers_synced, streamer_channel_count, streamer_errors = await _reconcile_streamer_hubs(guild)
@@ -4252,7 +4252,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         # [إصلاح F-07] فشل مزامنة الصنّاع كان يجهض الإعداد قبل اللوحات والترتيب النهائي.
         log.exception("Streamer hubs reconciliation failed during setup")
         streamers_synced, streamer_channel_count = 0, 0
-        streamer_errors = [f"مزامنة الصنّاع: فشل غير متوقع ({type(ex).__name__}) — أعد /setup أو /update full_repair"]
+        streamer_errors = [f"مزامنة الصنّاع: فشل غير متوقع ({C.error_label(ex)}) — أعد /setup أو /update full_repair"]
     if streamer_errors:
         errors.extend(f"قنوات صنّاع المحتوى: {item}" for item in streamer_errors)
 
@@ -4266,13 +4266,13 @@ async def run_setup(guild: discord.Guild, progress=None):
         retired_cleaned = await _cleanup_retired_resources(guild, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"تنظيف الموارد المتقادمة: {type(ex).__name__}")
+        errors.append(f"تنظيف الموارد المتقادمة: {C.error_label(ex)}")
     icon_updated = False
     try:
         icon_updated = await _sync_guild_icon(guild, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"مزامنة الأيقونة: {type(ex).__name__}")
+        errors.append(f"مزامنة الأيقونة: {C.error_label(ex)}")
     level_synced = 0
     try:
         vr_sync = get_role(guild, C.VERIFIED_ROLE)
@@ -4288,7 +4288,7 @@ async def run_setup(guild: discord.Guild, progress=None):
                     log.exception("XP ladder sync failed for member %s", m_sync.id)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"مزامنة سلّم الترقية: {type(ex).__name__}")
+        errors.append(f"مزامنة سلّم الترقية: {C.error_label(ex)}")
 
     # ترتيب أقسام الصنّاع المستقلة في موضعها بين الأخبار والساحة العامة.
     ordered_categories = []
@@ -4305,7 +4305,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         )
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"ترتيب الأقسام: {type(ex).__name__}")
+        errors.append(f"ترتيب الأقسام: {C.error_label(ex)}")
 
     # ── 14) التدقيق النهائي — «مفيش أخطاء صامتة»: فحص الخطة المعتمدة + إعادة فرض الصلاحيات ──
     await _stage("التدقيق النهائي على الخطة المعتمدة…")
@@ -4313,7 +4313,7 @@ async def run_setup(guild: discord.Guild, progress=None):
         audit = await final_structure_audit(guild, cats, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_setup")
-        errors.append(f"التدقيق النهائي: {type(ex).__name__}")
+        errors.append(f"التدقيق النهائي: {C.error_label(ex)}")
         audit = {"misplaced": [], "fixed": 0, "errors": 1}
 
     total_channels = len(guild.channels)
@@ -4431,7 +4431,7 @@ async def _sync_streamer_platform_channels(
         )
     except Exception as ex:
         log.exception("Could not read streamer sync snapshot")
-        return [f"تعذّرت قراءة snapshot الصانع؛ لم نغيّر القنوات: {type(ex).__name__}"]
+        return [f"تعذّرت قراءة snapshot الصانع؛ لم نغيّر القنوات: {C.error_label(ex)}"]
     row = snapshot[0]
     if not row:
         return [f"لا يوجد سجل صانع محتوى للعضو {user_id}"]
@@ -4467,7 +4467,7 @@ async def _sync_streamer_platform_channels(
             member = await guild.fetch_member(user_id)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
-            return [f"تعذّر العثور على صاحب الحساب {user_id}: {type(ex).__name__}"]
+            return [f"تعذّر العثور على صاحب الحساب {user_id}: {C.error_label(ex)}"]
 
     target_category_name = _creator_category_name(member, user_id)
     previous_category = guild.get_channel(previous_category_id) if previous_category_id else None
@@ -4507,10 +4507,10 @@ async def _sync_streamer_platform_channels(
         )
     except streamer_hub_sync.Conflict as ex:
         log.warning("Handled conflict in %s: %s", "_sync_streamer_platform_channels", ex)
-        return [f"يوجد تعارض أو محاولة سابقة غير محسومة؛ لم نكرر أي طلب Discord: {type(ex).__name__}"]
+        return [f"يوجد تعارض أو محاولة سابقة غير محسومة؛ لم نكرر أي طلب Discord: {C.error_label(ex)}"]
     except Exception as ex:
         log.exception("Streamer effect-intent schema unavailable; sync stopped before Discord mutation")
-        return [f"لم تُنفّذ مزامنة القنوات؛ راجع migration phase15 قبل أي طلب Discord: {type(ex).__name__}"]
+        return [f"لم تُنفّذ مزامنة القنوات؛ راجع migration phase15 قبل أي طلب Discord: {C.error_label(ex)}"]
 
     async def mark_unknown(reason: str) -> None:
         try:
@@ -4535,7 +4535,7 @@ async def _sync_streamer_platform_channels(
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
             await mark_unknown(f"category create response uncertain: {ex}")
-            return uncertain(f"تعذّر إنشاء قسم {target_category_name}: {type(ex).__name__}")
+            return uncertain(f"تعذّر إنشاء قسم {target_category_name}: {C.error_label(ex)}")
     else:
         edits = {}
         if category.name != target_category_name:
@@ -4550,7 +4550,7 @@ async def _sync_streamer_platform_channels(
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
                 await mark_unknown(f"category edit response uncertain: {ex}")
-                return uncertain(f"قسم {target_category_name}: تعذّر مزامنة الإعدادات: {type(ex).__name__}")
+                return uncertain(f"قسم {target_category_name}: تعذّر مزامنة الإعدادات: {C.error_label(ex)}")
     if (category.name != target_category_name
             or dict(getattr(category, "overwrites", {}) or {}) != expected_category_ows):
         await mark_unknown("category verification failed after Discord request")
@@ -4624,7 +4624,7 @@ async def _sync_streamer_platform_channels(
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
                 await mark_unknown(f"channel create response uncertain ({platform}/{kind}): {ex}")
-                return uncertain(f"{target_name}: تعذّر إنشاء القناة: {type(ex).__name__}")
+                return uncertain(f"{target_name}: تعذّر إنشاء القناة: {C.error_label(ex)}")
         else:
             edits = {}
             if channel.name != target_name:
@@ -4645,7 +4645,7 @@ async def _sync_streamer_platform_channels(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
                     await mark_unknown(f"channel edit response uncertain ({platform}/{kind}): {ex}")
-                    return uncertain(f"{target_name}: تعذّر إصلاح القناة: {type(ex).__name__}")
+                    return uncertain(f"{target_name}: تعذّر إصلاح القناة: {C.error_label(ex)}")
         if (channel.category_id != category.id or channel.name != target_name
                 or (channel.topic or "") != topic
                 or dict(getattr(channel, "overwrites", {}) or {})):
@@ -4734,7 +4734,7 @@ async def _sync_streamer_platform_channels(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
                     await mark_unknown(f"legacy channel edit response uncertain: {ex}")
-                    return uncertain(f"تعذّر نقل القناة القديمة {old_channel.name}: {type(ex).__name__}")
+                    return uncertain(f"تعذّر نقل القناة القديمة {old_channel.name}: {C.error_label(ex)}")
             if not previous_category.channels:
                 try:
                     await previous_category.delete(
@@ -4743,7 +4743,7 @@ async def _sync_streamer_platform_channels(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
                     await mark_unknown(f"legacy category delete response uncertain: {ex}")
-                    return uncertain(f"تعذّر إزالة القسم القديم {previous_category.name}: {type(ex).__name__}")
+                    return uncertain(f"تعذّر إزالة القسم القديم {previous_category.name}: {C.error_label(ex)}")
 
     if ordered_channels:
         try:
@@ -4751,7 +4751,7 @@ async def _sync_streamer_platform_channels(
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_sync_streamer_platform_channels")
             await mark_unknown(f"channel ordering response uncertain: {ex}")
-            return uncertain(f"ترتيب قنوات الصانع {user_id}: {type(ex).__name__}")
+            return uncertain(f"ترتيب قنوات الصانع {user_id}: {C.error_label(ex)}")
 
     live_id = next((ensured_ids[(platform, "live")]
                     for platform in C.PLATFORM_META if (platform, "live") in ensured_ids), None)
@@ -4766,7 +4766,7 @@ async def _sync_streamer_platform_channels(
         return uncertain(str(ex))
     except Exception as ex:
         log.exception("Streamer sync database finalization uncertain")
-        return uncertain(f"تعذّر تأكيد حفظ مزامنة الصانع: {type(ex).__name__}")
+        return uncertain(f"تعذّر تأكيد حفظ مزامنة الصانع: {C.error_label(ex)}")
     if not saved:
         return uncertain("تغيّر snapshot قاعدة بيانات الصانع أثناء طلبات Discord؛ راجع Discord والقاعدة")
     return errors
@@ -4793,7 +4793,7 @@ async def create_streamer_hub(
             return "⚠️ توجد محاولة Discord محجوزة أو نتيجتها مجهولة؛ لا إعادة تلقائية، راجعها يدويًا."
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"❌ تعذّرت قراءة حالة مزامنة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {type(ex).__name__}"
+        return f"❌ تعذّرت قراءة حالة مزامنة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {C.error_label(ex)}"
     member = guild.get_member(user_id)
     if member is None:
         try:
@@ -4807,7 +4807,7 @@ async def create_streamer_hub(
         )
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"❌ تعذّرت قراءة snapshot الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {type(ex).__name__}"
+        return f"❌ تعذّرت قراءة snapshot الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {C.error_label(ex)}"
     previous_role_id = role_snapshot[0][2] if role_snapshot[0] else 0
     display_name = (member.display_name or member.name or f"creator-{user_id}").strip()
     role_slug = re.sub(r"[^\w-]+", "-", display_name, flags=re.UNICODE).strip("-")[:18]
@@ -4829,7 +4829,7 @@ async def create_streamer_hub(
             streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"❌ تعذّر التحقق من الأدوار المسجلة؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {type(ex).__name__}"
+        return f"❌ تعذّر التحقق من الأدوار المسجلة؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {C.error_label(ex)}"
     if C.STREAMER_ROLE and streamer_role is None:
         return "❌ رتبة صانع المحتوى غير موجودة؛ راجع إعداد السيرفر قبل الاعتماد. لم يُعدّل شيء في Discord ويمكن إعادة المحاولة بعد إنشاء الرتبة."
     if streamer_role:
@@ -4837,7 +4837,7 @@ async def create_streamer_hub(
             member = await guild.fetch_member(user_id)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-            return f"❌ تعذّر تحديث حالة العضو قبل منح رتبة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {type(ex).__name__}"
+            return f"❌ تعذّر تحديث حالة العضو قبل منح رتبة الصانع؛ لم يُعدّل شيء في Discord ويمكن إعادة المحاولة: {C.error_label(ex)}"
 
     resource_keys = [f"creator:{user_id}"]
     if previous_role_id:
@@ -4849,10 +4849,10 @@ async def create_streamer_hub(
         )
     except streamer_hub_sync.Conflict as ex:
         log.warning("Handled conflict in %s: %s", "create_streamer_hub", ex)
-        return f"⚠️ تغيّر سجل الصانع أو توجد محاولة غير محسومة؛ لم نكرر Discord: {type(ex).__name__}"
+        return f"⚠️ تغيّر سجل الصانع أو توجد محاولة غير محسومة؛ لم نكرر Discord: {C.error_label(ex)}"
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"❌ لم يبدأ تسجيل الرتبة ولا أي تعديل Discord؛ راجع migration phase15 أولًا ثم أعد المحاولة: {type(ex).__name__}"
+        return f"❌ لم يبدأ تسجيل الرتبة ولا أي تعديل Discord؛ راجع migration phase15 أولًا ثم أعد المحاولة: {C.error_label(ex)}"
 
     async def leave_role_unknown(reason: str) -> None:
         try:
@@ -4873,7 +4873,7 @@ async def create_streamer_hub(
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
             await leave_role_unknown(f"follower role create response uncertain: {ex}")
-            return f"⚠️ نتيجة إنشاء رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {type(ex).__name__}"
+            return f"⚠️ نتيجة إنشاء رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {C.error_label(ex)}"
     else:
         role_edits = {}
         if followers_role.name != follower_role_name:
@@ -4890,7 +4890,7 @@ async def create_streamer_hub(
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
                 await leave_role_unknown(f"follower role edit response uncertain: {ex}")
-                return f"⚠️ نتيجة إصلاح رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {type(ex).__name__}"
+                return f"⚠️ نتيجة إصلاح رتبة المتابعين غير مؤكدة؛ راجعها قبل أي إعادة: {C.error_label(ex)}"
 
     if streamer_role and streamer_role not in member.roles:
         try:
@@ -4898,7 +4898,7 @@ async def create_streamer_hub(
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
             await leave_role_unknown(f"streamer role grant response uncertain: {ex}")
-            return f"⚠️ نتيجة منح رتبة الصانع غير مؤكدة؛ راجعها قبل أي إعادة: {type(ex).__name__}"
+            return f"⚠️ نتيجة منح رتبة الصانع غير مؤكدة؛ راجعها قبل أي إعادة: {C.error_label(ex)}"
 
     try:
         stored = await asyncio.to_thread(
@@ -4907,10 +4907,10 @@ async def create_streamer_hub(
         )
     except streamer_hub_sync.OutcomeUnknown as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"⚠️ قد تكون الرتبة تغيّرت وتعذّر تأكيد SQLite؛ راجعها قبل أي إعادة: {type(ex).__name__}"
+        return f"⚠️ قد تكون الرتبة تغيّرت وتعذّر تأكيد SQLite؛ راجعها قبل أي إعادة: {C.error_label(ex)}"
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "create_streamer_hub")
-        return f"⚠️ تعذّر تأكيد تسجيل رتبة الصانع؛ لا تعِد المحاولة قبل المراجعة: {type(ex).__name__}"
+        return f"⚠️ تعذّر تأكيد تسجيل رتبة الصانع؛ لا تعِد المحاولة قبل المراجعة: {C.error_label(ex)}"
     if not stored:
         return "⚠️ تغيّر snapshot الصانع بعد تغيير Discord؛ لم نتابع، ومطلوب فحص يدوي."
 
@@ -4986,11 +4986,11 @@ async def _retire_unreferenced_streamer_categories(
             )
         except streamer_hub_sync.Conflict as ex:
             log.warning("Handled conflict in %s: %s", "_retire_unreferenced_streamer_categories", ex)
-            errors.append(f"{category.name}: تغيّرت مراجع القسم؛ لم نعدّله • {type(ex).__name__}")
+            errors.append(f"{category.name}: تغيّرت مراجع القسم؛ لم نعدّله • {C.error_label(ex)}")
             continue
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
-            errors.append(f"{category.name}: تعذّر إنشاء حجز آمن؛ لم نعدّل القسم: {type(ex).__name__}")
+            errors.append(f"{category.name}: تعذّر إنشاء حجز آمن؛ لم نعدّل القسم: {C.error_label(ex)}")
             continue
 
         uncertain = False
@@ -5026,7 +5026,7 @@ async def _retire_unreferenced_streamer_categories(
                     except Exception as ex:
                         log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
                         uncertain = True
-                        errors.append(f"نتيجة إخفاء القناة {channel.name} غير مؤكدة: {type(ex).__name__}")
+                        errors.append(f"نتيجة إخفاء القناة {channel.name} غير مؤكدة: {C.error_label(ex)}")
                         break
                     continue
                 try:
@@ -5039,7 +5039,7 @@ async def _retire_unreferenced_streamer_categories(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
                     uncertain = True
-                    errors.append(f"نتيجة نقل القناة القديمة {channel.name} غير مؤكدة؛ لم نعد المحاولة: {type(ex).__name__}")
+                    errors.append(f"نتيجة نقل القناة القديمة {channel.name} غير مؤكدة؛ لم نعد المحاولة: {C.error_label(ex)}")
                     break
 
         if not uncertain:
@@ -5051,7 +5051,7 @@ async def _retire_unreferenced_streamer_categories(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
                     uncertain = True
-                    errors.append(f"نتيجة حذف القسم {category.name} غير مؤكدة؛ راجع قبل الإعادة: {type(ex).__name__}")
+                    errors.append(f"نتيجة حذف القسم {category.name} غير مؤكدة؛ راجع قبل الإعادة: {C.error_label(ex)}")
             elif any(
                 C.normalize_discord_name(channel.name) in retired_names
                 for channel in category.channels
@@ -5069,7 +5069,7 @@ async def _retire_unreferenced_streamer_categories(
                 except Exception as ex:
                     log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
                     uncertain = True
-                    errors.append(f"نتيجة إخفاء القسم {category.name} غير مؤكدة؛ لم نكرر الطلب: {type(ex).__name__}")
+                    errors.append(f"نتيجة إخفاء القسم {category.name} غير مؤكدة؛ لم نكرر الطلب: {C.error_label(ex)}")
 
         if uncertain:
             try:
@@ -5088,7 +5088,7 @@ async def _retire_unreferenced_streamer_categories(
             )
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_retire_unreferenced_streamer_categories")
-            errors.append(f"تغيّرت نتيجة القسم {category.name} أو تعذّر حفظها؛ مراجعة يدوية مطلوبة: {type(ex).__name__}")
+            errors.append(f"تغيّرت نتيجة القسم {category.name} أو تعذّر حفظها؛ مراجعة يدوية مطلوبة: {C.error_label(ex)}")
             continue
         if not finished:
             errors.append(f"تغيّر snapshot مراجع القسم {category.name} بعد Discord؛ مراجعة يدوية مطلوبة")
@@ -5104,7 +5104,7 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
         )
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_streamer_hubs")
-        return 0, 0, [f"تعذّرت قراءة snapshot الستريمر؛ لم نغيّر Discord: {type(ex).__name__}"]
+        return 0, 0, [f"تعذّرت قراءة snapshot الستريمر؛ لم نغيّر Discord: {C.error_label(ex)}"]
     creator_ids = [(row[1],) for row in creator_rows]
     for (user_id,) in creator_ids:
         result = await create_streamer_hub(guild, user_id, refresh_select=False)
@@ -5121,7 +5121,7 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
             )
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_streamer_hubs")
-            errors.append(f"تعذّرت قراءة قنوات الصنّاع القديمة: {type(ex).__name__}")
+            errors.append(f"تعذّرت قراءة قنوات الصنّاع القديمة: {C.error_label(ex)}")
             channel_rows = []
         for user_id, platform, kind, channel_id in channel_rows:
             channel = guild.get_channel(channel_id)
@@ -5140,11 +5140,11 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
                 )
             except streamer_hub_sync.Conflict as ex:
                 log.warning("Handled conflict in %s: %s", "_reconcile_streamer_hubs", ex)
-                errors.append(f"قناة {channel_id}: يوجد تعارض/أثر غير محسوم؛ لم نكرر الطلب • {type(ex).__name__}")
+                errors.append(f"قناة {channel_id}: يوجد تعارض/أثر غير محسوم؛ لم نكرر الطلب • {C.error_label(ex)}")
                 continue
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_streamer_hubs")
-                errors.append(f"قناة {channel_id}: لم يُنشأ حجز آمن؛ لم تُؤرشف: {type(ex).__name__}")
+                errors.append(f"قناة {channel_id}: لم يُنشأ حجز آمن؛ لم تُؤرشف: {C.error_label(ex)}")
                 continue
             archive_errors: list[str] = []
             archived = await _archive_streamer_channel(
@@ -5167,7 +5167,7 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
                 )
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_streamer_hubs")
-                errors.append(f"أُرشفت القناة {channel_id} لكن نتيجة SQLite غير مؤكدة؛ لا تعِد المحاولة: {type(ex).__name__}")
+                errors.append(f"أُرشفت القناة {channel_id} لكن نتيجة SQLite غير مؤكدة؛ لا تعِد المحاولة: {C.error_label(ex)}")
                 continue
             if not saved:
                 errors.append(f"أُرشفت القناة {channel_id} لكن تغيّر snapshot؛ مراجعة يدوية مطلوبة")
@@ -5177,7 +5177,7 @@ async def _reconcile_streamer_hubs(guild: discord.Guild) -> tuple[int, int, list
         channel_count = await asyncio.to_thread(streamer_hub_sync.active_count, C.DB_FILE, guild.id)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_reconcile_streamer_hubs")
-        errors.append(f"تعذّر حساب القنوات النشطة: {type(ex).__name__}")
+        errors.append(f"تعذّر حساب القنوات النشطة: {C.error_label(ex)}")
         channel_count = 0
     return synced, channel_count, errors
 
@@ -5190,7 +5190,7 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         )
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-        return f"⚠️ تعذّرت قراءة سجل الصانع؛ لم نغيّر Discord: {type(ex).__name__}"
+        return f"⚠️ تعذّرت قراءة سجل الصانع؛ لم نغيّر Discord: {C.error_label(ex)}"
     row = snapshot[0]
     if not row:
         return "❌ مفيش سجل صانع محتوى للعضو ده."
@@ -5213,14 +5213,14 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
             streamer_role = _role_from_list(role_catalog, name=C.STREAMER_ROLE)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-        return f"⚠️ تعذّر التحقق من الرتب قبل الإزالة؛ لم نغيّر Discord أو SQLite: {type(ex).__name__}"
+        return f"⚠️ تعذّر التحقق من الرتب قبل الإزالة؛ لم نغيّر Discord أو SQLite: {C.error_label(ex)}"
     member = None
     if streamer_role:
         try:
             member = await guild.fetch_member(user_id)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-            return f"⚠️ تعذّر تحديث العضو قبل الإزالة؛ لم نغيّر Discord أو SQLite: {type(ex).__name__}"
+            return f"⚠️ تعذّر تحديث العضو قبل الإزالة؛ لم نغيّر Discord أو SQLite: {C.error_label(ex)}"
     resource_keys = [f"creator:{user_id}"]
     if row[3]:
         resource_keys.append(f"category:{row[3]}")
@@ -5235,10 +5235,10 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         )
     except streamer_hub_sync.Conflict as ex:
         log.warning("Handled conflict in %s: %s", "remove_streamer_hub", ex)
-        return f"⚠️ يوجد تعارض أو أثر Discord غير محسوم؛ لم نكرر الطلب: {type(ex).__name__}"
+        return f"⚠️ يوجد تعارض أو أثر Discord غير محسوم؛ لم نكرر الطلب: {C.error_label(ex)}"
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-        return f"⚠️ لم تبدأ الإزالة؛ راجع migration phase15 أولًا، ولم نغيّر Discord: {type(ex).__name__}"
+        return f"⚠️ لم تبدأ الإزالة؛ راجع migration phase15 أولًا، ولم نغيّر Discord: {C.error_label(ex)}"
 
     async def leave_unknown(reason: str) -> None:
         try:
@@ -5289,14 +5289,14 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
             await leave_unknown(f"follower role delete response uncertain: {ex}")
-            return f"⚠️ نتيجة حذف رتبة المتابعين غير مؤكدة؛ راجع Discord قبل أي إعادة: {type(ex).__name__}"
+            return f"⚠️ نتيجة حذف رتبة المتابعين غير مؤكدة؛ راجع Discord قبل أي إعادة: {C.error_label(ex)}"
     if member and streamer_role and streamer_role in member.roles:
         try:
             await member.remove_roles(streamer_role, reason="إزالة اعتماد صانع محتوى")
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
             await leave_unknown(f"streamer role removal response uncertain: {ex}")
-            return f"⚠️ نتيجة سحب رتبة الصانع غير مؤكدة؛ راجع Discord قبل أي إعادة: {type(ex).__name__}"
+            return f"⚠️ نتيجة سحب رتبة الصانع غير مؤكدة؛ راجع Discord قبل أي إعادة: {C.error_label(ex)}"
 
     try:
         removed_record = await asyncio.to_thread(
@@ -5304,10 +5304,10 @@ async def remove_streamer_hub(guild: discord.Guild, user_id: int) -> str:
         )
     except streamer_hub_sync.OutcomeUnknown as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-        return f"⚠️ قد تكون تغييرات Discord حدثت وتعذّر تأكيد حذف السجل؛ مراجعة يدوية مطلوبة: {type(ex).__name__}"
+        return f"⚠️ قد تكون تغييرات Discord حدثت وتعذّر تأكيد حذف السجل؛ مراجعة يدوية مطلوبة: {C.error_label(ex)}"
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "remove_streamer_hub")
-        return f"⚠️ تعذّر تأكيد حذف سجل الصانع بعد تغييرات Discord؛ لا تعِد المحاولة قبل المراجعة: {type(ex).__name__}"
+        return f"⚠️ تعذّر تأكيد حذف سجل الصانع بعد تغييرات Discord؛ لا تعِد المحاولة قبل المراجعة: {C.error_label(ex)}"
     if not removed_record:
         return ("⚠️ تغيّر سجل الصانع أثناء الإزالة؛ قد تكون تغييرات Discord حدثت. "
                 "راجع الحالة قبل المحاولة.")
@@ -6868,7 +6868,7 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
         log.exception("run_setup crashed mid-way; reporting to the owner")
         try:
             await _send_setup_report(
-                f"❌ **توقف الإعداد بخطأ غير متوقع** ({type(exc).__name__}) في منتصف الطريق — "
+                f"❌ **توقف الإعداد بخطأ غير متوقع** ({C.error_label(exc)}) في منتصف الطريق — "
                 "السيرفر قد يكون مكتملًا جزئيًا.\n"
                 "شغّل `/setup` مرة أخرى (آمن للتكرار) أو `/update full_repair` لإكمال التقارب؛ "
                 "التفاصيل الكاملة في سجلات البوت.")
@@ -6882,7 +6882,7 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
             errors.extend(private_card_errors)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_execute_confirmed_setup")
-            errors.append(f"تنظيف بطاقات الدعوة العامة القديمة: {type(ex).__name__}")
+            errors.append(f"تنظيف بطاقات الدعوة العامة القديمة: {C.error_label(ex)}")
     heading = (
         "✅ **تم بناء السيرفر بالكامل!**\n"
         if not errors else
@@ -7246,7 +7246,7 @@ async def _mig_2026_r46_readable_bidi_copy(guild: discord.Guild) -> str:
             topics_changed += 1
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_mig_2026_r46_readable_bidi_copy")
-            topic_errors.append(f"{ch.name}: {type(ex).__name__}")
+            topic_errors.append(f"{ch.name}: {C.error_label(ex)}")
 
     errors = panel_errors + sticky_errors + topic_errors
     if errors:
@@ -7309,7 +7309,7 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_legacy_bot_news_guides")
                 message = None
-                local_errors.append(f"تعذّر جلب سجل لوحة {key}: {type(ex).__name__}")
+                local_errors.append(f"تعذّر جلب سجل لوحة {key}: {C.error_label(ex)}")
             if message is not None:
                 author_id = getattr(getattr(message, "author", None), "id", None)
                 actual_titles = [getattr(embed, "title", "") or "" for embed in message.embeds]
@@ -7325,7 +7325,7 @@ async def _cleanup_legacy_bot_news_guides(guild: discord.Guild) -> tuple[int, li
                         pass
                     except (discord.Forbidden, discord.HTTPException) as ex:
                         log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_legacy_bot_news_guides")
-                        local_errors.append(f"تعذّر حذف دليل البوت القديم {key}: {type(ex).__name__}")
+                        local_errors.append(f"تعذّر حذف دليل البوت القديم {key}: {C.error_label(ex)}")
 
         cleanup_errors = []
         cleaned += await _purge_stale_bot_panels(
@@ -7535,7 +7535,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
                     "قد توجد بطاقات أقدم؛ أعد التشغيل أو افحص يدويًا")
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_public_personal_invite_cards")
-            errors.append(f"تعذّر فحص سجل قناة الدعوات {channel_id}: {type(ex).__name__}")
+            errors.append(f"تعذّر فحص سجل قناة الدعوات {channel_id}: {C.error_label(ex)}")
         pins = getattr(channel, "pins", None)
         if callable(pins):
             try:
@@ -7543,7 +7543,7 @@ async def _cleanup_public_personal_invite_cards(guild: discord.Guild) -> tuple[i
                     await _inspect(message)
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_public_personal_invite_cards")
-                errors.append(f"تعذّر فحص تثبيتات قناة الدعوات {channel_id}: {type(ex).__name__}")
+                errors.append(f"تعذّر فحص تثبيتات قناة الدعوات {channel_id}: {C.error_label(ex)}")
 
     return removed, errors
 
@@ -7563,7 +7563,7 @@ async def _mig_2026_r49_private_invite_cards(guild: discord.Guild) -> str:
             await upsert_panel(guild, inv_ch, "invites_hub", sender, skip_if_unchanged=True)
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "_mig_2026_r49_private_invite_cards")
-            errors.append(f"تعذّر تحديث لوحة الدعوات الخاصة: {type(ex).__name__}")
+            errors.append(f"تعذّر تحديث لوحة الدعوات الخاصة: {C.error_label(ex)}")
     if errors:
         raise RuntimeError("تعذّر إكمال تحديث خصوصية الدعوات: " + " | ".join(errors[:8]))
     return f"تم تنظيف {removed} بطاقة دعوة شخصية قديمة وتحديث اللوحة؛ الروابط والصور والإحصاءات تُعرض لصاحبها عبر رد خاص فقط."
@@ -7697,7 +7697,7 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
                 st["unchanged"] += 1
         except Exception as ex:
             log.exception("Failure in %s (details withheld from user-facing text)", "run_panels_diff_update")
-            errors.append(f"لوحة {key}: {type(ex).__name__}")
+            errors.append(f"لوحة {key}: {C.error_label(ex)}")
 
     role_cfg = get_cfg(guild.id).get("panels", {})
     role_ids = role_cfg.get("roles_multi", []) if isinstance(role_cfg, dict) else []
@@ -7857,7 +7857,7 @@ async def _cleanup_retired_resources(guild: discord.Guild, errors: list[str]) ->
                 cleaned += 1
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_retired_resources")
-                errors.append(f"حذف فويس {vc.name}: {type(ex).__name__}")
+                errors.append(f"حذف فويس {vc.name}: {C.error_label(ex)}")
     retired_role_names = ["🌐 ┇ إنجليزي · 𝗘𝗻𝗴𝗹𝗶𝘀𝗁", *C.GAME_ROLE_NAMES]
     for old_role_name in retired_role_names:
         rr = get_role(guild, old_role_name)
@@ -7867,7 +7867,7 @@ async def _cleanup_retired_resources(guild: discord.Guild, errors: list[str]) ->
                 cleaned += 1
             except Exception as ex:
                 log.exception("Failure in %s (details withheld from user-facing text)", "_cleanup_retired_resources")
-                errors.append(f"حذف رتبة {old_role_name}: {type(ex).__name__}")
+                errors.append(f"حذف رتبة {old_role_name}: {C.error_label(ex)}")
     return cleaned
 
 
@@ -7895,7 +7895,7 @@ async def _sync_guild_icon(guild: discord.Guild, errors: list[str]) -> bool:
             return True
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "_sync_guild_icon")
-        errors.append(f"مزامنة أيقونة السيرفر: {type(ex).__name__}")
+        errors.append(f"مزامنة أيقونة السيرفر: {C.error_label(ex)}")
     return False
 
 
@@ -7910,19 +7910,19 @@ async def run_full_setup_repair(guild: discord.Guild):
         log.exception("Failure in %s (details withheld from user-facing text)", "run_full_setup_repair")
         roles_created = 0
         setup_stats = {}
-        errors.append(f"إعادة توفيق موارد /setup: {type(ex).__name__}")
+        errors.append(f"إعادة توفيق موارد /setup: {C.error_label(ex)}")
     # [إصلاح F-06] هاتان الخطوتان كانتا حبيستين مسارًا ميتًا لا يُستدعى — دونها
     # لم يكن full_repair يحقق التقارب الكامل على السيرفر المتسخ (أيتام خارج الخطة).
     try:
         setup_stats["retired_cleaned"] = await _cleanup_retired_resources(guild, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_full_setup_repair")
-        errors.append(f"تنظيف الموارد المتقادمة: {type(ex).__name__}")
+        errors.append(f"تنظيف الموارد المتقادمة: {C.error_label(ex)}")
     try:
         setup_stats["icon_updated"] = await _sync_guild_icon(guild, errors)
     except Exception as ex:
         log.exception("Failure in %s (details withheld from user-facing text)", "run_full_setup_repair")
-        errors.append(f"مزامنة الأيقونة: {type(ex).__name__}")
+        errors.append(f"مزامنة الأيقونة: {C.error_label(ex)}")
     return migrations_done, roles_created, setup_stats, errors
 
 

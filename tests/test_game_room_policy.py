@@ -142,7 +142,7 @@ class GameRoomPolicyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(error, "")
         channel = self.guild.get_channel(room["channel_id"])
-        self.assertIn("room-a-player", channel.name)
+        self.assertIn("غرفة-a-player", channel.name)
         self.assertEqual(channel.user_limit, 3)
         self.assertEqual(room["limit_n"], 3)
 

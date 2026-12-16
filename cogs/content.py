@@ -805,7 +805,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 log.exception("[Free Games] duplicate check failed for offer %s",
                               offer["id"])
                 result["errors"].append(
-                    f"تعذر فحص التكرار للعرض {offer['id']}: {type(ex).__name__}")
+                    f"تعذر فحص التكرار للعرض {offer['id']}: {C.error_label(ex)}")
                 continue
             if existing is not None:
                 def _mark_recovered(db, _mid=existing.id, _gid=guild.id, _oid=offer["id"]):
@@ -841,7 +841,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 # يبقى السجل pending، وتتم المحاولة مجددًا في الدورة التالية؛ لا نسجّل نجاحًا وهميًا.
                 log.exception("[Free Games] publish failed for offer %s", offer["id"])
                 result["errors"].append(
-                    f"تعذر نشر العرض {offer['id']} ({offer['title']}): {type(ex).__name__}")
+                    f"تعذر نشر العرض {offer['id']} ({offer['title']}): {C.error_label(ex)}")
         return result
 
 

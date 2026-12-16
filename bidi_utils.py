@@ -235,7 +235,11 @@ def bidi_fix_embed(embed):
 
 
 def bilingual_text(arabic: str, english: str) -> str:
-    """يعرض كل لغة في قسم مستقل وواضح، مع إبراز هادئ للنص الإنجليزي."""
+    """يجمع قسمين عربي/إنجليزي بوضوح — مُبقاة للتوافق فقط بعد تحوّل واجهة البوت لعربي بالكامل.
+
+    لم تعد تستخدمها أي واجهة إنتاجية (كل الردود عربية فقط)؛ لا تحذفها إلا مع تحديث
+    اختبار `test_bilingual_copy_uses_separate_language_sections_and_a_light_card`.
+    """
     sections = []
     ar = (arabic or "").strip()
     en = (english or "").strip()

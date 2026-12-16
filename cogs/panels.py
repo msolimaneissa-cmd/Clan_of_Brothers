@@ -462,7 +462,7 @@ def _make_components(runtime, _SafeView):
                 log.exception("Panel %s fetch failed before upsert", key)
                 raise RuntimeError(
                     f"تعذّر جلب اللوحة المسجّلة {key}؛ لم يُنشر بديل لتجنّب التكرار "
-                    f"({type(ex).__name__} — التفاصيل في سجل الكونسول)"
+                    f"({C.error_label(ex)} — التفاصيل في سجل الكونسول)"
                 ) from ex
 
             if candidate is not None:
@@ -549,7 +549,7 @@ def _make_components(runtime, _SafeView):
                 sender._last_changed = False
                 raise RuntimeError(
                     f"تعارض مرجع اللوحة {key} أثناء التعديل؛ التسجيل الأحدث "
-                    f"بقي دون استبدال — راجع الأرشيف ({type(ex).__name__})") from ex
+                    f"بقي دون استبدال — راجع الأرشيف ({C.error_label(ex)})") from ex
             # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
             return duplicates_cleaned
 
@@ -570,7 +570,7 @@ def _make_components(runtime, _SafeView):
             sender._last_changed = False
             raise RuntimeError(
                 f"تضارب مع تسجيل مرجع أحدث للوحة {key} أثناء النشر؛ الأحدث "
-                f"بقي دون استبدال — راجع الأرشيف ({type(ex).__name__})") from ex
+                f"بقي دون استبدال — راجع الأرشيف ({C.error_label(ex)})") from ex
         return duplicates_cleaned
 
 
@@ -693,7 +693,7 @@ def _make_components(runtime, _SafeView):
                 log.exception("Roles panel #%d fetch failed for message %s",
                               idx + 1, message_id)
                 errs.append(
-                    f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {type(ex).__name__}")
+                    f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {C.error_label(ex)}")
                 continue
 
             if message is not None:
@@ -735,7 +735,7 @@ def _make_components(runtime, _SafeView):
                 log.exception("Roles panel #%d edit failed for message %s",
                               idx + 1, message_id)
                 errs.append(
-                    f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {type(ex).__name__}")
+                    f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {C.error_label(ex)}")
                 continue
             finally:
                 if file_arg is not None:
@@ -773,7 +773,7 @@ def _make_components(runtime, _SafeView):
                 log.warning("Roles panels reference changed during save", exc_info=True)
                 errs.append(
                     "لوحات الرتب: تعارض كتابة متزامنة؛ تُرك الأحدث دون استبدال "
-                    f"({type(ex).__name__})")
+                    f"({C.error_label(ex)})")
 
         if unregistered_slots:
             log.info(

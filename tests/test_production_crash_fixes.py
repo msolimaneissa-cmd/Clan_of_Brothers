@@ -148,7 +148,7 @@ class RoomNameArabicTests(unittest.TestCase):
         name = bot._gr_channel_name("🏠", "General", "general",
                                     name_style="owner", owner_name="Sam",
                                     owner_id=12345)
-        self.assertIn("room-sam", name)
+        self.assertIn("غرفة-sam", name)
         self.assertIn("روم", name)
         self.assertLessEqual(len(name), 100)
 
@@ -156,7 +156,7 @@ class RoomNameArabicTests(unittest.TestCase):
         name = bot._gr_channel_name("🏠", "General", "general",
                                     name_style="owner", owner_name="أحمد",
                                     owner_id=67890)
-        self.assertIn("room-", name)
+        self.assertIn("غرفة-", name)
         self.assertIn("روم", name)
         self.assertLessEqual(len(name), 100)
 

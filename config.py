@@ -595,7 +595,7 @@ CH_RULES = "📜・القوانين"
 CH_VERIFY = "✅・التحقق"
 CH_WELCOME = "🎉・الترحيب"
 CH_ROLES = "🎭・الرتب"
-CH_TRAP = "🚨・do-not-type"         # آخر قناة في Gateway — الاسم اللاتيني مقصود لتمييز قناة المصيدة
+CH_TRAP = "🚨・لا-تكتب"         # آخر قناة في Gateway — اسم عربي فقط
 CH_ANNOUNCE = "📢・الإعلانات"
 CH_LEVELUP = "⭐・المستويات"
 CH_CHAT = "💬・الدردشة-العامة"
@@ -1575,6 +1575,26 @@ def normalize_discord_name(text: str) -> str:
     s = s.replace("\ufe0f", "").replace("｜", "|").replace("┇", "|").replace("・", "-")
     s = re.sub(r"\s+", " ", s).strip().lower()
     return s
+
+
+# تسميات عربية مبسّطة لأشهر أخطاء التشغيل في النصوص الظاهرة للأعضاء/الإدارة.
+# الاسم التقني الكامل يبقى في السجلات (log.exception) ولا يُعرض للمستخدم.
+_ERROR_LABELS_AR = {
+    "Forbidden": "صلاحيات ناقصة",
+    "PermissionError": "صلاحيات ناقصة",
+    "NotFound": "العنصر غير موجود",
+    "HTTPException": "خطأ من ديسكورد",
+    "RateLimited": "ضغط طلبات مؤقت",
+    "TimeoutError": "انتهت المهلة",
+    "ConnectionError": "مشكلة اتصال",
+    "FileNotFoundError": "ملف ناقص",
+}
+
+
+def error_label(exc_or_type) -> str:
+    """يرجع وصفًا عربيًا مبسّطًا لأشهر الأخطاء، أو اسم النوع التقني لو غير معروف."""
+    name = exc_or_type.__name__ if isinstance(exc_or_type, type) else type(exc_or_type).__name__
+    return _ERROR_LABELS_AR.get(name, name)
 
 
 def proper_english_case(text: str) -> str:

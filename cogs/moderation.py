@@ -307,7 +307,7 @@ def _make_components(runtime, _SafeView):
         # إصلاح M5 (3): نتتبع نجاح/فشل التايم آوت — السجل يقول الحقيقة مش يزوّر نجاح
         timeout_ok = False
         try:
-            await member.edit(timed_out_until=until, reason="كتابة في مصيدة dont-type")
+            await member.edit(timed_out_until=until, reason="كتابة في مصيدة لا-تكتب")
             timeout_ok = True
         except Exception:
             log.exception("Moderation operation failed")
@@ -337,7 +337,7 @@ def _make_components(runtime, _SafeView):
                 else:
                     outcome = ("⚠️ تعذّر تطبيق التايم آوت تلقائيًا — تحتاج مراجعة يدوية فورية")
                 e = discord.Embed(
-                    title="🚨 مصيدة dont-type — مخالفة",
+                    title="🚨 مصيدة لا-تكتب — مخالفة",
                     description=(f"{member.mention} كتب في `{C.CH_TRAP}`\n"
                                  f"{outcome}\n"
                                  f"**{member.name}** • id:{member.id}"),
@@ -420,7 +420,7 @@ def _make_components(runtime, _SafeView):
                         "❌ ممنوع حظر عضو برتبتك أو أعلى.", ephemeral=True)
             target = member or discord.Object(id=target_id)
             try:
-                await guild.ban(target, reason=f"حظر من مصيدة dont-type بواسطة {interaction.user}")
+                await guild.ban(target, reason=f"حظر من مصيدة لا-تكتب بواسطة {interaction.user}")
             except Exception:  # noqa: BLE001 - preserve existing behavior
                 # [إصلاح M-5] نص الاستثناء الخام كان يظهر للمستخدم (وقد يكشف تفاصيل داخلية) —
                 # رسالة ثابتة آمنة للمستخدم + التفاصيل كاملة في السجل داخليًا.
@@ -867,7 +867,7 @@ def _make_components(runtime, _SafeView):
             except Exception as ex:
                 log.exception("Moderation operation failed")
                 await runtime.log_action(guild, "⚠️ صائد الاحتيال — فشل الحظر",
-                                 f"{member.mention} فشل الحظر ({type(ex).__name__}) — يحتاج تدخل يدوي فوري.",
+                                 f"{member.mention} فشل الحظر ({C.error_label(ex)}) — يحتاج تدخل يدوي فوري.",
                                  0xE74C3C)
             if ban_ok:
                 await runtime.log_action(guild, "🚨 صائد الاحتيال — حظر",
@@ -1444,7 +1444,7 @@ def _make_components(runtime, _SafeView):
                 fixed += 1
             except Exception as e:  # noqa: BLE001 - preserve existing behavior
                 log.exception("fixperms category edit failed for %s", name)
-                errors.append(f"{name}: {type(e).__name__}")
+                errors.append(f"{name}: {C.error_label(e)}")
             # الرومات المتخصصة جوّه (نصية + صوتية)
             for ch in cat.channels:
                 try:
@@ -1571,7 +1571,7 @@ def _make_components(runtime, _SafeView):
                             fixed += 1
                 except Exception as e:  # noqa: BLE001 - preserve existing behavior
                     log.exception("fixperms channel edit failed for %s", ch.name)
-                    errors.append(f"{ch.name}: {type(e).__name__}")
+                    errors.append(f"{ch.name}: {C.error_label(e)}")
         def _db_read_streamer_rows_1566(db):
             return db.execute(
                 "SELECT user_id,category_id FROM streamers WHERE guild_id=?",
@@ -1594,7 +1594,7 @@ def _make_components(runtime, _SafeView):
                 except Exception as ex:  # noqa: BLE001 - preserve existing behavior
                     log.exception("fixperms streamer-category edit failed for %s",
                                   category.name)
-                    errors.append(f"{category.name}: {type(ex).__name__}")
+                    errors.append(f"{category.name}: {C.error_label(ex)}")
         # التقوية الأمنية نفسها بتاعة /setup (رتب + @everyone + إعدادات السيرفر)
         await runtime.harden_guild(guild, errors)
         return fixed, errors

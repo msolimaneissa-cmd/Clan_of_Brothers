@@ -3006,7 +3006,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                 try:
                     await interaction.followup.send(
                         "⚠️ تعذّر إرسال صفحة إضافية من لوحة الخدمات "
-                        f"({type(exc).__name__}).",
+                        f"({C.error_label(exc)}).",
                         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 except (discord.HTTPException, OSError, ValueError):
                     log.exception("Control category pagination notice also failed")
