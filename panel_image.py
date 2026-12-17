@@ -246,8 +246,6 @@ def _render_cached(key: str, payload: tuple) -> bytes:
     # Three-frame restrained motion: pulse a small mark on the header rule only;
     # all copy stays perfectly still and legible.
     frames = []
-    quantized_base = image.quantize(colors=160, method=Image.Quantize.MEDIANCUT,
-                                    dither=Image.Dither.NONE)
     for brightness in (0.62, 1.0, 0.62):
         frame = image.copy()
         fd = ImageDraw.Draw(frame)
