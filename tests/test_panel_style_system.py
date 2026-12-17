@@ -304,3 +304,44 @@ def test_db_backup_oversize_sends_nothing_and_cleans_tmp(tmp_path):
         assert "لم تُرسل ولا حُفظ أي ملف" in sent_text
         assert not known_tmp.exists()  # نظافة القرص حتى في مسار الفشل
     asyncio.run(run())
+
+
+def test_panel_card_renders_full_embed_and_button_copy_as_animation():
+    import io
+    from PIL import Image
+
+    embed = discord.Embed(title="🎮 لوحة الألعاب", description="اختر اللعبة ثم أنشئ فريقك.")
+    embed.add_field(name="كيفية الاستخدام", value="اضغط زر إنشاء فريق وادعُ أصدقاءك.")
+    view = SimpleNamespace(children=[SimpleNamespace(label="إنشاء فريق")])
+    data, digest = bot.panel_image.render_panel_gif(embed, view)
+    assert len(digest) == 64
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.width == 960
+        assert image.height > 420
+        assert image.n_frames == 3
+
+
+def test_every_static_panel_requests_a_full_copy_branded_card():
+    specs = [
+        *bot._get_static_panel_specs(),
+        *bot._get_guide_panel_specs(),
+        (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
+    ]
+    assert specs
+    assert bot.panel_image._LOGO.is_file()
+    assert bot.panel_image._NORMAL_FONT.is_file()
+    for _channel, key, _factory, _view, image_key in specs:
+        assert image_key, f"missing branded-card configuration for {key}"
+
+
+def test_panel_renderer_includes_description_fields_and_button_labels():
+    embed = discord.Embed(title="لوحة المجتمع", description="المقدمة هنا.")
+    embed.add_field(name="القسم الأول", value="كل النص يظهر داخل الصورة.")
+    data, _digest = bot.panel_image.render_panel_gif(
+        embed, SimpleNamespace(children=[SimpleNamespace(label="ابدأ الآن")]))
+    title, _eyebrow, blocks, buttons, _footer, _accent = bot.panel_image._extract(
+        embed, SimpleNamespace(children=[SimpleNamespace(label="ابدأ الآن")]))
+    assert title == "لوحة المجتمع"
+    assert blocks == [("", "المقدمة هنا."), ("القسم الأول", "كل النص يظهر داخل الصورة.")]
+    assert buttons == ["ابدأ الآن"]
+    assert data.startswith((b"GIF87a", b"GIF89a"))

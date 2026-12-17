@@ -1,7 +1,6 @@
 # أدوات التطوير والاختبار فقط — ليست مطلوبة لتشغيل البوت في الإنتاج.
 # Dev/QA tooling only — NOT required for production runtime (keep production deps in requirements.txt).
 # التثبيت: pip install -r requirements.txt -r requirements-dev.txt
-python-bidi==0.6.12
 pytest==9.0.3
 bandit==1.9.4
 pytest-asyncio==1.3.0
