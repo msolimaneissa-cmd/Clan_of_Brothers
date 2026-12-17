@@ -50,6 +50,11 @@ def test_registration_and_persistent_ids():
             assert bot.invites_cmd is ui.components.invites_cmd
             assert bot.daily_cmd is ui.components.daily_cmd
             assert bot.daily_cmd.callback.__module__ == 'cogs.community'
+            assert bot.report_message.callback.__module__ == 'cogs.community'
+            assert bot.ReportModal.__module__ == 'cogs.community'
+            assert bot.bot.tree.get_command(
+                '🚨 إبلاغ الإدارة', type=discord.AppCommandType.message
+            ) is bot.report_message
         finally:
             await instance.close()
     asyncio.run(run())

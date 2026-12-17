@@ -53,8 +53,8 @@ class _Runtime:
             raise AttributeError(name) from exc
 
 
-def _make_components(runtime, _SafeView):
-    """Bind shared services and the existing Safe view base."""
+def _make_components(runtime, _SafeView, _SafeModal):
+    """Bind shared services and the existing Safe UI bases."""
     def suggest_card_embed(message: discord.Message):
         # H17: نص الاقتراح جاي من عضو — تهريب الماركداون وقص الطول قبل وضعه في الكارت
         safe_text = _safe_external_text(message.content, limit=SUGGESTION_DESC_MAX)
@@ -68,6 +68,57 @@ def _make_components(runtime, _SafeView):
                     value="👍 0  •  👎 0", inline=True)
         e.set_footer(text=f"user:{message.author.id}")
         return e
+
+
+    class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة"):
+        reason = discord.ui.Label(text="إيه اللي حصل؟", component=discord.ui.TextInput(
+                                      style=discord.TextStyle.paragraph, max_length=500))
+
+        def __init__(self, target: discord.Message):
+            super().__init__()
+            self.target = target
+
+        async def on_submit(self, interaction: discord.Interaction):
+            guild = interaction.guild
+            if guild is None:
+                return await interaction.response.send_message(
+                    "للسيرفرات فقط.", ephemeral=True)
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            channel = await runtime.log_channel(guild, C.CH_PUNISH_LOG)
+            if channel is None:
+                log.warning("Private report could not be routed: no report channel for guild %s", guild.id)
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تسليم البلاغ للإدارة الآن. حاول لاحقًا أو تواصل مع أحد المشرفين.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            embed = discord.Embed(
+                title="🚨 بلاغ سري — رسالة",
+                description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
+                             f"**الروم:** {self.target.channel.mention}\n"
+                             f"**النص:** `{discord.utils.escape_markdown((self.target.content or '<بدون نص>')[:300])}`\n"
+                             f"**سبب البلاغ:** {discord.utils.escape_markdown(self.reason.component.value[:500])}\n"
+                             f"[اقفز على الرسالة]({self.target.jump_url})"),
+                color=0xE74C3C, timestamp=discord.utils.utcnow())
+            embed.set_footer(text=f"بلاغ من: {interaction.user} • 🆔 {interaction.user.id}")
+            try:
+                await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                log.exception("Private report delivery failed for guild %s", guild.id)
+                return await interaction.followup.send(
+                    "⚠️ تعذّر تسليم البلاغ للإدارة الآن. لم نؤكد استلامه؛ حاول لاحقًا أو تواصل مع أحد المشرفين.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(
+                "🚨 وصل البلاغ للإدارة — هيتعامل معاه بسرية. شكراً لحفظ أمان البيت!",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    @app_commands.context_menu(name="🚨 إبلاغ الإدارة")
+    async def report_message(interaction: discord.Interaction, message: discord.Message):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if message.author.bot:
+            return await interaction.response.send_message(
+                "الرسايل التلقائية بتاعة البوت مش محتاجة بلاغ.", ephemeral=True)
+        await interaction.response.send_modal(ReportModal(message))
 
 
     class WelcomeGreetView(_SafeView):
@@ -2358,6 +2409,8 @@ def _make_components(runtime, _SafeView):
     return SimpleNamespace(
         about_cmd=about_cmd,
         daily_cmd=daily_cmd,
+        ReportModal=ReportModal,
+        report_message=report_message,
         suggest_card_embed=suggest_card_embed,
         WelcomeGreetView=WelcomeGreetView,
         SuggestionView=SuggestionView,
@@ -2418,8 +2471,8 @@ def _make_components(runtime, _SafeView):
 class Community(commands.Cog):
     """Community controls using the host's state and transactional services."""
 
-    def __init__(self, bindings, safe_view):
-        self.components = _make_components(_Runtime(bindings), safe_view)
+    def __init__(self, bindings, safe_view, safe_modal):
+        self.components = _make_components(_Runtime(bindings), safe_view, safe_modal)
 
     def register_welcome_view(self, bot):
         bot.add_view(self.components.WelcomeGreetView())
