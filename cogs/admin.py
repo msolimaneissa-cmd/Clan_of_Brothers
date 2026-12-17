@@ -4573,7 +4573,7 @@ def _make_components(runtime, _SafeView, _SafeModal):
                     rtxt = runtime.F.grant_mvp_reward(interaction.guild.id, winner.id, pkind)
                     reward_note = f"\n🎁 تم منح **{winner.display_name}** مكافأة: {rtxt}"
                 except Exception:
-                    pass
+                    log.exception("MVP reward failed after card publication")
                 return await interaction.followup.send(
                     f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!{reward_note}",
                     ephemeral=True)

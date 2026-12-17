@@ -12,12 +12,12 @@ import hashlib
 import io
 import json
 import logging
-import sys
+import sys  # noqa: F401 - injected into cogs.admin for health telemetry
 import threading
 import urllib.parse
 import math
 import os
-import random
+import secrets
 import re
 import time
 from datetime import timedelta, datetime, timezone
@@ -30,13 +30,13 @@ from discord.ext import commands, tasks
 
 import config as C
 import streamer_audit
-import runtime_health
+import runtime_health  # noqa: F401 - injected into cogs.admin for cgroup metrics
 import runtime_cache
 import runtime_logging
 import image_resources
 import panel_image
 from cogs.welcome_preview import WelcomePreview
-from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
+from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view, make_profile_commands
 from cogs.tickets import Tickets, ticket_panel_embed
 from cogs.shop import Shop, shop_panel_embed
 from cogs.verification import Verification
@@ -48,7 +48,7 @@ from cogs.moderation import Moderation
 from cogs.community import Community
 from cogs.admin import Admin
 from cogs.social import Social
-from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store
+from db import config_store, connection, member_history, mvp_transitions, profile_summary, schema, staff_roles, update_store  # noqa: F401 - injected into community/admin runtimes
 from db import daily as daily_claim
 from db import xp as xp_store
 from db import invite_cleanup, maintenance, mvp_runs, streamer_accounts, streamer_hub_sync, streamer_hubs, streamer_presence, streamer_registry
@@ -1248,6 +1248,7 @@ run_fixperms = _moderation_subsystem.components.run_fixperms
 # Community components resolve shared bot services lazily.
 _community_subsystem = Community(globals(), _SafeView)
 about_cmd = _community_subsystem.components.about_cmd
+daily_cmd = _community_subsystem.components.daily_cmd
 suggest_card_embed = _community_subsystem.components.suggest_card_embed
 WelcomeGreetView = _community_subsystem.components.WelcomeGreetView
 SuggestionView = _community_subsystem.components.SuggestionView
@@ -5771,7 +5772,8 @@ def _compute_progression_rank(member: discord.Member, cur_level: int) -> tuple[s
         if st:
             streak_n = int(st[0] or 0)
     except Exception:
-        pass
+        # Fallback to membership time, but retain diagnostics for a broken streak store.
+        log.exception("Could not read daily streak while computing progression rank")
     chosen = C.GAMER_ROLE
     for req_lvl, fast_lvl, min_days, min_streak, role_name in C.LEVEL_PROGRESSION:
         qualifies_normal = (cur_level >= req_lvl)
@@ -5858,6 +5860,11 @@ async def _give_passive_xp(guild_id: int, user_id: int, amount: int):
                                    now.strftime("%Y-%m"), now.strftime("%G-W%V"))
 
 
+def _random_xp_amount() -> int:
+    """Uniform inclusive XP award; use OS-backed entropy so rewards cannot be predicted."""
+    return C.XP_MIN + secrets.randbelow(C.XP_MAX - C.XP_MIN + 1)
+
+
 async def give_chat_xp(message: discord.Message, member: discord.Member):
     now = time.time()
     key = (message.guild.id, member.id)
@@ -5865,7 +5872,7 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
     if now - last < CHAT_XP_COOLDOWN:
         return
     runtime_cache.bounded_store(XP_COOLDOWN, key, now, max_entries=4096)
-    amount = random.randint(C.XP_MIN, C.XP_MAX)
+    amount = _random_xp_amount()
     old, new = await _give_passive_xp(message.guild.id, member.id, amount)
     old_lvl, new_lvl = level_of(old), level_of(new)
     if new_lvl > old_lvl:
@@ -5877,13 +5884,13 @@ async def give_chat_xp(message: discord.Message, member: discord.Member):
                 f"شوية كمان والمستوى **{new_lvl + 1}** في انتظارك — كمّل ⚡",
                 delete_after=120)  # [إصلاح F-18] إعلان المستوى مؤقت مثل بقية التنبيهات
         except Exception:
-            pass
+            log.debug("Chat XP level-up announcement could not be sent")
         granted = await grant_level_roles(member, new_lvl)
         if granted:
             try:
                 await target.send(f"🎁 واخد رتبة **{granted[0]}**!", delete_after=15)
             except Exception:
-                pass
+                log.debug("Chat XP progression role notice could not be sent")
 
 
 @tasks.loop(seconds=C.VOICE_XP_INTERVAL)
@@ -5915,19 +5922,19 @@ async def voice_xp_task():
                     try:
                         F.record_voice_pairs(guild.id, [m.id for m in eligible])
                     except Exception:
-                        pass
+                        log.exception("Voice pair tracking failed after eligibility check")
                     for m in eligible:
                         key = (guild.id, m.id)
                         if now - VOICE_XP.get(key, 0) < C.VOICE_XP_INTERVAL:
                             continue
                         runtime_cache.bounded_store(VOICE_XP, key, now, max_entries=2048)
-                        amount = random.randint(C.XP_MIN, C.XP_MAX)
+                        amount = _random_xp_amount()
                         old, new = await _give_passive_xp(guild.id, m.id, amount)
                         if level_of(new) > level_of(old):
                             try:
                                 await grant_level_roles(m, level_of(new))
                             except Exception:
-                                pass
+                                log.exception("Voice XP progression role grant failed after XP commit")
             except Exception as ex:
                 log.warning("[voice-xp] guild %s: %s", guild.id, ex)
     except Exception as ex:
@@ -5972,70 +5979,10 @@ async def handle_intro_xp(message: discord.Message, member: discord.Member):
             f"🎉 أول تعريف ليك في السيرفر = **+{C.INTRO_XP_BONUS} XP**! نورت البيت",
             delete_after=120)  # [إصلاح F-18] رد المكافأة مؤقت
     except Exception:
-        pass
+        log.debug("Intro XP acknowledgment could not be sent")
 
 
 # ── 2) /daily — مكافأة يومية متصاعدة بالاستمرار ──
-@bot.tree.command(name="daily",
-                  description="مكافأة يومية متصاعدة — كل يوم تشيك والخبرة بتكبر")
-async def daily_cmd(interaction: discord.Interaction):
-    if not isinstance(interaction.user, discord.Member):
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    now = C.now_cairo()
-    next_mid = datetime.combine(now.date() + timedelta(days=1),
-                                datetime.min.time(), tzinfo=C.BOT_TZ)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
-            daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
-            C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
-    except (connection.DatabaseError, OSError, ValueError, TypeError) as ex:
-        log.exception("Daily claim failed or outcome unknown")
-        # إصلاح L35: رفض التاريخ المستقبلي (تراجع ساعة المضيف) له رسالة واضحة بدل رسالة
-        # عامة مضللة — العضو يعرف السبب الحقيقي ومتى يعود.
-        if isinstance(ex, ValueError) and "future" in str(ex):
-            return await interaction.followup.send(
-                "🕒 ساعة المضيف تراجعت عن آخر استلام مخزّن — المكافأة متاحة لما يتعدى "
-                "التاريخ المخزّن. راجع مزوّد الاستضافة لتصحيح الساعة.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        return await interaction.followup.send(
-            "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    if status == "already":
-        e = discord.Embed(
-            title="🎁 المكافأة اليومية — استلمتها النهارده!",
-            description=(f"🔥 ستريكك الحالي: **{streak} يوم متواصل**\n"
-                         f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
-                         "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
-            color=0xF1C40F)
-        return await interaction.followup.send(embed=e, ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-    # فحص ترقية الاستمرارية بعد تحديث الستريك (قد يرقّي العضو فورًا في سلّم Gamer → Legend!)
-    promo_line = ""
-    try:
-        promoted = await grant_level_roles(interaction.user, level_of(new))
-        if promoted:
-            promo_line = f"\n🎉 **ترقية استمرارية!** حصلت تلقائيًا على رتبة **{promoted[0]}**!"
-    except Exception:
-        pass
-    keep = ("🛡️ **حرس الستريك أنقذ ستريكك تلقائيًا!** استمر!"
-            if shield_used else
-            (f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"))
-    e = discord.Embed(
-        title=f"🎁 المكافأة اليومية — يوم {streak} متواصل!",
-        description=(
-            f"✅ واخد **+{xp} XP**\n"
-            f"📈 كل يوم تشيك فيه = +{C.DAILY_STEP_XP} زيادة "
-            f"(بحد أقصى {C.DAILY_MAX_XP})\n"
-            f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
-            f"{keep}{promo_line}\n"
-            "───────────────\n"
-            "🔥 كمّل تشيك كل يوم — مستنيينك بكره!"),
-        color=0x2ECC71)
-    e.set_thumbnail(url=interaction.user.display_avatar.url)
-    await interaction.followup.send(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
 # ── 3) تم إلغاء أمر البحث عن فريق (/team / /lfg) — اللعب مباشر عبر روومات الألعاب الذكية ──
 # ══════════════════════ لوحة إدارة الرومات الذكية (إنشاء + تعديل + تنسيق محتوى) ══════════════════════
 
@@ -6091,24 +6038,32 @@ class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة"):
         if guild is None:
             return await interaction.response.send_message(
                 "للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         ch = await log_channel(guild, C.CH_PUNISH_LOG)
-        if ch is not None:
-            e = discord.Embed(
-                title="🚨 بلاغ سري — رسالة",
-                description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
-                             f"**الروم:** {self.target.channel.mention}\n"
-                             f"**النص:** `{(self.target.content or '<بدون نص>')[:300]}`\n"
-                             f"**سبب البلاغ:** {self.reason.component.value}\n"
-                             f"[اقفز على الرسالة]({self.target.jump_url})"),
-                color=0xE74C3C, timestamp=discord.utils.utcnow())
-            e.set_footer(text=f"بلاغ من: {interaction.user} • 🆔 {interaction.user.id}")
-            try:
-                await ch.send(embed=e)
-            except Exception:
-                pass
-        await interaction.response.send_message(
+        if ch is None:
+            log.warning("Private report could not be routed: no report channel for guild %s", guild.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تسليم البلاغ للإدارة الآن. حاول لاحقًا أو تواصل مع أحد المشرفين.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        e = discord.Embed(
+            title="🚨 بلاغ سري — رسالة",
+            description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
+                         f"**الروم:** {self.target.channel.mention}\n"
+                         f"**النص:** `{discord.utils.escape_markdown((self.target.content or '<بدون نص>')[:300])}`\n"
+                         f"**سبب البلاغ:** {discord.utils.escape_markdown(self.reason.component.value[:500])}\n"
+                         f"[اقفز على الرسالة]({self.target.jump_url})"),
+            color=0xE74C3C, timestamp=discord.utils.utcnow())
+        e.set_footer(text=f"بلاغ من: {interaction.user} • 🆔 {interaction.user.id}")
+        try:
+            await ch.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("Private report delivery failed for guild %s", guild.id)
+            return await interaction.followup.send(
+                "⚠️ تعذّر تسليم البلاغ للإدارة الآن. لم نؤكد استلامه؛ حاول لاحقًا أو تواصل مع أحد المشرفين.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(
             "🚨 وصل البلاغ للإدارة — هيتعامل معاه بسرية. شكراً لحفظ أمان البيت!",
-            ephemeral=True)
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.context_menu(name="🚨 إبلاغ الإدارة")
@@ -6140,7 +6095,7 @@ async def _send_server_log(guild, title, desc, color):
                           timestamp=discord.utils.utcnow())
         await ch.send(embed=e)
     except Exception:
-        pass
+        log.debug("Best-effort server audit message could not be sent")
 
 
 _SERVER_LOG_THROTTLE: dict[tuple[int, int], float] = {}
@@ -7997,6 +7952,7 @@ bot.tree.add_command(panel_publish_cmd)
 
 bot.tree.add_command(setup_cmd)
 bot.tree.add_command(about_cmd)
+bot.tree.add_command(daily_cmd)
 bot.tree.add_command(health_cmd)
 bot.tree.add_command(announce_cmd)
 bot.tree.add_command(giverank_cmd)
@@ -8144,23 +8100,9 @@ _build_leaderboard_embed = _profile_subsystem.build_leaderboard
 LeaderboardView = make_leaderboard_view(_SafeView, _build_leaderboard_embed)
 
 
-@bot.tree.command(name="profile", description="عرض بطاقة الخبرة والبيانات الشخصية لك وحدك")
-@app_commands.guild_only()
-async def profile_cmd(interaction: discord.Interaction):
-    return await _profile_subsystem.profile(interaction)
-
-
-@bot.tree.command(name="leaderboard", description="عرض ترتيبك وخبرتك لك وحدك (كل الأوقات/الشهر/الأسبوع)")
-@app_commands.guild_only()
-@app_commands.describe(period="الفترة التي تريد مراجعة ترتيبك فيها")
-@app_commands.choices(period=[
-    app_commands.Choice(name="🏆 كل الأوقات", value="all"),
-    app_commands.Choice(name="🗓️ الشهر ده", value="month"),
-    app_commands.Choice(name="⚡ الأسبوع ده", value="week"),
-])
-async def leaderboard_cmd(interaction: discord.Interaction,
-                          period: app_commands.Choice[str] = None):
-    return await _profile_subsystem.leaderboard(interaction, period, LeaderboardView)
+profile_cmd, leaderboard_cmd = make_profile_commands(_profile_subsystem, LeaderboardView)
+bot.tree.add_command(profile_cmd)
+bot.tree.add_command(leaderboard_cmd)
 
 
 
