@@ -649,11 +649,15 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         for view in views:
             bot._format_outgoing_view(view)
         roles_path = bot.asset_path("roles")
-        image_sha = bot._asset_file_sha256(roles_path)
+        role_gifs, image_shas = [], []
         if roles_path:
-            embeds[0].set_image(url="attachment://roles.gif")
+            for embed, view in zip(embeds, views, strict=False):
+                embed.set_image(url="attachment://roles.gif")
+                gif, sha = bot.panel_image.render_panel_gif(embed, view)
+                role_gifs.append(gif)
+                image_shas.append(sha)
         fingerprints = [
-            bot._panel_fingerprint(None, embed, view, image_sha if index == 0 else "")
+            bot._panel_fingerprint(None, embed, view, image_shas[index] if roles_path else "")
             for index, (embed, view) in enumerate(zip(embeds, views, strict=False))
         ]
 
@@ -666,7 +670,7 @@ class UpsertPanelCleanupTests(unittest.TestCase):
             components = [SimpleNamespace(children=children)] if children else []
             tracked_message = _FakeMessage(
                 tracked_id, embed, author_id=self.BOT_ID, components=components)
-            if index == 0 and roles_path:
+            if roles_path:
                 tracked_message.attachments = [SimpleNamespace(filename="roles.gif")]
             messages.append(tracked_message)
             duplicate_children = [_as_message_component(item) for item in view.children]
@@ -681,7 +685,8 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         guild.text_channels = [channel]
         bot.save_cfg(self.guild_id, {"panels": {"roles_multi": tracked_ids,
                                                    "roles_multi_hashes": fingerprints,
-                                                   "roles_img_sha": image_sha}})
+                                                   "roles_img_sha": image_shas[0] if image_shas else "",
+                                                   "roles_multi_img_shas": image_shas}})
 
         changed, cleaned, errors = asyncio.run(bot._sync_roles_panels(guild))
 
@@ -1081,11 +1086,15 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
         for view in views:
             bot._format_outgoing_view(view)
         roles_path = bot.asset_path("roles")
-        image_sha = bot._asset_file_sha256(roles_path)
+        role_gifs, image_shas = [], []
         if roles_path:
-            embeds[0].set_image(url="attachment://roles.gif")
+            for embed, view in zip(embeds, views, strict=False):
+                embed.set_image(url="attachment://roles.gif")
+                gif, sha = bot.panel_image.render_panel_gif(embed, view)
+                role_gifs.append(gif)
+                image_shas.append(sha)
         new_hashes = [
-            bot._panel_fingerprint(None, embed, view, image_sha if index == 0 else "")
+            bot._panel_fingerprint(None, embed, view, image_shas[index] if roles_path else "")
             for index, (embed, view) in enumerate(zip(embeds, views, strict=False))
         ]
 
@@ -1102,7 +1111,7 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
                 tracked_id, old_panel_embed, author_id=self.BOT_ID, components=components,
             )
             tracked_messages.append(tracked)
-            if index == 0 and roles_path:
+            if roles_path:
                 tracked.attachments = [SimpleNamespace(filename="roles.gif")]
             messages.append(tracked)
 
@@ -1126,7 +1135,8 @@ class RolesPanelPartialFailureTests(unittest.TestCase):
             "panels": {
                 "roles_multi": tracked_ids,
                 "roles_multi_hashes": ["stale"] * 3,
-                "roles_img_sha": image_sha,
+                "roles_img_sha": image_shas[0] if image_shas else "",
+                "roles_multi_img_shas": ["stale"] * 3,
             }
         })
 

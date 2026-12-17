@@ -34,6 +34,7 @@ import runtime_health
 import runtime_cache
 import runtime_logging
 import image_resources
+import panel_image
 from cogs.welcome_preview import WelcomePreview
 from cogs.profile_leaderboard import ProfileLeaderboard, make_leaderboard_view
 from cogs.tickets import Tickets, ticket_panel_embed
@@ -2702,6 +2703,10 @@ async def ensure_voice(guild, cat, name, errors, overwrites=None):
         return None
     expected_overwrites = dict(overwrites or {})
     ch = find_voice_channel(guild, name, cat=cat)
+    # Adopt the globally existing voice channel rather than creating a duplicate
+    # when it still lives in a legacy category (notably the AFK channel).
+    if ch is None:
+        ch = find_voice_channel(guild, name)
     if ch is None:
         try:
             ch = await _setup_create_resource(
@@ -3348,12 +3353,19 @@ async def _panel_sender(channel, embed, view, content=None, image_name=None, *, 
         content = C.bidi_fix(content)
     _format_outgoing_view(view)
     img_path = asset_path(image_name) if image_name else None
-    img_sha = await asyncio.to_thread(_asset_file_sha256, img_path)
-    if img_path and embed is not None:
-        embed.set_image(url=f"attachment://{image_name}.gif")
+    panel_gif = None
+    image_filename = f"{image_name}.gif" if image_name else None
+    if image_name and embed is not None and panel_key:
+        panel_gif, img_sha = await asyncio.to_thread(panel_image.render_panel_gif, embed, view)
+    else:
+        img_sha = await asyncio.to_thread(_asset_file_sha256, img_path)
+    if (panel_gif or img_path) and embed is not None:
+        embed.set_image(url=f"attachment://{image_filename}")
 
     def _make_file():
-        return discord.File(img_path, filename=f"{image_name}.gif") if img_path else None
+        if panel_gif is not None:
+            return discord.File(io.BytesIO(panel_gif), filename=image_filename)
+        return discord.File(img_path, filename=image_filename) if img_path else None
 
     async def sender(existing=None):
         try:
@@ -3673,7 +3685,7 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
         try:
             sender = await _panel_sender(
                 roles_ch, em, vw,
-                image_name="roles" if (idx == 0 and roles_path) else None,
+                image_name="roles" if roles_path else None,
                 panel_key=key)
             fingerprint = sender._meta["fingerprint"]
             exact, identified = await _find_panel_history_matches(
@@ -3760,11 +3772,79 @@ async def _publish_roles_panels_if_missing(guild: discord.Guild,
     return published
 
 
+async def _migrate_legacy_voice_zone(guild: discord.Guild, errors: list[str]) -> dict[str, int]:
+    """Move planned voice channels out of the retired voice category safely.
+
+    Dynamic member-owned channels are deliberately left untouched. The legacy
+    category is deleted only when Discord reports it has no children.
+    """
+    result = {"moved": 0, "category_deleted": 0, "leftovers": 0}
+    legacy_names = {C.normalize_discord_name(C.LEGACY_VOICE_CAT_NAME)}
+    legacy_names.update(C.normalize_discord_name(n) for n in (
+        "🎙 ┇ الصوت والروومات ┇ Voice Zone",
+        "🎙️ ┇ الصوت والروومات ┇ Voice Zone",
+        "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼𝗶𝗰𝗲 𝗭𝗼𝗻𝗲",
+    ))
+    legacy_cats = [c for c in guild.categories
+                   if C.normalize_discord_name(c.name) in legacy_names]
+    if not legacy_cats:
+        return result
+    destinations = {
+        C.CH_AFK: C.CAT_AFK,
+        C.CH_STATS: C.CAT_GENERAL,
+    }
+    aliases = {canonical: [old for old, target in C.LEGACY_VOICE_RENAMES.items()
+                           if target == canonical] for canonical in destinations}
+    for old_cat in legacy_cats:
+        for channel in list(getattr(old_cat, "channels", ()) or ()):
+            if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                continue
+            target_name = next((canonical for canonical, olds in aliases.items()
+                                if C.normalize_discord_name(channel.name) == C.normalize_discord_name(canonical)
+                                or any(C.normalize_discord_name(channel.name) == C.normalize_discord_name(old)
+                                       for old in olds)), None)
+            if target_name is None:
+                continue
+            destination = find_category(guild, destinations[target_name])
+            if destination is None:
+                errors.append(f"نقل الفويس {channel.name}: القسم الهدف غير موجود")
+                continue
+            duplicate = find_voice_channel(guild, target_name)
+            if duplicate is not None and duplicate.id != channel.id:
+                errors.append(f"لم يُنقل {channel.name}: توجد قناة {target_name} أخرى بالفعل")
+                result["leftovers"] += 1
+                continue
+            try:
+                edits = {"category": destination}
+                if channel.name != target_name:
+                    edits["name"] = target_name
+                await channel.edit(**edits, reason="/setup — نقل من قسم الصوت القديم")
+                result["moved"] += 1
+            except Exception as ex:
+                log.exception("Legacy voice-zone migration failed")
+                errors.append(f"نقل الفويس {channel.name}: {C.error_label(ex)}")
+                result["leftovers"] += 1
+        remaining = list(getattr(old_cat, "channels", ()) or ())
+        if remaining:
+            result["leftovers"] += len(remaining)
+            errors.append("لم يُحذف قسم الصوت القديم؛ قنوات متبقية: " +
+                          "، ".join(str(ch.name) for ch in remaining[:8]))
+            continue
+        try:
+            await old_cat.delete(reason="/setup — حذف قسم صوت قديم فارغ")
+            result["category_deleted"] += 1
+        except Exception as ex:
+            log.exception("Could not delete empty legacy voice category")
+            errors.append(f"حذف قسم الصوت القديم الفارغ: {C.error_label(ex)}")
+    return result
+
+
 async def run_setup(guild: discord.Guild, progress=None):
     """يبني السيرفر بالكامل — يرجع (created_roles, errors)."""
     errors = []
     created = 0
     panels_published = 0
+    voice_migration = {"moved": 0, "category_deleted": 0, "leftovers": 0}
 
     async def _stage(txt: str):
         """[إصلاح I16] بث مراحل الإعداد لرسالة حالة حية — فشل التحديث لا يوقف البناء."""
@@ -3946,6 +4026,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     for name, ows in cat_defs.items():
         cats[name] = await ensure_category(guild, name, ows, errors)
 
+    voice_migration = await _migrate_legacy_voice_zone(guild, errors)
 
     # ── 4) البوابة: قوانين ← تفعيل ← ترحيب ← رتب ← **المصيدة آخر روم** ──
     await _stage("بناء البوابة (قوانين/تفعيل/ترحيب/مصيدة)…")
@@ -4337,6 +4418,9 @@ async def run_setup(guild: discord.Guild, progress=None):
         "streamer_channels": streamer_channel_count,
         "duplicates_found": duplicates_found,
         "retired_cleaned": retired_cleaned,
+        "legacy_voice_moved": voice_migration["moved"],
+        "legacy_voice_category_deleted": voice_migration["category_deleted"],
+        "legacy_voice_leftovers": voice_migration["leftovers"],
         "icon_updated": int(bool(icon_updated)),
         "level_synced": level_synced,
         "protected_roles_saved": protected_saved,
@@ -6910,6 +6994,9 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
            f"قنوات خارج موضعها: **{len(info.get('audit_misplaced', []))}** • "
            f"أخطاء تدقيق: **{info.get('audit_errors', 0)}**\n"
            f"🧹 موارد متقادمة أُزيلت: **{info.get('retired_cleaned', 0)}** • "
+           f"فويسات من القسم القديم نُقلت: **{info.get('legacy_voice_moved', 0)}** • "
+           f"أقسام قديمة فارغة حُذفت: **{info.get('legacy_voice_category_deleted', 0)}** • "
+           f"فويسات قديمة متبقية للمراجعة: **{info.get('legacy_voice_leftovers', 0)}** • "
            f"ازدواج مبكر مكتشف: **{info.get('duplicates_found', 0)}** • "
            f"سلّم الترقية متزامن لـ **{info.get('level_synced', 0)}** عضو • "
            f"أيقونة السيرفر: **{'تم التحديث' if info.get('icon_updated') else 'بدون تغيير'}**\n"
@@ -7119,9 +7206,9 @@ async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[s
 
 def _get_guide_panel_specs():
     return (
-        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView),
-        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView),
-        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView),
+        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView, "commands_guide"),
+        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView, "levelup_guide"),
+        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView, "staff_ops_guide"),
     )
 
 
@@ -7180,7 +7267,7 @@ async def _mig_2026_r44_delta_fingerprints(guild: discord.Guild) -> str:
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
         *_get_static_panel_specs(),
-        *((ch, key, emb_fn, vw_fn, None) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
+        *_get_guide_panel_specs(),
     ]
     for ch_name, key, emb_fn, vw_fn, img_nm in all_specs:
         entry = panels.get(key)
@@ -7677,7 +7764,8 @@ async def run_panels_diff_update(guild: discord.Guild) -> tuple[dict, list[str]]
     all_specs = [
         (C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning", True),
         *((ch, key, emb_fn, vw_fn, img_nm, False) for ch, key, emb_fn, vw_fn, img_nm in _get_static_panel_specs()),
-        *((ch, key, emb_fn, vw_fn, None, True) for ch, key, emb_fn, vw_fn in _get_guide_panel_specs()),
+        *((ch, key, emb_fn, vw_fn, img_nm, True)
+          for ch, key, emb_fn, vw_fn, img_nm in _get_guide_panel_specs()),
     ]
     for ch_name, key, emb_fn, vw_fn, img_nm, should_pin in all_specs:
         panels = get_cfg(guild.id).get("panels", {})
@@ -7731,7 +7819,7 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
         raise TypeError("إعداد اللوحات غير صالح")
     specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
              *_get_static_panel_specs(),
-             *((ch, key, factory, view, None) for ch, key, factory, view in _get_guide_panel_specs())]
+             *_get_guide_panel_specs()]
     results = []
     for ch_name, key, factory, view_factory, image_name in specs:
         entry = panels.get(key)
@@ -7790,7 +7878,7 @@ async def preview_tracked_panels(guild) -> list[tuple[str, str]]:
                 results.append((key, "not_bot"))
                 continue
             sender = await _panel_sender(role_channel, role_embeds[index], role_views[index],
-                                         image_name="roles" if index == 0 else None, panel_key=key)
+                                         image_name="roles", panel_key=key)
             meta = sender._meta
             image_name = meta.get("image_name") if meta.get("img_sha") else None
             same_image = not image_name or panels.get("roles_img_sha", "") == meta.get("img_sha")
@@ -7952,7 +8040,7 @@ _TEXT_CATALOG_CHOICES = (
 def _text_catalog_embed(key: str) -> discord.Embed | None:
     """Build current local panel text without mutating stored state."""
     factories = {key: factory for _channel, key, factory, _view, _image in _get_static_panel_specs()}
-    factories.update({key: factory for _channel, key, factory, _view
+    factories.update({key: factory for _channel, key, factory, _view, _image
                       in _get_guide_panel_specs()})
     factories["trap_warn"] = C.trap_warning_embed
     if key in factories:
@@ -9063,7 +9151,15 @@ async def handle_media_filter(message: discord.Message) -> bool:
         return False
     if message.author.bot or staff_level(message.author) >= 2:
         return False
-    has_attachment = bool(message.attachments)
+    def _attachment_is_media(attachment) -> bool:
+        filename = str(getattr(attachment, "filename", "") or "").lower()
+        suffix = os.path.splitext(filename)[1]
+        if suffix:
+            return suffix in C.MEDIA_ALLOWED_EXTS
+        content_type = str(getattr(attachment, "content_type", "") or "").lower()
+        return content_type.startswith(("image/", "video/"))
+
+    has_attachment = any(_attachment_is_media(a) for a in (message.attachments or []))
     has_media_embed = any(
         getattr(e, "type", None) in ("image", "video", "gifv")
         or bool(getattr(e, "image", None))

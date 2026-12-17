@@ -231,3 +231,27 @@ def test_suggestion_channel_uses_media_filter_only_when_configured():
             assert await bot.handle_media_filter(message)
             message.delete.assert_awaited_once()
     asyncio.run(run())
+
+
+def test_media_filter_checks_attachment_extensions_and_suffixless_mime():
+    async def run():
+        channel = SimpleNamespace(id=7, name=bot.C.CH_MEDIA)
+        message = SimpleNamespace(
+            channel=channel, guild=SimpleNamespace(id=1),
+            author=SimpleNamespace(bot=False), content="", embeds=[],
+            attachments=[SimpleNamespace(filename="payload.zip", content_type="application/zip")],
+            delete=AsyncMock(),
+        )
+        with (patch.object(bot, "staff_level", return_value=1),
+              patch.object(bot, "get_cfg", return_value={"media_channels": []})):
+            assert await bot.handle_media_filter(message)
+            message.delete.assert_awaited_once()
+            message.attachments = [SimpleNamespace(filename="clip.MP4", content_type=None)]
+            message.delete.reset_mock()
+            assert not await bot.handle_media_filter(message)
+            message.delete.assert_not_awaited()
+            message.attachments = [SimpleNamespace(filename="upload", content_type="image/png")]
+            assert not await bot.handle_media_filter(message)
+            message.attachments = [SimpleNamespace(filename="upload", content_type="application/pdf")]
+            assert await bot.handle_media_filter(message)
+    asyncio.run(run())

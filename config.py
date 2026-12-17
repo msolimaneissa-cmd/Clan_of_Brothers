@@ -572,12 +572,20 @@ LEGACY_VOICE_CAT_NAME = "🎙️ ┇ الصوت والروومات ｜ 𝗩𝗼�
 
 LEGACY_VOICE_RENAMES = {
     "🔊・𝗩𝗼𝗶𝗰𝗲-صوتي-عام": "🔊・general-voice",
+    "🔊・voice-صوتي-عام": "🔊・general-voice",
+    "🔊・staff-voice-فويس-الإدارة": "🔊・staff-voice",
+    "🔊・𝗦𝘁𝗮𝗳𝗳-𝗩𝗼𝗶𝗰𝗲-فويس-الإدارة": "🔊・staff-voice",
     "🔇・𝗔𝗙𝗞-غائب-مؤقتا": "🔇・الغياب",
+    "🔇・afk-غائب-مؤقتا": "🔇・الغياب",
     "🔇・afk": "🔇・الغياب",
     "➕・𝗧𝗲𝗺𝗽-𝗩𝗼𝗶𝗰𝗲-اصنع-صوتك": "🎧・community-voice",
+    "➕・create-room-اصنع-رومك": "🎧・community-voice",
+    "➕・temp-voice-اصنع-صوتك": "🎧・community-voice",
     "➕・𝗝𝗼𝗶𝗻-𝗧𝗼-𝗣𝗹𝗮𝘆-ادخل-للعب": "🎧・gaming-lobby",
+    "➕・join-to-play-ادخل-للعب": "🎧・gaming-lobby",
     "👥・الأعضاء ｜ 𝗠𝗲𝗺𝗯𝗲𝗿𝘀": "👥・الأعضاء",
     "👥・member-count": "👥・الأعضاء",
+    "👥・الأعضاء | Members": "👥・الأعضاء",
 }
 
 # CAT_STREAMS موضع ترتيب لأقسام الصنّاع المنفصلة؛ لا يُنشأ كتصنيف أب عام.
@@ -875,6 +883,7 @@ SCH_IDEAS = "📋・أفكار-المحتوى"
 LEGACY_CHANNEL_RENAMES = {
     **_CHANNEL_RENAMES_BASE,
     "🎮・game-rooms": CH_GAME_PLAY,
+    "🎮・create-room-اعمل-روم": CH_SMART_ROOM,
     "💬・gaming-chat": GAM_CHAT,
     "📰・gaming-news": GAM_NEWS,
     "🎁・free-games": GAM_FREE_GAMES,

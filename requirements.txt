@@ -2,6 +2,8 @@
 # من النسخة الأصلية — discord.py هو الأساسي
 discord.py==2.7.1
 Pillow==13.0.0
+arabic-reshaper==3.1.0
+python-bidi==0.6.12
 tzdata==2026.6
 aiohttp==3.14.5
 python-dotenv==1.2.4

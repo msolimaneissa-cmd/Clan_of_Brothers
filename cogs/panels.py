@@ -4,6 +4,7 @@ Application services and the Safe view base are supplied at startup. Importing
 this module never initializes a database or contacts Discord.
 """
 import asyncio
+import io
 import logging
 import secrets
 import sqlite3
@@ -582,8 +583,8 @@ def _make_components(runtime, _SafeView):
             (C.CH_TICKETS, "tickets", runtime.ticket_panel_embed, runtime.TicketPanelView, "tickets"),
             (C.CH_SHOP, "shop", runtime.shop_panel_embed, runtime.ShopPanelView, "shop"),
             (C.CH_GAME_PLAY, "game_hub", runtime.game_hub_panel_embed, runtime.GameHubPanelView, "gaming"),
-            (C.CH_SMART_ROOM, "smart_hub", runtime.hangout_hub_panel_embed, runtime.HangoutHubView, None),
-            (C.CH_ADMIN_ROOMS, "admin_rooms", runtime.admin_rooms_panel_embed, runtime.AdminRoomManagerView, None),
+            (C.CH_SMART_ROOM, "smart_hub", runtime.hangout_hub_panel_embed, runtime.HangoutHubView, "smart_hub"),
+            (C.CH_ADMIN_ROOMS, "admin_rooms", runtime.admin_rooms_panel_embed, runtime.AdminRoomManagerView, "admin_rooms"),
             (C.CH_WELCOME, "welcome_card", runtime._welcome_static_panel_embed, None, "welcome"),
         )
 
@@ -622,6 +623,8 @@ def _make_components(runtime, _SafeView):
         prev_hashes = panels_ids.get("roles_multi_hashes") or []
         prev_hashes = list(prev_hashes) if isinstance(prev_hashes, (list, tuple)) else []
         prev_img_sha = panels_ids.get("roles_img_sha", "")
+        prev_img_shas = panels_ids.get("roles_multi_img_shas", [])
+        prev_img_shas = list(prev_img_shas) if isinstance(prev_img_shas, (list, tuple)) else []
         ems = runtime.roles_panel_embeds()
         for key, em in zip(("roles_countries", "roles_ranks", "roles_alerts"), ems, strict=False):
             C.bidi_fix_embed(em)
@@ -630,11 +633,20 @@ def _make_components(runtime, _SafeView):
         for view in views:
             runtime._format_outgoing_view(view)
         roles_path = runtime.asset_path("roles")
-        img_sha = await asyncio.to_thread(runtime._asset_file_sha256, roles_path)
+        role_gifs = []
+        role_img_shas = []
         if roles_path:
-            ems[0].set_image(url="attachment://roles.gif")
+            for embed, view in zip(ems, views, strict=False):
+                embed.set_image(url="attachment://roles.gif")
+                gif_data, gif_sha = await asyncio.to_thread(
+                    runtime.panel_image.render_panel_gif, embed, view)
+                role_gifs.append(gif_data)
+                role_img_shas.append(gif_sha)
+        else:
+            role_gifs = [None] * len(ems)
+            role_img_shas = [""] * len(ems)
         new_hashes = [
-            runtime._panel_fingerprint(None, emb, vw, img_sha if idx == 0 else "")
+            runtime._panel_fingerprint(None, emb, vw, role_img_shas[idx])
             for idx, (emb, vw) in enumerate(zip(ems, views, strict=False))
         ]
 
@@ -649,7 +661,8 @@ def _make_components(runtime, _SafeView):
                         raise runtime.PanelReferenceChanged(
                             "بصمات لوحات الرتب وُلّدت أثناء الانتظار؛ تُرك الأحدث دون استبدال")
                     p["roles_multi_hashes"] = new_hashes
-                    p["roles_img_sha"] = img_sha
+                    p["roles_multi_img_shas"] = role_img_shas
+                    p["roles_img_sha"] = role_img_shas[0] if role_img_shas else ""
                 try:
                     await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_hashes)
                 except runtime.PanelReferenceChanged:
@@ -659,6 +672,7 @@ def _make_components(runtime, _SafeView):
         # نحتفظ بمعرّف كل لوحة في موضعه، ولا نحذف النسخة القديمة قبل نجاح البديل وحفظه.
         kept_ids: list[int] = []
         final_hashes = [str(value or "") for value in prev_hashes[:3]]
+        final_img_shas = [str(value or "") for value in prev_img_shas[:3]]
         for raw_id in roles_msgs[:3]:
             try:
                 kept_ids.append(int(raw_id or 0))
@@ -666,6 +680,8 @@ def _make_components(runtime, _SafeView):
                 kept_ids.append(0)
         while len(final_hashes) < len(kept_ids):
             final_hashes.append("")
+        while len(final_img_shas) < len(kept_ids):
+            final_img_shas.append("")
 
         # وضع المتتبّع فقط: الخانة غير المسجّلة تُتجاوز دون نشر نسخة. إنشاء الخانات
         # الناقص أُزيل (إصلاح M33) — النشر الجديد يمر عبر /panel_publish والاعتماد
@@ -714,12 +730,14 @@ def _make_components(runtime, _SafeView):
                 getattr(attachment, "filename", "") == "roles.gif"
                 for attachment in getattr(message, "attachments", ())
             )
-            need_file = bool(idx == 0 and roles_path and (not has_roles_image or prev_img_sha != img_sha))
+            prev_slot_sha = prev_img_shas[idx] if idx < len(prev_img_shas) else ""
+            need_file = bool(roles_path and (not has_roles_image or prev_slot_sha != role_img_shas[idx]))
             content_matches = runtime._message_matches_panel(
-                message, None, emb, "roles" if idx == 0 and roles_path else None, view,
+                message, None, emb, "roles" if roles_path else None, view,
             )
             if content_matches and not need_file:
                 final_hashes[idx] = fingerprint
+                final_img_shas[idx] = role_img_shas[idx]
                 continue
 
             # نحافظ على المعرّف والتثبيت؛ لا ننشر بديلًا إذا فشل التعديل.
@@ -727,7 +745,8 @@ def _make_components(runtime, _SafeView):
             # attachments=[] كانت تمسح صورة اللوحة القديمة عند تعديل النص/الإيمبد فقط.
             file_arg = None
             try:
-                file_arg = discord.File(roles_path, filename="roles.gif") if (idx == 0 and roles_path) else None
+                file_arg = discord.File(io.BytesIO(role_gifs[idx]), filename="roles.gif") \
+                    if roles_path and role_gifs[idx] else None
                 await message.edit(content=None, embed=emb, view=view,
                                    attachments=[file_arg] if file_arg else discord.utils.MISSING,
                                    allowed_mentions=discord.AllowedMentions.none())
@@ -741,6 +760,7 @@ def _make_components(runtime, _SafeView):
                 if file_arg is not None:
                     file_arg.close()
             final_hashes[idx] = fingerprint
+            final_img_shas[idx] = role_img_shas[idx]
             changed += 1
 
         # حفظ كل ما نجح حتى لو فشل جزء آخر؛ المعرّفات والبصمات القديمة للفاشل تبقى قابلة لإعادة المحاولة.
@@ -763,8 +783,9 @@ def _make_components(runtime, _SafeView):
                         f"(المتوقع={snapshot_roles}، الحالي={current_norm})؛ تُرك الأحدث دون استبدال")
                 p["roles_multi"] = kept_ids
                 p["roles_multi_hashes"] = final_hashes[:len(kept_ids)]
-                if final_hashes and final_hashes[0] == new_hashes[0]:
-                    p["roles_img_sha"] = img_sha
+                p["roles_multi_img_shas"] = final_img_shas[:len(kept_ids)]
+                if final_img_shas and final_img_shas[0] == role_img_shas[0]:
+                    p["roles_img_sha"] = role_img_shas[0]
                 elif prev_img_sha:
                     p["roles_img_sha"] = prev_img_sha
             try:
@@ -854,7 +875,7 @@ def _make_components(runtime, _SafeView):
     def _panel_audit_signatures(guild) -> dict[str, tuple[set[str], str]]:
         """بصمات استدلالية للمعاينة فقط؛ التطابق لا يثبت الملكية أو يسمح بالحذف."""
         specs = [(key, factory, view) for _ch, key, factory, view, _img in runtime._get_static_panel_specs()]
-        specs.extend((key, factory, view) for _ch, key, factory, view
+        specs.extend((key, factory, view) for _ch, key, factory, view, _img
                      in runtime._get_guide_panel_specs())
         signatures = {}
         for key, factory, view_factory in specs:
@@ -1270,11 +1291,11 @@ def _make_components(runtime, _SafeView):
             index = runtime._PANEL_ROLE_KEYS.index(key)
             embed = runtime.roles_panel_embeds()[index]
             view = (runtime.NationPanelView(guild), runtime.GamesPanelView(guild), runtime.StreamerPanelView(guild))[index]
-            return await runtime._panel_sender(channel, embed, view, image_name="roles" if index == 0 else None,
+            return await runtime._panel_sender(channel, embed, view, image_name="roles",
                                        panel_key=key, attempt_marker=attempt_marker)
         specs = [(C.CH_TRAP, "trap_warn", C.trap_warning_embed, None, "warning"),
                  *runtime._get_static_panel_specs(),
-                 *((ch, name, factory, view, None) for ch, name, factory, view in runtime._get_guide_panel_specs())]
+                 *runtime._get_guide_panel_specs()]
         for _ch, name, factory, view, image in specs:
             if name == key:
                 return await runtime._panel_sender(channel, factory(), view() if view else None, image_name=image,
