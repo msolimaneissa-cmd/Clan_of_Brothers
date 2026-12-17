@@ -95,6 +95,19 @@ class SuggestionSubmissionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FeatureButtonDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sticky_help_button_sends_private_plain_text(self):
+        interaction = SimpleNamespace(
+            data={"custom_id": "sg_help_chat"},
+            response=SimpleNamespace(send_message=AsyncMock()),
+        )
+        await features.StickyGuideView("chat")._dispatch(interaction)
+        interaction.response.send_message.assert_awaited_once()
+        kwargs = interaction.response.send_message.await_args.kwargs
+        self.assertEqual(kwargs["content"], bot.C.bidi_fit(
+            features._STICKY_DEFS["chat"][3] + "\n\n-# هذا الشرح ظاهر لك وحدك.", 2000))
+        self.assertNotIn("embed", kwargs)
+        self.assertTrue(kwargs["ephemeral"])
+
     async def test_squad_button_returns_private_squad_summary(self):
         db = sqlite3.connect(":memory:")
         db.execute("""CREATE TABLE voice_pairs (

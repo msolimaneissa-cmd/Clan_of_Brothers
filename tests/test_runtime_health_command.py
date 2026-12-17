@@ -15,6 +15,11 @@ bot = importlib.import_module('bot')
 
 
 class HealthCommandTests(unittest.IsolatedAsyncioTestCase):
+    def test_health_command_is_owned_by_the_admin_subsystem(self):
+        components = bot._admin_subsystem.components
+        self.assertIs(bot.health_cmd, components.health_cmd)
+        self.assertIs(bot._read_rss_mb, components._read_rss_mb)
+
     async def test_uses_actual_cgroup_and_labels_disabled_tasks(self):
         interaction = SimpleNamespace(guild=SimpleNamespace(id=1), response=SimpleNamespace(defer=AsyncMock()),
                                       followup=SimpleNamespace(send=AsyncMock()))

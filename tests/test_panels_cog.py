@@ -27,9 +27,9 @@ def test_registration_persistent_ids_and_legacy_aliases():
             # نشر اللوحات الجديدة مُعتمد للتشغيل: مسار الاعتماد الصريح (/panel_publish)
             # بمعاينة + تأكيد منفصل + حجز ledger قبل الإرسال (تفعيل إنتاجي بعد الاختبار التكاملي).
             assert bot._PANEL_NEW_PUBLICATION_ENABLED
-            # المفاتيح المعروضة في الـ autocomplete تغطي كل ما يستطيع _panel_recovery_target حله
+            # القوانين مستثناة من النشر اليدوي؛ تُحدّث عبر upsert النصي المسجّل.
             keys = bot._panels_subsystem.components._panel_publish_keys()
-            assert set(keys) == {'trap_warn', 'rules', 'gate', 'invites_hub', 'tickets',
+            assert set(keys) == {'trap_warn', 'gate', 'invites_hub', 'tickets',
                                  'shop', 'game_hub', 'smart_hub', 'admin_rooms', 'welcome_card',
                                  'commands_guide', 'levelup_guide', 'staff_ops_guide',
                                  'roles_countries', 'roles_ranks', 'roles_alerts'}

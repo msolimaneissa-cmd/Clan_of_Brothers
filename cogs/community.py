@@ -14,6 +14,7 @@ from discord.ext import commands
 
 import config as C
 import image_resources
+import panel_style as P
 import runtime_cache
 
 log = logging.getLogger(__name__)
@@ -2051,7 +2052,251 @@ def _make_components(runtime, _SafeView):
                     log.exception("Invite milestone notification failed after commit")
         return inviter_obj, tier_key
 
+    # ══════════════════════ دليل الأوامر حسب الرتبة + بطاقة المستوى ══════════════════════
+    def _is_member_streamer(member: discord.Member | None) -> bool:
+        """يتحقق هل العضو صانع محتوى معتمد (برتبة الستريمر أو مسجّل في جدول streamers)."""
+        if member is None or member.guild is None:
+            return False
+        st_r = runtime.get_role(member.guild, C.STREAMER_ROLE)
+        if st_r and st_r in member.roles:
+            return True
+        try:
+            return runtime.streamer_store.is_registered(runtime._db, member.guild.id, member.id)
+        except Exception:
+            return False
+
+
+    def _detect_member_rank_info(member: discord.abc.User | None) -> tuple[int, bool, str, int]:
+        """يرجع (staff_level, is_streamer, اسم الرتبة الفعلي بالعربي, لون مميز للرتبة)."""
+        if not isinstance(member, discord.Member):
+            return 1, False, "✅ عضو موثّق", P.PANEL_COLORS["success"]
+        lvl = runtime.staff_level(member)
+        is_st = _is_member_streamer(member)
+        if lvl >= 5:
+            return lvl, is_st, "👑 المؤسس", P.PANEL_COLORS["warning"]
+        if lvl == 4:
+            # نفرّق بين النائب ورئيس الإدارة للعرض الدقيق
+            co_r = runtime._trusted_staff_role(member.guild, C.CO_FOUNDER_ROLE)
+            if co_r and co_r in member.roles:
+                return lvl, is_st, "⚜️ النائب", 0xE67E22
+            return lvl, is_st, "🛡️ رئيس الإدارة", P.PANEL_COLORS["danger"]
+        if lvl == 3:
+            return lvl, is_st, "⚔️ مشرف", P.PANEL_COLORS["roles"]
+        if lvl == 2:
+            return lvl, is_st, "🎧 الدعم الفني", P.PANEL_COLORS["hangout"]
+        if is_st:
+            return 1, True, "🎥 صانع محتوى", 0x9146FF
+        ver_r = runtime.get_role(member.guild, C.VERIFIED_ROLE)
+        if ver_r and ver_r in member.roles:
+            return 1, False, "✅ عضو موثّق", P.PANEL_COLORS["success"]
+        return 1, False, "🌱 عضو في السيرفر", P.PANEL_COLORS["info"]
+
+
+    def _allowed_help_sections(member: discord.abc.User | None) -> list[tuple]:
+        """يرجع فقط أقسام الأوامر التي تفتحها رتبة هذا العضو (لا يظهر أوامر الإدارة للأعضاء العاديين!)."""
+        lvl, is_st, _, _ = runtime._detect_member_rank_info(member)
+        if lvl == 1 and not is_st:
+            verified = (isinstance(member, discord.Member) and member.guild is not None
+                        and (role := runtime.get_role(member.guild, C.VERIFIED_ROLE)) is not None
+                        and role in member.roles)
+            if not verified:
+                return [("start", "🌱 ابدأ هنا", [
+                    ("القوانين", "اقرأ القوانين أولًا."),
+                    ("التفعيل", "افتح قناة التفعيل واتبع خطوات اللوحة."),
+                    ("الدعم", "لو احتجت مساعدة تواصل مع فريق الدعم."),
+                ])]
+        out = []
+        for key, title, items in C.HELP_SECTIONS:
+            if key == "streamer":
+                if is_st or lvl >= 4:
+                    out.append((str(key), title, items))
+            elif isinstance(key, int) and lvl >= key:
+                out.append((str(key), title, items))
+        return out
+
+
+    def _build_quick_level_embed(guild: discord.Guild, member: discord.Member, *, summary=None) -> discord.Embed:
+        """يبني بطاقة مستواي السريعة (Ephemeral) لكل شخص لوحده — صفر سبام في الشات."""
+        gid, uid = guild.id, member.id
+        if summary is None:
+            summary = runtime.profile_summary.quick_level(C.DB_FILE, gid, uid)
+        xp, rank_num, streak = summary
+        lvl = runtime.level_of(xp)
+        prev_xp = C.LEVEL_XP_FACTOR * lvl * lvl
+        need_xp = runtime.next_level_xp(lvl)
+        span = max(1, need_xp - prev_xp)
+        cur_in = max(0, xp - prev_xp)
+        pct = min(100, int((cur_in / span) * 100))
+        filled = round(pct / 10)
+        bar = "🟧" * filled + "⬛" * (10 - filled)
+        ex = runtime.F.get_user_profile_extras(gid, uid, member)
+
+        next_role_txt = "👑 وصلت لأعلى رتبة تفاعل (**أسطورة**)!"
+        for min_l, fast_l, min_d, min_st, rname in C.LEVEL_PROGRESSION:
+            if min_l == 0:
+                continue
+            if lvl < min_l:
+                next_role_txt = (
+                    f"الرتبة التالية: {rname}.\n"
+                    f"تتحقق عند المستوى **{min_l}** (باقٍ لك `{min_l - lvl}` مستويات).\n"
+                    f"ومسار الاستمرارية: **`L{fast_l}`** مع `{min_d}` يومًا في السيرفر أو ستريك `{min_st}`."
+                )
+                break
+
+        e = discord.Embed(
+            title=f"📈 مستواك الآن يا {member.display_name}",
+            description=(
+                f"{bar} **`{pct}%`** نحو المستوى **{lvl + 1}**\n"
+                f"> ✨ الخبرة: **`{xp:,} XP`** (متبقي `{max(0, need_xp - xp):,} XP`)\n"
+                f"> 🏁 ترتيبك بالسيرفر: **`#{rank_num}`** • 🔥 ستريك `/daily`: **`{streak}` يوم**\n"
+                f"> 🫡 الشرف: **`{ex['honor']}`** • ❤️ GG: **`{ex['gg_points']}`** • 🛡️ حرس الستريك: **`{ex['streak_shield']}`**\n"
+                f"╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+                f"🎯 **الترقية القادمة:** {next_role_txt}\n"
+                "-# 💡 للكارت البصري الكامل اكتب `/profile` • استلم مكافأتك اليومية بـ `/daily`"
+            ),
+            color=P.PANEL_COLORS["orange"],
+            timestamp=discord.utils.utcnow())
+        e.set_thumbnail(url=member.display_avatar.url)
+        return e
+
+
+    async def send_quick_level_ephemeral(interaction: discord.Interaction):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            summary = await asyncio.to_thread(runtime.profile_summary.quick_level, C.DB_FILE,
+                                              interaction.guild.id, interaction.user.id)
+            emb = runtime._build_quick_level_embed(interaction.guild, interaction.user, summary=summary)
+        except (runtime.connection.DatabaseError, OSError, ValueError, TypeError):
+            runtime.log.exception("Quick level snapshot unavailable")
+            return await interaction.followup.send("⚠️ تعذّر عرض المستوى الآن.", ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(embed=emb, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+    def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = "all") -> discord.Embed:
+        """يبني إيمبد دليل الأوامر الذكي المُخصّص لرتبة العضو فقط."""
+        _lvl, _is_st, rank_label, rank_col = runtime._detect_member_rank_info(member)
+        sections = runtime._allowed_help_sections(member)
+        total_cmds = sum(len(items) for _, _, items in sections)
+        e = discord.Embed(
+            title=f"🧭 دليل أوامرك الذكي — {C.SERVER_NAME}",
+            color=rank_col,
+            timestamp=discord.utils.utcnow())
+        e.description = (
+            f"🏷️ **رتبتك الحالية:** {rank_label}\n"
+            f"🔓 **الأقسام المفتوحة لرتبتك:** `{len(sections)}` أقسام (`{total_cmds}` مجموعة أوامر)\n"
+            "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
+            "-# ✦ دليل مختصر حسب رتبتك؛ بعض الأوامر لها شروط أو صلاحيات إضافية."
+        )
+        if selected_key == "all":
+            for _k, title, items in sections:
+                body = "\n".join(f"`{c}` — {d}" for c, d in items)
+                e.add_field(name=title, value=body[:1024], inline=False)
+        else:
+            for k, title, items in sections:
+                if k == selected_key:
+                    body = "\n".join(f"◈ `{c}`\n> {d}" for c, d in items)
+                    e.add_field(name=title, value=body[:1024], inline=False)
+                    break
+        e.set_footer(text="التحقق النهائي من الصلاحيات عند التنفيذ • ظاهر لك فقط")
+        return C.bidi_fix_embed(e)
+
+
+    class RankHelpView(_SafeView):
+        """واجهة Pro تفاعلية لدليل الأوامر حسب الرتبة — تعرض للعضو أقسام رتبته فقط."""
+        def __init__(self, member: discord.abc.User | None, selected_key: str = "all"):
+            super().__init__(timeout=180)
+            self.member = member
+            sections = runtime._allowed_help_sections(member)
+            if len(sections) > 1:
+                opts = [
+                    discord.SelectOption(
+                        label="📋 عرض كل أوامري المتاحة",
+                        value="all",
+                        description="جميع الأوامر المفتوحة لرتبتك في شاشة واحدة",
+                        default=(selected_key == "all"),
+                    )
+                ]
+                for k, title, items in sections:
+                    opts.append(discord.SelectOption(
+                        label=title[:95],
+                        value=k,
+                        description=f"{len(items)} أوامر واختصارات متاحة لرتبتك",
+                        default=(selected_key == k),
+                    ))
+                sel = discord.ui.Select(placeholder="🗂️ اختر قسم الأوامر...", options=opts)
+
+                async def _on_sel(interaction: discord.Interaction):
+                    val = sel.values[0]
+                    await interaction.response.edit_message(
+                        embed=runtime._build_rank_help_embed(interaction.user, val),
+                        view=runtime.RankHelpView(interaction.user, val))
+
+                sel.callback = _on_sel
+                self.add_item(sel)
+
+            if sections and sections[0][0] == "start":
+                return
+
+            lvl_btn = discord.ui.Button(label="📈 مستواي الآن", style=discord.ButtonStyle.success)
+
+            async def _on_lvl(interaction: discord.Interaction):
+                await runtime.send_quick_level_ephemeral(interaction)
+
+            lvl_btn.callback = _on_lvl
+            self.add_item(lvl_btn)
+
+            q_btn = discord.ui.Button(label="🎁 مهامي اليومية", style=discord.ButtonStyle.primary)
+
+            async def _on_q(interaction: discord.Interaction):
+                await runtime.F.send_quests_ephemeral(interaction)
+
+            q_btn.callback = _on_q
+            self.add_item(q_btn)
+
+
+
+
+
+
+
+
+    @app_commands.command(name="about", description="ℹ️ تعرّف على Sam Official وميزات البوت")
+    async def about_cmd(interaction: discord.Interaction):
+        """Public bot information; available in DMs and before server verification."""
+        embed = discord.Embed(
+            title=f"ℹ️ عن {C.SERVER_NAME}",
+            description=(
+                "Sam Official رفيق مجتمع الألعاب في Clan of Brothers.\n"
+                "يوفّر أدوات للغرف الذكية، التفاعل، المستويات والفعاليات، بالعربية والإنجليزية.\n\n"
+                "اكتب `/help` لمعرفة الأوامر المتاحة لك؛ لا تمنح هذه الصفحة صلاحيات إدارية."
+            ),
+            color=0xF1C40F,
+            timestamp=discord.utils.utcnow(),
+        )
+        embed.add_field(
+            name="🎮 المجتمع",
+            value="غرف لعب وصوت، مستويات ومهام، دعوات وأنشطة مجتمعية.",
+            inline=False,
+        )
+        embed.add_field(
+            name="🛡️ الاستخدام الآمن",
+            value="الأوامر الحساسة تبقى مقيّدة حسب الرتبة؛ استخدم `/help` لمراجعة المتاح لك.",
+            inline=False,
+        )
+        embed.set_footer(text=C.append_creator_signature())
+        C.bidi_fix_embed(embed)
+        await interaction.response.send_message(
+            embed=embed,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
     return SimpleNamespace(
+        about_cmd=about_cmd,
         suggest_card_embed=suggest_card_embed,
         WelcomeGreetView=WelcomeGreetView,
         SuggestionView=SuggestionView,
@@ -2061,6 +2306,13 @@ def _make_components(runtime, _SafeView):
         make_invite_card=make_invite_card,
         _welcome_static_panel_embed=_welcome_static_panel_embed,
         send_rank_help_ephemeral=send_rank_help_ephemeral,
+        _is_member_streamer=_is_member_streamer,
+        _detect_member_rank_info=_detect_member_rank_info,
+        _allowed_help_sections=_allowed_help_sections,
+        _build_quick_level_embed=_build_quick_level_embed,
+        send_quick_level_ephemeral=send_quick_level_ephemeral,
+        _build_rank_help_embed=_build_rank_help_embed,
+        RankHelpView=RankHelpView,
         _command_mention=_command_mention,
         send_invite_card_ephemeral=send_invite_card_ephemeral,
         send_member_activities_card=send_member_activities_card,

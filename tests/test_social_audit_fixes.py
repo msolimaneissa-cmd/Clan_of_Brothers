@@ -481,7 +481,14 @@ class _FakeStickyChannel:
 
     async def send(self, **kwargs):
         self.sends.append(kwargs)
-        sent = SimpleNamespace(id=self._next_id, embeds=[kwargs.get('embed')], components=[])
+        view = kwargs.get('view')
+        sent = SimpleNamespace(
+            id=self._next_id,
+            content=kwargs.get('content', '') or '',
+            embeds=list(kwargs.get('embeds', ())) or ([kwargs['embed']] if kwargs.get('embed') else []),
+            components=[SimpleNamespace(children=list(getattr(view, 'children', ())))] if view else [],
+            author=SimpleNamespace(id=42),
+        )
         self._next_id += 1
         self.messages.append(sent)
         return sent
@@ -501,6 +508,8 @@ def test_sticky_missing_registered_message_is_reposted_and_state_updated(social_
     stored = env.db.execute(
         'SELECT message_id FROM sticky_state WHERE channel_id=6006').fetchone()[0]
     assert isinstance(channel.sends[0]['view'], discord.ui.View)
+    assert channel.sends[0]['content'] == env.social._build_sticky_content('chat')
+    assert 'embed' not in channel.sends[0]
     assert stored == channel.messages[-1].id
     assert env.social._STICKY_MSG_IDS[6006] == stored
     # M19-2: فحص التاريخ المقيد ولا يقرأ القناة كاملة أبدًا

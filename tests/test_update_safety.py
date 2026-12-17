@@ -188,7 +188,7 @@ class BidiFormattingTests(unittest.TestCase):
 
     def test_static_panels_have_consistent_arabic_and_english_hierarchy(self):
         embeds = [
-            C.gate_embed(), C.rules_embed(), C.trap_warning_embed(),
+            C.gate_embed(), C.trap_warning_embed(),
             bot.ticket_panel_embed(), bot.shop_panel_embed(), bot.game_hub_panel_embed(),
             bot.hangout_hub_panel_embed(),
             bot._commands_guide_embed(), bot._staff_ops_guide_embed(),
@@ -199,6 +199,10 @@ class BidiFormattingTests(unittest.TestCase):
             self.assertNotIn("🇪🇬 العربية", embed.description)
             self.assertNotIn("🇬🇧 ENGLISH", embed.description)
             self.assertLessEqual(len(embed.description), 4096)
+
+        rules = C.rules_text()
+        self.assertIn("# 📜 قوانين السيرفر", C._BIDI_CLEAN_RX.sub("", rules))
+        self.assertLessEqual(len(rules), 2000)
 
     def test_invite_hub_and_personal_cards_use_short_separated_sections(self):
         hub = bot.invite_hub_panel_embed()
@@ -243,6 +247,7 @@ class AboutAndPresenceTests(unittest.TestCase):
     def test_about_command_is_registered_private_and_signed(self):
         command = bot.bot.tree.get_command("about")
         self.assertIs(command, bot.about_cmd)
+        self.assertEqual(command.callback.__module__, "cogs.community")
         interaction = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
         asyncio.run(command.callback(interaction))
         interaction.response.send_message.assert_awaited_once()
@@ -573,6 +578,63 @@ class UpsertPanelCleanupTests(unittest.TestCase):
         self.assertTrue(old_message.pinned)
         self.assertEqual(set(channel.messages), {old_message.id})
 
+    def test_text_panel_migrates_legacy_embed_in_place_then_becomes_noop(self):
+        legacy_embed = discord.Embed(title="📜 قوانين السيرفر")
+        old_message = _FakeMessage(
+            101, legacy_embed, author_id=self.BOT_ID,
+        )
+        old_message.attachments = [SimpleNamespace(filename="rules.gif")]
+        channel = _FakePanelChannel(self.channel_id, [old_message])
+        guild = SimpleNamespace(id=self.guild_id)
+        view = bot.RulesAckView()
+        sender = asyncio.run(bot._panel_sender(
+            channel, C.rules_text(), view, panel_key="rules"))
+        bot.save_cfg(self.guild_id, {"panels": {"rules": {
+            "ch": channel.id, "msg": old_message.id,
+            "hash": "legacy-fingerprint", "img_sha": "legacy-image",
+        }}})
+
+        asyncio.run(bot.upsert_panel(guild, channel, "rules", sender))
+
+        self.assertEqual(old_message.id, 101)
+        self.assertEqual(len(old_message.edits), 1)
+        self.assertEqual(old_message.content, C.rules_text())
+        self.assertEqual(old_message.embeds, [])
+        self.assertEqual(old_message.attachments, [])
+        self.assertEqual(channel.sends, [])
+        current_hash = bot.get_cfg(self.guild_id)["panels"]["rules"]["hash"]
+        self.assertEqual(current_hash, sender._meta["fingerprint"])
+
+        asyncio.run(bot.upsert_panel(guild, channel, "rules", sender))
+        self.assertEqual(len(old_message.edits), 1)
+        self.assertEqual(channel.sends, [])
+
+    def test_text_only_panel_with_stale_attachment_is_not_considered_current(self):
+        channel = _FakePanelChannel(self.channel_id, [])
+        guild = SimpleNamespace(id=self.guild_id)
+        view = bot.RulesAckView()
+        sender = asyncio.run(bot._panel_sender(
+            channel, C.rules_text(), view, panel_key="rules"))
+        message = _FakeMessage(
+            102, None, author_id=self.BOT_ID,
+            components=[SimpleNamespace(children=[_as_message_component(item) for item in view.children])],
+            channel=channel,
+        )
+        message.content = sender._meta["content"]
+        message.attachments = [SimpleNamespace(filename="obsolete.gif")]
+        channel.messages[message.id] = message
+        bot.save_cfg(self.guild_id, {"panels": {"rules": {
+            "ch": channel.id, "msg": message.id,
+            "hash": sender._meta["fingerprint"], "img_sha": "",
+        }}})
+
+        asyncio.run(bot.upsert_panel(guild, channel, "rules", sender))
+
+        self.assertEqual(len(message.edits), 1)
+        self.assertEqual(message.attachments, [])
+        self.assertEqual(message.embeds, [])
+        self.assertEqual(channel.sends, [])
+
     def test_changed_panel_is_edited_without_replacement(self):
         old_message = _FakeMessage(
             101, discord.Embed(title="Pre-redesign title"),
@@ -714,12 +776,21 @@ class _FakeMessage:
             raise RuntimeError("simulated pin failure")
         self.pinned = True
 
-    async def edit(self, *, embed=None, view=None, **kwargs):
-        self.edits.append({"embed": embed, "view": view, **kwargs})
+    async def edit(self, *, embed=discord.utils.MISSING, embeds=None, view=None, **kwargs):
+        self.edits.append({"embed": embed, "embeds": embeds, "view": view, **kwargs})
         if self.fail_edit:
             raise RuntimeError("simulated edit failure")
-        if embed is not None:
-            self.embeds = [embed]
+        if "content" in kwargs:
+            self.content = kwargs["content"] or ""
+        if embeds is not None:
+            self.embeds = list(embeds)
+        elif embed is not discord.utils.MISSING:
+            self.embeds = [embed] if embed is not None else []
+        if "attachments" in kwargs:
+            self.attachments = [
+                SimpleNamespace(filename=getattr(item, "filename", ""))
+                for item in kwargs["attachments"]
+            ]
         if view is not None:
             bot._format_outgoing_view(view)
             children = [_as_message_component(item) for item in view.children]
@@ -766,6 +837,7 @@ class _FakeChannel:
             message_id, kwargs.get("embed"), author_id=own_id,
             components=components, channel=self,
         )
+        message.content = kwargs.get("content", "") or ""
         self.messages[message.id] = message
         self.last_message_id = message.id
         return message
@@ -1642,6 +1714,8 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             changed, errors = asyncio.run(bot._refresh_sticky_guides_safe(guild))
             self.assertEqual((changed, errors), (1, []))
             self.assertFalse(message.deleted)
+            self.assertEqual(message.content, F._build_sticky_content("chat"))
+            self.assertEqual(message.embeds, [])
             self.assertEqual(channel.sends, [])
             stored_id = F.db.execute(
                 "SELECT message_id FROM sticky_state WHERE channel_id=?", (channel_id,),
@@ -1829,6 +1903,8 @@ class FullRepairStickySafetyTests(unittest.TestCase):
             ).fetchone()[0]
             current_message = channel.messages[current_id]
             self.assertEqual(current_message.id, canonical.id)
+            self.assertEqual(current_message.content, F._build_sticky_content("chat"))
+            self.assertEqual(current_message.embeds, [])
             self.assertEqual(set(channel.messages), {canonical.id, duplicate.id, member_message.id})
             self.assertEqual(len(channel.sends), 0)
 

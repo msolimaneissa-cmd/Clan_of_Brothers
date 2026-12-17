@@ -33,6 +33,11 @@ def test_cog_registration_and_compatibility():
             assert bot._stream_decide is bot._streamers_subsystem.components._stream_decide
             assert bot._fetch_free_game_offers is bot._content_subsystem.components._fetch_free_game_offers
             assert bot.streamer_audit_cmd is bot._streamers_subsystem.components.streamer_audit_cmd
+            assert bot.creator_dashboard_cmd is bot._streamers_subsystem.components.creator_dashboard_cmd
+            assert bot.creators_cmd is bot._streamers_subsystem.components.creators_cmd
+            assert bot.streamer_admin_cmd is bot._streamers_subsystem.components.streamer_admin_cmd
+            assert bot.creator_dashboard_cmd.callback.__module__ == 'cogs.streamers'
+            assert bot.creators_cmd.callback.__module__ == 'cogs.streamers'
             assert bot.content_preview_cmd is bot._content_subsystem.components.content_preview_cmd
             assert bot._StreamerGoLiveSelect.__module__ == 'cogs.streamers'
             assert not bot._LEGACY_FREE_GAME_PUBLISH_ENABLED
