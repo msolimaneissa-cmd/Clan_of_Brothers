@@ -1246,9 +1246,11 @@ run_fixperms = _moderation_subsystem.components.run_fixperms
 
 
 # Community components resolve shared bot services lazily.
-_community_subsystem = Community(globals(), _SafeView)
+_community_subsystem = Community(globals(), _SafeView, _SafeModal)
 about_cmd = _community_subsystem.components.about_cmd
 daily_cmd = _community_subsystem.components.daily_cmd
+ReportModal = _community_subsystem.components.ReportModal
+report_message = _community_subsystem.components.report_message
 suggest_card_embed = _community_subsystem.components.suggest_card_embed
 WelcomeGreetView = _community_subsystem.components.WelcomeGreetView
 SuggestionView = _community_subsystem.components.SuggestionView
@@ -6024,58 +6026,6 @@ bot.tree.add_command(move_all_cmd)
 # ── 5) تقييم البائعين بالنجوم (Vouch) ──
 
 
-# ── 6) قائمة الإبلاغ السري (Context Menu) ──
-class ReportModal(_SafeModal, title="🚨 إبلاغ سري للإدارة"):
-    reason = discord.ui.Label(text="إيه اللي حصل؟", component=discord.ui.TextInput(
-                                  style=discord.TextStyle.paragraph, max_length=500))
-
-    def __init__(self, target: discord.Message):
-        super().__init__()
-        self.target = target
-
-    async def on_submit(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        if guild is None:
-            return await interaction.response.send_message(
-                "للسيرفرات فقط.", ephemeral=True)
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        ch = await log_channel(guild, C.CH_PUNISH_LOG)
-        if ch is None:
-            log.warning("Private report could not be routed: no report channel for guild %s", guild.id)
-            return await interaction.followup.send(
-                "⚠️ تعذّر تسليم البلاغ للإدارة الآن. حاول لاحقًا أو تواصل مع أحد المشرفين.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        e = discord.Embed(
-            title="🚨 بلاغ سري — رسالة",
-            description=(f"**صاحب الرسالة:** {self.target.author.mention}\n"
-                         f"**الروم:** {self.target.channel.mention}\n"
-                         f"**النص:** `{discord.utils.escape_markdown((self.target.content or '<بدون نص>')[:300])}`\n"
-                         f"**سبب البلاغ:** {discord.utils.escape_markdown(self.reason.component.value[:500])}\n"
-                         f"[اقفز على الرسالة]({self.target.jump_url})"),
-            color=0xE74C3C, timestamp=discord.utils.utcnow())
-        e.set_footer(text=f"بلاغ من: {interaction.user} • 🆔 {interaction.user.id}")
-        try:
-            await ch.send(embed=e, allowed_mentions=discord.AllowedMentions.none())
-        except Exception:
-            log.exception("Private report delivery failed for guild %s", guild.id)
-            return await interaction.followup.send(
-                "⚠️ تعذّر تسليم البلاغ للإدارة الآن. لم نؤكد استلامه؛ حاول لاحقًا أو تواصل مع أحد المشرفين.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        await interaction.followup.send(
-            "🚨 وصل البلاغ للإدارة — هيتعامل معاه بسرية. شكراً لحفظ أمان البيت!",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
-@bot.tree.context_menu(name="🚨 إبلاغ الإدارة")
-async def report_message(interaction: discord.Interaction, message: discord.Message):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if message.author.bot:
-        return await interaction.response.send_message(
-            "الرسايل التلقائية بتاعة البوت مش محتاجة بلاغ.", ephemeral=True)
-    await interaction.response.send_modal(ReportModal(message))
-
-
 # ══════════════════════ أحداث البوت ══════════════════════
 async def _send_server_log(guild, title, desc, color):
     ch = await log_channel(guild, C.CH_SERVER_LOG)
@@ -7953,6 +7903,7 @@ bot.tree.add_command(panel_publish_cmd)
 bot.tree.add_command(setup_cmd)
 bot.tree.add_command(about_cmd)
 bot.tree.add_command(daily_cmd)
+bot.tree.add_command(report_message)
 bot.tree.add_command(health_cmd)
 bot.tree.add_command(announce_cmd)
 bot.tree.add_command(giverank_cmd)
