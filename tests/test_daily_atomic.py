@@ -110,7 +110,7 @@ def test_passive_message_xp_uses_worker_transaction_with_gift(db_path):
         member = SimpleNamespace(id=2)
         message = SimpleNamespace(guild=guild)
         with (patch.object(bot.C, 'DB_FILE', db_path), patch.dict(bot.XP_COOLDOWN, {}, clear=True),
-              patch.object(bot.random, 'randint', return_value=20), patch.object(bot, 'level_of', return_value=0)):
+              patch.object(bot, '_random_xp_amount', return_value=20), patch.object(bot, 'level_of', return_value=0)):
             await asyncio.gather(
                 bot.give_chat_xp(message, member),
                 asyncio.to_thread(gifts.transfer, db_path, 1, 10, 2, 3, 80, 76, 200,
@@ -128,7 +128,7 @@ def test_voice_xp_task_uses_worker_for_each_eligible_member(db_path):
         guild = SimpleNamespace(id=1, voice_channels=[channel], afk_channel=None)
         with (patch.object(bot.C, 'DB_FILE', db_path), patch.dict(bot.VOICE_XP, {}, clear=True),
               patch.object(bot, 'bot', SimpleNamespace(guilds=[guild])),
-              patch.object(bot.F, 'record_voice_pairs'), patch.object(bot.random, 'randint', return_value=10),
+              patch.object(bot.F, 'record_voice_pairs'), patch.object(bot, '_random_xp_amount', return_value=10),
               patch.object(bot, 'level_of', return_value=0)):
             await bot.voice_xp_task.coro()
         with sqlite3.connect(db_path) as conn:

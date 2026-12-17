@@ -48,6 +48,8 @@ def test_registration_and_persistent_ids():
             assert bot.bot.on_invite_create is ui.components.on_invite_create
             assert bot.bot.on_invite_delete is ui.components.on_invite_delete
             assert bot.invites_cmd is ui.components.invites_cmd
+            assert bot.daily_cmd is ui.components.daily_cmd
+            assert bot.daily_cmd.callback.__module__ == 'cogs.community'
         finally:
             await instance.close()
     asyncio.run(run())

@@ -7,7 +7,7 @@ import asyncio
 import json
 import os
 import logging
-import random
+import secrets
 import re
 import sqlite3
 import time
@@ -1828,7 +1828,7 @@ def _build_components(social, _SafeView, _SafeModal):
                 "حماية للسكواد من تكرار النقاط 😄",
                 ephemeral=True)
         runtime_cache.bounded_store(social._WILDCARD_CD, cd_key, now_ts, max_entries=2048)
-        title, desc = random.choice(C.SQUAD_WILDCARDS)
+        title, desc = secrets.choice(C.SQUAD_WILDCARDS)
         e = discord.Embed(
             description=(
                 f"## 🎲 تحدي السكواد العشوائي!\n"
@@ -1918,8 +1918,8 @@ def _build_components(social, _SafeView, _SafeModal):
         if len(humans) < 3:
             return await interaction.response.send_message(
                 "🕵️ لعبة **مين الجاسوس** محتاجة **3 لاعبين على الأقل** داخل الفويس!", ephemeral=True)
-        word, cat = random.choice(C.SPY_WORDS)
-        spy = random.choice(humans)
+        word, cat = secrets.choice(C.SPY_WORDS)
+        spy = secrets.choice(humans)
         e = discord.Embed(
             description=(
                 f"## 🕵️ بدأت لعبة: مين الجاسوس؟!\n"

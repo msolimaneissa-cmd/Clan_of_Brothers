@@ -2295,8 +2295,69 @@ def _make_components(runtime, _SafeView):
         )
 
 
+    @app_commands.command(name="daily",
+                      description="مكافأة يومية متصاعدة — كل يوم تشيك والخبرة بتكبر")
+    async def daily_cmd(interaction: discord.Interaction):
+        if not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        now = C.now_cairo()
+        next_mid = runtime.datetime.combine(now.date() + runtime.timedelta(days=1),
+                                    runtime.datetime.min.time(), tzinfo=C.BOT_TZ)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            status, streak, xp, shield_used, _old, new = await asyncio.to_thread(
+                runtime.daily_claim.claim, C.DB_FILE, interaction.guild.id, interaction.user.id, now.date(),
+                C.DAILY_BASE_XP, C.DAILY_STEP_XP, C.DAILY_MAX_XP, interaction.id)
+        except (runtime.connection.DatabaseError, OSError, ValueError, TypeError) as ex:
+            log.exception("Daily claim failed or outcome unknown")
+            # إصلاح L35: رفض التاريخ المستقبلي (تراجع ساعة المضيف) له رسالة واضحة بدل رسالة
+            # عامة مضللة — العضو يعرف السبب الحقيقي ومتى يعود.
+            if isinstance(ex, ValueError) and "future" in str(ex):
+                return await interaction.followup.send(
+                    "🕒 ساعة المضيف تراجعت عن آخر استلام مخزّن — المكافأة متاحة لما يتعدى "
+                    "التاريخ المخزّن. راجع مزوّد الاستضافة لتصحيح الساعة.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            return await interaction.followup.send(
+                "⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك قبل المحاولة.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if status == "already":
+            e = discord.Embed(
+                title="🎁 المكافأة اليومية — استلمتها النهارده!",
+                description=(f"🔥 ستريكك الحالي: **{streak} يوم متواصل**\n"
+                             f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
+                             "كمّل تشيك كل يوم عشان الخبرة تزيد!"),
+                color=0xF1C40F)
+            return await interaction.followup.send(embed=e, ephemeral=True,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+        # فحص ترقية الاستمرارية بعد تحديث الستريك (قد يرقّي العضو فورًا في سلّم Gamer → Legend!)
+        promo_line = ""
+        try:
+            promoted = await runtime.grant_level_roles(interaction.user, runtime.level_of(new))
+            if promoted:
+                promo_line = f"\n🎉 **ترقية استمرارية!** حصلت تلقائيًا على رتبة **{promoted[0]}**!"
+        except Exception:
+            log.exception("Daily streak role promotion failed after reward commit")
+        keep = ("🛡️ **حرس الستريك أنقذ ستريكك تلقائيًا!** استمر!"
+                if shield_used else
+                (f"استمرت **{streak}** يوم ورا بعض — استمر!" if streak > 1 else "ابدأ ستريك — بكره تاني!"))
+        e = discord.Embed(
+            title=f"🎁 المكافأة اليومية — يوم {streak} متواصل!",
+            description=(
+                f"✅ واخد **+{xp} XP**\n"
+                f"📈 كل يوم تشيك فيه = +{C.DAILY_STEP_XP} زيادة "
+                f"(بحد أقصى {C.DAILY_MAX_XP})\n"
+                f"📅 المكافأة الجاية: {C.discord_ts_full(next_mid)}\n"
+                f"{keep}{promo_line}\n"
+                "───────────────\n"
+                "🔥 كمّل تشيك كل يوم — مستنيينك بكره!"),
+            color=0x2ECC71)
+        e.set_thumbnail(url=interaction.user.display_avatar.url)
+        await interaction.followup.send(embed=e, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
     return SimpleNamespace(
         about_cmd=about_cmd,
+        daily_cmd=daily_cmd,
         suggest_card_embed=suggest_card_embed,
         WelcomeGreetView=WelcomeGreetView,
         SuggestionView=SuggestionView,

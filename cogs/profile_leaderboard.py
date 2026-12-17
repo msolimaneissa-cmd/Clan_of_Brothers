@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 import config as C
@@ -212,3 +213,25 @@ def make_leaderboard_view(safe_view, build_leaderboard):
                 self.add_item(button)
 
     return LeaderboardView
+
+
+def make_profile_commands(profile_service, view_factory):
+    """Build the slash commands beside the profile domain implementation."""
+    @app_commands.command(name="profile", description="عرض بطاقة الخبرة والبيانات الشخصية لك وحدك")
+    @app_commands.guild_only()
+    async def profile_cmd(interaction: discord.Interaction):
+        return await profile_service.profile(interaction)
+
+    @app_commands.command(name="leaderboard", description="عرض ترتيبك وخبرتك لك وحدك (كل الأوقات/الشهر/الأسبوع)")
+    @app_commands.guild_only()
+    @app_commands.describe(period="الفترة التي تريد مراجعة ترتيبك فيها")
+    @app_commands.choices(period=[
+        app_commands.Choice(name="🏆 كل الأوقات", value="all"),
+        app_commands.Choice(name="🗓️ الشهر ده", value="month"),
+        app_commands.Choice(name="⚡ الأسبوع ده", value="week"),
+    ])
+    async def leaderboard_cmd(interaction: discord.Interaction,
+                              period: app_commands.Choice[str] = None):
+        return await profile_service.leaderboard(interaction, period, view_factory)
+
+    return profile_cmd, leaderboard_cmd
