@@ -575,9 +575,21 @@ def _make_components(runtime, _SafeView):
         return duplicates_cleaned
 
 
+    def _get_guide_panel_specs():
+        """Stable registry for informational guide panels, resolved from shared runtime bindings."""
+        return (
+            (C.CH_COMMANDS, "commands_guide", runtime._commands_guide_embed,
+             runtime.MemberQuickGuideView, "commands_guide"),
+            (C.CH_LEVELUP, "levelup_guide", runtime._levelup_guide_embed,
+             runtime.LevelUpQuickView, "levelup_guide"),
+            (C.CH_ADMIN, "staff_ops_guide", runtime._staff_ops_guide_embed,
+             runtime.StaffOpsGuideView, "staff_ops_guide"),
+        )
+
+
     def _get_static_panel_specs():
         return (
-            (C.CH_RULES, "rules", C.rules_embed, runtime.RulesAckView, "rules"),
+            (C.CH_RULES, "rules", C.rules_text, runtime.RulesAckView, None),
             (C.CH_VERIFY, "gate", C.gate_embed, runtime.GateView, "verify"),
             (C.CH_INVITES, "invites_hub", runtime.invite_hub_panel_embed, runtime.InviteHubView, "invites"),
             (C.CH_TICKETS, "tickets", runtime.ticket_panel_embed, runtime.TicketPanelView, "tickets"),
@@ -879,9 +891,10 @@ def _make_components(runtime, _SafeView):
                      in runtime._get_guide_panel_specs())
         signatures = {}
         for key, factory, view_factory in specs:
-            embed = factory()
+            payload = factory()
             view = view_factory() if view_factory else None
-            title = C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold()
+            title = "" if isinstance(payload, str) else C._BIDI_CLEAN_RX.sub(
+                "", payload.title or "").strip().casefold()
             signatures[key] = (set(runtime._panel_view_custom_ids(view)), title)
         trap = C.trap_warning_embed()
         signatures["trap_warn"] = (set(), C._BIDI_CLEAN_RX.sub("", trap.title or "").strip().casefold())
@@ -892,10 +905,11 @@ def _make_components(runtime, _SafeView):
             signatures[key] = (set(runtime._panel_view_custom_ids(view)),
                                C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold())
         for kind in runtime.F._STICKY_DEFS:
-            embed = runtime.F._build_sticky_embed(kind)
+            # Sticky content is ordinary text: identify audit candidates by the
+            # persistent component IDs, never by a synthetic embed title.
+            runtime.F._build_sticky_content(kind)  # validates the Discord content limit
             signatures[f"sticky_{kind}"] = (
-                set(runtime._panel_view_custom_ids(runtime.F._build_sticky_view(kind))),
-                C._BIDI_CLEAN_RX.sub("", embed.title or "").strip().casefold())
+                set(runtime._panel_view_custom_ids(runtime.F._build_sticky_view(kind))), "")
         return signatures
 
 
@@ -945,6 +959,70 @@ def _make_components(runtime, _SafeView):
             except (discord.HTTPException, OSError, AttributeError):
                 failed += 1
         return results, failed, archive_truncated
+
+
+    # Read-only catalogue belongs beside the panel builders and publication flow.
+    _TEXT_CATALOG_CHOICES = (
+        ("القوانين", "rules"), ("التفعيل", "gate"),
+        ("الدعوات", "invites_hub"), ("التذاكر", "tickets"),
+        ("السوق", "shop"), ("الألعاب", "game_hub"),
+        ("رومات الإدارة", "admin_rooms"), ("الترحيب", "welcome_card"),
+        ("دليل الأوامر", "commands_guide"), ("دليل الترقيات", "levelup_guide"),
+        ("دليل الإدارة", "staff_ops_guide"), ("تحذير المصيدة", "trap_warn"),
+        ("الدول", "roles_countries"), ("الرتب", "roles_ranks"),
+        ("التنبيهات", "roles_alerts"),
+        ("شريط الشات", "sticky_chat"), ("شريط التعارف", "sticky_intro"),
+        ("شريط الاقتراحات", "sticky_suggestions"),
+        ("شريط الوسائط", "sticky_media"),
+        ("شريط الألعاب", "sticky_gaming"), ("شريط البث", "sticky_streams"),
+    )
+
+
+    def _text_catalog_content(key: str) -> str | None:
+        """Return canonical plain-text sources without changing stored state."""
+        if key == "rules":
+            return C.rules_text()
+        if key.startswith("sticky_") and key[7:] in runtime.F._STICKY_DEFS:
+            return runtime.F._build_sticky_content(key[7:])
+        return None
+
+
+    def _text_catalog_embed(key: str) -> discord.Embed | None:
+        """Build current local panel text without mutating stored state."""
+        factories = {key: factory for _channel, key, factory, _view, _image in runtime._get_static_panel_specs()}
+        factories.update({key: factory for _channel, key, factory, _view, _image
+                          in runtime._get_guide_panel_specs()})
+        factories["trap_warn"] = C.trap_warning_embed
+        if key in factories:
+            payload = factories[key]()
+            return None if isinstance(payload, str) else C.bidi_fix_embed(payload)
+        role_keys = ("roles_countries", "roles_ranks", "roles_alerts")
+        if key in role_keys:
+            return C.bidi_fix_embed(runtime.roles_panel_embeds()[role_keys.index(key)])
+        return None
+
+
+    @app_commands.command(name="text_catalog", description="📖 عرض النصوص الحالية للّوحات والأشرطة — قراءة فقط")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
+    @app_commands.describe(item="النص المطلوب")
+    @app_commands.choices(item=[app_commands.Choice(name=name, value=value)
+                               for name, value in _TEXT_CATALOG_CHOICES])
+    @runtime.need_level(4)
+    async def text_catalog_cmd(interaction: discord.Interaction, item: str):
+        text = _text_catalog_content(item)
+        if text is not None:
+            return await interaction.response.send_message(
+                content=text, ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        embed = _text_catalog_embed(item)
+        if embed is None:
+            return await interaction.response.send_message(
+                "❌ النص مش موجود.", ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        return await interaction.response.send_message(
+            content="📖 معاينة النص الحالي فقط؛ لا تتضمن الأزرار أو الصور.",
+            embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
     @app_commands.command(name="panel_audit", description="🔎 معاينة مرشّحات اللوحات بدون أي تعديل أو حذف")
@@ -1195,10 +1273,12 @@ def _make_components(runtime, _SafeView):
 
 
     def _panel_publish_keys():
-        """المفاتيح الصالحة للنشر/الاعتماد — نفس مجموعة _panel_recovery_target
-        (trap_warn + الثابتة + الأدلة + لوحات الرتب الثلاث) بدون sticky_keys."""
+        """مفاتيح النشر اليدوي؛ يستثني sticky والقوانين ذات upsert النصي المسجّل."""
         keys = ["trap_warn"]
-        keys.extend(name for _ch, name, *_rest in runtime._get_static_panel_specs())
+        # القوانين نص عادي وتُحدّث عبر upsert المسجّل؛ نشر نسخة منفصلة
+        # بعلامة Embed غير مدعوم عمدًا لمسار النشر اليدوي.
+        keys.extend(name for _ch, name, *_rest in runtime._get_static_panel_specs()
+                    if name != "rules")
         keys.extend(name for _ch, name, *_rest in runtime._get_guide_panel_specs())
         keys.extend(runtime._PANEL_ROLE_KEYS)
         seen: set[str] = set()
@@ -1374,6 +1454,10 @@ def _make_components(runtime, _SafeView):
     @app_commands.autocomplete(key=_panel_key_autocomplete)
     @runtime.need_level(4)
     async def panel_publish_cmd(interaction: discord.Interaction, key: str):
+        if key not in _panel_publish_keys():
+            return await interaction.response.send_message(
+                "❌ هذا المفتاح لا يدعم النشر اليدوي؛ استخدم مسار التحديث المسجّل.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         if not runtime._PANEL_NEW_PUBLICATION_ENABLED:
             return await interaction.response.send_message(
                 "⚠️ نشر اللوحات الجديدة معطّل حتى اختبار الأمان.",
@@ -1420,12 +1504,17 @@ def _make_components(runtime, _SafeView):
         upsert_panel=upsert_panel,
         _upsert_panel_locked=_upsert_panel_locked,
         _get_static_panel_specs=_get_static_panel_specs,
+        _get_guide_panel_specs=_get_guide_panel_specs,
         _sync_roles_panels=_sync_roles_panels,
         _sync_roles_panels_locked=_sync_roles_panels_locked,
         _panel_scan_channels=_panel_scan_channels,
         _panel_audit_signatures=_panel_audit_signatures,
         _audit_managed_messages=_audit_managed_messages,
         panel_audit_cmd=panel_audit_cmd,
+        _TEXT_CATALOG_CHOICES=_TEXT_CATALOG_CHOICES,
+        _text_catalog_content=_text_catalog_content,
+        _text_catalog_embed=_text_catalog_embed,
+        text_catalog_cmd=text_catalog_cmd,
         _panel_recovery_target=_panel_recovery_target,
         _panel_recovery_reference=_panel_recovery_reference,
         _panel_candidate_identity=_panel_candidate_identity,

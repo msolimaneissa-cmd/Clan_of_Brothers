@@ -26,9 +26,21 @@ def test_admin_registration_and_command_metadata():
             assert bot.bot.tree.get_command('wipe') is bot.wipe_cmd
             assert bot.bot.tree.get_command('update') is bot.update_cmd
             assert bot.bot.tree.get_command('operations_summary') is bot.operations_summary_cmd
+            assert bot.bot.tree.get_command('setup') is bot.setup_cmd
+            assert bot.bot.tree.get_command('health') is bot.health_cmd
+            assert bot.bot.tree.get_command('announce') is bot.announce_cmd
+            assert bot.bot.tree.get_command('giverank') is bot.giverank_cmd
+            assert bot.bot.tree.get_command('takerank') is bot.takerank_cmd
+            assert bot.bot.tree.get_command('mvp') is bot.mvp_cmd
             assert bot.wipe_cmd.callback.__module__ == 'cogs.admin'
             assert bot.update_cmd.callback.__module__ == 'cogs.admin'
             assert bot.operations_summary_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.setup_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.health_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.announce_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.giverank_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.takerank_cmd.callback.__module__ == 'cogs.admin'
+            assert bot.mvp_cmd.callback.__module__ == 'cogs.admin'
             assert bot.wipe_cmd.default_permissions.administrator
             assert bot.update_cmd.default_permissions.ban_members
             assert bot.update_cmd.guild_only

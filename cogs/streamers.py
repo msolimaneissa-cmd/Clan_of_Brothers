@@ -991,7 +991,100 @@ def _make_components(runtime, _SafeView, _SafeModal):
     async def _before_stream_watch():
         await runtime.bot.wait_until_ready()
 
+    # ── الستريمرز ──
+    # إدارة أقسام صنّاع المحتوى فقط عبر Slash؛ أدوات كل صانع محتوى في قناته الخاصة.
+    streamer_admin_cmd = app_commands.Group(
+        name="streamer-admin",
+        description="إدارة أقسام صنّاع المحتوى — للمشرفين فما فوق",
+        default_permissions=discord.Permissions(kick_members=True),
+        guild_only=True,
+    )
+
+
+    @streamer_admin_cmd.command(name="add", description="إنشاء قسم لصانع محتوى معتمد")
+    @app_commands.describe(member="صانع المحتوى")
+    @runtime.need_level(3)
+    async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await runtime.create_streamer_hub(interaction.guild, member.id)
+        await interaction.followup.send(result, ephemeral=True)
+
+
+    @streamer_admin_cmd.command(name="remove", description="إزالة قسم صانع محتوى معتمد")
+    @app_commands.describe(member="صانع المحتوى")
+    @runtime.need_level(3)
+    async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await runtime.remove_streamer_hub(interaction.guild, member.id)
+        await interaction.followup.send(result, ephemeral=True)
+
+
+    @app_commands.command(name="creator", description="🎛️ إدارة حساباتك وقنواتك وقالب البث — لوحة خاصة")
+    @app_commands.guild_only()
+    async def creator_dashboard_cmd(interaction: discord.Interaction):
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        if not runtime._is_registered_streamer(interaction.guild_id, interaction.user.id):
+            return await interaction.response.send_message(
+                "🔒 اللوحة متاحة لصنّاع المحتوى المعتمدين فقط. قدّم من تذكرة الستريمر أولًا.",
+                ephemeral=True,
+            )
+        embed = runtime._build_streamer_status_embed(
+            interaction.guild, interaction.user.id, interaction.user,
+        )
+        if embed is None:
+            return await interaction.response.send_message(
+                "⚠️ سجلّك غير جاهز؛ اطلب من الإدارة تشغيل `/update`.", ephemeral=True)
+        embed.description = (
+            (embed.description or "")
+            + "\n\nاستخدم الأزرار لإدارة الحسابات، معاينة البطاقة، تغيير القالب، "
+            "أو إعلان بث يدوي. كل ردود الإدارة خاصة بك."
+        )
+        await interaction.response.send_message(
+            embed=embed,
+            view=runtime.StreamerLiveButtonView(),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+    @app_commands.command(name="creators", description="📺 قائمة قنوات صنّاع المحتوى حسب المنصة")
+    @app_commands.guild_only()
+    async def creators_cmd(interaction: discord.Interaction):
+        if interaction.guild is None:
+            return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
+        streamers = runtime.streamer_hubs.creator_ids(runtime._db, interaction.guild_id)
+        if not streamers:
+            return await interaction.response.send_message(
+                "لا يوجد صنّاع محتوى معتمدون بعد.", ephemeral=True,
+            )
+        lines = []
+        for (user_id,) in streamers:
+            channels = runtime.streamer_hubs.creator_channels(runtime._db, interaction.guild_id, user_id, active_only=True)
+            lines.append(f"• <@{user_id}>")
+            for platform, kind, channel_id in channels:
+                platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
+                kind_name = "فيديوهات" if kind == "videos" else "بث مباشر"
+                lines.append(f"  ↳ **{platform_name} / {kind_name}:** <#{channel_id}>")
+            if not channels:
+                lines.append("  ↳ لا توجد منصة مرتبطة بعد.")
+        embed = discord.Embed(
+            title="📺 قنوات صنّاع المحتوى حسب المنصة",
+            description="\n".join(lines)[:4000],
+            color=0x9B59B6,
+        )
+        embed.set_footer(text="كل قناة تخص صانعًا ومنصة محددين؛ لا توجد قنوات عامة ثابتة للمنصات.")
+        await interaction.response.send_message(
+            embed=embed,
+            ephemeral=True,  # [إصلاح F-17] رد أمر عام كان يبقى للأبد في القناة
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
     return SimpleNamespace(
+        streamer_admin_cmd=streamer_admin_cmd,
+        creator_dashboard_cmd=creator_dashboard_cmd,
+        creators_cmd=creators_cmd,
         _streamer_channel_id=_streamer_channel_id,
         _streamer_platform_state=_streamer_platform_state,
         _refresh_streamer_live_summary=_refresh_streamer_live_summary,

@@ -558,23 +558,17 @@ def _build_components(social, _SafeView, _SafeModal):
     social._sticky_kind_for_channel = _sticky_kind_for_channel
 
 
-    def _build_sticky_embed(kind: str) -> discord.Embed:
-        title, color_name, quick_lines, _ = social._STICKY_DEFS[kind]
-        colors = {
-            "cyan": 0x00D4FF, "green": 0x2ECC71, "gold": 0xF1C40F,
-            "purple": 0x9B59B6, "blue": 0x5865F2, "red": 0xFF325F,
-        }
-        e = discord.Embed(
-            title=title,
-            description=(
-                f"{C.ansi_box('دليل سريع', quick_lines, color_name)}\n\n"
-                "-# ✦ اختر زرًا بالأسفل لفتح شرح خاص أو تنفيذ المهمة."
-            ),
-            color=colors.get(color_name, 0x00D4FF))
-        return C.bidi_fix_embed(e)
+    def _build_sticky_content(kind: str) -> str:
+        """يبني الشريط الإرشادي كنص عربي مباشر، مع إبقاء أزراره ووظيفته كما هي."""
+        title, _color_name, quick_lines, _details = social._STICKY_DEFS[kind]
+        lines = [f"# {title}", "", *(f"◆ {line}" for line in quick_lines), "",
+                 "-# ✦ اختر زرًا لفتح شرح خاص أو تنفيذ المهمة."]
+        content = C.bidi_fix("\n".join(lines))
+        if len(content) > 2000:
+            raise ValueError(f"Sticky guide {kind!r} exceeds Discord's message content limit")
+        return content
 
-    social._build_sticky_embed = _build_sticky_embed
-
+    social._build_sticky_content = _build_sticky_content
 
     class IntroModal(_SafeModal, title="✨ عرّف نفسك للإخوة"):
         name_in = discord.ui.Label(text="اسمك أو لقبك", component=discord.ui.TextInput(
@@ -790,10 +784,11 @@ def _build_components(social, _SafeView, _SafeModal):
             if cid.startswith("sg_help_"):
                 k = cid.replace("sg_help_", "")
                 if k in social._STICKY_DEFS:
-                    e = discord.Embed(description=social._STICKY_DEFS[k][3], color=0x00D4FF)
-                    e.set_footer(text="هذا الشرح ظاهر لك وحدك.")
+                    text = social._STICKY_DEFS[k][3].rstrip()
+                    text += "\n\n-# هذا الشرح ظاهر لك وحدك."
                     return await interaction.response.send_message(
-                        embed=C.bidi_fix_embed(e), ephemeral=True)
+                        content=C.bidi_fit(text, 2000), ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none())
             await interaction.response.send_message("ℹ️ استخدم `/help` لعرض دليل البوت الكامل.", ephemeral=True)
 
     social.StickyGuideView = StickyGuideView
@@ -803,6 +798,12 @@ def _build_components(social, _SafeView, _SafeModal):
         """يتحقق هل الرسالة هي شريط Sticky قديم مرسل من البوت نفسه فقط (لا يلمس رسائل الأعضاء أبدًا)."""
         if social.bot is None or social.bot.user is None or msg.author.id != social.bot.user.id:
             return False
+        content = C._BIDI_CLEAN_RX.sub("", str(getattr(msg, "content", "") or ""))
+        if content.startswith("# ") and any(
+                content.startswith(f"# {definition[0]}")
+                for definition in social._STICKY_DEFS.values()):
+            return True
+        # قبول النسخ القديمة المسجلة التي كانت تنشر الشريط داخل Embed.
         for emb in msg.embeds:
             if emb.description and any(
                     marker in emb.description
@@ -845,7 +846,8 @@ def _build_components(social, _SafeView, _SafeModal):
                     if not force_replace:
                         return False
                     try:
-                        await current.edit(embed=social._build_sticky_embed(kind), view=social._build_sticky_view(kind),
+                        await current.edit(content=social._build_sticky_content(kind), embeds=[],
+                                           view=social._build_sticky_view(kind),
                                            allowed_mentions=discord.AllowedMentions.none())
                         return True
                     except Exception as ex:  # noqa: BLE001 — legacy behavior
@@ -866,7 +868,8 @@ def _build_components(social, _SafeView, _SafeModal):
                 log.warning("تعذّر فحص سجل Sticky في %s؛ لم تُنشر نسخة: %s", ch.id, ex)
                 return False
             try:
-                sent = await ch.send(embed=social._build_sticky_embed(kind), view=social._build_sticky_view(kind),
+                sent = await ch.send(content=social._build_sticky_content(kind),
+                                     view=social._build_sticky_view(kind),
                                      allowed_mentions=discord.AllowedMentions.none())
                 # F-09 ملاحظة: كتابة الحالة تُبقى متزامنة عمدًا — ترددها منخفض (كل 4 رسائل)
                 # وبعض مسارات الاختبار تستخدم اتصالات عادية بلا check_same_thread=False.
@@ -1195,17 +1198,14 @@ def _build_components(social, _SafeView, _SafeModal):
                     continue
 
                 try:
-                    desired = social._build_sticky_embed(kind)
-                    current_payload = message.embeds[0].to_dict() if len(message.embeds) == 1 else {}
-                    desired_payload = desired.to_dict()
-                    for payload in (current_payload, desired_payload):
-                        payload.pop("type", None)
-                        payload.pop("flags", None)
-                    if current_payload == desired_payload and social._sticky_view_matches(message, kind):
+                    desired = social._build_sticky_content(kind)
+                    if (message.content == desired and not message.embeds
+                            and social._sticky_view_matches(message, kind)):
                         unchanged += 1
                         runtime_cache.bounded_store(social._STICKY_MSG_IDS, channel.id, message.id, max_entries=1024)
                     else:
-                        await message.edit(embed=desired, view=social._build_sticky_view(kind),
+                        await message.edit(content=desired, embeds=[],
+                                           view=social._build_sticky_view(kind),
                                            allowed_mentions=discord.AllowedMentions.none())
                         runtime_cache.bounded_store(social._STICKY_MSG_IDS, channel.id, message.id, max_entries=1024)
                         changed += 1

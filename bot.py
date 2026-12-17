@@ -615,7 +615,7 @@ def ov(**kw):
 
 
 def asset_path(name: str):
-    """مسار ملف GIF محلي لو موجود في assets/ (warning/verify/rules/...)."""
+    """مسار ملف GIF محلي لو موجود في assets/."""
     p = os.path.join(C.ASSETS_DIR, f"{name}.gif")
     return p if os.path.exists(p) else None
 
@@ -1024,6 +1024,7 @@ StreamerPanelView = _panels_subsystem.components.StreamerPanelView
 upsert_panel = _panels_subsystem.components.upsert_panel
 _upsert_panel_locked = _panels_subsystem.components._upsert_panel_locked
 _get_static_panel_specs = _panels_subsystem.components._get_static_panel_specs
+_get_guide_panel_specs = _panels_subsystem.components._get_guide_panel_specs
 _sync_roles_panels = _panels_subsystem.components._sync_roles_panels
 _sync_roles_panels_locked = _panels_subsystem.components._sync_roles_panels_locked
 _panel_scan_channels = _panels_subsystem.components._panel_scan_channels
@@ -1036,6 +1037,10 @@ _scan_panel_candidates = _panels_subsystem.components._scan_panel_candidates
 _panel_attempt_status = _panels_subsystem.components._panel_attempt_status
 _approve_panel_candidate = _panels_subsystem.components._approve_panel_candidate
 PanelRecoveryConfirmView = _panels_subsystem.components.PanelRecoveryConfirmView
+_TEXT_CATALOG_CHOICES = _panels_subsystem.components._TEXT_CATALOG_CHOICES
+_text_catalog_content = _panels_subsystem.components._text_catalog_content
+_text_catalog_embed = _panels_subsystem.components._text_catalog_embed
+text_catalog_cmd = _panels_subsystem.components.text_catalog_cmd
 _prepare_new_panel = _panels_subsystem.components._prepare_new_panel
 _publish_new_panel = _panels_subsystem.components._publish_new_panel
 PanelPublishConfirmView = _panels_subsystem.components.PanelPublishConfirmView
@@ -1190,6 +1195,9 @@ _post_off = _streamers_subsystem.components._post_off
 _post_video = _streamers_subsystem.components._post_video
 stream_watch_task = _streamers_subsystem.components.stream_watch_task
 _before_stream_watch = _streamers_subsystem.components._before_stream_watch
+streamer_admin_cmd = _streamers_subsystem.components.streamer_admin_cmd
+creator_dashboard_cmd = _streamers_subsystem.components.creator_dashboard_cmd
+creators_cmd = _streamers_subsystem.components.creators_cmd
 
 _content_subsystem = Content(globals(), _SafeView, _SafeModal)
 _gamerpower_link = _content_subsystem.components._gamerpower_link
@@ -1239,6 +1247,7 @@ run_fixperms = _moderation_subsystem.components.run_fixperms
 
 # Community components resolve shared bot services lazily.
 _community_subsystem = Community(globals(), _SafeView)
+about_cmd = _community_subsystem.components.about_cmd
 suggest_card_embed = _community_subsystem.components.suggest_card_embed
 WelcomeGreetView = _community_subsystem.components.WelcomeGreetView
 SuggestionView = _community_subsystem.components.SuggestionView
@@ -1248,6 +1257,13 @@ _render_invite_card_sync = _community_subsystem.components._render_invite_card_s
 make_invite_card = _community_subsystem.components.make_invite_card
 _welcome_static_panel_embed = _community_subsystem.components._welcome_static_panel_embed
 send_rank_help_ephemeral = _community_subsystem.components.send_rank_help_ephemeral
+_is_member_streamer = _community_subsystem.components._is_member_streamer
+_detect_member_rank_info = _community_subsystem.components._detect_member_rank_info
+_allowed_help_sections = _community_subsystem.components._allowed_help_sections
+_build_quick_level_embed = _community_subsystem.components._build_quick_level_embed
+send_quick_level_ephemeral = _community_subsystem.components.send_quick_level_ephemeral
+_build_rank_help_embed = _community_subsystem.components._build_rank_help_embed
+RankHelpView = _community_subsystem.components.RankHelpView
 MemberQuickGuideView = _community_subsystem.components.MemberQuickGuideView
 LevelUpQuickView = _community_subsystem.components.LevelUpQuickView
 _commands_guide_embed = _community_subsystem.components._commands_guide_embed
@@ -1283,6 +1299,17 @@ preview_gateway_permissions = _admin_subsystem.components.preview_gateway_permis
 preview_upgrade_overview = _admin_subsystem.components.preview_upgrade_overview
 WipeConfirmView = _admin_subsystem.components.WipeConfirmView
 WipeNameModal = _admin_subsystem.components.WipeNameModal
+_setup_preflight = _admin_subsystem.components._setup_preflight
+_setup_requester_authorized = _admin_subsystem.components._setup_requester_authorized
+SetupConfirmView = _admin_subsystem.components.SetupConfirmView
+setup_cmd = _admin_subsystem.components.setup_cmd
+_read_rss_mb = _admin_subsystem.components._read_rss_mb
+health_cmd = _admin_subsystem.components.health_cmd
+announce_cmd = _admin_subsystem.components.announce_cmd
+GRANTABLE = _admin_subsystem.components.GRANTABLE
+giverank_cmd = _admin_subsystem.components.giverank_cmd
+takerank_cmd = _admin_subsystem.components.takerank_cmd
+mvp_cmd = _admin_subsystem.components.mvp_cmd
 
 
 _WELCOME_GREET_XP = 10
@@ -3180,11 +3207,15 @@ def _message_matches_panel(msg: discord.Message, content: str | None,
     expected_sig = [_panel_component_signature(component) for component in expected_components]
     if actual_sig != expected_sig:
         return False
+    attachments = tuple(getattr(msg, "attachments", ()) or ())
     if image_name:
         image_ref = str(image_name)
         want_fn = image_ref if os.path.splitext(image_ref)[1] else f"{image_ref}.gif"
-        if not any(getattr(a, "filename", "") == want_fn for a in msg.attachments):
+        if len(attachments) != 1 or getattr(attachments[0], "filename", "") != want_fn:
             return False
+    elif attachments:
+        # A text-only panel must not be treated as current while stale image files remain.
+        return False
     return True
 
 
@@ -3337,7 +3368,11 @@ async def _publish_panel(guild, channel, key, sender):
 
 async def _panel_sender(channel, embed, view, content=None, image_name=None, *, panel_key=None,
                         attempt_marker=None):
-    """يحدّث رسالة البوت في مكانها، أو ينشئ لوحة عندما لا توجد رسالة مسجّلة."""
+    """يحدّث رسالة البوت في مكانها، مع دعم نصوص Discord العادية واللوحات القديمة."""
+    if isinstance(embed, str):
+        if content is not None:
+            raise ValueError("لا يمكن تمرير محتوى نصي مرتين")
+        content, embed = embed, None
     if embed is not None:
         # [هوية الألواح الموحّدة] لافتة السيرفر + التوقيت + توقيع الصانع قبل
         # تثبيت هوية اللوحة — كل اللوحات المنشورة تخرج بمظهر واحد متسق.
@@ -4284,7 +4319,7 @@ async def run_setup(guild: discord.Guild, progress=None):
     await _stage("نشر اللوحات الأساسية وأزرارها…")
     for panel_ch, key, factory, view_factory, image_name, pin in (
         (verify_ch, "gate", C.gate_embed, GateView, "verify", False),
-        (rules_ch, "rules", C.rules_embed, RulesAckView, "rules", True),
+        (rules_ch, "rules", C.rules_text, RulesAckView, None, True),
         (tickets_ch, "tickets", ticket_panel_embed, TicketPanelView, "tickets", False),
         (shop_ch, "shop", shop_panel_embed, ShopPanelView, "shop", False),
         (ch_inv, "invites_hub", invite_hub_panel_embed, InviteHubView, "invites", False),
@@ -7053,146 +7088,6 @@ async def _execute_confirmed_setup(interaction: discord.Interaction):
         await _send_setup_report(msg)
 
 
-async def _setup_preflight(guild: discord.Guild) -> tuple[str, str]:
-    """Collect bounded read-only state for a separate, stale-checked /setup confirmation."""
-    me = getattr(guild, "me", None)
-    if me is None or not getattr(getattr(me, "guild_permissions", None), "administrator", False):
-        raise RuntimeError("Bot administrator permission is unavailable")
-    structure = preview_server_structure(guild)
-    gateway = preview_gateway_permissions(guild)
-    panels = await preview_tracked_panels(guild)
-    states = ("different", "unchanged", "untracked", "channel_missing", "different_channel",
-              "message_missing", "not_bot", "unavailable")
-    panel_counts = {state: sum(result == state for _key, result in panels) for state in states}
-    unresolved_panels = sum(panel_counts[state] for state in states if state not in ("different", "unchanged"))
-    preview = (
-        "🏗️ **معاينة /setup للقراءة فقط**\n"
-        f"مؤشرات الهيكل من الكاش: **{len(structure)}**؛ مؤشرات صلاحيات البوابة الجزئية: **{len(gateway)}**.\n"
-        f"اللوحات المسجلة: **{panel_counts['different']}** مختلفة، **{panel_counts['unchanged']}** مطابقة، "
-        f"**{unresolved_panels}** تحتاج مراجعة/غير متاحة.\n"
-        "⚠️ المعاينة محدودة ولا تفحص كل الصلاحيات أو ترتيب Discord الحي؛ لا تعني أن الإصلاح آمن أو كامل."
-    )
-    snapshot = {
-        "guild_id": guild.id,
-        "structure": structure,
-        "gateway": gateway,
-        "panels": panels,
-        "game_sections_separate": bool(C.GAME_SECTIONS_SEPARATE),
-        "game_entry": C.CH_GAME_PLAY,
-    }
-    signature = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-    return preview, signature
-
-
-def _setup_requester_authorized(interaction, requester_id: int, guild_id: int) -> bool:
-    guild, member = getattr(interaction, "guild", None), getattr(interaction, "user", None)
-    if (getattr(guild, "id", None) != guild_id
-            or not isinstance(member, discord.Member)
-            or getattr(member, "id", None) != requester_id
-            or getattr(getattr(member, "guild", None), "id", None) != guild_id
-            or getattr(member, "bot", True)):
-        return False
-    try:
-        return staff_level(member) >= 5
-    except Exception:
-        log.warning("Setup confirmation authorization could not be rechecked", exc_info=True)
-        return False
-
-
-class SetupConfirmView(_SafeView):
-    """Request-bound preview and one-shot owner confirmation for mutating /setup."""
-    def __init__(self, requester_id: int, guild_id: int, expected_preview: str):
-        super().__init__(timeout=120)
-        self.requester_id = requester_id
-        self.guild_id = guild_id
-        self.expected_preview = expected_preview
-        self.used = False
-        self._confirmation_lock = asyncio.Lock()
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
-            await interaction.response.send_message(
-                "🔒 هذا التأكيد مرتبط بالمؤسس الذي طلبه وفي السيرفر نفسه.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            return False
-        return await super().interaction_check(interaction)
-
-    @discord.ui.button(label="⚠️ تأكيد إعداد السيرفر", style=discord.ButtonStyle.danger)
-    async def confirm(self, interaction: discord.Interaction, button):
-        async with self._confirmation_lock:
-            if self.used or self.is_finished():
-                return await interaction.response.send_message(
-                    "⚠️ استُخدم التأكيد أو انتهت مهلته؛ لم نكرر الإعداد.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
-                return await interaction.response.send_message(
-                    "🔒 التأكيد للمالك الأصلي فقط.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            self.used = True
-            self.stop()
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
-            return await interaction.followup.send(
-                "🔒 انتهت الصلاحية؛ لم يبدأ الإعداد.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        try:
-            _preview, current_signature = await _setup_preflight(interaction.guild)
-        except Exception:
-            log.warning("Confirmed /setup preflight is unavailable; setup blocked", exc_info=True)
-            return await interaction.followup.send(
-                "⚠️ تعذّرت إعادة المعاينة؛ لم نبدأ /setup. افحص الصلاحيات والحالة ثم اطلب معاينة جديدة.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        if current_signature != self.expected_preview:
-            return await interaction.followup.send(
-                "⚠️ تغيّرت نتيجة المعاينة؛ لم نبدأ /setup. أعد المعاينة وراجع التغييرات أولًا.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
-            return await interaction.followup.send(
-                "🔒 انتهت الصلاحية بعد المعاينة؛ لم يبدأ /setup.",
-                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        await _execute_confirmed_setup(interaction)
-
-    @discord.ui.button(label="إلغاء", style=discord.ButtonStyle.secondary)
-    async def cancel(self, interaction: discord.Interaction, button):
-        async with self._confirmation_lock:
-            if self.used or self.is_finished():
-                return await interaction.response.send_message(
-                    "⚠️ انتهى التأكيد أو بدأ الإعداد.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            if not _setup_requester_authorized(interaction, self.requester_id, self.guild_id):
-                return await interaction.response.send_message(
-                    "🔒 التأكيد للمالك الأصلي فقط.",
-                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-            self.used = True
-            self.stop()
-        await interaction.response.send_message(
-            "تم الإلغاء؛ لم ننفذ /setup.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
-@bot.tree.command(name="setup", description="معاينة ترتيب السيرفر ثم تأكيد الإعداد (للمؤسس فقط)")
-@app_commands.default_permissions(administrator=True)
-@need_level(5)
-async def setup_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        preview, signature = await _setup_preflight(interaction.guild)
-    except Exception:
-        log.warning("Read-only /setup preview unavailable; setup confirmation withheld", exc_info=True)
-        return await interaction.followup.send(
-            "⚠️ تعذّرت معاينة الهيكل والصلاحيات واللوحات؛ لم نعرض زر التنفيذ ولم نغيّر شيئًا.",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-    await interaction.followup.send(
-        f"{preview}\n\n"
-        "قد ينشئ/يعيد تسمية/يرتّب موارد ويعدّل صلاحيات، ويزامن قنوات الصنّاع أو يحدّث/ينشر أدلة البوت؛ "
-        "وقد ينفذ أرشفة/تنظيفًا مفعّلًا بإعداد مستقل. لا تطبق هذه المعاينة migration. "
-        "راجع الأثر ثم اضغط التأكيد؛ ستعاد المعاينة ويُرفض التنفيذ إذا تغيّرت حالتها.",
-        view=SetupConfirmView(interaction.user.id, interaction.guild.id, signature),
-        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
 async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[str]]:
     """يستبدل الشريط المتغيّر بعد نشر بديله، ولا يلمس رسالة غير تابعة للبوت."""
     changed, _unchanged, errors = await F.refresh_sticky_guides_diff(guild)
@@ -7202,14 +7097,6 @@ async def _refresh_sticky_guides_safe(guild: discord.Guild) -> tuple[int, list[s
 # ══════════════════════ محرّك التحديثات التفاضلية الذكي (Delta / Versioned Updates) ══════════════════════
 
 
-
-
-def _get_guide_panel_specs():
-    return (
-        (C.CH_COMMANDS, "commands_guide", _commands_guide_embed, MemberQuickGuideView, "commands_guide"),
-        (C.CH_LEVELUP, "levelup_guide", _levelup_guide_embed, LevelUpQuickView, "levelup_guide"),
-        (C.CH_ADMIN, "staff_ops_guide", _staff_ops_guide_embed, StaffOpsGuideView, "staff_ops_guide"),
-    )
 
 
 
@@ -8020,56 +7907,6 @@ async def run_full_setup_repair(guild: discord.Guild):
     return migrations_done, roles_created, setup_stats, errors
 
 
-# كتالوج عرض فقط: لا يستدعي إرسال اللوحات أو تحديث إعدادات السيرفر.
-_TEXT_CATALOG_CHOICES = (
-    ("القوانين", "rules"), ("التفعيل", "gate"),
-    ("الدعوات", "invites_hub"), ("التذاكر", "tickets"),
-    ("السوق", "shop"), ("الألعاب", "game_hub"),
-    ("رومات الإدارة", "admin_rooms"), ("الترحيب", "welcome_card"),
-    ("دليل الأوامر", "commands_guide"), ("دليل الترقيات", "levelup_guide"),
-    ("دليل الإدارة", "staff_ops_guide"), ("تحذير المصيدة", "trap_warn"),
-    ("الدول", "roles_countries"), ("الرتب", "roles_ranks"),
-    ("التنبيهات", "roles_alerts"),
-    ("شريط الشات", "sticky_chat"), ("شريط التعارف", "sticky_intro"),
-    ("شريط الاقتراحات", "sticky_suggestions"),
-    ("شريط الوسائط", "sticky_media"),
-    ("شريط الألعاب", "sticky_gaming"), ("شريط البث", "sticky_streams"),
-)
-
-
-def _text_catalog_embed(key: str) -> discord.Embed | None:
-    """Build current local panel text without mutating stored state."""
-    factories = {key: factory for _channel, key, factory, _view, _image in _get_static_panel_specs()}
-    factories.update({key: factory for _channel, key, factory, _view, _image
-                      in _get_guide_panel_specs()})
-    factories["trap_warn"] = C.trap_warning_embed
-    if key in factories:
-        return C.bidi_fix_embed(factories[key]())
-    role_keys = ("roles_countries", "roles_ranks", "roles_alerts")
-    if key in role_keys:
-        return C.bidi_fix_embed(roles_panel_embeds()[role_keys.index(key)])
-    if key.startswith("sticky_") and key[7:] in F._STICKY_DEFS:
-        return F._build_sticky_embed(key[7:])
-    return None
-
-
-@bot.tree.command(name="text_catalog", description="📖 عرض النصوص الحالية للّوحات والأشرطة — قراءة فقط")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@app_commands.describe(item="النص المطلوب")
-@app_commands.choices(item=[app_commands.Choice(name=name, value=value) for name, value in _TEXT_CATALOG_CHOICES])
-@need_level(4)
-async def text_catalog_cmd(interaction: discord.Interaction, item: str):
-    embed = _text_catalog_embed(item)
-    if embed is None:
-        return await interaction.response.send_message(
-            "❌ النص مش موجود.", ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
-    return await interaction.response.send_message(
-        content="📖 معاينة النص الحالي فقط؛ لا تتضمن الأزرار أو الصور.",
-        embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
 _PANEL_AUDIT_LOCKS: dict[int, asyncio.Lock] = {}
 _PANEL_AUDIT_LIMIT = 500
 _PANEL_ARCHIVE_LIMIT = 50
@@ -8084,6 +7921,7 @@ _PANEL_SCAN_CHANNEL_LIMIT = 1000
 
 panel_audit_cmd = _panels_subsystem.components.panel_audit_cmd
 bot.tree.add_command(panel_audit_cmd)
+bot.tree.add_command(text_catalog_cmd)
 
 
 # نشر اللوحات الجديدة: مسار الاعتماد الصريح (/panel_publish بمعاينة + تأكيد منفصل
@@ -8157,6 +7995,16 @@ bot.tree.add_command(panel_publish_cmd)
 
 
 
+bot.tree.add_command(setup_cmd)
+bot.tree.add_command(about_cmd)
+bot.tree.add_command(health_cmd)
+bot.tree.add_command(announce_cmd)
+bot.tree.add_command(giverank_cmd)
+bot.tree.add_command(takerank_cmd)
+bot.tree.add_command(mvp_cmd)
+bot.tree.add_command(streamer_admin_cmd)
+bot.tree.add_command(creator_dashboard_cmd)
+bot.tree.add_command(creators_cmd)
 update_cmd = _admin_subsystem.components.update_cmd
 bot.tree.add_command(update_cmd)
 operations_summary_cmd = _admin_subsystem.components.operations_summary_cmd
@@ -8220,196 +8068,6 @@ _STORE_HOSTS = {
 
 
 
-@bot.tree.command(name="mvp",
-                  description="معاينة أو نشر بطاقة نجم الأسبوع/الشهر بهدوء بدون منشن جماعي (للإدارة)")
-@app_commands.describe(
-    period="اختار الفترة (أسبوعي / شهري)",
-    publish="نشر فوري في روم الإعلانات بدون منشن؟ (الافتراضي: معاينة لك فقط)",
-)
-@app_commands.choices(period=[
-    app_commands.Choice(name="⭐ نجم الأسبوع", value="weekly"),
-    app_commands.Choice(name="♛ نجم الشهر", value="monthly"),
-])
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def mvp_cmd(interaction: discord.Interaction,
-                  period: app_commands.Choice[str] | None = None,
-                  publish: bool = False):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    pkind = period.value if period else "weekly"
-    now = C.now_cairo()
-    if pkind == "weekly":
-        pkey = now.strftime("%G-W%V")
-        plabel = f"Week {now.isocalendar().week} • {now.year}"
-    else:
-        pkey = now.strftime("%Y-%m")
-        plabel = now.strftime("%B %Y")
-    res = await _build_mvp_payload(interaction.guild, pkind, pkey, plabel)
-    if res is None:
-        return await interaction.followup.send("ℹ️ لا توجد نقاط XP مسجلة لهذه الفترة بعد.", ephemeral=True)
-    emb, card, winner = res
-    try:
-        if publish:
-            target_ch = find_text_channel(interaction.guild, C.CH_ANNOUNCE) or find_text_channel(interaction.guild, C.CH_LEVELUP)
-            if target_ch is None:
-                return await interaction.followup.send("❌ روم الإعلانات غير موجود.", ephemeral=True)
-            file = discord.File(card, "mvp_card.png")
-            try:
-                await target_ch.send(
-                    embed=emb, file=file,
-                    allowed_mentions=discord.AllowedMentions.none())
-            finally:
-                file.close()
-            push_presence_alert(
-                "mvp",
-                f"🏆 {'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}: {winner.display_name[:24]}",
-                ttl_seconds=3 * 3600,
-            )
-            # I3: منح مكافأة MVP التلقائية عند النشر الحقيقي (لا عند المعاينة)
-            reward_note = ""
-            try:
-                rtxt = F.grant_mvp_reward(interaction.guild.id, winner.id, pkind)
-                reward_note = f"\n🎁 تم منح **{winner.display_name}** مكافأة: {rtxt}"
-            except Exception:
-                pass
-            return await interaction.followup.send(
-                f"✅ تم نشر بطاقة **{'نجم الشهر' if pkind == 'monthly' else 'نجم الأسبوع'}** بهدوء (بدون منشن) في {target_ch.mention}!{reward_note}",
-                ephemeral=True)
-        file = discord.File(card, "mvp_card.png")
-        try:
-            return await interaction.followup.send(
-                embed=emb, file=file, ephemeral=True)
-        finally:
-            file.close()
-    finally:
-        card.close()
-
-
-def _read_rss_mb() -> float:
-    """يقرأ استهلاك الذاكرة الفعلي (RSS بالميجابايت) على Linux/Bothosting بدون أي مكتبات إضافية."""
-    try:
-        with open("/proc/self/status", "r", encoding="utf-8") as fh:
-            for ln in fh:
-                if ln.startswith("VmRSS:"):
-                    kb = int(ln.split()[1])
-                    return kb / 1024.0
-    except (OSError, ValueError, IndexError):
-        pass
-    # ru_maxrss is a historical peak, not current RSS; never label it as current.
-    return 0.0
-
-
-@bot.tree.command(name="health", description="فحص صحة البوت والاستضافة (الذاكرة / المهام / قاعدة البيانات / التحديث) — للإدارة العليا")
-@app_commands.guild_only()
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def health_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True)
-
-    def _collect_fs_stats():
-        rss_mb = _read_rss_mb()
-        db_bytes = os.path.getsize(C.DB_FILE) if os.path.isfile(C.DB_FILE) else 0
-        group_used, group_limit = runtime_health.cgroup_memory()
-        return rss_mb, db_bytes, group_used, group_limit
-
-    rss_mb, db_bytes, group_used, group_limit = await asyncio.to_thread(_collect_fs_stats)
-    up_sec = int(max(0, time.time() - _BOT_STARTED_AT))
-    d, rem = divmod(up_sec, 86400)
-    h, rem = divmod(rem, 3600)
-    m, s = divmod(rem, 60)
-    uptime_txt = f"{d}d {h}h {m}m" if d else (f"{h}h {m}m {s}s" if h else f"{m}m {s}s")
-
-    n_tables = maintenance.table_count(_db)
-    ping_ms = round(bot.latency * 1000)
-
-    all_tasks = [
-        ("Lockdown", lockdown_watchdog),
-        ("TempVoice", temp_voice_cleanup),
-        ("SmartRooms", smart_room_cleanup),
-        ("GameRooms", game_room_cleanup),
-        ("GuardedCleanup", _rooms_subsystem.components.guarded_room_cleanup),
-        ("VoiceXP", voice_xp_task),
-        ("Streams", stream_watch_task),
-        ("Stats", stats_task),
-        ("AutoSlow", auto_slow_task),
-        ("PurgeExpired", purge_expired_task),
-        ("MVP", mvp_spotlight_task),
-        ("Janitor", memory_janitor_task),
-        ("Presence", presence_rotator_task),
-        ("Sessions", F.session_scheduler_task),
-    ]
-    disabled = set()
-    if not C.PURGE_EXPIRED_ENABLED:
-        disabled.add("PurgeExpired")
-    if not _AUTO_ROOM_CLEANUP_ENABLED:
-        disabled.update(("TempVoice", "SmartRooms", "GameRooms"))
-    if not (C.GAME_ROOM_CLEANUP_ENABLED and _GAME_ROOM_RESERVATIONS_ENABLED):
-        disabled.add("GuardedCleanup")
-    states = [(name, task.is_running()) for name, task in all_tasks]
-    running_cnt = sum(running for _, running in states)
-    task_lines = [f"{'🟢' if running else '🟡' if name in disabled else '🔴'} `{name}`"
-                  for name, running in states]
-    unexpected_stops = any(not running and name not in disabled for name, running in states)
-    rss_text = f"{rss_mb:.1f} MiB" if rss_mb > 0 else "غير متاح"
-    if group_used is None:
-        group_text = "غير متاح"
-    elif group_limit is None:
-        group_text = f"{group_used / 1048576:.1f} MiB؛ الحد غير معروف"
-    else:
-        percent = min(999, round(100 * group_used / group_limit))
-        group_text = f"{group_used / 1048576:.1f} / {group_limit / 1048576:.1f} MiB ({percent}%)"
-    color = 0xF1C40F if (unexpected_stops or group_used is None or group_limit is None
-                          or group_used >= group_limit * 0.8) else 0x2ECC71
-
-    e = discord.Embed(
-        title="🩺 لوحة صحة البوت والاستضافة",
-        color=color, timestamp=discord.utils.utcnow())
-    e.add_field(
-        name="💾 الذاكرة",
-        value=f"ذاكرة عملية البوت: **{rss_text}**\n"
-              f"مجموعة النظام: **{group_text}**\n"
-              f"🖼️ كاش الأصول: `{len(_IMG_ASSET_CACHE)}`\n"
-              "قراءات تقريبية وقد لا تشمل كل الاستضافة.",
-        inline=True)
-    e.add_field(
-        name="⏱️ التشغيل والاستجابة",
-        value=f"🕒 **`{uptime_txt}`**\n📡 البينغ: **`{ping_ms} ms`**",
-        inline=True)
-    e.add_field(
-        name="🗄️ قاعدة البيانات",
-        value=f"📦 **`{db_bytes / 1024:.1f} KB`**\n📊 الجداول: **`{n_tables}`**",
-        inline=True)
-    e.add_field(
-        name=f"⚙️ المهام المجدولة ({running_cnt}/{len(all_tasks)})",
-        value=" • ".join(task_lines),
-        inline=False)
-    cleanup_status = room_cleanup_status()
-    e.add_field(
-        name="🎮 تنظيف غرف الألعاب",
-        value=(
-            f"`GameRooms`: {'يعمل' if cleanup_status['fast_running'] else 'متوقف'} "
-            f"(مُفعّل={'نعم' if cleanup_status['fast_enabled'] else 'لا'})؛ "
-            f"فارغة={cleanup_status['empty_grace_seconds']}ث؛ "
-            f"لم يُنضم={cleanup_status['never_joined_seconds']}ث.\n"
-            f"`GuardedCleanup`: {'يعمل' if cleanup_status['guarded_running'] else 'متوقف'} "
-            f"(مُفعّل={'نعم' if cleanup_status['guarded_enabled'] else 'لا'})؛ "
-            f"مهلة={cleanup_status['guarded_grace_seconds']}ث. "
-            "حالة العملية الحالية فقط؛ الحذف المعلّق يحتفظ بقفل مالكه."
-        ),
-        inline=False)
-    lock_txt = f"🔒 مقفول على سيرفرك فقط (`{len(C.ALLOWED_GUILD_IDS)}`)" if C.STRICT_GUILD_LOCK else "🔓 مفتوح"
-    e.add_field(
-        name="🔒 الأمان",
-        value=f"القفل: {lock_txt}",
-        inline=False)
-    e.set_footer(text=f"Python {sys.version.split()[0]} • discord.py {discord.__version__}")
-    await interaction.followup.send(embed=e, ephemeral=True)
-
 
 fixperms_cmd = _moderation_subsystem.components.fixperms_cmd
 bot.tree.add_command(fixperms_cmd)
@@ -8417,89 +8075,6 @@ bot.tree.add_command(fixperms_cmd)
 
 raidmode_cmd = _moderation_subsystem.components.raidmode_cmd
 bot.tree.add_command(raidmode_cmd)
-
-
-@bot.tree.command(name="announce", description="إرسال إعلان رسمي + إيفنت ديسكورد اختياري (للإدارة العليا)")
-@app_commands.guild_only()
-@app_commands.describe(
-    text="نص الإعلان",
-    event_time="وقت الإيفنت بصيغة 2026-12-05 21:00 (بتوقيت مصر — يظهر لكل عضو بتوقيت بلده)")
-@app_commands.default_permissions(ban_members=True)
-@need_level(4)
-async def announce_cmd(interaction: discord.Interaction, text: str,
-                       event_time: str = None):
-    guild = interaction.guild
-    if guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if len(text) > 3900:
-        return await interaction.response.send_message(
-            "❌ نص الإعلان طويل جدًا (الحد الأقصى 3900 حرف).", ephemeral=True)
-    await interaction.response.defer(ephemeral=True)
-    ch = discord.utils.get(guild.text_channels, name=C.CH_ANNOUNCE) \
-        or interaction.channel
-    # تحليل وقت الإيفنت بتوقيت مصر (Africa/Cairo) وإظهاره ديناميكيًا لكل عضو بتوقيت بلده
-    vt = None
-    evt_note = ""
-    if event_time:
-        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
-            try:
-                vt = datetime.strptime(event_time.strip(), fmt).replace(tzinfo=C.BOT_TZ)
-                break
-            except ValueError:
-                continue
-        if vt is None:
-            evt_note = ("\n⚠️ صيغة الوقت غلط — استخدم "
-                        "`2026-12-05 21:00` بتوقيت مصر (Africa/Cairo).")
-        elif vt.timestamp() < time.time() - 60:
-            evt_note = "\n⚠️ الوقت ده فات — الإيفنت متعملش."
-            vt = None
-    e = discord.Embed(title="📢 إعلان رسمي",
-                      description=(f"╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n{text}"),
-                      color=0xF1C40F, timestamp=discord.utils.utcnow())
-    if vt is not None:
-        e.add_field(name="🕒 الموعد (بتوقيت بلدك)",
-                    value=C.discord_ts_full(vt), inline=False)
-    e.set_author(name=f"من {interaction.user.display_name}",
-                 icon_url=interaction.user.display_avatar.url)
-    e.set_footer(text="إعلان رسمي — تابع رتبة @الأخبار عشان ما يفوتكش")
-    ping = get_role(guild, C.NEWS_ROLE)
-    await ch.send(
-        content=ping.mention if ping else None,
-        embed=e,
-        delete_after=C.PUBLIC_REPORT_TTL,  # [إصلاح F-18] الإعلان الرسمي مؤقت — التنبيه وصل بالمنشن
-        allowed_mentions=discord.AllowedMentions(
-            everyone=False, users=False, roles=[ping] if ping else False))
-    push_presence_alert(
-        "announce",
-        "📢 إعلان رسمي جديد في #الأخبار • تفقّده الآن!",
-        ttl_seconds=2 * 3600,
-    )
-    if vt is not None:
-        try:
-            vt_utc = vt.astimezone(timezone.utc)
-            voice = discord.utils.get(guild.voice_channels,
-                                      name=C.CH_VOICE_MAIN)
-            kw = {"name": f"📢 {text[:80]}", "start_time": vt_utc,
-                  "privacy_level": discord.PrivacyLevel.guild_only,
-                  "reason": "announce event"}
-            if voice is not None:
-                kw["channel"] = voice
-                kw["entity_type"] = discord.EntityType.voice
-            else:
-                kw["entity_type"] = discord.EntityType.external
-                kw["location"] = "Discord Server"
-                kw["end_time"] = vt_utc + timedelta(hours=2)  # إجباري للإيفنت الخارجي
-            evt = await guild.create_scheduled_event(**kw)
-            evt_note = (f"\n📅 اتعمل إيفنت: **{evt.name}** "
-                        f"{C.discord_ts_full(vt)}")
-        except Exception:
-            # [إصلاح M-5] نص الاستثناء الخام كان يُرسل للمستخدم — رسالة ثابتة آمنة
-            # مع تسجيل التفاصيل داخليًا في السجلات.
-            log.exception("Scheduled event creation failed for announce")
-            evt_note = ("\n⚠️ الإعلان اتمنشر عادي، لكن إنشاء الإيفنت فشل — "
-                        "التفاصيل في سجلات البوت؛ جرّب تاني أو اعمل الإيفنت يدويًا.")
-    await interaction.followup.send(
-        f"✅ اتنشر في {ch.mention}{evt_note}", ephemeral=True)
 
 
 wipe_cmd = _admin_subsystem.components.wipe_cmd
@@ -8559,195 +8134,6 @@ slowmode_cmd = _moderation_subsystem.components.slowmode_cmd
 bot.tree.add_command(slowmode_cmd)
 
 
-# ── الرتب (الرتب الموجودة والمدعومة فقط — بدون ENGLISH_ROLE الملغاة) ──
-GRANTABLE = [C.CLAN_ROLE, C.VIP_ROLE, C.STREAMER_ROLE, C.PRINCESS_ROLE,
-             C.INTERNATIONAL_ROLE]
-
-
-@bot.tree.command(name="giverank", description="منح رتبة مميزة")
-@app_commands.describe(member="العضو", rank="الرتبة")
-@app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
-@app_commands.default_permissions(kick_members=True)
-@need_level(3)
-async def giverank_cmd(interaction: discord.Interaction, member: discord.Member,
-                       rank: app_commands.Choice[str]):
-    r = get_role(interaction.guild, rank.value)
-    if r is None:
-        return await interaction.response.send_message("⚠️ الرتبة مش موجودة — `/setup`.",
-                                                       ephemeral=True)
-    actor = interaction.user
-    top = actor.top_role if isinstance(actor, discord.Member) else None
-    if top is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
-    if (_is_trusted_staff_role(interaction.guild, r) or r.permissions.administrator) and not is_real_owner:
-        return await interaction.response.send_message(
-            "🔒 حماية ضد الغدر: منح الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
-    if r.position >= top.position and not is_real_owner:
-        return await interaction.response.send_message(
-            "❌ ثغرة هرمية محظورة: ممنوع منح رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
-    if member.id == actor.id:
-        return await interaction.response.send_message("❌ ممنوع تنفيذ الأمر على نفسك.",
-                                                       ephemeral=True)
-    if member.top_role.position >= top.position:
-        return await interaction.response.send_message(
-            "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
-    try:
-        # [إصلاح M26] فحوصات الرتب الحقيقية تستغرق وقتًا وقد يضيع توكن التفاعل في 3 ثوانٍ
-        # قبل وصول رد المكافأة — defer قبل أي استدعاء Discord API يمنع Unknown interaction.
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await member.add_roles(r, reason=f"منح من {interaction.user}")
-    except discord.Forbidden:
-        return await interaction.followup.send(
-            "❌ البوت مش قادر يضيف الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.followup.send(
-        "✅ تم منح الرتبة المحددة للعضو.",
-        ephemeral=True,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    await log_action(interaction.guild, "🎖️ منح رتبة",
-                     f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
-                     0x2ECC71)
-
-
-@bot.tree.command(name="takerank", description="سحب رتبة مميزة")
-@app_commands.describe(member="العضو", rank="الرتبة")
-@app_commands.choices(rank=[app_commands.Choice(name=x, value=x) for x in GRANTABLE])
-@app_commands.default_permissions(kick_members=True)
-@need_level(3)
-async def takerank_cmd(interaction: discord.Interaction, member: discord.Member,
-                       rank: app_commands.Choice[str]):
-    r = get_role(interaction.guild, rank.value)
-    if r is None or r not in member.roles:
-        return await interaction.response.send_message("❌ مش معاه الرتبة دي.",
-                                                       ephemeral=True)
-    actor = interaction.user
-    top = actor.top_role if isinstance(actor, discord.Member) else None
-    if top is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    is_real_owner = (actor.id in C.OWNER_IDS or (interaction.guild and actor.id == interaction.guild.owner_id))
-    if (_is_trusted_staff_role(interaction.guild, r) or r.permissions.administrator) and not is_real_owner:
-        return await interaction.response.send_message(
-            "🔒 حماية ضد الغدر: سحب الرتب الإدارية حصري لصاحب السيرفر فقط.", ephemeral=True)
-    if r.position >= top.position and not is_real_owner:
-        return await interaction.response.send_message(
-            "❌ ثغرة هرمية محظورة: ممنوع سحب رتبة بمستوى رتبتك أو أعلى.", ephemeral=True)
-    if member.id == actor.id:
-        return await interaction.response.send_message("❌ ممنوع تنفيذ الأمر على نفسك.",
-                                                       ephemeral=True)
-    if member.top_role.position >= top.position:
-        return await interaction.response.send_message(
-            "❌ ممنوع تعديل عضو برتبتك أو أعلى — الهرم محفوظ.", ephemeral=True)
-    try:
-        # [إصلاح M26] نفس تأمين /giverank: defer قبل API كي لا يجهض التفاعل بانهيار المهلة.
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await member.remove_roles(r, reason=f"سحب من {interaction.user}")
-    except discord.Forbidden:
-        return await interaction.followup.send(
-            "❌ البوت مش قادر يسحب الرتبة دي (تأكد إن رتبة البوت أعلى منها).", ephemeral=True)
-    await interaction.followup.send(
-        "✅ تم سحب الرتبة المحددة من العضو.",
-        ephemeral=True,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    await log_action(interaction.guild, "🎖️ سحب رتبة",
-                     f"الرتبة: {rank.value}\nالعضو: {member.mention}\nبواسطة: {interaction.user.mention}",
-                     0xE67E22)
-
-
-# ── الستريمرز ──
-# إدارة أقسام صنّاع المحتوى فقط عبر Slash؛ أدوات كل صانع محتوى في قناته الخاصة.
-streamer_admin_cmd = app_commands.Group(
-    name="streamer-admin",
-    description="إدارة أقسام صنّاع المحتوى — للمشرفين فما فوق",
-    default_permissions=discord.Permissions(kick_members=True),
-    guild_only=True,
-)
-
-
-@streamer_admin_cmd.command(name="add", description="إنشاء قسم لصانع محتوى معتمد")
-@app_commands.describe(member="صانع المحتوى")
-@need_level(3)
-async def streamer_add_cmd(interaction: discord.Interaction, member: discord.Member):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    result = await create_streamer_hub(interaction.guild, member.id)
-    await interaction.followup.send(result, ephemeral=True)
-
-
-@streamer_admin_cmd.command(name="remove", description="إزالة قسم صانع محتوى معتمد")
-@app_commands.describe(member="صانع المحتوى")
-@need_level(3)
-async def streamer_remove_cmd(interaction: discord.Interaction, member: discord.Member):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    result = await remove_streamer_hub(interaction.guild, member.id)
-    await interaction.followup.send(result, ephemeral=True)
-
-
-@bot.tree.command(name="creator", description="🎛️ إدارة حساباتك وقنواتك وقالب البث — لوحة خاصة")
-@app_commands.guild_only()
-async def creator_dashboard_cmd(interaction: discord.Interaction):
-    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    if not _is_registered_streamer(interaction.guild_id, interaction.user.id):
-        return await interaction.response.send_message(
-            "🔒 اللوحة متاحة لصنّاع المحتوى المعتمدين فقط. قدّم من تذكرة الستريمر أولًا.",
-            ephemeral=True,
-        )
-    embed = _build_streamer_status_embed(
-        interaction.guild, interaction.user.id, interaction.user,
-    )
-    if embed is None:
-        return await interaction.response.send_message(
-            "⚠️ سجلّك غير جاهز؛ اطلب من الإدارة تشغيل `/update`.", ephemeral=True)
-    embed.description = (
-        (embed.description or "")
-        + "\n\nاستخدم الأزرار لإدارة الحسابات، معاينة البطاقة، تغيير القالب، "
-        "أو إعلان بث يدوي. كل ردود الإدارة خاصة بك."
-    )
-    await interaction.response.send_message(
-        embed=embed,
-        view=StreamerLiveButtonView(),
-        ephemeral=True,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-
-
-@bot.tree.command(name="creators", description="📺 قائمة قنوات صنّاع المحتوى حسب المنصة")
-@app_commands.guild_only()
-async def creators_cmd(interaction: discord.Interaction):
-    if interaction.guild is None:
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    streamers = streamer_hubs.creator_ids(_db, interaction.guild_id)
-    if not streamers:
-        return await interaction.response.send_message(
-            "لا يوجد صنّاع محتوى معتمدون بعد.", ephemeral=True,
-        )
-    lines = []
-    for (user_id,) in streamers:
-        channels = streamer_hubs.creator_channels(_db, interaction.guild_id, user_id, active_only=True)
-        lines.append(f"• <@{user_id}>")
-        for platform, kind, channel_id in channels:
-            platform_name = C.PLATFORM_META.get(platform, ("•", platform))[1]
-            kind_name = "فيديوهات" if kind == "videos" else "بث مباشر"
-            lines.append(f"  ↳ **{platform_name} / {kind_name}:** <#{channel_id}>")
-        if not channels:
-            lines.append("  ↳ لا توجد منصة مرتبطة بعد.")
-    embed = discord.Embed(
-        title="📺 قنوات صنّاع المحتوى حسب المنصة",
-        description="\n".join(lines)[:4000],
-        color=0x9B59B6,
-    )
-    embed.set_footer(text="كل قناة تخص صانعًا ومنصة محددين؛ لا توجد قنوات عامة ثابتة للمنصات.")
-    await interaction.response.send_message(
-        embed=embed,
-        ephemeral=True,  # [إصلاح F-17] رد أمر عام كان يبقى للأبد في القناة
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-
-
-bot.tree.add_command(streamer_admin_cmd)
-
-
 # ── المستويات: subsystem logic lives in cogs/profile_leaderboard.py ──
 _profile_subsystem = ProfileLeaderboard(
     db=lambda: _db, level_of=level_of, next_level_xp=next_level_xp,
@@ -8756,38 +8142,6 @@ _profile_subsystem = ProfileLeaderboard(
     profile_extras=lambda *args: F.get_user_profile_extras(*args))
 _build_leaderboard_embed = _profile_subsystem.build_leaderboard
 LeaderboardView = make_leaderboard_view(_SafeView, _build_leaderboard_embed)
-
-
-@bot.tree.command(name="about", description="ℹ️ تعرّف على Sam Official وميزات البوت")
-async def about_cmd(interaction: discord.Interaction):
-    """Public bot information; available in DMs and before server verification."""
-    embed = discord.Embed(
-        title=f"ℹ️ عن {C.SERVER_NAME}",
-        description=(
-            "Sam Official رفيق مجتمع الألعاب في Clan of Brothers.\n"
-            "يوفّر أدوات للغرف الذكية، التفاعل، المستويات والفعاليات، بالعربية والإنجليزية.\n\n"
-            "اكتب `/help` لمعرفة الأوامر المتاحة لك؛ لا تمنح هذه الصفحة صلاحيات إدارية."
-        ),
-        color=0xF1C40F,
-        timestamp=discord.utils.utcnow(),
-    )
-    embed.add_field(
-        name="🎮 المجتمع",
-        value="غرف لعب وصوت، مستويات ومهام، دعوات وأنشطة مجتمعية.",
-        inline=False,
-    )
-    embed.add_field(
-        name="🛡️ الاستخدام الآمن",
-        value="الأوامر الحساسة تبقى مقيّدة حسب الرتبة؛ استخدم `/help` لمراجعة المتاح لك.",
-        inline=False,
-    )
-    embed.set_footer(text=C.append_creator_signature())
-    C.bidi_fix_embed(embed)
-    await interaction.response.send_message(
-        embed=embed,
-        ephemeral=True,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
 
 
 @bot.tree.command(name="profile", description="عرض بطاقة الخبرة والبيانات الشخصية لك وحدك")
@@ -8875,219 +8229,6 @@ _STREAM_PLATFORM_IN_FLIGHT: set[tuple[int, int, str]] = set()
 
 
 # (تم نقل أمر /invites المطوّر إلى نظام الدعوات الشخصية المخصّص بالأسفل لمنع تكرار CommandAlreadyRegistered)
-
-
-# ══════════════════════ نظام الدليل الذكي حسب الرتبة + بطاقة مستواي السريعة ══════════════════════
-def _is_member_streamer(member: discord.Member | None) -> bool:
-    """يتحقق هل العضو صانع محتوى معتمد (برتبة الستريمر أو مسجّل في جدول streamers)."""
-    if member is None or member.guild is None:
-        return False
-    st_r = get_role(member.guild, C.STREAMER_ROLE)
-    if st_r and st_r in member.roles:
-        return True
-    try:
-        return streamer_store.is_registered(_db, member.guild.id, member.id)
-    except Exception:
-        return False
-
-
-def _detect_member_rank_info(member: discord.abc.User | None) -> tuple[int, bool, str, int]:
-    """يرجع (staff_level, is_streamer, اسم الرتبة الفعلي بالعربي, لون مميز للرتبة)."""
-    if not isinstance(member, discord.Member):
-        return 1, False, "✅ عضو موثّق", 0x2ECC71
-    lvl = staff_level(member)
-    is_st = _is_member_streamer(member)
-    if lvl >= 5:
-        return lvl, is_st, "👑 المؤسس", 0xF1C40F
-    if lvl == 4:
-        # نفرّق بين النائب ورئيس الإدارة للعرض الدقيق
-        co_r = _trusted_staff_role(member.guild, C.CO_FOUNDER_ROLE)
-        if co_r and co_r in member.roles:
-            return lvl, is_st, "⚜️ النائب", 0xE67E22
-        return lvl, is_st, "🛡️ رئيس الإدارة", 0xE74C3C
-    if lvl == 3:
-        return lvl, is_st, "⚔️ مشرف", 0x3498DB
-    if lvl == 2:
-        return lvl, is_st, "🎧 الدعم الفني", 0x9B59B6
-    if is_st:
-        return 1, True, "🎥 صانع محتوى", 0x9146FF
-    ver_r = get_role(member.guild, C.VERIFIED_ROLE)
-    if ver_r and ver_r in member.roles:
-        return 1, False, "✅ عضو موثّق", 0x2ECC71
-    return 1, False, "🌱 عضو في السيرفر", 0x00D4FF
-
-
-def _allowed_help_sections(member: discord.abc.User | None) -> list[tuple]:
-    """يرجع فقط أقسام الأوامر التي تفتحها رتبة هذا العضو (لا يظهر أوامر الإدارة للأعضاء العاديين!)."""
-    lvl, is_st, _, _ = _detect_member_rank_info(member)
-    if lvl == 1 and not is_st:
-        verified = (isinstance(member, discord.Member) and member.guild is not None
-                    and (role := get_role(member.guild, C.VERIFIED_ROLE)) is not None
-                    and role in member.roles)
-        if not verified:
-            return [("start", "🌱 ابدأ هنا", [
-                ("القوانين", "اقرأ القوانين أولًا."),
-                ("التفعيل", "افتح قناة التفعيل واتبع خطوات اللوحة."),
-                ("الدعم", "لو احتجت مساعدة تواصل مع فريق الدعم."),
-            ])]
-    out = []
-    for key, title, items in C.HELP_SECTIONS:
-        if key == "streamer":
-            if is_st or lvl >= 4:
-                out.append((str(key), title, items))
-        elif isinstance(key, int) and lvl >= key:
-            out.append((str(key), title, items))
-    return out
-
-
-def _build_quick_level_embed(guild: discord.Guild, member: discord.Member, *, summary=None) -> discord.Embed:
-    """يبني بطاقة مستواي السريعة (Ephemeral) لكل شخص لوحده — صفر سبام في الشات."""
-    gid, uid = guild.id, member.id
-    if summary is None:
-        summary = profile_summary.quick_level(C.DB_FILE, gid, uid)
-    xp, rank_num, streak = summary
-    lvl = level_of(xp)
-    prev_xp = C.LEVEL_XP_FACTOR * lvl * lvl
-    need_xp = next_level_xp(lvl)
-    span = max(1, need_xp - prev_xp)
-    cur_in = max(0, xp - prev_xp)
-    pct = min(100, int((cur_in / span) * 100))
-    filled = round(pct / 10)
-    bar = "🟧" * filled + "⬛" * (10 - filled)
-    ex = F.get_user_profile_extras(gid, uid, member)
-
-    next_role_txt = "👑 وصلت لأعلى رتبة تفاعل (**أسطورة**)!"
-    for min_l, fast_l, min_d, min_st, rname in C.LEVEL_PROGRESSION:
-        if min_l == 0:
-            continue
-        if lvl < min_l:
-            next_role_txt = (
-                f"الرتبة التالية: {rname}.\n"
-                f"تتحقق عند المستوى **{min_l}** (باقٍ لك `{min_l - lvl}` مستويات).\n"
-                f"ومسار الاستمرارية: **`L{fast_l}`** مع `{min_d}` يومًا في السيرفر أو ستريك `{min_st}`."
-            )
-            break
-
-    e = discord.Embed(
-        title=f"📈 مستواك الآن يا {member.display_name}",
-        description=(
-            f"{bar} **`{pct}%`** نحو المستوى **{lvl + 1}**\n"
-            f"> ✨ الخبرة: **`{xp:,} XP`** (متبقي `{max(0, need_xp - xp):,} XP`)\n"
-            f"> 🏁 ترتيبك بالسيرفر: **`#{rank_num}`** • 🔥 ستريك `/daily`: **`{streak}` يوم**\n"
-            f"> 🫡 الشرف: **`{ex['honor']}`** • ❤️ GG: **`{ex['gg_points']}`** • 🛡️ حرس الستريك: **`{ex['streak_shield']}`**\n"
-            f"╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-            f"🎯 **الترقية القادمة:** {next_role_txt}\n"
-            "-# 💡 للكارت البصري الكامل اكتب `/profile` • استلم مكافأتك اليومية بـ `/daily`"
-        ),
-        color=0xFF8C2A,
-        timestamp=discord.utils.utcnow())
-    e.set_thumbnail(url=member.display_avatar.url)
-    return e
-
-
-async def send_quick_level_ephemeral(interaction: discord.Interaction):
-    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
-        return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        summary = await asyncio.to_thread(profile_summary.quick_level, C.DB_FILE,
-                                          interaction.guild.id, interaction.user.id)
-        emb = _build_quick_level_embed(interaction.guild, interaction.user, summary=summary)
-    except (connection.DatabaseError, OSError, ValueError, TypeError):
-        log.exception("Quick level snapshot unavailable")
-        return await interaction.followup.send("⚠️ تعذّر عرض المستوى الآن.", ephemeral=True,
-                                               allowed_mentions=discord.AllowedMentions.none())
-    await interaction.followup.send(embed=emb, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
-
-def _build_rank_help_embed(member: discord.abc.User | None, selected_key: str = "all") -> discord.Embed:
-    """يبني إيمبد دليل الأوامر الذكي المُخصّص لرتبة العضو فقط."""
-    _lvl, _is_st, rank_label, rank_col = _detect_member_rank_info(member)
-    sections = _allowed_help_sections(member)
-    total_cmds = sum(len(items) for _, _, items in sections)
-    e = discord.Embed(
-        title=f"🧭 دليل أوامرك الذكي — {C.SERVER_NAME}",
-        color=rank_col,
-        timestamp=discord.utils.utcnow())
-    e.description = (
-        f"🏷️ **رتبتك الحالية:** {rank_label}\n"
-        f"🔓 **الأقسام المفتوحة لرتبتك:** `{len(sections)}` أقسام (`{total_cmds}` مجموعة أوامر)\n"
-        "╰┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n"
-        "-# ✦ دليل مختصر حسب رتبتك؛ بعض الأوامر لها شروط أو صلاحيات إضافية."
-    )
-    if selected_key == "all":
-        for _k, title, items in sections:
-            body = "\n".join(f"`{c}` — {d}" for c, d in items)
-            e.add_field(name=title, value=body[:1024], inline=False)
-    else:
-        for k, title, items in sections:
-            if k == selected_key:
-                body = "\n".join(f"◈ `{c}`\n> {d}" for c, d in items)
-                e.add_field(name=title, value=body[:1024], inline=False)
-                break
-    e.set_footer(text="التحقق النهائي من الصلاحيات عند التنفيذ • ظاهر لك فقط")
-    return C.bidi_fix_embed(e)
-
-
-class RankHelpView(_SafeView):
-    """واجهة Pro تفاعلية لدليل الأوامر حسب الرتبة — تعرض للعضو أقسام رتبته فقط."""
-    def __init__(self, member: discord.abc.User | None, selected_key: str = "all"):
-        super().__init__(timeout=180)
-        self.member = member
-        sections = _allowed_help_sections(member)
-        if len(sections) > 1:
-            opts = [
-                discord.SelectOption(
-                    label="📋 عرض كل أوامري المتاحة",
-                    value="all",
-                    description="جميع الأوامر المفتوحة لرتبتك في شاشة واحدة",
-                    default=(selected_key == "all"),
-                )
-            ]
-            for k, title, items in sections:
-                opts.append(discord.SelectOption(
-                    label=title[:95],
-                    value=k,
-                    description=f"{len(items)} أوامر واختصارات متاحة لرتبتك",
-                    default=(selected_key == k),
-                ))
-            sel = discord.ui.Select(placeholder="🗂️ اختر قسم الأوامر...", options=opts)
-
-            async def _on_sel(interaction: discord.Interaction):
-                val = sel.values[0]
-                await interaction.response.edit_message(
-                    embed=_build_rank_help_embed(interaction.user, val),
-                    view=RankHelpView(interaction.user, val))
-
-            sel.callback = _on_sel
-            self.add_item(sel)
-
-        if sections and sections[0][0] == "start":
-            return
-
-        lvl_btn = discord.ui.Button(label="📈 مستواي الآن", style=discord.ButtonStyle.success)
-
-        async def _on_lvl(interaction: discord.Interaction):
-            await send_quick_level_ephemeral(interaction)
-
-        lvl_btn.callback = _on_lvl
-        self.add_item(lvl_btn)
-
-        q_btn = discord.ui.Button(label="🎁 مهامي اليومية", style=discord.ButtonStyle.primary)
-
-        async def _on_q(interaction: discord.Interaction):
-            await F.send_quests_ephemeral(interaction)
-
-        q_btn.callback = _on_q
-        self.add_item(q_btn)
-
-
-
-
-
-
-
-
 
 
 

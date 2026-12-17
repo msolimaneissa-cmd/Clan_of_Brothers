@@ -11,6 +11,7 @@ import importlib  # Deferred until the synthetic DB path is set.
 import os
 import sqlite3
 import tempfile
+import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -156,6 +157,11 @@ def _all_panel_factories():
 def test_published_panels_stay_within_discord_limits():
     for key, factory in _all_panel_factories():
         e = factory()
+        if key == "rules":
+            assert isinstance(e, str)
+            assert len(e) <= 2000
+            assert e.startswith("# ")
+            continue
         assert isinstance(e, discord.Embed), key
         assert not e.title or len(e.title) <= 256, key
         assert not e.description or len(e.description) <= 4096, key
@@ -166,7 +172,52 @@ def test_published_panels_stay_within_discord_limits():
         assert not e.footer.text or len(e.footer.text) <= 2048, key
 
 
+def test_rules_publish_as_plain_text_with_existing_acknowledgement_button():
+    specs = {key: (factory, view, image) for _channel, key, factory, view, image
+             in bot._get_static_panel_specs()}
+    factory, view, image = specs["rules"]
+    content = factory()
+    assert isinstance(content, str)
+    assert C._BIDI_CLEAN_RX.sub("", content).startswith("# 📜 قوانين السيرفر")
+    assert "## 7️⃣ الاستئناف والتواصل مع الإدارة" in C._BIDI_CLEAN_RX.sub("", content)
+    assert len(content) <= 2000
+    assert view is bot.RulesAckView
+    assert image is None
+
+
+class PlainTextPanelSenderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_text_payload_edits_the_tracked_message_without_embed_or_image(self):
+        content = C.rules_text()
+        view = bot.RulesAckView()
+        channel = SimpleNamespace(guild=None, send=AsyncMock())
+        created = SimpleNamespace(id=501)
+        channel.send.return_value = created
+        tracked = SimpleNamespace(edit=AsyncMock())
+        tracked.edit.return_value = tracked
+
+        with (patch.object(bot, "_format_outgoing_view"),
+              patch.object(bot, "_asset_file_sha256", return_value="")):
+            sender = await bot._panel_sender(channel, content, view, panel_key="rules")
+            await sender(None)
+            await sender(tracked)
+
+        channel.send.assert_awaited_once()
+        sent = channel.send.await_args.kwargs
+        self.assertEqual(sent["content"], content)
+        self.assertIsNone(sent["embed"])
+        self.assertIsNone(sent["file"])
+        self.assertEqual(sender._meta["content"], content)
+        self.assertIsNone(sender._meta["embed"])
+        edited = tracked.edit.await_args.kwargs
+        self.assertEqual(edited["content"], content)
+        self.assertIsNone(edited["embed"])
+        self.assertEqual(edited["attachments"], [])
+        self.assertEqual(edited["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
+
+
 def test_button_guides_keep_the_public_cta_and_honest_disabled_copy():
+
+
     guides = [
         bot._commands_guide_embed(), bot._levelup_guide_embed(),
         bot._staff_ops_guide_embed(), bot.hangout_hub_panel_embed(),
@@ -331,6 +382,9 @@ def test_every_static_panel_requests_a_full_copy_branded_card():
     assert bot.panel_image._LOGO.is_file()
     assert bot.panel_image._NORMAL_FONT.is_file()
     for _channel, key, _factory, _view, image_key in specs:
+        if key == "rules":
+            assert image_key is None
+            continue
         assert image_key, f"missing branded-card configuration for {key}"
 
 
