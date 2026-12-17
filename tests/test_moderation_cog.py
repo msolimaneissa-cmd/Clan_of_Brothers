@@ -403,7 +403,7 @@ def test_clear_refuses_non_text_channel():
     async def run():
         i = interaction(guild=SimpleNamespace(id=1), user=SimpleNamespace(id=5), channel=object())
         await bot.clear_cmd.callback(i, 10)
-        assert 'Text channels only' in i.followup.send.await_args.args[0]
+        assert 'للقنوات النصية فقط' in i.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -420,7 +420,7 @@ def test_slowmode_acknowledges_and_audits_on_success():
         with patch.object(bot, 'log_action', new=AsyncMock()) as log_action:
             await bot.slowmode_cmd.callback(i, 15)
         ch.edit.assert_awaited_once()
-        assert 'Slowmode' in i.followup.send.await_args.args[0]
+        assert 'السلو مود' in i.followup.send.await_args.args[0]
         # [سياسة الرسائل] رد النجاح ظاهر للأعضاء لكنه ملزم بالتنظيف التلقائي (F-17).
         assert i.followup.send.await_args.kwargs.get('delete_after') == 120
         log_action.assert_awaited_once()

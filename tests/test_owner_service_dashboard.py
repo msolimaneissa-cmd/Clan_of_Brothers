@@ -141,7 +141,7 @@ async def test_owner_control_opens_all_six_service_pages(database):
         await selector.callback(interaction)
         category_embed = interaction.response.send_message.await_args.kwargs["embed"]
         service_view = interaction.response.send_message.await_args.kwargs["view"]
-        assert category_embed.title.endswith("Community")
+        assert category_embed.title.endswith("المجتمع")
         assert isinstance(service_view, components.ControlServiceCategoryView)
         assert len(category_embed.fields) == 4
 
@@ -151,8 +151,8 @@ async def test_owner_control_opens_all_six_service_pages(database):
         detail = interaction.response.send_message.await_args.kwargs["view"]
         detail_embed = interaction.response.send_message.await_args.kwargs["embed"]
         assert isinstance(detail, components.ControlServiceDetailView)
-        assert "Message XP" in detail_embed.title
-        assert any(field.name == "آخر نتيجة | Last result" for field in detail_embed.fields)
+        assert "خبرة الرسائل" in detail_embed.title
+        assert any(field.name == "آخر نتيجة" for field in detail_embed.fields)
 
         for category_key, _title, _description in admin_module._CONTROL_CATEGORIES:
             selector._values = [category_key]
@@ -215,7 +215,7 @@ async def test_service_confirmation_rechecks_owner_and_keeps_destructive_flag_of
         await confirmation.confirm.callback(interaction)
         assert bot.C.PURGE_EXPIRED_ENABLED is False
         assert task.started == 0
-        assert "Owner only" in interaction.response.send_message.await_args.args[0]
+        assert "للمالك فقط" in interaction.response.send_message.await_args.args[0]
 
         user.roles = [SimpleNamespace(id=42)]
         await confirmation.confirm.callback(interaction)
@@ -239,7 +239,7 @@ async def test_stale_confirmation_and_wrong_guild_never_apply_a_runtime_flag(dat
         wrong_guild = _interaction(user, SimpleNamespace(id=2, owner_id=100))
         await confirmation.confirm.callback(wrong_guild)
         assert bot.C.TICKET_FEEDBACK_ENABLED is False
-        assert "Owner only" in wrong_guild.response.send_message.await_args.args[0]
+        assert "للمالك فقط" in wrong_guild.response.send_message.await_args.args[0]
 
         bot.C.TICKET_FEEDBACK_ENABLED = True
         user.roles = [SimpleNamespace(id=42)]
@@ -269,7 +269,7 @@ async def test_missing_or_drifted_schema_fails_closed_and_dashboard_does_not_mig
         await detail.enable.callback(interaction)
         assert bot.C.CONTENT_AUTOPUBLISH_ENABLED is False
         assert task.started == 0
-        assert "No change" in interaction.response.send_message.await_args.args[0]
+        assert "لم يتغير شيء" in interaction.response.send_message.await_args.args[0]
         assert inspect.call_count >= 1
 
         drift = _schema(overrides={"content_outbox": "review"})

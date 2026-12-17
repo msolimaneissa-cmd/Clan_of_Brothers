@@ -315,7 +315,7 @@ class StreamerRenameTests(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(bot.discord, 'CategoryChannel', Category):
                 errors = await bot._sync_streamer_platform_channels(guild, user_id, new_member)
-            self.assertTrue(any('Ambiguous' in error for error in errors))
+            self.assertTrue(any('لم نغيّر الأقسام' in error for error in errors))
             old.edit.assert_not_awaited()
             conflicting.edit.assert_not_awaited()
             guild.create_category.assert_not_awaited()

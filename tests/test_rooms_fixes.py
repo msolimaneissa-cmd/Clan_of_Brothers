@@ -155,7 +155,7 @@ def test_h7_recover_releases_unknown_intent_after_live_check(tmp_path):
             await view.confirm.callback(confirm)
             return confirm
     confirm = asyncio.run(run())
-    assert "released and audited" in confirm.followup.send.await_args.args[0]
+    assert "تم تحرير الحجز" in confirm.followup.send.await_args.args[0]
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM room_instance_intents").fetchone() == (0,)
 

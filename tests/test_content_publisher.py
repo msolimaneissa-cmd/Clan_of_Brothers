@@ -146,7 +146,7 @@ def test_gamerpower_offer_posts_and_updates_with_marker(migrated_db):
         # M17: المحتوى المطلوب مطابق للرسالة الحالية؛ لا إعادة تعديل في كل دورة.
         message.edit.assert_not_awaited()
         assert outbox.get(migrated_db, 1, 'gamerpower', 'offer-123')[1] == 'sent'
-        assert 'Availability is not independently verified' in message.embeds[0].description
+        assert 'لا تثبت السعر أو الإتاحة الحالية' in message.embeds[0].description
         assert message.embeds[0].url == row['store_url']
     asyncio.run(run())
 
@@ -188,7 +188,7 @@ def test_epic_valid_offer_posts_and_updates_with_marker(migrated_db):
         message.edit.assert_not_awaited()
         assert channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'] == []
         assert outbox.get(migrated_db, 1, 'epic-free', epic_offers.parse_offer(row)['external_id'])[1] == 'sent'
-        assert 'Free Epic Games offer' in message.embeds[0].description
+        assert 'عرض مجاني على' in message.embeds[0].description
     asyncio.run(run())
 
 

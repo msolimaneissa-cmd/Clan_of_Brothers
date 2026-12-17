@@ -147,14 +147,14 @@ def _member_notification_embed(kind, item):
     title = discord.utils.escape_markdown(discord.utils.escape_mentions(item['title']))[:256]
     if kind == 'news':
         description = bidi_utils.bidi_fix(
-            f"📰 {discord.utils.escape_markdown(item['game_id'])} | Steam News\n"
-            f"تاريخ النشر | Published: <t:{item['date']}:R>\n"
-            "موجز Steam قد يجمع مصادر خارجية؛ راجع الخبر والرابط بنفسك | Unverified feed item.")
+            f"📰 {discord.utils.escape_markdown(item['game_id'])} — أخبار Steam\n"
+            f"تاريخ النشر: <t:{item['date']}:R>\n"
+            "موجز Steam قد يجمع مصادر خارجية؛ راجع الخبر والرابط بنفسك.")
         embed = discord.Embed(title=title, url=item['url'], description=description, color=0x1B2838)
     elif kind == 'steam-offer':
         description = bidi_utils.bidi_fix(
             "🎁 رصد Steam خصمًا حاليًا بنسبة 100%؛ هذا لا يثبت الاستحقاق الدائم أو الإتاحة لمنطقتك.\n"
-            "راجع صفحة المتجر قبل المطالبة | Verify the current price and entitlement in the store.")
+            "راجع صفحة المتجر قبل المطالبة.")
         embed = discord.Embed(title=title, url=item['store_url'], description=description, color=0x242424)
     else:
         raise ValueError('Unsupported member notification kind')

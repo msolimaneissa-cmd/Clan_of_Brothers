@@ -168,8 +168,8 @@ class CaptchaInteractionTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(3):
                 await self.modal(challenge, "00000").on_submit(self.interaction)
         self.assertEqual(bot._captcha_issue(42, 7, 102)[0], "locked")
-        self.assertIn("Timeout failed", channel.send.await_args.kwargs["embed"].description)
-        self.assertIn("contact staff", self.interaction.followup.send.await_args.args[0])
+        self.assertIn("تعذر تطبيق العقوبة", channel.send.await_args.kwargs["embed"].description)
+        self.assertIn("كلم الإدارة", self.interaction.followup.send.await_args.args[0])
 
     async def test_other_user_cannot_use_view(self):
         _, challenge = bot._captcha_issue(42, 7, 100)

@@ -21,7 +21,7 @@ def test_active_paid_base_game_is_normalized_and_card_has_expected_fields():
     assert embed.thumbnail.url == item['icon_url']
     assert embed.image.url == item['image_url']
     assert f"<t:{item['end_timestamp']}:F>" in embed.description
-    assert 'Open in browser' in embed.description and 'Copy to client' in embed.description
+    assert 'افتح في المتصفح' in embed.description and 'انسخ إلى العميل' in embed.description
     assert item['client_url'] in embed.description
     assert embed.footer.text == 'marker'
     assert 'Free to keep' not in embed.description

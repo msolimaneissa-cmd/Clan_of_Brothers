@@ -576,14 +576,14 @@ def _build_components(social, _SafeView, _SafeModal):
     social._build_sticky_embed = _build_sticky_embed
 
 
-    class IntroModal(_SafeModal, title="✨ عرّف نفسك للإخوة | Introduce Yourself"):
-        name_in = discord.ui.Label(text="اسمك أو لقبك | Name / Nickname", component=discord.ui.TextInput(
+    class IntroModal(_SafeModal, title="✨ عرّف نفسك للإخوة"):
+        name_in = discord.ui.Label(text="اسمك أو لقبك", component=discord.ui.TextInput(
                                        placeholder="مثال: سام / Sam", max_length=50))
-        country_in = discord.ui.Label(text="بلدك | Country", component=discord.ui.TextInput(
+        country_in = discord.ui.Label(text="بلدك", component=discord.ui.TextInput(
                                           placeholder="مثال: مصر 🇪🇬", max_length=40))
-        games_in = discord.ui.Label(text="ألعابك المفضلة | Favorite Games", component=discord.ui.TextInput(
+        games_in = discord.ui.Label(text="ألعابك المفضلة", component=discord.ui.TextInput(
                                         placeholder="مثال: Valorant, CS2, Minecraft, FC", max_length=120))
-        bio_in = discord.ui.Label(text="نبذة سريعة عنك | Short Bio", component=discord.ui.TextInput(
+        bio_in = discord.ui.Label(text="نبذة سريعة عنك", component=discord.ui.TextInput(
                                       style=discord.TextStyle.paragraph,
                                       placeholder="قول كلمة حلوة للإخوة...", max_length=300))
 
@@ -602,7 +602,7 @@ def _build_components(social, _SafeView, _SafeModal):
             e = discord.Embed(
                 description=(
                     f"# 👋 أهلاً بـ {member.mention} في **Clan of Brothers**!\n"
-                    f"{C.ansi_box('بطاقة عضو جديد • Member Intro', [f'الاسم: {intro_name}', f'البلد: {intro_country}'], 'green')}"
+                    f"{C.ansi_box('بطاقة عضو جديد', [f'الاسم: {intro_name}', f'البلد: {intro_country}'], 'green')}"
                     f"🎮 **الألعاب:** {intro_games}\n"
                     f"💬 **نبذة:** {intro_bio}\n"
                     "-# ✦ رحّبوا بأخوكم الجديد بـ ❤️"
@@ -625,7 +625,7 @@ def _build_components(social, _SafeView, _SafeModal):
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.exception("Intro reward outcome unknown")
                 return await interaction.followup.send(
-                    "⚠️ البطاقة نُشرت لكن تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+                    "⚠️ البطاقة نُشرت لكن تعذّر تأكيد المكافأة؛ راجع رصيدك.", ephemeral=True)
             if claimed:
                 got_bonus = f" واخدت **+{C.INTRO_XP_BONUS} XP** مكافأة التعريف!"
                 try:
@@ -640,10 +640,10 @@ def _build_components(social, _SafeView, _SafeModal):
     social.IntroModal = IntroModal
 
 
-    class SuggestModal(_SafeModal, title="💡 قدّم اقتراح جديد | New Suggestion"):
-        title_in = discord.ui.Label(text="عنوان الفكرة | Idea Title", component=discord.ui.TextInput(
+    class SuggestModal(_SafeModal, title="💡 قدّم اقتراح جديد"):
+        title_in = discord.ui.Label(text="عنوان الفكرة", component=discord.ui.TextInput(
                                         placeholder="مثال: إضافة روم للعبة جديدة", max_length=90))
-        body_in = discord.ui.Label(text="تفاصيل الاقتراح | Details", component=discord.ui.TextInput(
+        body_in = discord.ui.Label(text="تفاصيل الاقتراح", component=discord.ui.TextInput(
                                        style=discord.TextStyle.paragraph,
                                        placeholder="اشرح فكرتك ببساطة...", max_length=600))
 
@@ -703,10 +703,10 @@ def _build_components(social, _SafeView, _SafeModal):
     social.SuggestModal = SuggestModal
 
 
-    class QuickWhenModal(_SafeModal, title="🕘 اعمل ميعاد سهرة | Schedule Gaming Session"):
-        game_in = discord.ui.Label(text="اسم اللعبة | Game Name", component=discord.ui.TextInput(
+    class QuickWhenModal(_SafeModal, title="🕘 اعمل ميعاد سهرة"):
+        game_in = discord.ui.Label(text="اسم اللعبة", component=discord.ui.TextInput(
                                        placeholder="مثال: Valorant أو PUBG أو Minecraft", max_length=50))
-        time_in = discord.ui.Label(text="الساعة بتوقيت مصر | Time (Cairo)", component=discord.ui.TextInput(
+        time_in = discord.ui.Label(text="الساعة بتوقيت مصر", component=discord.ui.TextInput(
                                        placeholder="مثال: 10pm أو 22:30", max_length=30))
 
         async def on_submit(self, interaction: discord.Interaction):
@@ -806,7 +806,7 @@ def _build_components(social, _SafeView, _SafeModal):
         for emb in msg.embeds:
             if emb.description and any(
                     marker in emb.description
-                    for marker in ("دليل الروم السريع • Quick Room Bar", "دليل سريع")):
+                    for marker in ("دليل الروم السريع", "دليل سريع")):
                 return True
         return False
 
@@ -1178,7 +1178,9 @@ def _build_components(social, _SafeView, _SafeModal):
                     except discord.NotFound:
                         message = None
                     except Exception as ex:  # noqa: BLE001 — legacy behavior
-                        errors.append(f"{channel.name}: تعذّر جلب الشريط المحفوظ: {ex}")
+                        log.exception("Sticky fetch failed for channel %s", channel.id)
+                        errors.append(
+                            f"{channel.name}: تعذّر جلب الشريط المحفوظ: {C.error_label(ex)}")
                         continue
 
                 bad_saved_message = message is not None and not social._is_bot_sticky_for_kind(message, kind)
@@ -1208,7 +1210,8 @@ def _build_components(social, _SafeView, _SafeModal):
                         runtime_cache.bounded_store(social._STICKY_MSG_IDS, channel.id, message.id, max_entries=1024)
                         changed += 1
                 except Exception as ex:  # noqa: BLE001 — legacy behavior
-                    errors.append(f"{channel.name}: {ex}")
+                    log.exception("Sticky refresh failed for channel %s", channel.id)
+                    errors.append(f"{channel.name}: {C.error_label(ex)}")
                     continue
 
                 # لا نفعّل تنظيف النسخ المكتشفة قبل اختبار وموافقة صريحة.
@@ -1225,7 +1228,7 @@ def _build_components(social, _SafeView, _SafeModal):
 
 
     # ══════════════════════ 2) التزكية الموثّقة (/salute) + دفتر الدوو (/squad) ══════════════════════
-    class SaluteReasonModal(_SafeModal, title="🫡 تزكية شرف موثّقة | Verified Salute"):
+    class SaluteReasonModal(_SafeModal, title="🫡 تزكية شرف موثّقة"):
         reason_in = discord.ui.Label(text="السبب — سينشر مع اسمي واسم المستلم علنًا", component=discord.ui.TextInput(
             placeholder="مثال: أحلى قائد سكواد ومش بيسيب صحابه!",
             max_length=160))
@@ -1289,7 +1292,7 @@ def _build_components(social, _SafeView, _SafeModal):
             e = discord.Embed(
                 description=(
                     f"## 🫡 تزكية شرف موثّقة!\n"
-                    f"{C.ansi_box('شرف أخوة الكلان • Clan Honor', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {reason}'], 'gold')}"
+                    f"{C.ansi_box('شرف أخوة الكلان', [f'من: {interaction.user.display_name}', f'إلى: {self.target.display_name}', f'السبب: {reason}'], 'gold')}"
                     f"🎖️ إجمالي شرف **{self.target.display_name}**: **`{total}`**{unlock_txt}"
                 ),
                 color=0xF1C40F, timestamp=discord.utils.utcnow())
@@ -1355,7 +1358,7 @@ def _build_components(social, _SafeView, _SafeModal):
         return discord.Embed(
             description=(
                 f"## 🕘 ميعاد سهرة: {game}\n"
-                f"{C.ansi_box('تنظيم سهرة بدون إزعاج • Zero-Noise Session', [f'اللعبة: {game}', f'عدد المهتمين: {len(going)} حاضر | {len(maybe)} ربما'], 'green')}\n"
+                f"{C.ansi_box('تنظيم سهرة بدون إزعاج', [f'اللعبة: {game}', f'عدد المهتمين: {len(going)} حاضر • {len(maybe)} ربما'], 'green')}\n"
                 f"👑 **المنظّم:** <@{host_id}>\n"
                 f"🕒 **الميعاد بتوقيتك:** {C.discord_ts_full(dt)}\n"
                 f"✅ **حاضر:** `{len(going)}` • 🤔 **ربما:** `{len(maybe)}`\n"
@@ -1733,7 +1736,7 @@ def _build_components(social, _SafeView, _SafeModal):
                 # لا يوجد صف (مثلًا بعد /wipe أو فشل تسجيل قديم مسجّل): نعتمد حارس الذاكرة ونكمل.
         except sqlite3.Error:
             log.exception("Wildcard reward claim failed for message %s", msg_id)
-            await interaction.response.send_message("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
+            await interaction.response.send_message("⚠️ تعذّر تأكيد المكافأة.", ephemeral=True)
             return False
         runtime_cache.bounded_store(social._WILDCARD_DONE, msg_id, True, max_entries=256)
         st["done"] = True
@@ -1746,13 +1749,13 @@ def _build_components(social, _SafeView, _SafeModal):
         except xp.StaleInteraction:
             social._unclaim_wildcard(guild_id, msg_id)
             st["done"] = False
-            await interaction.followup.send("❌ التفاعل قبل المسح | Interaction predates wipe.", ephemeral=True)
+            await interaction.followup.send("❌ التفاعل قبل المسح.", ephemeral=True)
             return False
         except (sqlite3.Error, OSError, ValueError, TypeError):
             social._unclaim_wildcard(guild_id, msg_id)
             st["done"] = False
             log.exception("Wildcard reward outcome unknown")
-            await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة | Outcome unknown.", ephemeral=True)
+            await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة.", ephemeral=True)
             return False
         guild = interaction.guild
         for uid, old, new in rewards:
@@ -1873,7 +1876,7 @@ def _build_components(social, _SafeView, _SafeModal):
                 return await interaction.response.send_message("❌ الجولة دي للاعبين اللي كانوا جوه الفويس وقت البدء.", ephemeral=True)
             if uid == st["spy_id"]:
                 msg = (
-                    "🕵️ **أنت الجاسوس! (You are the SPY)**\n"
+                    "🕵️ **أنت الجاسوس!**\n"
                     f"📂 التلميح الوحيد (التصنيف): **`{st['cat']}`**\n"
                     "💡 اسمع أسئلة صحابك وحاول تستنتج الكلمة من غير ما يكشفوك!"
                 )
@@ -1920,7 +1923,7 @@ def _build_components(social, _SafeView, _SafeModal):
         e = discord.Embed(
             description=(
                 f"## 🕵️ بدأت لعبة: مين الجاسوس؟!\n"
-                f"{C.ansi_box('جولة سهرة سرية • Who is the Spy', [f'اللاعبين: {len(humans)}', f'التصنيف: {cat}', 'واحد بس منكم الجاسوس ومعندوش الكلمة!'], 'red')}\n"
+                f"{C.ansi_box('جولة سهرة سرية', [f'اللاعبين: {len(humans)}', f'التصنيف: {cat}', 'واحد بس منكم الجاسوس ومعندوش الكلمة!'], 'red')}\n"
                 "👇 كل لاعب يضغط **«👁️ اكشف دورك»** (هيظهرله في رسالة سرية له وحده!)"
             ),
             color=0xE74C3C)
@@ -2027,7 +2030,7 @@ def _build_components(social, _SafeView, _SafeModal):
         e = discord.Embed(
             description=(
                 f"### 📜 ملخص سهرة {room['emoji']} {room['game']}\n"
-                f"{C.ansi_box('After-Action Report', [f'المدة: {dur_min} دقيقة | الذروة: {peak_n} لاعبين', f'الإخوة: {names}'], 'gold')}"
+                f"{C.ansi_box('تقرير السهرة', [f'المدة: {dur_min} دقيقة • الذروة: {peak_n} لاعبين', f'الإخوة: {names}'], 'gold')}"
                 "-# ✦ اضغط ❤️ GG تحت لإضافة نقطة GG لبروفايل إخوتك في السهرة"
             ),
             color=0xF1C40F, timestamp=discord.utils.utcnow())
@@ -2153,7 +2156,7 @@ def _build_components(social, _SafeView, _SafeModal):
                     now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.exception("Quest claim outcome unknown")
-                return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك | Outcome unknown.", ephemeral=True)
+                return await interaction.followup.send("⚠️ تعذّر تأكيد المكافأة؛ راجع رصيدك.", ephemeral=True)
             if status != "ok":
                 return await interaction.followup.send(
                     "❌ لسه ما كمّلتش المهام!" if status == "incomplete" else "ℹ️ استلمت البونص بالفعل!",
@@ -2213,14 +2216,14 @@ def _build_components(social, _SafeView, _SafeModal):
                                              interaction.user.id, kind, value, price,
                                              now.strftime("%Y-%m"), now.strftime("%G-W%V"), interaction.id)
         except xp.StaleInteraction:
-            await interaction.followup.send("❌ العملية قبل المسح | Interaction predates wipe.", ephemeral=True)
+            await interaction.followup.send("❌ العملية قبل المسح.", ephemeral=True)
             return False, None
         except xp.InsufficientXP:
-            await interaction.followup.send("❌ رصيد XP غير كافٍ | Insufficient XP.", ephemeral=True)
+            await interaction.followup.send("❌ رصيد XP غير كافٍ.", ephemeral=True)
             return False, None
         except (sqlite3.Error, OSError, ValueError, TypeError):
             log.exception("Cosmetic purchase outcome unknown")
-            await interaction.followup.send("⚠️ تعذّر تأكيد الشراء؛ راجع رصيدك وزينتك | Outcome unknown.", ephemeral=True)
+            await interaction.followup.send("⚠️ تعذّر تأكيد الشراء؛ راجع رصيدك وزينتك.", ephemeral=True)
             return False, None
         return True, result
 
@@ -2287,7 +2290,7 @@ def _build_components(social, _SafeView, _SafeModal):
         e = discord.Embed(
             description=(
                 f"## 🛡️ متجر الزينة وحرس الستريك\n"
-                f"{C.ansi_box('رصيدك ومقتنياتك • Your Cosmetics', [f'رصيدك: {xp:,} XP', f'درع حرس الستريك: {shields}', f'الإطار الحالي: {fr_lbl}'], 'purple')}\n"
+                f"{C.ansi_box('رصيدك ومقتنياتك', [f'رصيدك: {xp:,} XP', f'درع حرس الستريك: {shields}', f'الإطار الحالي: {fr_lbl}'], 'purple')}\n"
                 f"- **🛡️ حرس الستريك (`{C.STREAK_SHIELD_PRICE} XP`):** يحمي ستريك `/daily` تلقائيًا لو غبت يوم!\n"
                 f"- **🎨 إطارات `/profile` (`400–500 XP`):** نيون RGB، ناري، سماوي، بنفسجي ملكي.\n"
                 f"- **🏷️ لقب مخصّص (`{C.CUSTOM_TITLE_PRICE} XP`):** يظهر مباشرة على كارت بروفايلك!"
@@ -2371,12 +2374,12 @@ def _build_components(social, _SafeView, _SafeModal):
                     now.strftime("%Y-%m-%d"), now.strftime("%Y-%m"), now.strftime("%G-W%V"))
             except xp.StaleInteraction:
                 return await interaction.followup.send(
-                    "❌ الهدية قبل المسح | Interaction predates wipe.", ephemeral=True,
+                    "❌ الهدية قبل المسح.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             except (sqlite3.Error, OSError, ValueError, gifts.GiftConflict):
                 log.exception("Gift transaction failed or outcome unknown")
                 return await interaction.followup.send(
-                    "⚠️ تعذّر تأكيد الهدية؛ راجع الإدارة قبل تكرارها | Outcome unknown; check before retry.",
+                    "⚠️ تعذّر تأكيد الهدية؛ راجع الإدارة قبل تكرارها.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if status == "limit":
                 return await interaction.followup.send(
@@ -2388,7 +2391,7 @@ def _build_components(social, _SafeView, _SafeModal):
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if status == "replay":
                 return await interaction.followup.send(
-                    "✅ الهدية دي مسجلة بالفعل | Gift already recorded.", ephemeral=True,
+                    "✅ الهدية دي مسجلة بالفعل.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             # Role updates are external and happen only after commit; failures do not
             # roll back XP and must not trigger a second transfer.
@@ -2430,12 +2433,12 @@ def _build_components(social, _SafeView, _SafeModal):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-        @bot.tree.command(name="receipts", description="🧾 إيصالاتك الأخيرة | Your recent receipts")
+        @bot.tree.command(name="receipts", description="🧾 إيصالاتك الأخيرة")
         @app_commands.guild_only()
         async def receipts_cmd(interaction: discord.Interaction):
             if interaction.guild_id is None:
                 return await interaction.response.send_message(
-                    "❌ للسيرفرات فقط | Server only.", ephemeral=True,
+                    "❌ للسيرفرات فقط.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             await interaction.response.defer(ephemeral=True, thinking=True)
             try:
@@ -2443,17 +2446,17 @@ def _build_components(social, _SafeView, _SafeModal):
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 log.warning("Personal receipts are unavailable")
                 return await interaction.followup.send(
-                    "⚠️ الإيصالات مش متاحة | Receipts unavailable.", ephemeral=True,
+                    "⚠️ الإيصالات مش متاحة.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
             labels = {"sent": "🎁 هدية أرسلتها", "received": "🎁 هدية استلمتها",
                       "purchase": "🛍️ زينة — السعر المسجّل"}
             if not rows:
-                text = "🧾 مفيش إيصالات مسجّلة | No receipts found."
+                text = "🧾 مفيش إيصالات مسجّلة."
             else:
-                text = "🧾 **آخر إيصالاتك | Your recent receipts**\n" + "\n".join(
+                text = "🧾 **آخر إيصالاتك**\n" + "\n".join(
                     f"• {labels[category]}: `{amount:,} XP`" for _, category, amount in rows)
                 text += ("\nسعر الزينة مسجّل بالسعر الأصلي؛ مش بالضرورة المبلغ المخصوم. "
-                         "السجل محدود وقد يُمسح عند المسح | Listed price may differ from debit.")
+                         "السجل محدود وقد يُمسح عند المسح.")
             await interaction.followup.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
         @bot.tree.command(name="whenis", description="⏰ حوّل أي وقت بتوقيت مصر لتوقيت ديسكورد يظهر لكل عضو بتوقيت بلده")

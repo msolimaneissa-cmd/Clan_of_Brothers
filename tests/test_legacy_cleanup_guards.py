@@ -26,7 +26,7 @@ class LegacyCleanupGuardTests(unittest.IsolatedAsyncioTestCase):
             invite_count, invite_errors = await bot._cleanup_public_personal_invite_cards(guild)
         self.assertEqual((news_count, invite_count), (0, 0))
         self.assertTrue(news_errors)
-        self.assertIn("disabled", invite_errors[0])
+        self.assertIn("معطّل", invite_errors[0])
 
     async def test_generic_and_sticky_purge_and_pin_cleanup_do_not_scan(self):
         class NeverScan:

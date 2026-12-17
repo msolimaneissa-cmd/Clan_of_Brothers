@@ -91,7 +91,7 @@ def test_command_is_ephemeral_personal_and_handles_missing_schema(migrated_db, t
             assert not interaction.followup.send.await_args.kwargs['allowed_mentions'].everyone
             with patch.object(C, 'DB_FILE', str(tmp_path / 'missing.sqlite')):
                 await command.callback(interaction)
-            assert 'unavailable' in interaction.followup.send.await_args.args[0]
+            assert 'مش متاحة' in interaction.followup.send.await_args.args[0]
         finally:
             registration_db.close()
             await bot.close()

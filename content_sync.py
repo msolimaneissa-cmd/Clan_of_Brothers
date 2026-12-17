@@ -38,24 +38,24 @@ def _owned_marker(message, expected, bot_user_id):
 
 
 def offer_embed(offer, marker_text):
-    """Epic free promotion card; the launcher URI can be copied manually."""
+    """بطاقة عرض Epic المجاني؛ رابط المشغّل قابل للنسخ يدويًا."""
     title = bidi_utils.bidi_fix(discord.utils.escape_markdown(offer['title']))
     if offer.get('store') in ('Steam', 'GOG'):
         description = bidi_utils.bidi_fix(
-            f"🎁 خصم 100% مجاني حالياً على {offer['store']} | 100% off now\n"
-            f"[🌐 افتح في المتصفح | Open in browser]({offer['store_url']})\n"
-            "موعد الانتهاء غير معروف؛ راجع المتجر والمنطقة | End time unknown; verify the store.")
+            f"🎁 خصم 100% مجاني حالياً على {offer['store']}\n"
+            f"[🌐 افتح في المتصفح]({offer['store_url']})\n"
+            "موعد الانتهاء غير معروف؛ راجع المتجر والمنطقة.")
         embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
         embed.set_thumbnail(url=offer['icon_url'])
         embed.set_image(url=offer['image_url'])
         embed.set_footer(text=marker_text)
         return embed
     description = bidi_utils.bidi_fix(
-        f"🎁 عرض مجاني على Epic Games | Free Epic Games offer\n"
-        f"⏰ ينتهي | Ends: <t:{offer['end_timestamp']}:F> (<t:{offer['end_timestamp']}:R>)\n"
-        f"[🌐 افتح في المتصفح | Open in browser]({offer['store_url']})\n"
-        f"🖥️ انسخ إلى العميل | Copy to client: `{offer['client_url']}`\n"
-        "قد تختلف الإتاحة حسب المنطقة | Availability varies by region.")
+        f"🎁 عرض مجاني على Epic Games\n"
+        f"⏰ ينتهي: <t:{offer['end_timestamp']}:F> (<t:{offer['end_timestamp']}:R>)\n"
+        f"[🌐 افتح في المتصفح]({offer['store_url']})\n"
+        f"🖥️ انسخ إلى العميل: `{offer['client_url']}`\n"
+        "قد تختلف الإتاحة حسب المنطقة.")
     embed = discord.Embed(title=title, url=offer['store_url'], description=description, color=0x242424)
     embed.set_thumbnail(url=offer['icon_url'])
     embed.set_image(url=offer['image_url'])
@@ -64,15 +64,15 @@ def offer_embed(offer, marker_text):
 
 
 def gamerpower_embed(offer, marker_text):
-    """A marked giveaway card; a listing is not independent price verification."""
+    """بطاقة عرض معلَّم؛ الإدراج وحده ليس تحققًا مستقلًا من السعر."""
     title = discord.utils.escape_markdown(discord.utils.escape_mentions(offer['title']))
     ends_at = int(datetime.fromisoformat(offer['ends_at']).timestamp())
     description = bidi_utils.bidi_fix(
         "🎁 عرض لعبة معلَن من GamerPower؛ تحقّق من المتجر والمنطقة قبل المطالبة.\n"
-        f"⏳ ينتهي | Ends: <t:{ends_at}:F> (<t:{ends_at}:R>)\n"
-        f"[🛒 المتجر الرسمي | Official store]({offer['store_url']}) · "
+        f"⏳ ينتهي: <t:{ends_at}:F> (<t:{ends_at}:R>)\n"
+        f"[🛒 المتجر الرسمي]({offer['store_url']}) · "
         f"[🔎 GamerPower]({offer['source_url']})\n"
-        "البيانات لا تثبت السعر أو الإتاحة الحالية | Availability is not independently verified.")
+        "البيانات لا تثبت السعر أو الإتاحة الحالية.")
     embed = discord.Embed(title=title[:256], url=offer['store_url'], description=description,
                           color=0x35C98A)
     embed.set_footer(text=marker_text)
@@ -83,9 +83,9 @@ def news_embed(news, marker_text):
     # The feed aggregates third-party stories and does not verify publisher or patch contents.
     # Preserve the exact footer marker for tracked-message reconciliation.
     description = bidi_utils.bidi_fix(
-        f"📰 {discord.utils.escape_markdown(discord.utils.escape_mentions(news['game_id']))} | Steam News\n"
-        f"تاريخ النشر | Published: <t:{news['date']}:R>\n"
-        "المصدر يجمع أخبارًا خارجية؛ راجع الرابط | Unverified feed item.")
+        f"📰 {discord.utils.escape_markdown(discord.utils.escape_mentions(news['game_id']))} — أخبار Steam\n"
+        f"تاريخ النشر: <t:{news['date']}:R>\n"
+        "المصدر يجمع أخبارًا خارجية؛ راجع الرابط.")
     embed = discord.Embed(title=news['title'], url=news['url'], description=description,
                           color=0x1B2838)
     embed.set_footer(text=marker_text)

@@ -102,7 +102,7 @@ def test_news_card_keeps_marker_and_reports_unverified_feed():
     card = content_sync.news_embed(item, marker)
     assert card.title == 'Patch notes'
     assert card.url == raw['url']
-    assert 'Unverified feed item' in card.description
+    assert 'راجع الرابط' in card.description
     assert '<t:1700000000:R>' in card.description
     assert card.footer.text == marker
 

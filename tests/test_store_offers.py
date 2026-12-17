@@ -38,7 +38,7 @@ def test_valid_offer_card_is_truthful_with_clickable_https(factory, parser, sour
     assert item is not None and item['source'] == source
     card = content_sync.offer_embed(item, 'marker')
     description = ''.join(c for c in card.description if unicodedata.category(c) != 'Cf')
-    assert '100% off now' in description and 'End time unknown' in description
+    assert 'خصم 100%' in description and 'موعد الانتهاء غير معروف' in description
     assert 'Free to keep' not in description and '](' + item['store_url'] + ')' in description
     assert card.url.startswith('https://') and card.image.url == item['image_url']
     assert card.footer.text == 'marker'

@@ -118,8 +118,8 @@ def test_wipe_executor_fences_old_purchase_and_gift_interactions(database):
                 conn.execute('INSERT INTO xp VALUES (1,2,10000)')
             await gift_cmd.callback(old_gift, member, 80)
             await shield.callback(old_purchase)
-            assert 'predates wipe' in old_gift.followup.send.await_args.args[0]
-            assert 'predates wipe' in old_purchase.followup.send.await_args.args[0]
+            assert 'قبل المسح' in old_gift.followup.send.await_args.args[0]
+            assert 'قبل المسح' in old_purchase.followup.send.await_args.args[0]
             await shield.callback(interaction(cutoff + 1))
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT xp FROM xp WHERE guild_id=1').fetchone() == (10000 - bot.C.STREAK_SHIELD_PRICE,)
@@ -174,7 +174,7 @@ def test_wipe_preflight_failure_stops_discord_changes(database):
             view.parent = SimpleNamespace(id=(9 << 22), edit_original_response=AsyncMock())
             await view._execute_wipe(interaction_obj)
         kept.edit.assert_not_awaited()
-        assert 'Schema not ready' in interaction_obj.followup.send.await_args.args[0]
+        assert 'غير جاهزة للمسح الآمن' in interaction_obj.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -226,7 +226,7 @@ def test_purchase_retry_after_response_failure_and_missing_schema(database):
         with patch.object(bot.C, 'DB_FILE', database):
             unknown = interaction(11)
             await shield.callback(unknown)
-        assert 'Outcome unknown' in unknown.followup.send.await_args.args[0]
+        assert 'تعذّر تأكيد الشراء' in unknown.followup.send.await_args.args[0]
     asyncio.run(run())
 
 
@@ -285,7 +285,7 @@ def test_wildcard_callback_fences_old_interaction(database):
         with (patch.object(bot.C, 'DB_FILE', database),
               patch.dict(features._WILDCARD_VOTES, {99: {'done': False, 'voters': {3}, 'guild_id': 1, 'title': 'x'}})):
             await view.children[0].callback(i)
-        assert 'predates wipe' in i.followup.send.await_args.args[0]
+        assert 'قبل المسح' in i.followup.send.await_args.args[0]
         with sqlite3.connect(database) as conn:
             assert conn.execute('SELECT COUNT(*) FROM xp WHERE guild_id=1').fetchone() == (0,)
     asyncio.run(run())
@@ -318,5 +318,5 @@ def test_wipe_fails_closed_without_command_timestamp(database):
         with patch.object(bot, 'staff_level', return_value=5):
             await view._execute_wipe(i)
         kept.edit.assert_not_awaited()
-        assert 'Invalid wipe timestamp' in i.followup.send.await_args.args[0]
+        assert 'تعذّر التحقق من توقيت المسح' in i.followup.send.await_args.args[0]
     asyncio.run(run())

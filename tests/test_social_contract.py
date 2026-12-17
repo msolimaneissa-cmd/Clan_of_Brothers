@@ -114,7 +114,7 @@ def test_gift_receipt_failure_rolls_back_without_notifying_recipient(tmp_path):
                 await bot.tree.get_command('gift').callback(interaction, recipient, 100)
             interaction.response.defer.assert_awaited_once()
             interaction.followup.send.assert_awaited_once()
-            assert 'Outcome unknown' in interaction.followup.send.await_args.args[0]
+            assert 'تعذّر تأكيد الهدية' in interaction.followup.send.await_args.args[0]
             recipient.send.assert_not_awaited()
             with sqlite3.connect(path) as db:
                 assert db.execute('SELECT user_id,xp FROM xp').fetchall() == [(2, 1000)]

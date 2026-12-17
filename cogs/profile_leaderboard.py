@@ -67,18 +67,18 @@ class ProfileLeaderboard(commands.Cog):
                          f"{streak_tip}"),
             color=0xFF8C2A, timestamp=discord.utils.utcnow())
         e.set_thumbnail(url=target.display_avatar.url)
-        e.add_field(name="🌟 المستوى | Level", value=f"**{lvl}**", inline=True)
-        e.add_field(name="✨ الخبرة | XP", value=f"**{xp:,}**", inline=True)
-        e.add_field(name="🏁 الترتيب | Rank", value=f"**#{rank_num}**", inline=True)
-        e.add_field(name="🫡 الشرف | Honor", value=f"**{ex['honor']}**", inline=True)
-        e.add_field(name="❤️ GG | سهرات", value=f"**{ex['gg_points']}**", inline=True)
+        e.add_field(name="🌟 المستوى", value=f"**{lvl}**", inline=True)
+        e.add_field(name="✨ الخبرة", value=f"**{xp:,}**", inline=True)
+        e.add_field(name="🏁 الترتيب", value=f"**#{rank_num}**", inline=True)
+        e.add_field(name="🫡 الشرف", value=f"**{ex['honor']}**", inline=True)
+        e.add_field(name="❤ سهرات", value=f"**{ex['gg_points']}**", inline=True)
         invites_private = (f"**`{invites_cnt}`** دعوة" if target.id == interaction.user.id
                            else "🔒 خاص بصاحب الحساب")
-        e.add_field(name="🔥 الستريك | 🎟️ الدعوات", value=f"**{daily_streak}** يوم • {invites_private}", inline=True)
+        e.add_field(name="🔥 الستريك • 🎟️ الدعوات", value=f"**{daily_streak}** يوم • {invites_private}", inline=True)
         e.add_field(name="🤝 رفيق اللعب الأول", value=wing_txt, inline=True)
         # إخفاء عدد الإنذارات عن الغرباء — يظهر لصاحب البروفايل أو الإدارة (Level 2+) فقط
         if target.id == interaction.user.id or self._staff_level(interaction.user) >= 2:
-            e.add_field(name="⚠️ الإنذارات | Warnings", value=str(warns), inline=True)
+            e.add_field(name="⚠️ الإنذارات", value=str(warns), inline=True)
         e.set_footer(text="كمّل تتكلم وتلعب مع الإخوة • /cosmetics لتخصيص إطارك ولقبك")
         try:
             card = await self._make_rank_card(target, xp, lvl, rank_num,

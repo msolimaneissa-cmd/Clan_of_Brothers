@@ -497,13 +497,13 @@ async def test_control_game_actions_reject_cross_guild_and_foreign_requester(dat
         foreign_member = member(102, [42], guild_id=2)
         foreign_i = interaction(foreign_member, SimpleNamespace(id=2, owner_id=100))
         await view.apply(foreign_i, False)
-        assert 'Owner only' in foreign_i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in foreign_i.response.send_message.await_args.args[0]
         assert read(database, 1, 'cs2') is True
 
         # طالب مختلف في نفس السيرفر يُرفض أيضًا.
         other = interaction(member(103, [42]))
         await view.apply(other, False)
-        assert 'Owner only' in other.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in other.response.send_message.await_args.args[0]
         assert read(database, 1, 'cs2') is True
 
 
@@ -530,5 +530,5 @@ async def test_control_source_actions_reject_cross_guild(database):
         foreign_member = member(102, [42], guild_id=2)
         foreign_i = interaction(foreign_member, foreign_guild)
         await view.apply(foreign_i, True)
-        assert 'Owner only' in foreign_i.response.send_message.await_args.args[0]
+        assert 'للمالك فقط' in foreign_i.response.send_message.await_args.args[0]
         assert settings.read(database, 1, 'steamnews-cs2') == (500, 0)

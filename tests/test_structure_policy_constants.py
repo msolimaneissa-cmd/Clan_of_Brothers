@@ -16,7 +16,7 @@ def test_category_and_channel_aliases_are_intentional():
     assert C.CH_GAME_JOIN not in C.CHANNEL_SPECS
     assert C.CH_ADMIN_VOICE not in C.CHANNEL_SPECS
     assert C.GAM_CLIPS == C.CH_MEDIA                      # دمج اللقطات في media-hub
-    assert C.CH_SMART_ROOM == "🏠・hangout-rooms"          # ترقية لوحة الغرف
+    assert C.CH_SMART_ROOM == "🏠・غرف-التجمع"            # ترقية لوحة الغرف
     # أسماء الدمج/الترقية في خريطة الترقية — بأهدافها الصحيحة
     assert C.LEGACY_CHANNEL_RENAMES["⚔️・clan-chat"] == C.CH_CHAT
     assert C.LEGACY_CHANNEL_RENAMES["🎬・gaming-clips"] == C.CH_MEDIA

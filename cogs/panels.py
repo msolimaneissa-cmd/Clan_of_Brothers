@@ -97,20 +97,19 @@ def _make_components(runtime, _SafeView):
     def roles_panel_embeds():
         rank_details = runtime._progression_thresholds_text()
         e1 = discord.Embed(
-            title="🌍 الدول والجنسيات ｜ Countries",
-            description=C.bilingual_text(
+            title="🌍 الدول والجنسيات",
+            description=(
                 f"{C.panel_rule(20)}\n"
                 f"{C.panel_section('اختر دولتك')}\n"
                 + C.panel_bullets([
                     "اختر دولة عربية من القائمة الأولى.",
                     "اختر دولة أخرى من القائمة الثانية، أو حدّد «دولي» إذا لم تجدها.",
-                ]),
-                "Choose an Arab country from the first menu. Use the second menu for other countries, or select International if yours is not listed.",
+                ])
             ),
             color=C.PANEL_COLORS["roles"])
         e2 = discord.Embed(
-            title="🎮 الرتب والتقديمات ｜ Ranks",
-            description=C.bilingual_text(
+            title="🎮 الرتب والتقديمات",
+            description=(
                 f"{C.panel_rule(20)}\n"
                 f"{C.panel_section('الترقي التلقائي')}\n"
                 + C.panel_bullets([
@@ -121,20 +120,18 @@ def _make_components(runtime, _SafeView):
                 + C.panel_bullets([
                     "استخدم أزرار التقديم لصانع المحتوى أو الرتبة الخاصة.",
                     "تراجع الإدارة الطلبات يدويًا؛ رتب الإدارة يمنحها المؤسس فقط.",
-                ]),
-                "Activity unlocks ranks automatically. Special roles require an application and staff review. The founder assigns staff roles.",
+                ])
             ),
             color=C.PANEL_COLORS["primary"])
         e3 = discord.Embed(
-            title="📺 المتابعة والتنبيهات ｜ Alerts",
-            description=C.bilingual_text(
+            title="📺 المتابعة والتنبيهات",
+            description=(
                 f"{C.panel_rule(20)}\n"
                 f"{C.panel_section('خصّص التنبيهات')}\n"
                 + C.panel_bullets([
                     "تابع صانع المحتوى المفضّل لتصلك إشعارات البث.",
                     "استخدم الأزرار لتشغيل تنبيهات الأخبار أو العامة، واضغط مرة أخرى لإيقافها.",
-                ]),
-                "Follow a creator for live alerts. Use the buttons to subscribe to news or general alerts; press again to unsubscribe.",
+                ])
             ),
             color=C.PANEL_COLORS["danger"])
         # إصلاح M33: قائمة متابعة الصنّاع لقطة ثابتة تُبنى وقت تحديث اللوحة (من قاعدة
@@ -187,7 +184,7 @@ def _make_components(runtime, _SafeView):
                 log.warning("Nation role update failed (guild=%s, member=%s): %s",
                             getattr(interaction.guild, "id", "?"), getattr(member, "id", "?"), e)
                 return await interaction.followup.send(
-                    "❌ تعذّر تحديث الرتب — حاول تاني أو راجع السجل | Role update failed.",
+                    "❌ تعذّر تحديث الرتب — حاول تاني أو راجع السجل.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         if is_foreign:
             msg = f"🌍 Your country role is now: **{added.name}**"
@@ -213,7 +210,7 @@ def _make_components(runtime, _SafeView):
             opts = [discord.SelectOption(label=c, emoji=e,
                                          value=runtime.nation_role_name_safe(e, c))
                     for e, c in C.ARAB_NATIONS]
-            super().__init__(placeholder="🏴 Arab Countries — لو عربي اختر دولتك العربية",
+            super().__init__(placeholder="🏴 اختر دولتك العربية",
                              options=opts, min_values=1, max_values=1,
                              custom_id="sel_nation_ar")
 
@@ -231,10 +228,10 @@ def _make_components(runtime, _SafeView):
                                          value=runtime.nation_role_name_safe(e, c))
                     for e, c in C.FOREIGN_NATIONS]
             opts.append(discord.SelectOption(
-                label="International / Other Country · دولتي غير موجودة", emoji="🌐",
+                label="دولي — دولتي غير موجودة", emoji="🌐",
                 value=C.INTERNATIONAL_ROLE,
-                description="Not listed above? Choose International | لو دولتك غير موجودة"))
-            super().__init__(placeholder="🌍 Not Arab? Pick your country | لغير العرب: اختر دولتك",
+                description="لو دولتك مش في القائمة اختار «دولي»"))
+            super().__init__(placeholder="🌍 مش عربي؟ اختر دولتك",
                              options=opts, min_values=1, max_values=1,
                              custom_id="sel_nation_fr")
 
@@ -262,9 +259,9 @@ def _make_components(runtime, _SafeView):
                                                      emoji="📺",
                                                      description="اتبع وخد رتبة المتابعين"))
             if not opts:
-                opts = [discord.SelectOption(label="مفيش ستريمرز لسه | No streamers yet",
+                opts = [discord.SelectOption(label="مفيش ستريمرز لسه",
                                              value="__none__", emoji="💤")]
-            super().__init__(placeholder="📺 اتبع ستريمر | Follow a streamer",
+            super().__init__(placeholder="📺 اتبع ستريمر",
                              options=opts, custom_id="sel_follow_streamer")
 
         async def callback(self, interaction: discord.Interaction):
@@ -309,7 +306,7 @@ def _make_components(runtime, _SafeView):
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="✅ فهمت القوانين | I understand",
+        @discord.ui.button(label="✅ فهمت القوانين",
                            style=discord.ButtonStyle.success, custom_id="rules_ack")
         async def ack(self, interaction: discord.Interaction, button: discord.ui.Button):
             if interaction.guild is None:
@@ -339,14 +336,14 @@ def _make_components(runtime, _SafeView):
         def __init__(self, guild: discord.Guild = None):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="🎮 تحديث رتبة مستواي | Sync Gamer Rank", style=discord.ButtonStyle.primary,
+        @discord.ui.button(label="🎮 تحديث رتبة مستواي", style=discord.ButtonStyle.primary,
                            custom_id="role_gamer_toggle", row=0)
         async def toggle_gamer(self, interaction: discord.Interaction,
                                button: discord.ui.Button):
             guild = interaction.guild
             member = interaction.user if isinstance(interaction.user, discord.Member) else None
             if guild is None or member is None:
-                return await interaction.response.send_message("للسيرفرات فقط | Servers only.", ephemeral=True)
+                return await interaction.response.send_message("للسيرفرات فقط.", ephemeral=True)
             await interaction.response.defer(ephemeral=True)
             def _db_read_xrow_349(db):
                 return db.execute("SELECT xp FROM xp WHERE guild_id=? AND user_id=?",
@@ -357,20 +354,20 @@ def _make_components(runtime, _SafeView):
             tier_name, days_in, streak_n = runtime._compute_progression_rank(member, cur_lvl)
             msg = (
                 f"🎮 **رتبتك الحالية في السلّم:** {tier_name}\n"
-                f"> ⭐ مستواك: **`Level {cur_lvl}`** • 📅 استمراريتك: **`{days_in}` يوم** • 🔥 ستريك `/daily`: **`{streak_n}` يوم**\n"
+                f"> ⭐ مستواك: **المستوى {cur_lvl}** • 📅 استمراريتك: **`{days_in}` يوم** • 🔥 ستريك `/daily`: **`{streak_n}` يوم**\n"
                 f"> {'✅ تم تحديث رتبتك بنجاح!' if granted else '✅ رتبتك محدّثة بالفعل بأعلى درجة مستحقة!'}\n"
-                f"-# Your progression rank: {tier_name} (Level {cur_lvl} • {days_in}d tenure • {streak_n}d streak)"
+                f"-# رتبتك في السلّم: {tier_name} (المستوى {cur_lvl} • {days_in} يوم • ستريك {streak_n} يوم)"
             )
             await interaction.followup.send(msg, ephemeral=True)
 
-        @discord.ui.button(label="📺 تقديم ستريمر | Apply Streamer",
+        @discord.ui.button(label="📺 تقديم ستريمر",
                            style=discord.ButtonStyle.secondary,
                            custom_id="role_apply_streamer", row=0)
         async def apply_streamer(self, interaction: discord.Interaction,
                                  button: discord.ui.Button):
             await interaction.response.send_modal(runtime.TicketStreamerModal())
 
-        @discord.ui.button(label="🌸 تقديم رتبة بنات | Apply Girls",
+        @discord.ui.button(label="🌸 تقديم رتبة بنات",
                            style=discord.ButtonStyle.secondary,
                            custom_id="role_apply_girls", row=0)
         async def apply_girls(self, interaction: discord.Interaction,
@@ -402,13 +399,13 @@ def _make_components(runtime, _SafeView):
             super().__init__(timeout=None)
             self.add_item(runtime.StreamerFollowSelect(guild))
 
-        @discord.ui.button(label="📢 الأخبار | News", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="📢 الأخبار", style=discord.ButtonStyle.secondary,
                            custom_id="alert_news")
         async def alert_news(self, interaction: discord.Interaction,
                              button: discord.ui.Button):
             await runtime._toggle_alert_role(interaction, C.NEWS_ROLE)
 
-        @discord.ui.button(label="🔔 تنبيهات | Pings", style=discord.ButtonStyle.secondary,
+        @discord.ui.button(label="🔔 تنبيهات", style=discord.ButtonStyle.secondary,
                            custom_id="alert_pings")
         async def alert_pings(self, interaction: discord.Interaction,
                               button: discord.ui.Button):
@@ -465,7 +462,7 @@ def _make_components(runtime, _SafeView):
                 log.exception("Panel %s fetch failed before upsert", key)
                 raise RuntimeError(
                     f"تعذّر جلب اللوحة المسجّلة {key}؛ لم يُنشر بديل لتجنّب التكرار "
-                    f"({type(ex).__name__} — التفاصيل في سجل الكونسول)"
+                    f"({C.error_label(ex)} — التفاصيل في سجل الكونسول)"
                 ) from ex
 
             if candidate is not None:
@@ -548,10 +545,11 @@ def _make_components(runtime, _SafeView):
             except runtime.PanelReferenceChanged as ex:
                 # تعديل ديسكورد تم فعلًا لكن مرجعًا أحدث سجّله مسار آخر أثناء
                 # الانتظار؛ لا سحق له — فشل مغلق يعرض للمراجعة.
+                log.warning("Panel %s reference changed during edit: %s", key, ex)
                 sender._last_changed = False
                 raise RuntimeError(
                     f"تعارض مرجع اللوحة {key} أثناء التعديل؛ التسجيل الأحدث "
-                    f"بقي دون استبدال — راجع الأرشيف ({ex})") from ex
+                    f"بقي دون استبدال — راجع الأرشيف ({C.error_label(ex)})") from ex
             # لا نحذف نسخًا مكتشفة بالتخمين قبل اختبار وموافقة صريحة.
             return duplicates_cleaned
 
@@ -568,10 +566,11 @@ def _make_components(runtime, _SafeView):
         except runtime.PanelReferenceChanged as ex:
             # مرجع أحدث تسجّل أثناء الإرسال؛ لا سحق — النسخة الجديدة
             # ستوجدها أدوات الفحص كمرشّح للمعالجة الدولية.
+            log.warning("Panel %s reference changed during publish: %s", key, ex)
             sender._last_changed = False
             raise RuntimeError(
                 f"تضارب مع تسجيل مرجع أحدث للوحة {key} أثناء النشر؛ الأحدث "
-                f"بقي دون استبدال — راجع الأرشيف ({ex})") from ex
+                f"بقي دون استبدال — راجع الأرشيف ({C.error_label(ex)})") from ex
         return duplicates_cleaned
 
 
@@ -619,7 +618,7 @@ def _make_components(runtime, _SafeView):
         roles_msgs = list(raw_roles_msgs) if isinstance(raw_roles_msgs, (list, tuple)) else []
         role_channels = panels_ids.get("roles_multi_channels", [])
         if not isinstance(role_channels, (list, tuple)):
-            return 0, 0, ["سجل قنوات الرتب غير صالح | Invalid role channel records"]
+            return 0, 0, ["سجل قنوات الرتب غير صالح"]
         prev_hashes = panels_ids.get("roles_multi_hashes") or []
         prev_hashes = list(prev_hashes) if isinstance(prev_hashes, (list, tuple)) else []
         prev_img_sha = panels_ids.get("roles_img_sha", "")
@@ -682,7 +681,7 @@ def _make_components(runtime, _SafeView):
             recorded_channel = role_channels[idx] if idx < len(role_channels) else None
             slot_channel = runtime._recorded_panel_channel(guild, roles_ch, recorded_channel)
             if slot_channel is None:
-                errs.append(f"قناة لوحة الرتب #{idx + 1} غير متاحة | Recorded role channel unavailable")
+                errs.append(f"قناة لوحة الرتب #{idx + 1} غير متاحة")
                 continue
 
             try:
@@ -691,7 +690,10 @@ def _make_components(runtime, _SafeView):
             except discord.NotFound:
                 message = None
             except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                errs.append(f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                log.exception("Roles panel #%d fetch failed for message %s",
+                              idx + 1, message_id)
+                errs.append(
+                    f"تعذر جلب لوحة الرتب #{idx + 1} ({message_id}): {C.error_label(ex)}")
                 continue
 
             if message is not None:
@@ -730,7 +732,10 @@ def _make_components(runtime, _SafeView):
                                    attachments=[file_arg] if file_arg else discord.utils.MISSING,
                                    allowed_mentions=discord.AllowedMentions.none())
             except Exception as ex:  # noqa: BLE001 - preserve Discord failure boundary
-                errs.append(f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {ex}")
+                log.exception("Roles panel #%d edit failed for message %s",
+                              idx + 1, message_id)
+                errs.append(
+                    f"تعذر تعديل لوحة الرتب #{idx + 1} ({message_id}): {C.error_label(ex)}")
                 continue
             finally:
                 if file_arg is not None:
@@ -765,7 +770,10 @@ def _make_components(runtime, _SafeView):
             try:
                 await asyncio.to_thread(runtime.cfg_update, guild.id, _persist_roles)
             except runtime.PanelReferenceChanged as ex:
-                errs.append(f"لوحات الرتب: تعارض كتابة متزامنة؛ تُرك الأحدث دون استبدال ({ex})")
+                log.warning("Roles panels reference changed during save", exc_info=True)
+                errs.append(
+                    "لوحات الرتب: تعارض كتابة متزامنة؛ تُرك الأحدث دون استبدال "
+                    f"({C.error_label(ex)})")
 
         if unregistered_slots:
             log.info(
@@ -879,7 +887,7 @@ def _make_components(runtime, _SafeView):
         """
         own_id = getattr(getattr(runtime.bot, "user", None), "id", None)
         if own_id is None:
-            raise RuntimeError("تعذّر التحقق من هوية البوت | Bot identity unavailable")
+            raise RuntimeError("تعذّر التحقق من هوية البوت")
         signatures = runtime._panel_audit_signatures(guild)
         results = []
         if not isinstance(budget, _PanelScanBudget):
@@ -925,11 +933,11 @@ def _make_components(runtime, _SafeView):
     async def panel_audit_cmd(interaction: discord.Interaction):
         guild = interaction.guild
         if guild is None:
-            return await interaction.response.send_message("❌ للسيرفرات فقط | Servers only.", ephemeral=True)
+            return await interaction.response.send_message("❌ للسيرفرات فقط.", ephemeral=True)
         lock = runtime_cache.get_or_create_lock(runtime._PANEL_AUDIT_LOCKS, guild.id, max_entries=128)
         if lock.locked():
             return await interaction.response.send_message(
-                "⏳ الفحص شغّال | Audit already running.", ephemeral=True)
+                "⏳ الفحص شغّال.", ephemeral=True)
         async with lock:
             await interaction.response.defer(ephemeral=True, thinking=True)
             budget = _PanelScanBudget()
@@ -938,9 +946,9 @@ def _make_components(runtime, _SafeView):
             except Exception:
                 log.exception("Panel audit failed")
                 return await interaction.followup.send(
-                    "❌ تعذّر الفحص | Audit failed.", ephemeral=True,
+                    "❌ تعذّر الفحص.", ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
-            lines = ["🔎 **مرشّحات فقط — لم نعدّل أو نحذف شيئًا | Read-only candidates**",
+            lines = ["🔎 **مرشّحات فقط — لم نعدّل أو نحذف شيئًا**",
                      f"حتى {runtime._PANEL_AUDIT_LIMIT} رسالة لكل قناة وثريد، وحتى {runtime._PANEL_ARCHIVE_LIMIT} مؤرشف لكل نوع وقناة.",
                      "الثريدات الخاصة تحتاج صلاحية إدارتها؛ النتائج محدودة وليست إثبات ملكية.",
                      # إصلاح H27: ملخص صادق بما فُحص وما تُخُطي بسبب الميزانية.
@@ -971,7 +979,7 @@ def _make_components(runtime, _SafeView):
             values = panels.get("roles_multi") or []
             channels = panels.get("roles_multi_channels", [])
             if not isinstance(values, (list, tuple)) or not isinstance(channels, (list, tuple)):
-                raise TypeError("سجل الرتب غير صالح | Invalid role panel record")
+                raise TypeError("سجل الرتب غير صالح")
             index = runtime._PANEL_ROLE_KEYS.index(key)
             message_id = values[index] if index < len(values) else None
             if not message_id:
@@ -980,7 +988,7 @@ def _make_components(runtime, _SafeView):
             return (channel_id or None, message_id)
         entry = panels.get(key)
         if entry is not None and not isinstance(entry, dict):
-            raise RuntimeError("سجل اللوحة غير صالح | Invalid panel record")
+            raise RuntimeError("سجل اللوحة غير صالح")
         return (entry.get("ch"), entry.get("msg")) if entry else None
 
 
@@ -1014,10 +1022,10 @@ def _make_components(runtime, _SafeView):
             return candidates, failures, truncated
         signatures = runtime._panel_audit_signatures(guild)
         if key not in signatures or key.startswith("sticky_"):
-            raise ValueError("مفتاح لوحة غير مدعوم | Unsupported panel key")
+            raise ValueError("مفتاح لوحة غير مدعوم")
         own_id = getattr(getattr(runtime.bot, "user", None), "id", None)
         if own_id is None:
-            raise RuntimeError("هوية البوت غير متاحة | Bot identity unavailable")
+            raise RuntimeError("هوية البوت غير متاحة")
         ids, title = signatures[key]
         results = []
         if not isinstance(budget, _PanelScanBudget):
@@ -1074,23 +1082,23 @@ def _make_components(runtime, _SafeView):
             default_channel = runtime._panel_recovery_target(guild, key)
             target = runtime._recorded_panel_channel(guild, default_channel, channel_id)
             if target is None:
-                raise RuntimeError("قناة المرشح غير متاحة | Candidate channel unavailable")
+                raise RuntimeError("قناة المرشح غير متاحة")
             target = await runtime._verify_active_panel_thread(guild, target)
             panels = runtime.get_cfg(guild.id).get("panels", {})
             if not isinstance(panels, dict) or runtime._panel_recovery_reference(panels, key) != expected_reference:
-                raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد | Record changed; preview again")
+                raise RuntimeError("السجل تغيّر؛ ابدأ المعاينة من جديد")
             old_id = (expected_reference or (None, None))[1]
             old_channel_id = (expected_reference or (None, None))[0]
             if old_id:
                 old_channel = runtime._recorded_panel_channel(guild, default_channel, old_channel_id)
                 if old_channel is None:
-                    raise RuntimeError("القناة القديمة غير متاحة | Old channel unavailable")
+                    raise RuntimeError("القناة القديمة غير متاحة")
                 try:
                     old_message = await old_channel.fetch_message(int(old_id))
                 except discord.NotFound:
                     old_message = None
                 if old_message is not None:
-                    raise RuntimeError("المرجع القديم موجود؛ لم نستبدله | Existing reference retained")
+                    raise RuntimeError("المرجع القديم موجود؛ لم نستبدله")
             if scan_results is not None:
                 # إصلاح H27: نتائج فحص المعاينة مُعاد استخدامها — نتحقق موجّهًا من
                 # المرشّح نفسه تحت (المالك والعلامة والهوية) بدل مسح REST كامل ثانٍ.
@@ -1100,17 +1108,17 @@ def _make_components(runtime, _SafeView):
             if (failed or truncated or len(candidates) != 1
                     or candidates[0][:2] != (channel_id, message_id)
                     or candidates[0][2] not in ("marker", "legacy")):
-                raise RuntimeError("الفحص غير مكتمل أو ملتبس؛ لم يُعتمد شيء | Incomplete or ambiguous scan")
+                raise RuntimeError("الفحص غير مكتمل أو ملتبس؛ لم يُعتمد شيء")
             identity = candidates[0][2]
             target = await runtime._verify_active_panel_thread(guild, target)
             message = await target.fetch_message(message_id)
             signatures = runtime._panel_audit_signatures(guild)
             if (getattr(getattr(message, "author", None), "id", None) != getattr(getattr(runtime.bot, "user", None), "id", None)
                     or runtime._panel_candidate_identity(message, key, signatures) != identity):
-                raise RuntimeError("المرشح تغيّر | Candidate changed")
+                raise RuntimeError("المرشح تغيّر")
             if expected_attempt is not None:
                 if identity != "marker" or runtime._panel_message_attempt_marker(message) != expected_attempt:
-                    raise RuntimeError("علامة المحاولة تغيّرت | Publication marker changed")
+                    raise RuntimeError("علامة المحاولة تغيّرت")
                 await asyncio.to_thread(panel_publish_store.record_sent, C.DB_FILE, guild.id, key,
                                         channel_id, message_id, expected_reference, expected_attempt)
                 return
@@ -1140,15 +1148,15 @@ def _make_components(runtime, _SafeView):
             self.scan_results = scan_results
             self.used = False
 
-        @discord.ui.button(label="اعتماد المرجع | Approve", style=discord.ButtonStyle.danger)
+        @discord.ui.button(label="اعتماد المرجع", style=discord.ButtonStyle.danger)
         async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
             if (not interaction.guild or interaction.guild.id != self.guild_id
                     or interaction.user.id != self.user_id or not isinstance(interaction.user, discord.Member)
                     or runtime.staff_level(interaction.user) < 4):
-                return await interaction.response.send_message("❌ صلاحيتك مش كفاية | Not authorized.",
+                return await interaction.response.send_message("❌ صلاحيتك مش كفاية.",
                                                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if self.used:
-                return await interaction.response.send_message("⚠️ التأكيد استُخدم | Confirmation already used.",
+                return await interaction.response.send_message("⚠️ التأكيد استُخدم.",
                                                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.used = True
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1158,10 +1166,10 @@ def _make_components(runtime, _SafeView):
                                                scan_results=self.scan_results)
             except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
                 log.exception("Panel recovery failed")
-                return await interaction.followup.send("❌ لم يُعتمد المرجع؛ أعد الفحص وراجع الالتباس | Not approved.",
+                return await interaction.followup.send("❌ لم يُعتمد المرجع؛ أعد الفحص وراجع الالتباس.",
                                                        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.stop()
-            return await interaction.followup.send("✅ تم تسجيل المرجع فقط؛ لم تُعدّل أو تُحذف رسالة | Reference saved only.",
+            return await interaction.followup.send("✅ تم تسجيل المرجع فقط؛ لم تُعدّل أو تُحذف رسالة.",
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -1191,7 +1199,7 @@ def _make_components(runtime, _SafeView):
     @app_commands.command(name="panel_recover", description="🔎 معاينة مرشّح لوحة مفقودة واعتماده يدويًا")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة | Panel key — tap for suggestions")
+    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة")
     @app_commands.autocomplete(key=_panel_key_autocomplete)
     @runtime.need_level(4)
     async def panel_recover_cmd(interaction: discord.Interaction, key: str):
@@ -1207,9 +1215,9 @@ def _make_components(runtime, _SafeView):
             attempt = await runtime._panel_attempt_status(guild.id, key)
             candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key, budget=budget)
         except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
-            return await interaction.followup.send("❌ تعذّر الفحص أو المفتاح غير صالح | Preview failed.",
+            return await interaction.followup.send("❌ تعذّر الفحص أو المفتاح غير صالح.",
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        lines = [f"🔎 `{key}`: مرشّحات فقط، بدون تعديل | Read-only candidates",
+        lines = [f"🔎 `{key}`: مرشّحات فقط، بدون تعديل",
                  "علامة CB-PANEL قرينة وليست إثباتًا. المؤرشف للمعاينة فقط؛ الخاص يحتاج صلاحيات إضافية.",
                  # إصلاح H27: ملخص صادق بميزانية الفحص (ما فُحص وما تُخُطي).
                  budget.summary_line()]
@@ -1219,7 +1227,7 @@ def _make_components(runtime, _SafeView):
             url = f"https://discord.com/channels/{guild.id}/{ch_id}/{msg_id}"
             lines.append(f"• {labels[identity]}: [فتح الرسالة المرشّحة]({url}) — `{msg_id}`")
         if len(candidates) > 15:
-            lines.append("⚠️ نتائج إضافية غير معروضة | More candidates omitted")
+            lines.append("⚠️ نتائج إضافية غير معروضة")
         lines.append(f"⚠️ فحوص تعذّرت: {failed}، حدود فحص تم بلوغها: {truncated}.")
         lines.append(f"حتى {runtime._PANEL_AUDIT_LIMIT} رسالة و{runtime._PANEL_ARCHIVE_LIMIT} مؤرشف لكل نوع؛ المرئي فقط، وقد تتغير النتائج.")
         view = None
@@ -1233,7 +1241,7 @@ def _make_components(runtime, _SafeView):
                 # إصلاح H27: نتائج الفحص الأول تُمرّر للاعتماد — مفيش مسح REST تاني كامل.
                 view = runtime.PanelRecoveryConfirmView(guild.id, interaction.user.id, key, ch_id, msg_id, reference,
                                                         scan_results=(candidates, failed, truncated))
-                lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق الموجّه ولن نعدّل الرسالة. | Review before approval.")
+                lines.append("راجع الرابط قبل التأكيد؛ سنعيد التحقق الموجّه ولن نعدّل الرسالة..")
             elif (identity == "marker" and target is not None and legacy_allows and attempt
                   and attempt[1] == "pending" and attempt[0] == ch_id and attempt[3]
                   and not (reference and reference[1])):
@@ -1250,9 +1258,9 @@ def _make_components(runtime, _SafeView):
                                                     reference, attempt[3],
                                                     scan_results=(candidates, failed, truncated))
                     lines.append("⚠️ نتيجة نشر معلّقة: راجع الرابط والنسخ أولًا؛ التأكيد يسجّل المرجع فقط "
-                                 "ولا يضمن عدم وجود نسخ أخرى | Review uncertain send before approval.")
+                                 "ولا يضمن عدم وجود نسخ أخرى.")
         if view is None:
-            lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو وجود محاولة معلّقة | Approval unavailable.")
+            lines.append("لا اعتماد عند الالتباس أو نقص الفحص أو وجود محاولة معلّقة.")
         await interaction.followup.send("\n".join(lines), ephemeral=True, view=view,
                                         allowed_mentions=discord.AllowedMentions.none())
 
@@ -1271,31 +1279,31 @@ def _make_components(runtime, _SafeView):
             if name == key:
                 return await runtime._panel_sender(channel, factory(), view() if view else None, image_name=image,
                                            panel_key=key, attempt_marker=attempt_marker)
-        raise ValueError("مفتاح غير مدعوم | Unsupported key")
+        raise ValueError("مفتاح غير مدعوم")
 
 
     async def _publish_new_panel(guild, key):
         """Persist an unresolved intent before Discord; never retry an uncertain send automatically."""
         if not runtime._PANEL_NEW_PUBLICATION_ENABLED:
-            raise RuntimeError("النشر الجديد معطّل حتى اختبار التزامن | New panel publication disabled")
+            raise RuntimeError("النشر الجديد معطّل حتى اختبار التزامن")
         lock = runtime_cache.get_or_create_lock(runtime._PANEL_UPSERT_LOCKS, guild.id, max_entries=256)
         async with lock:
             channel = runtime._panel_recovery_target(guild, key)
             if channel is None:
-                raise RuntimeError("القناة غير موجودة | Channel unavailable")
+                raise RuntimeError("القناة غير موجودة")
             cfg = runtime.get_cfg(guild.id)
             panels = cfg.get("panels", {})
             if not isinstance(panels, dict):
-                raise TypeError("سجل اللوحات غير صالح | Invalid panel record")
+                raise TypeError("سجل اللوحات غير صالح")
             ref = runtime._panel_recovery_reference(panels, key)
             if ref and ref[1]:
-                raise RuntimeError("اللوحة مسجّلة؛ لا تنشر نسخة | Panel already tracked")
+                raise RuntimeError("اللوحة مسجّلة؛ لا تنشر نسخة")
             pending = cfg.get("panel_publish_pending", {})
             if not isinstance(pending, dict) or key in pending:
-                raise RuntimeError("محاولة نشر سابقة غير محسومة؛ راجعها يدويًا | Unresolved previous send")
+                raise RuntimeError("محاولة نشر سابقة غير محسومة؛ راجعها يدويًا")
             candidates, failed, truncated = await runtime._scan_panel_candidates(guild, key)
             if candidates or failed or truncated:
-                raise RuntimeError("الفحص غير مكتمل أو وجد مرشحًا؛ النشر متوقف | Candidate or incomplete scan")
+                raise RuntimeError("الفحص غير مكتمل أو وجد مرشحًا؛ النشر متوقف")
             attempt_marker = secrets.token_hex(16)
             sender = await runtime._prepare_new_panel(guild, key, channel, attempt_marker)
             # Reservation and final reference are transactional across processes; the
@@ -1303,7 +1311,7 @@ def _make_components(runtime, _SafeView):
             await asyncio.to_thread(panel_publish_store.reserve, C.DB_FILE, guild.id, key, channel.id, ref, attempt_marker)
             sent = await sender(None)
             if sent is None:
-                raise RuntimeError("نتيجة الإرسال غير معروفة؛ راجعها قبل إعادة المحاولة | Send outcome unknown")
+                raise RuntimeError("نتيجة الإرسال غير معروفة؛ راجعها قبل إعادة المحاولة")
             await asyncio.to_thread(panel_publish_store.record_sent, C.DB_FILE, guild.id, key,
                                     channel.id, sent.id, ref, attempt_marker)
 
@@ -1314,15 +1322,15 @@ def _make_components(runtime, _SafeView):
             self.guild_id, self.user_id, self.key = guild_id, user_id, key
             self.used = False
 
-        @discord.ui.button(label="نشر لوحة جديدة | Publish", style=discord.ButtonStyle.danger)
+        @discord.ui.button(label="نشر لوحة جديدة", style=discord.ButtonStyle.danger)
         async def publish(self, interaction: discord.Interaction, button: discord.ui.Button):
             if (not interaction.guild or interaction.guild.id != self.guild_id
                     or interaction.user.id != self.user_id or not isinstance(interaction.user, discord.Member)
                     or runtime.staff_level(interaction.user) < 4):
-                return await interaction.response.send_message("❌ صلاحيتك مش كفاية | Not authorized.",
+                return await interaction.response.send_message("❌ صلاحيتك مش كفاية.",
                                                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             if self.used:
-                return await interaction.response.send_message("⚠️ التأكيد استُخدم | Confirmation already used.",
+                return await interaction.response.send_message("⚠️ التأكيد استُخدم.",
                                                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.used = True
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1331,23 +1339,23 @@ def _make_components(runtime, _SafeView):
             except (RuntimeError, ValueError, TypeError, sqlite3.Error, discord.HTTPException, OSError):
                 log.exception("Panel publish failed or outcome uncertain")
                 return await interaction.followup.send(
-                    "❌ لم يكتمل النشر أو نتيجته مجهولة؛ راجع السجل قبل أي إعادة | Review before retry.",
+                    "❌ لم يكتمل النشر أو نتيجته مجهولة؛ راجع السجل قبل أي إعادة.",
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             self.stop()
-            return await interaction.followup.send("✅ نُشرت اللوحة وسُجّل مرجعها | Panel published and tracked.",
+            return await interaction.followup.send("✅ نُشرت اللوحة وسُجّل مرجعها.",
                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
     @app_commands.command(name="panel_publish", description="➕ نشر لوحة جديدة بعد معاينة وتأكيد منفصل")
     @app_commands.guild_only()
     @app_commands.default_permissions(ban_members=True)
-    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة | Panel key — tap for suggestions")
+    @app_commands.describe(key="مفتاح اللوحة — اضغط للقائمة")
     @app_commands.autocomplete(key=_panel_key_autocomplete)
     @runtime.need_level(4)
     async def panel_publish_cmd(interaction: discord.Interaction, key: str):
         if not runtime._PANEL_NEW_PUBLICATION_ENABLED:
             return await interaction.response.send_message(
-                "⚠️ نشر اللوحات الجديدة معطّل حتى اختبار الأمان | New panel publication disabled.",
+                "⚠️ نشر اللوحات الجديدة معطّل حتى اختبار الأمان.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
@@ -1363,13 +1371,13 @@ def _make_components(runtime, _SafeView):
                         and isinstance(pending, dict) and key not in pending and attempt is None
                         and not candidates and not failed and not truncated)
         except (ValueError, TypeError, RuntimeError, sqlite3.Error, discord.HTTPException, OSError):
-            return await interaction.followup.send("❌ تعذّرت المعاينة | Preview failed.", ephemeral=True,
+            return await interaction.followup.send("❌ تعذّرت المعاينة.", ephemeral=True,
                                                    allowed_mentions=discord.AllowedMentions.none())
         view = runtime.PanelPublishConfirmView(guild.id, interaction.user.id, key) if eligible else None
         text = (f"🔎 `{key}`: {len(candidates)} مرشح، {failed} قناة غير متاحة، {truncated} سجل مقطوع.\n"
                 "الالفحص محدود والصلاحيات قد تحجب نتائج؛ الإرسال وSQLite ليسا معاملة واحدة.\n"
-                + ("تأكيد منفصل ينشر لوحة جديدة؛ افحص القناة أولًا | Confirm new publication."
-                   if eligible else "النشر متوقف؛ راجع المرجع أو المرشحين والمحاولات السابقة | Publication blocked."))
+                + ("تأكيد منفصل ينشر لوحة جديدة؛ افحص القناة أولًا."
+                   if eligible else "النشر متوقف؛ راجع المرجع أو المرشحين والمحاولات السابقة."))
         await interaction.followup.send(text, ephemeral=True, view=view,
                                         allowed_mentions=discord.AllowedMentions.none())
 
