@@ -30,14 +30,6 @@ pub fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Bot uptime in seconds.
-// RUST-PARITY-NOTE: health-report helper (runtime_health parity); the health
-// command currently formats uptime inline.
-#[allow(dead_code)]
-pub fn uptime_secs(started: std::time::Instant) -> u64 {
-    started.elapsed().as_secs()
-}
-
 /// RSS in kB read from /proc/self/status (parity of runtime_health).
 pub fn rss_kb() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;

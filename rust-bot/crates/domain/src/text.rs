@@ -32,12 +32,6 @@ fn is_arabic_letter(c: char) -> bool {
         | '\u{1EE00}'..='\u{1EEFF}')
 }
 
-/// Latin letters incl. mathematical bold (`_BIDI_LATIN_RX`).
-#[allow(dead_code)]
-fn is_latin(c: char) -> bool {
-    c.is_ascii_alphabetic() || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1D400}'..='\u{1D6A3}')
-}
-
 fn is_latin_ext(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1D400}'..='\u{1D7FF}')
 }

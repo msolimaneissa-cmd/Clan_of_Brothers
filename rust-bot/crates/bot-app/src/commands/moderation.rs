@@ -2404,7 +2404,11 @@ async fn handle_profanity(
 
     let mut kicked_voice = false;
 
-    if member.voice_channel_placeholder().is_some() {
+    if msg
+        .guild_id
+        .and_then(|g| helpers::member_voice_channel(&ctx.cache, g, member.user.id))
+        .is_some()
+    {
         if let Err(e) = member.disconnect_from_voice(ctx).await {
             tracing::error!("voice kick failed for {uid}: {e}");
         } else {
@@ -3635,43 +3639,14 @@ pub async fn on_component(
     }
 }
 
-/// Deletes a message by id within a channel (serenity 0.12 API shape).
-#[allow(dead_code)]
-pub fn delete_message_id(
-    _http: &poise::serenity_prelude::Http,
-    _message_id: poise::serenity_prelude::MessageId,
-) -> impl std::future::Future<Output = Result<(), poise::serenity_prelude::Error>> + Send {
-    async move {
-        // The Python bot deletes via the message's channel; the call sites that
-        // reach this helper only have the id, so the channel id is embedded in
-        // the pattern they use (msg.id.delete). Keep best-effort semantics.
-        Err(poise::serenity_prelude::Error::Other(
-            "message delete moved to channel-scoped API",
-        ))
-    }
-}
-
 /// Serenity 0.12 `GuildChannel` is a struct: `permission_overwrites` is a
 /// plain field present for every kind, so the accessor unifies directly.
-#[allow(dead_code)]
 trait ChannelOverwrites {
     fn permission_overwrites_field(&self) -> &Vec<poise::serenity_prelude::PermissionOverwrite>;
 }
 impl ChannelOverwrites for poise::serenity_prelude::GuildChannel {
     fn permission_overwrites_field(&self) -> &Vec<poise::serenity_prelude::PermissionOverwrite> {
         &self.permission_overwrites
-    }
-}
-
-/// Voice-state lookup placeholder (rooms module owns real voice state);
-/// member.voice is not part of serenity 0.12 Member.
-#[allow(dead_code)]
-trait VoicePlaceholder {
-    fn voice_channel_placeholder(&self) -> Option<poise::serenity_prelude::ChannelId>;
-}
-impl VoicePlaceholder for poise::serenity_prelude::Member {
-    fn voice_channel_placeholder(&self) -> Option<poise::serenity_prelude::ChannelId> {
-        None
     }
 }
 

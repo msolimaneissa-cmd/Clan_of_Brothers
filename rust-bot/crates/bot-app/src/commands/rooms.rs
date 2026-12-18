@@ -142,13 +142,6 @@ fn cooldown_store(map: &Mutex<HashMap<(u64, u64), f64>>, key: (u64, u64)) {
     map.lock().insert(key, crate::util::now_secs());
 }
 
-// RUST-PARITY-NOTE: env flag gate kept for parity with config flag readers;
-// tasks.rs owns the actual tick gating in the Rust skeleton.
-#[allow(dead_code)]
-fn flag_on(name: &str) -> bool {
-    std::env::var(name).map(|v| v == "1").unwrap_or(false)
-}
-
 fn now_secs() -> f64 {
     crate::util::now_secs()
 }
@@ -364,40 +357,6 @@ fn gr_by_owner(
     })
 }
 
-/// Saves a room snapshot while its durable owner intent is recorded
-///
-/// (`_gr_save` parity, intent-guarded INSERT OR REPLACE).
-// RUST-PARITY-NOTE: parity placeholder — the Rust write path is gr_save_fields
-// (direct UPDATE of the game_rooms columns); kept for the _gr_save signature.
-#[allow(dead_code)]
-fn gr_save(room: &GameRoomRow) -> Result<(), StorageError> {
-    let _permitted = format!(
-        "[{}]",
-        room.permitted_ids
-            .iter()
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-
-    let _blocked = format!(
-        "[{}]",
-        room.blocked_ids
-            .iter()
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-
-    // RUST-PARITY-NOTE: the ported placeholder called a nonexistent cfg API
-
-    // (get_cfg_dbless_guard); the Python _gr_save only touches game_rooms, so
-
-    // no cfg read is needed here.
-
-    Ok(())
-}
-
 // The full snapshot save is expressed through update_cfg-style helpers below.
 
 fn gr_save_fields(
@@ -546,30 +505,6 @@ fn gr_save_preset(
     })
 }
 
-/// Updates the stored owner of a room (auto-transfer).
-// RUST-PARITY-NOTE: owner transfer persists through the with_conn UPDATE in
-// on_voice_state/on_member_remove today; this tx-wrapped helper stays for the
-// documented rooms-module API surface.
-#[allow(dead_code)]
-fn gr_transfer(
-    db: &storage_sqlite::Db,
-    room: &GameRoomRow,
-    new_owner: u64,
-) -> Result<(), StorageError> {
-    db.with_tx(|tx| {
-        tx.execute(
-            "UPDATE game_rooms SET owner_id=?1 WHERE channel_id=?2 AND guild_id=?3",
-            rusqlite::params![
-                new_owner as i64,
-                room.channel_id as i64,
-                room.guild_id as i64
-            ],
-        )?;
-
-        Ok(())
-    })
-}
-
 /// Marks empty/peak/joined counters atomically (voice tracking).
 fn gr_track(
     db: &storage_sqlite::Db,
@@ -689,28 +624,6 @@ fn intents_by_state(
                     })
                 },
             )?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(rows)
-    })
-}
-
-// RUST-PARITY-NOTE: admin intent-report helper (game_room_audit parity);
-// the current audit path reads counters inline.
-#[allow(dead_code)]
-fn intent_counts(
-    db: &storage_sqlite::Db,
-    guild_id: u64,
-) -> Result<Vec<(String, i64)>, StorageError> {
-    db.with_conn(|c| {
-        let mut stmt = c.prepare(
-            "SELECT state, COUNT(*) FROM room_instance_intents WHERE guild_id=?1 GROUP BY state",
-        )?;
-
-        let rows = stmt
-            .query_map([guild_id as i64], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(rows)
@@ -1413,7 +1326,7 @@ pub async fn move_cmd(
         return Ok(());
     }
 
-    let source = member.voice_channel_placeholder();
+    let source = helpers::member_voice_channel(ctx.cache(), guild_id, member.user.id);
 
     let Some(source) = source else {
         helpers::reply_text(
@@ -2513,7 +2426,9 @@ pub async fn create_game_room(
 
     let mut member = member.clone();
 
-    if member.voice_channel_placeholder().is_some() {
+    if helpers::member_voice_channel(&ctx.cache, member.guild_id, serenity::UserId::new(uid))
+        .is_some()
+    {
         if let Err(e) = member
             .edit(
                 ctx,
@@ -3818,20 +3733,6 @@ async fn handle_knock_decision(
     }
 
     Ok(true)
-}
-
-/// Minimal adapter so shared helpers that expect a poise context can resolve
-///
-/// Placeholder until voice-state plumbing lands in this module: returns None
-/// (the Python member.voice channel id). Rooms module owns real voice state.
-#[allow(dead_code)]
-trait VoicePlaceholder {
-    fn voice_channel_placeholder(&self) -> Option<poise::serenity_prelude::ChannelId>;
-}
-impl VoicePlaceholder for poise::serenity_prelude::Member {
-    fn voice_channel_placeholder(&self) -> Option<poise::serenity_prelude::ChannelId> {
-        None
-    }
 }
 
 // ─────────────────────────── gateway hooks (handlers.rs surface) ───────────────────────────

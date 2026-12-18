@@ -44,11 +44,6 @@ const PLATFORM_COLORS: [(&str, u32); 5] = [
     ("twitch", 0x9146FF),
 ];
 
-/// Manual announce cooldown per platform (`config.LIVE_COOLDOWN_SECONDS`).
-/// RUST-PARITY-NOTE: enforced through `BotState::live_announce_ready` (the 4 h
-/// bound lives there); kept as the documented constant of the contract.
-#[allow(dead_code)]
-const LIVE_COOLDOWN_SECS: u64 = 4 * 3600;
 /// Auto-detected live window recorded after an announcement (12 h parity).
 const AUTO_LIVE_HOURS: f64 = 12.0;
 /// Live announcement message TTL (F-18 parity, 600 s).

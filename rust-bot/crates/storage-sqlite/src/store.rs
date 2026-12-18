@@ -10,11 +10,6 @@ use chrono::Datelike;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
-/// Maximum snowflake in a wipe epoch fence computation.
-// Port of db/wipe.py's epoch fence constant; wired into wipe commands in phase 2.
-#[allow(dead_code)]
-const WIPE_CUTOFF_GUARD: i64 = 0;
-
 /// Extracts a guild-scoped wipe table list (tables with a `guild_id`
 /// column), mirroring `db/wipe.py` auto-enumeration.
 pub fn guild_scoped_tables(conn: &rusqlite::Connection) -> Result<Vec<String>, StorageError> {
@@ -189,12 +184,6 @@ fn key_value_for<'a>(col: &str, periods: &'a PeriodKeys) -> &'a str {
     } else {
         &periods.week
     }
-}
-
-/// Cairo-day floor for wipe epoch bookkeeping (parity with db/wipe.py); wired in phase 2.
-#[allow(dead_code)]
-fn now_millis_snowflake_floor(_interaction: u64) -> i64 {
-    WIPE_CUTOFF_GUARD
 }
 
 /// Reads a member's total XP.

@@ -6,7 +6,6 @@
 //! Every cache is explicitly bounded so the 256 MB hosting envelope holds.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,9 +20,7 @@ pub struct BotState {
     pub db: Arc<Db>,
     /// Boot timestamp.
     pub started_at: Instant,
-    /// Per-(guild,user) chat XP cooldowns, bounded.
-    // SKELETON-API: wired by the message pipeline once chat XP lands there.
-    #[allow(dead_code)]
+    /// Per-(guild,user) chat XP cooldowns, bounded (social.rs chat-XP stage).
     chat_xp_cooldown: Mutex<HashMap<(u64, u64), Instant>>,
     /// Per-(guild,user) voice XP cooldowns, bounded.
     voice_xp_cooldown: Mutex<HashMap<(u64, u64), Instant>>,
@@ -36,24 +33,12 @@ pub struct BotState {
     pub lockdown_active: Mutex<HashMap<u64, lockdown::LockdownState>>,
     /// Suggestion cooldown per user.
     suggest_cooldown: Mutex<HashMap<u64, Instant>>,
-    /// Per-message RSVP locks (Python M20).
-    // SKELETON-API: social.rs RSVP flow will take these locks per message.
-    #[allow(dead_code)]
+    /// Per-message RSVP locks (Python M20; social.rs RSVP flow takes these).
     pub rsvp_locks: Mutex<HashMap<u64, Arc<Mutex<()>>>>,
     /// Next allowed streamer live announcement per (user, platform).
-    // SKELETON-API: live_announce_ready below is the gate for that flow.
-    #[allow(dead_code)]
     live_cooldown: Mutex<HashMap<(u64, String), Instant>>,
     /// Task heartbeats for /health (name → last tick unix secs).
     pub task_heartbeats: Mutex<HashMap<String, f64>>,
-    /// Guild command-message counters for auto-slowmode.
-    // SKELETON-API: auto-slowmode tick lands with the moderation pipeline.
-    #[allow(dead_code)]
-    pub auto_slow_counters: Mutex<HashMap<u64, AutoSlowWindow>>,
-    /// Counter for warnings issued (metrics).
-    // SKELETON-API: /health metrics read this once the dashboard port lands.
-    #[allow(dead_code)]
-    pub handled_events: AtomicU64,
 }
 
 impl BotState {
@@ -72,14 +57,10 @@ impl BotState {
             rsvp_locks: Mutex::new(HashMap::new()),
             live_cooldown: Mutex::new(HashMap::new()),
             task_heartbeats: Mutex::new(HashMap::new()),
-            auto_slow_counters: Mutex::new(HashMap::new()),
-            handled_events: AtomicU64::new(0),
         })
     }
 
     /// Chat XP cooldown check + record (60 s per member).
-    // SKELETON-API: used by the chat XP stage of the message pipeline.
-    #[allow(dead_code)]
     pub fn chat_xp_ready(&self, guild: u64, user: u64) -> bool {
         let mut map = self.chat_xp_cooldown.lock();
         let now = Instant::now();
@@ -130,9 +111,7 @@ impl BotState {
         }
     }
 
-    /// Streamer live announcement cooldown (4 h per platform).
-    // SKELETON-API: gate for the streamers live-announce tick.
-    #[allow(dead_code)]
+    /// Streamer live announcement cooldown (4 h per platform; streamers.rs).
     pub fn live_announce_ready(&self, user: u64, platform: &str) -> bool {
         let mut map = self.live_cooldown.lock();
         let now = Instant::now();
@@ -146,9 +125,7 @@ impl BotState {
         }
     }
 
-    /// Records a task heartbeat for /health.
-    // SKELETON-API: tasks.rs will stamp tick heartbeats here for /health.
-    #[allow(dead_code)]
+    /// Records a task heartbeat for /health (tasks.rs ticks stamp here).
     pub fn heartbeat(&self, name: &str) {
         let mut m = self.task_heartbeats.lock();
         m.insert(
@@ -317,14 +294,6 @@ pub mod join_raid {
     pub const JOIN_RAID_COUNT: usize = 6;
     /// Raid window seconds.
     pub const JOIN_RAID_WINDOW: f64 = 15.0;
-    /// Suspicious account age (days).
-    // SKELETON-API: read by the join-raid timeout branch of on_member_join.
-    #[allow(dead_code)]
-    pub const MIN_ACCOUNT_AGE_DAYS: i64 = 7;
-    /// Timeout applied to suspicious joins during lockdown (hours).
-    // SKELETON-API: read by the join-raid timeout branch of on_member_join.
-    #[allow(dead_code)]
-    pub const JOIN_RAID_TIMEOUT_HOURS: i64 = 24;
 
     /// Rolling window of join timestamps per guild.
     #[derive(Default)]
@@ -378,25 +347,7 @@ pub mod lockdown {
                 last_activity: now,
             }
         }
-
-        /// Whether the quiet timer expired (auto-release).
-        // SKELETON-API: auto-release check for the lockdown tick.
-        #[allow(dead_code)]
-        pub fn quiet_expired(&self) -> bool {
-            super::now_secs() - self.last_activity > LOCKDOWN_RELEASE_SECONDS as f64
-        }
     }
-}
-
-// ─────────────────────────── auto slowmode ───────────────────────────
-
-/// Auto-slowmode message-rate window (config.AUTO_SLOW_RULES).
-// SKELETON-API: per-guild message-rate window for the auto-slowmode tick.
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub struct AutoSlowWindow {
-    pub minute_start: f64,
-    pub count: u32,
 }
 
 pub fn now_secs() -> f64 {

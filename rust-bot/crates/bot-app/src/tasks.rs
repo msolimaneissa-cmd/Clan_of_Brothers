@@ -14,7 +14,7 @@ use crate::state::BotState;
 /// Starts every scheduled task. Idempotent per session.
 pub fn start_all(ctx: Context, state: Arc<BotState>) {
     // presence rotator (75 s) — always
-    spawn("presence", 75, {
+    spawn("presence", 75, state.clone(), {
         let ctx = ctx.clone();
         let state = state.clone();
         move || {
@@ -26,7 +26,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
         }
     });
     // voice XP (60 s) — always
-    spawn("voice_xp", 60, {
+    spawn("voice_xp", 60, state.clone(), {
         let ctx = ctx.clone();
         let state = state.clone();
         move || {
@@ -38,7 +38,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
         }
     });
     // streamer watch (60 s) — always
-    spawn("stream_watch", 60, {
+    spawn("stream_watch", 60, state.clone(), {
         let ctx = ctx.clone();
         let state = state.clone();
         move || {
@@ -50,7 +50,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
         }
     });
     // MVP spotlight (1 h) — always
-    spawn("mvp_spotlight", 3600, {
+    spawn("mvp_spotlight", 3600, state.clone(), {
         let state = state.clone();
         move || {
             let state = state.clone();
@@ -61,7 +61,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
     });
     // content sync (30 min) — flag-gated
     if flag_on("CONTENT_AUTOPUBLISH_ENABLED") {
-        spawn("content_publish", 1800, {
+        spawn("content_publish", 1800, state.clone(), {
             let ctx = ctx.clone();
             let state = state.clone();
             move || {
@@ -76,7 +76,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
     }
     // room cleanup (30 s) — flag-gated (AUTO_ROOM_CLEANUP_ENABLED)
     if flag_on("AUTO_ROOM_CLEANUP_ENABLED") {
-        spawn("room_cleanup", 30, {
+        spawn("room_cleanup", 30, state.clone(), {
             let ctx = ctx.clone();
             let state = state.clone();
             move || {
@@ -90,7 +90,7 @@ pub fn start_all(ctx: Context, state: Arc<BotState>) {
         });
     }
     // session scheduler (45 s) — social /when reminders
-    spawn("sessions", 45, {
+    spawn("sessions", 45, state.clone(), {
         let ctx = ctx.clone();
         let state = state.clone();
         move || {
@@ -107,8 +107,12 @@ fn flag_on(name: &str) -> bool {
     std::env::var(name).map(|v| v == "1").unwrap_or(false)
 }
 
-/// Spawns a named repeating task with heartbeat bookkeeping.
-fn spawn<F, Fut>(name: &'static str, interval_secs: u64, make_task: F)
+/// Spawns a named repeating task with heartbeat bookkeeping — every tick
+/// stamps `state.task_heartbeats`, which `/health` (admin.rs) reads. The
+/// heartbeat lives in the shared state, not thread-locals: tokio workers
+/// move tasks between threads, so a thread_local map would scatter and
+/// silently lose the beats.
+fn spawn<F, Fut>(name: &'static str, interval_secs: u64, state: Arc<BotState>, make_task: F)
 where
     F: Fn() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -120,17 +124,9 @@ where
         loop {
             ticker.tick().await;
             make_task().await;
-            HEARTBEATS.with(|hb| {
-                hb.borrow_mut()
-                    .insert(name.to_string(), crate::util::now_secs());
-            });
+            state.heartbeat(name);
         }
     });
-}
-
-thread_local! {
-    static HEARTBEATS: std::cell::RefCell<std::collections::HashMap<String, f64>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Rotating presence slides (bot.py presence_rotator).

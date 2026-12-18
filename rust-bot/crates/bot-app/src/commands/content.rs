@@ -780,17 +780,6 @@ pub fn commands() -> Vec<poise::Command<Arc<BotState>, BotError>> {
 
 // ─────────────────────────── hooks ───────────────────────────
 
-// RUST-PARITY-NOTE: component dispatch hook reserved for the content cog
-// migration (suggestion/news panels live in community.rs for now).
-#[allow(dead_code)]
-pub async fn on_component(
-    _ctx: &serenity::all::Context,
-    _state: &Arc<crate::state::BotState>,
-    _component: &serenity::all::ComponentInteraction,
-) -> Result<bool, BotError> {
-    Ok(false)
-}
-
 /// Publish tick — the guarded publisher's safe v1 subset: stale `reserved`
 /// intents are resolved to `unknown` so they are never blindly re-sent.
 pub async fn publish_tick(ctx: &serenity::all::Context, state: &Arc<BotState>) {

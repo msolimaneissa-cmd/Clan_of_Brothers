@@ -62,9 +62,3 @@ impl From<storage_sqlite::migrate::MigrationError> for BotError {
         BotError::Storage(storage_sqlite::StorageError::Migration(e))
     }
 }
-
-/// Convenience alias used across the application layer.
-// RUST-PARITY-NOTE: part of the documented app-layer API surface (docs annex
-// د.2); commands currently return Result<_, BotError> directly.
-#[allow(dead_code)]
-pub type AppResult<T> = Result<T, BotError>;

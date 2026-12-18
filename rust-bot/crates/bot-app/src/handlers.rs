@@ -106,18 +106,6 @@ pub async fn poise_event_handler(
     }
 }
 
-/// Extracts the message payload from a FullEvent::Message variant.
-// RUST-PARITY-NOTE: dispatcher matches on FullEvent::Message directly; this
-// extractor stays for pipeline tests and non-poise entry points.
-#[allow(dead_code)]
-fn event_message(event: &FullEvent) -> Option<&Message> {
-    if let FullEvent::Message { new_message } = event {
-        Some(new_message)
-    } else {
-        None
-    }
-}
-
 /// on_ready: guild lock enforcement, trusted-staff bootstrap.
 pub async fn on_ready(ctx: &Context, state: &Arc<BotState>) -> Result<(), BotError> {
     if state.config.strict_guild_lock() {

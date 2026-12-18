@@ -15,6 +15,22 @@ use crate::state::BotState;
 /// poise context alias (user data = `Arc<BotState>`).
 pub type PoiseCtx<'a> = poise::Context<'a, Arc<BotState>, BotError>;
 
+/// القناة الصوتية التي يتصل بها العضو حاليًا داخل سيرفر محدد.
+///
+/// تُقرأ من كاش حالات الصوت (intent: `GUILD_VOICE_STATES` مفعّل في
+/// `discord-adapter::intents`) — وهي مكافئة `member.voice.channel.id` في بايثون:
+/// حارس `/move` (المصدر)، النقل التلقائي لصاحب الغرفة بعد إنشائها، وفصل
+/// المخالف من الصوت في `handle_profanity` كلها تمر من هنا.
+pub(crate) fn member_voice_channel(
+    cache: &serenity::Cache,
+    guild_id: serenity::GuildId,
+    user_id: serenity::UserId,
+) -> Option<serenity::ChannelId> {
+    cache
+        .guild(guild_id)
+        .and_then(|g| g.voice_states.get(&user_id).and_then(|vs| vs.channel_id))
+}
+
 /// Staff level of a member: 5 for owners/guild owner, else the highest
 /// level of a role recorded in `trusted_staff_roles` (ID-based, fail-closed).
 pub async fn staff_level(ctx: &PoiseCtx<'_>, state: &Arc<BotState>) -> u8 {

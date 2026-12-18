@@ -61,22 +61,6 @@ const SHOP_COLOR: u32 = domain::catalog::colors::SUCCESS;
 
 // ─────────────────────────── component-side plumbing ───────────────────────────
 
-/// Cached member lookup outside of poise contexts.
-// RUST-PARITY-NOTE: reserved for non-poise entry points (gateway hooks) that
-// resolve members without a command context.
-#[allow(dead_code)]
-fn member_from_cache(
-    ctx: &Context,
-
-    guild_id: GuildId,
-
-    user_id: serenity::UserId,
-) -> Option<serenity::Member> {
-    guild_id
-        .to_guild_cached(&ctx.cache)
-        .and_then(|g| g.members.get(&user_id).cloned())
-}
-
 /// Staff level for component interactions (mirror of `runtime.staff_level`).
 async fn comp_staff_level(
     ctx: &Context,
