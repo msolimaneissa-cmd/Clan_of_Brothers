@@ -541,13 +541,76 @@ CREATE TABLE streamer_platform_state (\n\
     guild_id INTEGER, user_id INTEGER, platform TEXT,\n\
     PRIMARY KEY (guild_id,user_id,platform));\n";
 
+/// Audited migration-owned object inventory, verbatim from the Python
+/// runner's filter (`migration_readiness._OBJECTS`): only these objects may
+/// count as a migration's created objects. SQLite-internal bookkeeping tables
+/// (`sqlite_sequence`, created implicitly by the first AUTOINCREMENT table)
+/// and out-of-inventory objects are excluded, exactly as in Python.
+const AUDITED_OBJECTS: [&str; 51] = [
+    // tables (28)
+    "panel_publish_attempts",
+    "game_room_reservations",
+    "game_room_owner_reservations",
+    "content_outbox",
+    "guild_content_settings",
+    "guild_content_game_preferences",
+    "gift_transfers",
+    "xp_wipe_epochs",
+    "cosmetic_purchase_receipts",
+    "game_room_creation_guards",
+    "game_room_recovery_audit",
+    "game_room_cleanup_attempts",
+    "lfg_interests",
+    "lfg_notification_receipts",
+    "guild_dynamic_news_games",
+    "shop_service_controls",
+    "shop_service_attempts",
+    "admin_reconciliation_audit",
+    "legacy_effect_intents",
+    "streamer_effect_intents",
+    "verification_events",
+    "anti_nuke_events",
+    "admin_daily_summary_receipts",
+    "ticket_lifecycle",
+    "ticket_rating_requests",
+    "temp_voice_delete_intents",
+    "member_content_subscriptions",
+    "member_content_notification_receipts",
+    // indexes (14)
+    "game_room_reservations_channel_unique",
+    "content_outbox_message_unique",
+    "shop_service_attempts_service",
+    "streamer_effect_open_resource",
+    "streamer_effect_intent_history",
+    "idx_verification_events_day",
+    "idx_anti_nuke_events_day",
+    "idx_ticket_lifecycle_day",
+    "idx_ticket_ratings_state",
+    "temp_voice_delete_intents_channel_history",
+    "temp_voice_delete_intents_open_channel",
+    "member_content_subscriptions_game",
+    "member_content_notification_user_rate",
+    "member_content_notification_guild_rate",
+    // triggers (9)
+    "streamer_effect_guard_streamers_insert",
+    "streamer_effect_guard_streamers_update",
+    "streamer_effect_guard_streamers_delete",
+    "streamer_effect_guard_channels_insert",
+    "streamer_effect_guard_channels_update",
+    "streamer_effect_guard_channels_delete",
+    "streamer_effect_guard_state_insert",
+    "streamer_effect_guard_state_update",
+    "streamer_effect_guard_state_delete",
+];
+
 /// Objects each migration is expected to leave behind, ported from the
 /// Python runner's `_expected_objects_by_migration`: every migration runs on
 /// one cumulative in-memory staging database and its created objects are the
-/// `sqlite_master` diff of before/after. A transient rebuild table that is
-/// renamed away inside the same migration (phase20's
-/// `shop_service_attempts_rebuild`) therefore never counts as expected —
-/// matching the Python runner byte-for-byte, unlike a textual CREATE scan.
+/// `sqlite_master` diff of before/after, intersected with the audited
+/// inventory. Transient rebuild tables renamed away inside the same migration
+/// (phase20's `shop_service_attempts_rebuild`) and SQLite-internal objects
+/// (`sqlite_sequence`) therefore never count as expected — matching the
+/// Python runner, unlike a textual CREATE scan.
 fn migration_created_objects(migrations: &[Migration]) -> Result<Vec<Vec<String>>, MigrationError> {
     let stage = rusqlite::Connection::open_in_memory()
         .map_err(|e| MigrationError::Staging(e.to_string()))?;
@@ -573,6 +636,7 @@ fn migration_created_objects(migrations: &[Migration]) -> Result<Vec<Vec<String>
         let mut created: Vec<String> = after
             .iter()
             .filter(|n| !before.iter().any(|b| b.eq_ignore_ascii_case(n)))
+            .filter(|n| AUDITED_OBJECTS.iter().any(|a| a.eq_ignore_ascii_case(n)))
             .map(|n| n.to_lowercase())
             .collect();
         created.sort();
@@ -917,6 +981,39 @@ mod tests {
         assert!(
             !objs.iter().any(|n| n == "shop_service_attempts_rebuild"),
             "transient rebuild table must not be an expected object: {objs:?}"
+        );
+    }
+
+    #[test]
+    fn staging_diff_is_limited_to_audited_inventory() {
+        // Python: (after - before) & set(migration_readiness._OBJECTS).
+        // SQLite-internal objects (sqlite_sequence, implicitly created by the
+        // first AUTOINCREMENT table in phase8) must never be required.
+        let ms = statics();
+        let created = migration_created_objects(ms).unwrap();
+        for (idx, m) in ms.iter().enumerate() {
+            for obj in &created[idx] {
+                assert!(
+                    AUDITED_OBJECTS.iter().any(|a| a.eq_ignore_ascii_case(obj)),
+                    "{} produced out-of-inventory object {}",
+                    m.name,
+                    obj
+                );
+                assert!(
+                    !obj.starts_with("sqlite_"),
+                    "{} produced sqlite-internal object {}",
+                    m.name,
+                    obj
+                );
+            }
+        }
+        let p8 = ms
+            .iter()
+            .position(|m| m.name == "phase8_room_recovery.sql")
+            .unwrap();
+        assert!(
+            !created[p8].iter().any(|n| n == "sqlite_sequence"),
+            "sqlite_sequence must not be an expected object"
         );
     }
 
