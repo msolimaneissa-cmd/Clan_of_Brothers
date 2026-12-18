@@ -41,6 +41,18 @@ pub struct BotState {
     pub task_heartbeats: Mutex<HashMap<String, f64>>,
 }
 
+/// Minimal, secret-safe Debug: structure markers only. Needed so
+/// `poise::FrameworkError`'s `std::error::Error` impl (which requires
+/// `U: Debug`) is available — cache contents are never printed.
+impl std::fmt::Debug for BotState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BotState")
+            .field("config", &self.config)
+            .field("db", &"[Db]")
+            .finish()
+    }
+}
+
 impl BotState {
     /// Builds the state from validated config and opened database.
     pub fn new(config: discord_adapter::BotConfig, db: Db) -> Arc<Self> {

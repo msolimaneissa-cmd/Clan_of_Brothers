@@ -145,12 +145,39 @@ async fn run_bot() -> Result<(), BotError> {
         })
         .setup(move |ctx, _ready, framework| {
             Box::pin(async move {
-                let guild_id = poise::serenity_prelude::GuildId::new(
-                    state_for_setup.config.primary_guild().get(),
-                );
-                poise::builtins::register_in_guild(ctx, &framework.options().commands, guild_id)
+                // Command registration is fingerprint-gated: a bulk sync burns
+                // Discord's 200-creates-per-guild-per-day quota (68 commands
+                // per sync here), so register only when the deployed revision
+                // or command set actually changed.
+                let fingerprint = command_fingerprint(&framework.options().commands);
+                if command_sync_needed(COMMAND_SYNC_FILE, &fingerprint) {
+                    let target = poise::serenity_prelude::GuildId::new(
+                        state_for_setup.config.sync_guild().get(),
+                    );
+                    match poise::builtins::register_in_guild(
+                        ctx,
+                        &framework.options().commands,
+                        target,
+                    )
                     .await
-                    .map_err(|e| BotError::Discord(e.to_string()))?;
+                    {
+                        Ok(()) => {
+                            mark_command_sync(COMMAND_SYNC_FILE, &fingerprint);
+                            tracing::info!("command set registered in guild");
+                        }
+                        Err(e) => {
+                            // Non-fatal: a failed sync must never kill the
+                            // session — the bot keeps running with the
+                            // commands already registered and retries on the
+                            // next boot.
+                            tracing::warn!(
+                                "command sync deferred ({e}) — keeping registered commands"
+                            );
+                        }
+                    }
+                } else {
+                    tracing::info!("command set unchanged — skipping registration");
+                }
                 handlers::on_ready(ctx, &state_for_setup).await?;
                 tasks::start_all(ctx.clone(), state_for_setup.clone());
                 Ok(state_for_setup.clone())
@@ -190,5 +217,95 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         ctrl_c.await.ok();
+    }
+}
+
+/// Marker file (deployment root, next to the DB) holding the last
+/// successfully synced command fingerprint. Runtime files like this survive
+/// redeploys, so re-registration happens only for real code changes.
+const COMMAND_SYNC_FILE: &str = ".cb_command_sync";
+
+/// Stable identity of the deployed command set: platform revision plus the
+/// sorted qualified name of every command and subcommand.
+fn command_fingerprint(commands: &[poise::Command<std::sync::Arc<BotState>, BotError>]) -> String {
+    let revision = std::env::var("BH_GIT_REVISION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("DEPLOY_COMMIT").ok())
+        .unwrap_or_else(|| "local".to_string());
+    let mut names: Vec<String> = Vec::new();
+    collect_qualified_names(commands, "", &mut names);
+    fingerprint_from(&revision, &names)
+}
+
+fn fingerprint_from(revision: &str, names: &[String]) -> String {
+    let mut sorted = names.to_vec();
+    sorted.sort();
+    format!("{revision}|{}", sorted.join(","))
+}
+
+fn collect_qualified_names<U, E>(
+    commands: &[poise::Command<U, E>],
+    prefix: &str,
+    out: &mut Vec<String>,
+) {
+    for cmd in commands {
+        let qualified = if prefix.is_empty() {
+            cmd.name.to_string()
+        } else {
+            format!("{prefix} {}", cmd.name)
+        };
+        out.push(qualified.clone());
+        collect_qualified_names(&cmd.subcommands, &qualified, out);
+    }
+}
+
+fn command_sync_needed(path: &str, fingerprint: &str) -> bool {
+    std::fs::read_to_string(path)
+        .map(|prev| prev.trim() != fingerprint)
+        .unwrap_or(true)
+}
+
+fn mark_command_sync(path: &str, fingerprint: &str) {
+    if let Err(e) = std::fs::write(path, fingerprint) {
+        tracing::warn!("could not persist command fingerprint: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_is_stable_and_name_sensitive() {
+        let a = fingerprint_from("rev1", &["b".into(), "a".into(), "a sub".into()]);
+        let b = fingerprint_from("rev1", &["a sub".into(), "b".into(), "a".into()]);
+        assert_eq!(a, b, "order must not matter");
+        let c = fingerprint_from("rev1", &["a".into(), "b".into()]);
+        assert_ne!(a, c, "a changed command set must change the fingerprint");
+        let d = fingerprint_from("rev2", &["b".into(), "a".into(), "a sub".into()]);
+        assert_ne!(a, d, "a new revision must change the fingerprint");
+    }
+
+    #[test]
+    fn sync_gate_round_trip() {
+        let dir = std::env::temp_dir();
+        let path = dir
+            .join(format!(".cb_command_sync_test_{}", std::process::id()))
+            .to_str()
+            .expect("utf8 path")
+            .to_string();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            command_sync_needed(&path, "fp"),
+            "no marker file means sync"
+        );
+        mark_command_sync(&path, "fp");
+        assert!(!command_sync_needed(&path, "fp"), "same fingerprint skips");
+        assert!(
+            command_sync_needed(&path, "fp2"),
+            "changed fingerprint re-syncs"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

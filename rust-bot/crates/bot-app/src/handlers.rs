@@ -27,10 +27,27 @@ pub async fn on_framework_error(
                 .ephemeral(true);
             let _ = poise::send_reply(ctx, reply).await;
         }
+        poise::FrameworkError::Setup { error, .. } => {
+            // Setup failures used to be logged as a bare "poise setup error"
+            // that hid the underlying cause — keep the full source chain so
+            // Discord HTTP details are always visible in the logs.
+            tracing::error!("setup error: {error}{}", source_chain(&error));
+        }
         other => {
-            tracing::error!("framework error: {other}");
+            tracing::error!("framework error: {other}{}", source_chain(&other));
         }
     }
+}
+
+/// `" ← source ← source…"` suffix so nested error causes are never swallowed.
+fn source_chain(error: &dyn std::error::Error) -> String {
+    let mut out = String::new();
+    let mut current = error.source();
+    while let Some(source) = current {
+        out.push_str(&format!(" ← {source}"));
+        current = source.source();
+    }
+    out
 }
 
 /// Central poise event handler — the single dispatch point.
