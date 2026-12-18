@@ -114,6 +114,8 @@ pub enum MigrationError {
     UnknownMigration(String),
     #[error("schema drift: migration {migration} expects object {object} which is missing")]
     Drift { migration: String, object: String },
+    #[error("migration SQL failed in the synthetic inventory check: {0}")]
+    Staging(String),
     #[error("sqlite failure during migration: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }
@@ -524,53 +526,60 @@ fn read_ledger(conn: &Connection) -> Result<Vec<LedgerRow>, rusqlite::Error> {
     Ok(rows)
 }
 
-/// Expected object names created by a migration (CREATE TABLE/INDEX/TRIGGER).
-fn expected_objects(m: &Migration) -> Vec<String> {
-    let mut names = Vec::new();
-    for stmt in &m.statements {
-        let s = strip_sql_comments(stmt).to_uppercase();
-        let mut idx = 0usize;
-        while let Some(pos) = s[idx..].find("CREATE") {
-            let at = idx + pos;
-            let rest = &s[at..];
-            let kind_end = if rest.starts_with("CREATE TABLE") {
-                12
-            } else if rest.starts_with("CREATE UNIQUE INDEX") {
-                19
-            } else if rest.starts_with("CREATE INDEX") {
-                12
-            } else if rest.starts_with("CREATE TRIGGER") {
-                14
-            } else {
-                0
-            };
-            if kind_end == 0 {
-                idx = at + 6;
-                continue;
-            }
-            let after = rest[kind_end..].trim_start();
-            let after = after
-                .strip_prefix("IF NOT EXISTS")
-                .map(|a| a.trim_start())
-                .unwrap_or(after);
-            // object name ends at first whitespace, '(' or ';'
-            let name: String = after
-                .chars()
-                .take_while(|c| !(c.is_whitespace() || *c == '(' || *c == ';'))
-                .collect();
-            let name = name
-                .trim_matches('`')
-                .trim_matches('"')
-                .trim_matches('[')
-                .trim_matches(']')
-                .to_string();
-            if !name.is_empty() {
-                names.push(name.to_lowercase());
-            }
-            idx = at + kind_end;
+/// Base schema the Python runner (`_BASE_TABLES`) seeds its staging database
+/// with, so migrations referencing pre-phase tables execute in the synthetic
+/// inventory check. Verbatim port.
+const BASE_TABLES_SQL: &str = "CREATE TABLE streamers (\n\
+    guild_id INTEGER, user_id INTEGER, followers_role_id INTEGER,\n\
+    category_id INTEGER, ch_live INTEGER, ch_yt INTEGER, ch_fans INTEGER,\n\
+    PRIMARY KEY (guild_id,user_id));\n\
+CREATE TABLE streamer_channels (\n\
+    guild_id INTEGER, user_id INTEGER, platform TEXT, kind TEXT,\n\
+    channel_id INTEGER, active INTEGER,\n\
+    PRIMARY KEY (guild_id,user_id,platform,kind));\n\
+CREATE TABLE streamer_platform_state (\n\
+    guild_id INTEGER, user_id INTEGER, platform TEXT,\n\
+    PRIMARY KEY (guild_id,user_id,platform));\n";
+
+/// Objects each migration is expected to leave behind, ported from the
+/// Python runner's `_expected_objects_by_migration`: every migration runs on
+/// one cumulative in-memory staging database and its created objects are the
+/// `sqlite_master` diff of before/after. A transient rebuild table that is
+/// renamed away inside the same migration (phase20's
+/// `shop_service_attempts_rebuild`) therefore never counts as expected —
+/// matching the Python runner byte-for-byte, unlike a textual CREATE scan.
+fn migration_created_objects(migrations: &[Migration]) -> Result<Vec<Vec<String>>, MigrationError> {
+    let stage = rusqlite::Connection::open_in_memory()
+        .map_err(|e| MigrationError::Staging(e.to_string()))?;
+    stage
+        .execute_batch(BASE_TABLES_SQL)
+        .map_err(|e| MigrationError::Staging(e.to_string()))?;
+    let read_names = |conn: &rusqlite::Connection| -> Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE sql IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    };
+    let mut per_migration = Vec::with_capacity(migrations.len());
+    for m in migrations {
+        let before = read_names(&stage).map_err(|e| MigrationError::Staging(e.to_string()))?;
+        for stmt in &m.statements {
+            stage
+                .execute_batch(stmt)
+                .map_err(|e| MigrationError::Staging(format!("{} (in {})", e, m.name)))?;
         }
+        let after = read_names(&stage).map_err(|e| MigrationError::Staging(e.to_string()))?;
+        let mut created: Vec<String> = after
+            .iter()
+            .filter(|n| !before.iter().any(|b| b.eq_ignore_ascii_case(n)))
+            .map(|n| n.to_lowercase())
+            .collect();
+        created.sort();
+        created.dedup();
+        per_migration.push(created);
     }
-    names
+    Ok(per_migration)
 }
 
 fn object_exists(conn: &Connection, name: &str) -> Result<bool, rusqlite::Error> {
@@ -635,16 +644,21 @@ pub fn apply_pending(
     }
 
     // Checksum reconciliation: legacy raw-file checksums differ from the
-    // canonical computation; tolerate when the live objects exist.
+    // canonical computation; tolerate when the live objects exist. The
+    // per-migration created-object map comes from the synthetic staging run
+    // (Python `_expected_objects_by_migration` port), so transient rebuild
+    // tables renamed away inside their own migration are never required.
+    let created = migration_created_objects(&migrations)?;
     let mut stale = Vec::new();
     for row in &ledger {
-        if let Some(m) = inventory.iter().find(|m| m.name == row.name) {
+        if let Some(idx) = inventory.iter().position(|m| m.name == row.name) {
+            let m = inventory[idx];
             if row.checksum != m.checksum {
-                for obj in expected_objects(m) {
-                    if !object_exists(conn, &obj)? {
+                for obj in &created[idx] {
+                    if !object_exists(conn, obj)? {
                         return Err(MigrationError::Drift {
                             migration: row.name.clone(),
-                            object: obj,
+                            object: obj.clone(),
                         });
                     }
                 }
@@ -889,6 +903,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(sum, statics()[0].checksum, "self-healed to canonical");
+    }
+
+    #[test]
+    fn phase20_staging_diff_excludes_transient_rebuild() {
+        let ms = statics();
+        let created = migration_created_objects(ms).unwrap();
+        let idx = ms
+            .iter()
+            .position(|m| m.name == "phase20_shop_service_attempts_key.sql")
+            .unwrap();
+        let objs = &created[idx];
+        assert!(
+            !objs.iter().any(|n| n == "shop_service_attempts_rebuild"),
+            "transient rebuild table must not be an expected object: {objs:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_phase20_checksum_self_heals_without_transient_object() {
+        // Production replica (Bothosting incident 2026-12-18): phase20 was
+        // applied by the legacy runner, so the ledger holds a pre-canonical
+        // checksum while the live schema already carries the final
+        // composite-key table. The transient `shop_service_attempts_rebuild`
+        // object no longer exists (it was renamed away inside the same
+        // migration) — reconciliation must NOT demand it.
+        let dir = tempfile::TempDir::new().unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("p20.db")).unwrap();
+        super::super::schema::bootstrap(&conn).unwrap();
+        apply_pending(&conn, false, true).unwrap();
+        conn.execute(
+            "UPDATE schema_migrations SET checksum=? WHERE migration_name='phase20_shop_service_attempts_key.sql'",
+            ["43de1a17eea03c5a07bdd8434504671990c1128e40fa583bed10e139d2e8d7ff"],
+        )
+        .unwrap();
+        apply_pending(&conn, false, true).unwrap();
+        let sum: String = conn
+            .query_row(
+                "SELECT checksum FROM schema_migrations WHERE migration_name='phase20_shop_service_attempts_key.sql'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let canonical = statics()
+            .iter()
+            .find(|m| m.name == "phase20_shop_service_attempts_key.sql")
+            .unwrap()
+            .checksum
+            .clone();
+        assert_eq!(sum, canonical, "self-healed to canonical");
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='shop_service_attempts_rebuild'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "transient rebuild object must not linger");
     }
 
     #[test]
