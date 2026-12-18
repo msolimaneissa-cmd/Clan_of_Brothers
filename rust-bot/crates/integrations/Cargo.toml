@@ -1,0 +1,10 @@
+[package]
+name = "integrations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+url.workspace = true
+thiserror.workspace = true

@@ -41,3 +41,30 @@ jobs:
 
       - name: Security scan (bandit, medium+ severity)
         run: python -m bandit -q -r . -x ./tests -ll
+
+  # بوابة Rust (المرحلة 1 PoC): fmt + clippy -D warnings + اختبارات الـ workspace.
+  # rustup يقرأ rust-bot/rust-toolchain.toml تلقائيًا ويثبت النسخة المثبتة بالقفل.
+  # Rust PoC gate (Phase 1): fmt + clippy -D warnings + workspace tests.
+  # rustup honors rust-bot/rust-toolchain.toml automatically (pinned toolchain).
+  rust-poc-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust-bot
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain (pinned via rust-toolchain.toml)
+        run: |
+          rustup show
+          rustup component add rustfmt clippy
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace

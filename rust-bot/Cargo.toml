@@ -1,0 +1,40 @@
+# Clan of Brothers — Rust workspace (Phase 1 PoC).
+# Architecture per docs/COMPLETE_BOT_REDESIGN_PLAN.md annex د.2:
+# discord-adapter → bot-app/domain → storage-sqlite/integrations.
+# The storage layer must never import the Discord library.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+thiserror = "2"
+secrecy = "0.10"
+url = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3"
+cosmic-text = "0.19"
+tiny-skia = "0.12"
+serenity = { version = "0.12", default-features = false, features = [
+    "builder",
+    "client",
+    "gateway",
+    "http",
+    "model",
+    "rustls_backend",
+] }
+domain = { path = "crates/domain" }
+storage-sqlite = { path = "crates/storage-sqlite" }
+discord-adapter = { path = "crates/discord-adapter" }
+
+[profile.release]
+# Small binary / bounded memory budget matters: hosting plan caps RAM at 256 MB.
+lto = "thin"

@@ -1,0 +1,11 @@
+[package]
+name = "panel-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cosmic-text.workspace = true
+tiny-skia.workspace = true
+thiserror.workspace = true
