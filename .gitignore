@@ -23,3 +23,4 @@ docs/
 .agents/
 .pytest_cache/
 
+rust-bot/target/

@@ -7,3 +7,6 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+regex.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true

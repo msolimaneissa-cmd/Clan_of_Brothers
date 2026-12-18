@@ -1,5 +1,5 @@
-# بوابة CI مصغرة: compileall + ruff + pytest على Python 3.12 عند كل push أو PR إلى main.
-# Minimal CI gate: compileall + ruff + pytest on Python 3.12 for every push/PR to main.
+# بوابة CI بلغة Rust فقط: fmt + clippy -D warnings + اختبارات الـ workspace.
+# Rust-only CI gate: fmt + clippy -D warnings + workspace tests on every push/PR to main.
 name: CI
 
 on:
@@ -12,43 +12,9 @@ permissions:
   contents: read
 
 jobs:
-  quality-gate:
+  rust-gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install -r requirements-dev.txt
-
-      - name: Byte-compile all sources (compileall)
-        run: python -m compileall -q bot.py main.py config.py settings.py cogs/ db/ migrations/ *.py
-
-      - name: Lint (ruff)
-        run: python -m ruff check .
-
-      - name: Tests (pytest)
-        run: python -m pytest -q
-
-      - name: Security scan (bandit, medium+ severity)
-        run: python -m bandit -q -r . -x ./tests -ll
-
-  # بوابة Rust (المرحلة 1 PoC): fmt + clippy -D warnings + اختبارات الـ workspace.
-  # rustup يقرأ rust-bot/rust-toolchain.toml تلقائيًا ويثبت النسخة المثبتة بالقفل.
-  # Rust PoC gate (Phase 1): fmt + clippy -D warnings + workspace tests.
-  # rustup honors rust-bot/rust-toolchain.toml automatically (pinned toolchain).
-  rust-poc-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: rust-bot
@@ -68,3 +34,6 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+      - name: Release build (deployment artifact)
+        run: cargo build --release

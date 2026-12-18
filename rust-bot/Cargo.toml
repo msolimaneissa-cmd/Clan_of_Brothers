@@ -14,15 +14,23 @@ publish = false
 
 [workspace.dependencies]
 thiserror = "2"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.9"
 secrecy = "0.10"
 url = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+regex = "1"
+chrono = { version = "0.4", features = ["clock"] }
+chrono-tz = "0.10"
 tempfile = "3"
 cosmic-text = "0.19"
 tiny-skia = "0.12"
+poise = "0.7"
 serenity = { version = "0.12", default-features = false, features = [
     "builder",
     "client",

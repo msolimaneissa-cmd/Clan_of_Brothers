@@ -1,68 +1,71 @@
-# Clan of Brothers Discord Bot
+# Clan of Brothers Discord Bot — Rust
 
-بوت مجتمع Discord مكتوب بـPython، مع SQLite و`discord.py`. نقطة التشغيل هي `main.py`؛ المشروع يعمل كعملية واحدة للبوت، ويستخدم مشرفًا محليًا لإعادة التشغيل عند الانهيار في الإعداد الافتراضي.
+بوت مجتمع Discord مكتوب بالكامل بلغة **Rust** مع SQLite، نقطة التشغيل هي الملف التنفيذي `clan-brothers-bot` من مستودع `rust-bot/`. لا يوجد أي كود Python في هذا المستودع — تم حذفه بالكامل بعد اكتمال النقل (2026-12-18).
 
-> **تنبيه تشغيل:** لا تنفّذ أوامر الإعداد/المسح/التحديث على سيرفر إنتاجي دون مراجعة المعاينة والصلاحيات والأثر. لا يشغّل هذا المستودع بوتًا ولا يرسل أي طلب إلى Discord بمجرد تشغيل الاختبارات.
+> **تنبيه تشغيل:** لا تنفّذ أوامر الإعداد/المسح/التحديث على سيرفر إنتاجي دون مراجعة المعاينة والصلاحيات والأثر. الاختبارات لا تشغّل بوتًا ولا ترسل أي طلب إلى Discord.
 
-## المتطلبات
+## التغيير في صيغة النشر (Python → Rust)
 
-- Python 3.11 أو أحدث وفق `requirements.txt`؛ بوابة GitHub Actions الحالية تختبر على Python 3.12.
-- SQLite مضمّنة في Python.
-- أسرار وإعدادات Discord موضوعة في بيئة التشغيل فقط، وليس في Git.
+استضافة البوت كانت تشغّل `python main.py`. بعد النقل، صيغة التشغيل على نفس الموقع:
 
-تعكس متطلبات Python وإعداد الاستضافة ما هو موثق في المستودع؛ راجع إعدادات مزود الاستضافة الحالية قبل أي نشر، إذ لا يقرأ هذا المستودع لوحة الاستضافة ولا يؤكد توافر تخزين دائم أو حدود الموارد الحالية.
+| قبل (Python) | بعد (Rust) |
+|---|---|
+| `python main.py` | `./rust-bot/target/release/clan-brothers-bot` (أو عبر الـ Dockerfile) |
+| متطلبات `requirements.txt` | `cargo build --release` مرة واحدة |
+| `main.py` مشرف إعادة التشغيل | المشرف مدمج داخل الملف التنفيذي (تراجع أسي 5→60 ث، تصفير بعد 5 دقائق استقرار) |
 
-## تشغيل محلي
-
-```bash
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env
-# املأ قيمًا محلية خاصة، ولا ترفع .env إلى Git
-python main.py
-```
-
-يجب ضبط `DISCORD_TOKEN` (أو `BOT_TOKEN`) و`OWNER_IDS`. عندما يكون `STRICT_GUILD_LOCK=1`، يلزم أيضًا `PRIMARY_GUILD_ID`. راجع `.env.example` لتعريف الإعدادات والـfeature flags. اترك الميزات المدمرة أو غير المراجعة معطلة افتراضيًا.
-
-`main.py` هو مدخل التشغيل الموصى به: يحمّل `.env`، يهيئ التسجيل، يمنع تشغيل نسخة متزامنة على الأنظمة الداعمة لـ`fcntl`، ويشرف على إعادة التشغيل. استخدم `CB_SINGLE_PROCESS=1` فقط عندما تكون الاستضافة نفسها مسؤولة عن إعادة تشغيل العملية الأمامية. لا تشغّل نسختين إنتاجيتين باستخدام Discord token نفسه.
-
-## الفحوص المحلية
+البناء محليًا أو على الاستضافة:
 
 ```bash
-python -m compileall -q bot.py main.py config.py settings.py cogs/ db/ migrations/ *.py
-python -m ruff check .
-python -m pytest -q
-python -m bandit -q -r . -x ./tests -ll
+cd rust-bot
+cargo build --release
+# الملف الناتج: target/release/clan-brothers-bot
 ```
 
-تثبّت CI هذه البوابات على Pull Request إلى `main`، وتستخدم نسخًا مثبتة بـcommit SHA لإجراءات GitHub الخارجية حتى لا تتغير تبعيات الـworkflow بصمت. يتطلب فحص Bandit في CI مستوى متوسطًا أو أعلى؛ هذا لا يعني خلو كل فحوص الأمان منخفضة المستوى من التنبيهات.
+أو عبر Docker (مستوى الاستضافة يدعم منفذًا عامًا واحدًا):
+
+```bash
+docker build -t clan-of-brothers .
+docker run --env-file .env -v cb-data:/app clan-of-brothers
+```
+
+## متطلبات التشغيل
+
+- Rust 1.100.1 مثبّت بالقفل في `rust-bot/rust-toolchain.toml`.
+- SQLite مضمّنة في الملف التنفيذي (rusqlite bundled) — لا حاجة لخدمة قاعدة بيانات خارجية.
+- الأسرار في بيئة التشغيل فقط (`DISCORD_TOKEN` أو `BOT_TOKEN`، `OWNER_IDS`) — راجع `.env.example`.
+- `DB_FILE` على مساحة تخزين دائمة؛ فقدان SQLite يعني فقد بيانات البوت.
+- لا تشغّل نسختين بإنتاج على التوكن نفسه؛ قفل النسخة الواحدة `.cb_instance.lock` يمنع التوازي داخل نفس المجلد.
+
+## توافق قاعدة البيانات
+
+مخطط SQLite محفوظ كما هو حرفيًا: `rust-bot/storage/baseline_schema.sql` مولّد 1:1 من قاعدة الإنتاج، وملفات `rust-bot/migrations/phase*.sql` الـ19 تُطبَّق ببروتوكول سجل `schema_migrations` وبصمات sha256 مطابقة بايت-ببايت لحسابات Python (`cargo test checksum_parity` يتحقق من ذلك). لا يحتاج النقل أي تحويل بيانات.
+
+## بوابات الجودة (CI)
+
+تُقفل GitHub Actions على كل push/PR إلى `main`:
+
+```bash
+cd rust-bot
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
 ## خريطة المستودع
 
-- `main.py`, `settings.py`, `runtime_logging.py`: بدء التشغيل، التحقق من البيئة والسجلات.
-- `bot.py`: إنشاء عميل Discord وربط الأحداث والخدمات وCogs؛ حافظ عليه نقطة تركيب لا مستودعًا لكل منطق المجال.
-- `cogs/`: أوامر Discord وتدفقات الاستخدام بحسب المجال.
-- `db/`, `migrations/`: التخزين ومعاملات المجال ومخطط SQLite.
-- وحدات الجذر مثل `safe_source_fetch.py`, `content_validation.py`, `runtime_cache.py`: خدمات مشتركة محدودة المسؤولية.
-- `tests/`: اختبارات الوحدات والتكامل باستخدام قواعد بيانات مؤقتة ومضاعفات Discord.
-- `docs/`: خطة تحسين Python، جرد إعادة التصميم، والمرجع التاريخي لخطة النقل التقني.
-- `assets/`: الموارد المرئية والخطوط التي يشير إليها الكود؛ لا تحذف أصلًا قبل التحقق من كل المراجع.
+- `rust-bot/crates/domain/`: الثوابت الحرفية (أسماء الرتب والقنوات واللوحات)، رياضيات XP والترقية، محرك BiDi العربي (UAX #9)، فلتر الألفاظ والروابط، سياسات الغرف — **بدون** Discord ولا SQLite.
+- `rust-bot/crates/storage-sqlite/`: اتصال WAL بنفس PRAGMAs، مخطط الأساس، مُشغّل الترحيلات بسجل البصمات، والمستودعات النوعية (XP/اليوميات/الهدايا/الغرف/التذاكر/المتجر/العمليات).
+- `rust-bot/crates/discord-adapter/`: إعدادات الأسرار (SecretString) وبوابة الـintents — الوحيدة التي تعتمد serenity خارج bot-app.
+- `rust-bot/crates/integrations/`: سياسة الجلب الآمن (قائمة مضيفين، HTTPS فقط، سقف 512 KiB، بدون redirects).
+- `rust-bot/crates/bot-app/`: نقطة التشغيل — المشرف، الأحداث، الأوامر (كل المجالات)، المهام الدورية، القفل، التسجيل.
+- `rust-bot/storage/baseline_schema.sql` + `rust-bot/migrations/`: عقد توافق المخطط (مولّد من قاعدة الإنتاج).
+- `assets/`: الموارد المرئية والخطوط التي يشير إليها الكود.
+- `docs/`: خطة إعادة التصميم وخطة النقل (مرجع تاريخي معتمد).
 
 ## حدود النشر والبيانات
 
-- لا يوجد في المستودع snapshot حي لـDiscord أو أسرار الاستضافة. لا تستنتج IDs أو permissions الفعلية من القيم الافتراضية في الكود.
-- حدّد `DB_FILE` على مساحة تخزين دائمة ومحمية إذا كانت بيئة التشغيل توفرها. لا تفترض أن قرص الحاوية دائم؛ فقدان SQLite قد يعني فقد بيانات البوت.
-- لا تفعّل `AUTO_MIGRATIONS_ENABLED` أو أي feature flag مدمّر لمجرد وجود الكود. راجع migration وخطة rollback ونسخة الاستضافة الاحتياطية المعتمدة أولًا.
-- إعدادات الاستضافة المذكورة في `docs/COMPLETE_BOT_REDESIGN_PLAN.md` مستندة إلى معلومات قدمها مالك المشروع في وقت سابق؛ تحقق من الخطة والسياسة الحالية قبل تعديل المنافذ أو العمليات أو الويب. لا تستخدم proxy أو tunnel لتجاوز سياسة المزود.
-- تغييرات Discord الفعلية تتطلب مسار نشر وموافقة منفصلين؛ الاختبارات والفحوص المحلية لا تنشرها.
-
-## المساهمة
-
-1. اعمل على فرع عمل واربط التغيير بهدف واحد واضح.
-2. حافظ على سلوك الصلاحيات والاقتصاد وIDs والـfeature flags ما لم تتطلب المهمة تغييرًا موثقًا واختبارات تكافؤ.
-3. أضف اختبارًا لتغيير السلوك أو الملكية، ثم شغّل جميع الفحوص أعلاه.
-4. أرسل Pull Request إلى `main` بعنوان يصف النتيجة، مع ملخص للأثر والمخاطر ونتائج الفحوص. لا تضع أسرارًا أو بيانات أعضاء في الوصف أو fixtures.
-5. لا تدمج PR قبل نجاح الفحوص ومراجعة الأثر على Discord/SQLite/الاستضافة؛ لا يوجد نشر تلقائي من هذه الخطوات المحلية.
-
-لخطة العمل وحدود التنفيذ الحالية، ابدأ بـ[`docs/PYTHON_IMPROVEMENTS_TEXT_FIRST_PLAN.md`](docs/PYTHON_IMPROVEMENTS_TEXT_FIRST_PLAN.md) و[`docs/COMPLETE_BOT_REDESIGN_PLAN.md`](docs/COMPLETE_BOT_REDESIGN_PLAN.md).
+- النسخ الاحتياطي (`/db_backup`) مؤقت فقط: snapshot عبر SQLite backup API إلى مجلد temp خارج ملفات البوت، يُحذف فورًا بعد الإرسال — لا يخزّن أي شيء على القرص (قرار المالك).
+- الأعلام الافتراضية المعطلة تبقى معطلة (`AUTO_MIGRATIONS_ENABLED=0`، `LFG_NOTIFICATIONS_ENABLED=0`، إلخ) — راجع `.env.example`.
+- لا proxy ولا tunnel؛ منفذ عام واحد كما تسمح به سياسة الاستضافة.
+- تغييرات Discord الفعلية تتطلب مسار نشر وموافقة منفصلين.

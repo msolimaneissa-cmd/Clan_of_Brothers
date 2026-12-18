@@ -13,16 +13,11 @@
 //! connection. WAL mode returns "wal" only after it applies to the file.
 
 use rusqlite::Connection;
-use thiserror::Error;
 
-#[derive(Debug, Error)]
-pub enum StorageError {
-    #[error("sqlite failure: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-}
+pub use crate::db::StorageError;
 
 /// Applies the exact PRAGMA set the Python bot uses.
-pub fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
+pub fn apply_pragmas(conn: &Connection) -> Result<(), crate::db::StorageError> {
     // journal_mode returns the resulting mode; assert WAL stuck.
     let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     if mode != "wal" {
@@ -41,7 +36,7 @@ pub fn apply_pragmas(conn: &Connection) -> Result<(), StorageError> {
 }
 
 /// Opens the bot database with full PRAGMA parity.
-pub fn open_bot_db(path: &str) -> Result<Connection, StorageError> {
+pub fn open_bot_db(path: &str) -> Result<Connection, crate::db::StorageError> {
     let conn = Connection::open(path)?;
     apply_pragmas(&conn)?;
     Ok(conn)
@@ -68,7 +63,7 @@ pub const SYNCHRONOUS_NORMAL: i64 = 1;
 pub const TEMP_STORE_MEMORY: i64 = 2;
 
 /// Reads the live PRAGMA values from an open connection.
-pub fn verify_pragmas(conn: &Connection) -> Result<PragmaAudit, StorageError> {
+pub fn verify_pragmas(conn: &Connection) -> Result<PragmaAudit, crate::db::StorageError> {
     let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
     let synchronous: i64 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
     let busy_timeout_ms: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;

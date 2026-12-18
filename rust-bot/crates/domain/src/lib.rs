@@ -8,10 +8,12 @@
 //! Parity rule (docs/COMPLETE_BOT_REDESIGN_PLAN.md §3.1): every value here is
 //! copied verbatim from the referenced Python constant and guarded by a test.
 
+pub mod catalog;
 pub mod error;
 pub mod ids;
 pub mod progression;
 pub mod rooms_policy;
+pub mod text;
 
 pub use error::DomainError;
 pub use ids::{ChannelId, GuildId, MessageId, RoleId, UserId};
