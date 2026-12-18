@@ -827,9 +827,15 @@ pub async fn on_presence(
 }
 
 /// Stream watch tick — the v1 port has no network layer, so this is an honest
-/// no-op with a heartbeat log (NO new dependencies; parity documented).
+/// no-op with a heartbeat (NO new dependencies; parity documented).
 pub async fn stream_watch_tick(_ctx: &serenity::all::Context, _state: &Arc<BotState>) {
-    tracing::info!(
+    // Debug-level: a per-minute INFO line kept the production console busy
+    // forever, which made the hosting platform's deploy verification think
+    // the runtime "did not become ready" and kept recording failed deploys
+    // for perfectly healthy boots. /health reads this task's liveness from
+    // state.task_heartbeats, which `tasks::spawn` stamps every tick — the
+    // console line is redundant for monitoring.
+    tracing::debug!(
         "stream_watch_tick: network probe layer disabled in v1 — registered streamers \
          announce manually via /creator or automatically via presence detection; no HTTP probes attempted"
     );
