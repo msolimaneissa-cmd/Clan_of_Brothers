@@ -168,8 +168,22 @@ pub async fn serve(bot: Arc<BotState>, key: SecretString) {
 mod tests {
     use super::*;
 
+    /// Serializes every test that mutates process environment variables.
+    /// `set_var`/`remove_var` race concurrent `getenv` reads on POSIX (the
+    /// reason Rust made them unsafe in edition 2024), and libtest runs tests
+    /// in parallel threads — so env-touching tests must hold this lock for
+    /// their whole body or CI hits intermittent torn reads.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn bind_addr_prefers_port_then_server_port_then_panel_port() {
+        let _env = env_guard();
         // The helper reads env vars; run the scenarios sequentially.
         std::env::remove_var("PORT");
         std::env::remove_var("SERVER_PORT");
@@ -205,6 +219,7 @@ mod tests {
 
     #[test]
     fn panel_key_requires_24_chars() {
+        let _env = env_guard();
         use secrecy::ExposeSecret;
         std::env::remove_var("ADMIN_PANEL_KEY");
         assert!(panel_key_from_env().is_none(), "unset key -> no panel");
@@ -225,10 +240,16 @@ mod tests {
         use secrecy::SecretString;
         use tower::ServiceExt;
 
-        // The only test in this binary touching these vars: safe to set here.
-        std::env::set_var("DISCORD_TOKEN", "panel-test-token-not-real");
-        std::env::set_var("OWNER_IDS", "111111111111111111");
-        std::env::set_var("PRIMARY_GUILD_ID", "222222222222222222");
+        // Env setup under the global env lock, released BEFORE any await:
+        // only the config read needs the environment; the router flow below
+        // never touches env vars again.
+        let config = {
+            let _env = env_guard();
+            std::env::set_var("DISCORD_TOKEN", "panel-test-token-not-real");
+            std::env::set_var("OWNER_IDS", "111111111111111111");
+            std::env::set_var("PRIMARY_GUILD_ID", "222222222222222222");
+            discord_adapter::BotConfig::from_env().expect("config")
+        };
 
         let dir = tempfile::TempDir::new().expect("temp dir");
         let db = storage_sqlite::Db::open(&dir.path().join("panel.db")).expect("temp db opens");
@@ -236,7 +257,6 @@ mod tests {
             let conn = db.lock().expect("db lock");
             storage_sqlite::bootstrap(&conn).expect("bootstrap");
         }
-        let config = discord_adapter::BotConfig::from_env().expect("config");
         let bot = crate::state::BotState::new(config, db);
         let key = "panel-e2e-key-0123456789abcdefgh";
         let router = build_router(bot.clone(), SecretString::new(key.into()));

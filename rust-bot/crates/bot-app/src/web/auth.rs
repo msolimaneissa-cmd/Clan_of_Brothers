@@ -240,21 +240,31 @@ mod tests {
         let verified = auth.verify(&value).expect("fresh session verifies");
         assert_eq!(verified.nonce, sess.nonce);
 
-        // tampered signature must not verify
+        // tampered signature must not verify: swap the first hex digit to a
+        // GUARANTEED-different digit (0<->1), so the mutation can never
+        // reproduce the original string regardless of the random session.
         let tampered = {
             let mut chunks: Vec<String> = value.split('.').map(str::to_string).collect();
             let sig = chunks.pop().expect("three parts");
-            let flipped = if let Some(rest) = sig.strip_prefix('a') {
-                format!("b{rest}")
-            } else if let Some(rest) = sig.strip_prefix('b') {
-                format!("a{rest}")
-            } else {
-                format!("0{}", &sig[1..])
-            };
-            chunks.push(flipped);
+            let head = if sig.starts_with('0') { "1" } else { "0" };
+            chunks.push(format!("{head}{}", &sig[1..]));
             chunks.join(".")
         };
         assert!(auth.verify(&tampered).is_none());
+        assert_ne!(tampered, value, "tamper must actually change the value");
+
+        // tampered nonce must not verify either (same guaranteed swap).
+        let tampered_nonce = {
+            let mut chunks: Vec<String> = value.split('.').map(str::to_string).collect();
+            let sig = chunks.pop().expect("three parts");
+            let nonce = chunks.pop().expect("three parts");
+            let head = if nonce.starts_with('0') { "1" } else { "0" };
+            chunks.push(format!("{head}{}", &nonce[1..]));
+            chunks.push(sig);
+            chunks.join(".")
+        };
+        assert!(auth.verify(&tampered_nonce).is_none());
+        assert_ne!(tampered_nonce, value);
 
         // a second session must produce a different nonce
         let (_, other) = auth.new_session();
