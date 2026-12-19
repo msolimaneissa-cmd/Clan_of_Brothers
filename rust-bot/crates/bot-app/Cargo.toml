@@ -26,3 +26,12 @@ rusqlite.workspace = true
 parking_lot = "0.12"
 libc = "0.2"
 secrecy.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
+axum.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

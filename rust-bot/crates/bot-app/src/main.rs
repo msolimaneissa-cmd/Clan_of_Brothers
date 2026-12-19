@@ -13,6 +13,7 @@ mod helpers;
 mod state;
 mod tasks;
 mod util;
+mod web;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,6 +124,16 @@ async fn run_bot() -> Result<(), BotError> {
         }
     }
     let state = BotState::new(config, db);
+
+    // Web admin panel: opt-in — it starts only when ADMIN_PANEL_KEY is set
+    // (>= 24 chars) AND a public port env var exists. Without the key the
+    // panel never binds, so the attack surface stays zero.
+    if let Some(panel_key) = web::panel_key_from_env() {
+        let panel_state = state.clone();
+        tokio::spawn(web::serve(panel_state, panel_key));
+    } else {
+        tracing::info!("web admin panel disabled — ADMIN_PANEL_KEY not set");
+    }
 
     let intents = discord_adapter::build_intents();
     use secrecy::ExposeSecret;

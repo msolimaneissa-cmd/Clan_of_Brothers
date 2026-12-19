@@ -1,0 +1,53 @@
+/* Clan of Brothers admin panel — dark theme, brand palette. */
+:root{--bg:#0b0f1a;--card:#151b2e;--line:#232c45;--txt:#e6e9f2;--mut:#8b93a7;--pri:#5865F2;--ok:#2ECC71;--warn:#F1C40F;--bad:#E74C3C;--info:#00D4FF}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.6}
+a{color:var(--info);text-decoration:none}
+header.top{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;background:var(--card);border-bottom:2px solid var(--pri);flex-wrap:wrap;gap:10px}
+.brand{display:flex;gap:12px;align-items:center}
+.logo{background:var(--pri);color:#fff;font-weight:700;border-radius:10px;padding:10px 13px;font-size:18px;display:inline-block}
+h1{margin:0;font-size:20px}
+.sub{color:var(--mut);font-size:12px;margin:2px 0 0}
+.logout button{background:transparent;border:1px solid var(--bad);color:var(--bad);padding:7px 14px;border-radius:8px;cursor:pointer;font-size:13px}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:10px 20px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+nav a{padding:6px 12px;border-radius:8px;color:var(--mut);font-size:14px;border:1px solid transparent}
+nav a:hover{color:var(--txt);border-color:var(--line)}
+nav a.active{color:#fff;background:var(--pri)}
+nav a small{display:block;font-size:9px;opacity:.75;font-family:monospace}
+main{padding:18px 20px;max-width:1200px;margin:0 auto}
+.head{display:flex;align-items:baseline;gap:12px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:16px}
+.head h2{margin:0;font-size:22px}
+.head .en{color:var(--mut);font-size:13px;font-family:monospace;direction:ltr}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.card .n{font-size:21px;font-weight:700;color:var(--pri);direction:ltr}
+.card .t{font-size:12px;color:var(--mut)}
+section.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:16px;overflow-x:auto}
+section.box h3{margin:0 0 10px;font-size:15px;color:var(--info)}
+section.box h3 small{color:var(--mut);font-family:monospace;direction:ltr;margin-inline-start:8px;font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{color:var(--mut);font-weight:600;text-align:right;border-bottom:1px solid var(--line);padding:6px 8px;white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid rgba(35,44,69,.55);vertical-align:top}
+tr:hover td{background:rgba(88,101,242,.06)}
+.ltr{direction:ltr;text-align:left;font-family:monospace;font-size:12px}
+.ltr-line{direction:ltr}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:11px;border:1px solid}
+.p-ok{color:var(--ok);border-color:var(--ok)}
+.p-warn{color:var(--warn);border-color:var(--warn)}
+.p-bad{color:var(--bad);border-color:var(--bad)}
+.p-info{color:var(--info);border-color:var(--info)}
+.p-mut{color:var(--mut);border-color:var(--mut)}
+.empty{color:var(--mut);font-size:13px;padding:10px}
+.flash-ok{background:rgba(46,204,113,.12);border:1px solid var(--ok);padding:10px 14px;border-radius:10px;margin-bottom:14px;font-size:13px}
+button.act{background:transparent;border:1px solid var(--bad);color:var(--bad);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:11px}
+form.inline{display:inline;margin:0}
+footer{color:var(--mut);text-align:center;font-size:12px;padding:18px;border-top:1px solid var(--line);margin-top:20px}
+body.login-body{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:16px}
+.login-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px 30px;width:min(420px,92vw);text-align:center;display:flex;flex-direction:column;gap:12px}
+.login-card h1{font-size:24px}
+.login-card .sub{margin:0}
+.login-err{margin-bottom:4px}
+.login-card input{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:11px 13px;font-size:14px;margin-top:8px}
+.login-card input:focus{outline:none;border-color:var(--pri)}
+.login-card button{width:100%;background:var(--pri);border:none;color:#fff;border-radius:9px;padding:11px;font-size:15px;cursor:pointer;margin-top:10px}
+@media(max-width:640px){nav{position:static}main{padding:12px}}
